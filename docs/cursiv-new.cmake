@@ -266,7 +266,8 @@ Start with the sample, then edit the grammar and AST to define your language.
 ## Build and run
 
 You need CMake 3.30 or later, Git and a C++20 compiler with `std::format` and
-`musttail` support. Cursiv's CI uses GCC 16 and Clang 22.
+`musttail` support. Cursiv's native CI targets GCC 16 and Clang 22 on Linux,
+Apple Clang on macOS, and MSVC x64 (Build Tools 14.50 or newer) on Windows.
 
 ```bash
 cmake -B build
@@ -324,7 +325,7 @@ require 1.101 or later. Open this project folder in VS Code, configure the
 CMake build and press **F5**. The launch task builds the server and client,
 then opens `example/` in a development window.
 
-Native GCC/Clang presets run the native server. WASI presets run a WebAssembly
+GCC, Clang and MSVC presets run the native server. WASI presets run a WebAssembly
 server through Node; `cmake -P tools/fetch-wasi-sdk.cmake` installs the SDK they
 need. See
 [Editor integration](https://ydaveluy.github.io/cursiv/learn/editor-integration/)
@@ -1426,6 +1427,16 @@ _cursiv_new_emit([==[CMakePresets.json]==] [==[{
       }
     },
     {
+      "name": "msvc-debug",
+      "inherits": "msvc-release",
+      "binaryDir": "${sourceDir}/build-msvc-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_FLAGS_DEBUG": "/Ob0 /Od",
+        "CMAKE_POLICY_DEFAULT_CMP0184": "NEW"
+      }
+    },
+    {
       "name": "gcc-asan",
       "inherits": "gcc-debug",
       "binaryDir": "${sourceDir}/build-asan",
@@ -1472,6 +1483,7 @@ _cursiv_new_emit([==[CMakePresets.json]==] [==[{
     {"name": "clang-release", "configurePreset": "clang-release"},
     {"name": "clang-debug", "configurePreset": "clang-debug"},
     {"name": "msvc-release", "configurePreset": "msvc-release"},
+    {"name": "msvc-debug", "configurePreset": "msvc-debug"},
     {"name": "gcc-asan", "configurePreset": "gcc-asan"},
     {"name": "gcc-tsan", "configurePreset": "gcc-tsan"},
     {"name": "wasi-release", "configurePreset": "wasi-release"},
@@ -1483,6 +1495,7 @@ _cursiv_new_emit([==[CMakePresets.json]==] [==[{
     {"name": "clang-release", "configurePreset": "clang-release"},
     {"name": "clang-debug", "configurePreset": "clang-debug"},
     {"name": "msvc-release", "configurePreset": "msvc-release"},
+    {"name": "msvc-debug", "configurePreset": "msvc-debug"},
     {
       "name": "gcc-asan",
       "configurePreset": "gcc-asan",

@@ -28,6 +28,15 @@ set(CURSIV_CONSTEXPR_LIMITS
     "$<$<CXX_COMPILER_ID:MSVC>:/constexpr:steps2147483647>"
     CACHE INTERNAL "")
 
+# /O2 is required for MSVC's musttail and is incompatible with /RTC1. CMake
+# 4 can switch off its runtime checks per target. With older CMake, omit
+# /RTC1 from the global Debug flags as in the msvc-debug preset.
+function(cursiv_msvc_parser_checks target)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_CHECKS "")
+  endif()
+endfunction()
+
 # What a target holding generators links and is compiled with. Generators run
 # briefly; large grammars need generous compile-time limits.
 function(cursiv_generator_build target)
@@ -342,32 +351,33 @@ function(_cursiv_generate_language test_only)
     add_dependencies(${_name}Generated cursiv_host_tools)
   endif()
   set_target_properties(${_name}Generated PROPERTIES CXX_SCAN_FOR_MODULES OFF)
-  set(_parserOptimization -O2)
+  set(_parserOptimization $<$<CONFIG:Release>:-O2>)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     # MSVC requires optimisation for generated musttail edges.
     set(_parserOptimization /O2)
   elseif(test_only)
     if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
-      set(_parserOptimization -O1)
+      set(_parserOptimization $<$<CONFIG:Release>:-O1>)
     else()
-      set(_parserOptimization -O0)
+      set(_parserOptimization $<$<CONFIG:Release>:-O0>)
     endif()
   endif()
-  if(test_only)
+  if(test_only AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     # WASI runtimes limit function size and locals; unoptimised generated
     # parsers can exceed those limits even in otherwise Debug builds.
     target_compile_options(${_name}Generated PRIVATE
-        $<$<CONFIG:Release>:${_parserOptimization}>
+        ${_parserOptimization}
         $<$<PLATFORM_ID:WASI>:-O1>)
   endif()
   # The states go on to one another by tail calls, Clang's for WASI by its option;
   # WASI Debug functions stay within the runtimes' limits. GCC keeps line tables
   # but tracks no variables, its slowest pass with -g on these units.
   set_property(SOURCE ${_parserSources} PROPERTY COMPILE_OPTIONS
-      $<$<CONFIG:Release>:${_parserOptimization}>
+      ${_parserOptimization}
       $<$<AND:$<PLATFORM_ID:WASI>,$<CONFIG:Debug>>:-O1>
       $<$<AND:$<PLATFORM_ID:WASI>,$<CXX_COMPILER_ID:Clang>>:-mtail-call;-fno-optimize-sibling-calls>
       $<$<CXX_COMPILER_ID:GNU>:-fno-var-tracking>)
+  cursiv_msvc_parser_checks(${_name}Generated)
   target_include_directories(${_name}Generated PUBLIC ${_roots})
   target_compile_options(${_name}Generated PRIVATE ${CURSIV_CONSTEXPR_LIMITS})
   target_link_libraries(${_name}Generated PUBLIC cursiv::engine)

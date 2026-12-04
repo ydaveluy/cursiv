@@ -17,7 +17,8 @@ compiler version and build preset.
 ## Build and test
 
 You need Git, CMake 3.30 or later, Ninja and a C++20 compiler with `std::format`
-and `musttail` support. CI tests GCC 16 and Clang 22.
+and `musttail` support. Linux CI uses GCC 16 and Clang 22 for native builds
+and wasi-sdk 34 for WebAssembly.
 
 Run from the repository root:
 
@@ -33,9 +34,10 @@ the tests under the address and undefined-behaviour sanitizers or the thread
 sanitizer. Clang presets use `clang++`; pass
 `-DCMAKE_CXX_COMPILER=clang++-22` when your installation uses that name.
 
-On Windows, run the `gcc-*` presets in an MSYS2 UCRT64 shell. On macOS, run the
-`clang-*` presets with Xcode 26.4 or later. MSVC is not supported: generated parsers require
-guaranteed tail calls.
+On Windows, CI targets MSVC x64 (Build Tools 14.50 or newer). Open an x64
+Native Tools Command Prompt and use `msvc-debug` or `msvc-release` for the
+configure, build and test commands above. On macOS, use the `clang-*` presets
+with Apple Clang from Xcode 26.4 or later.
 
 `CURSIV_BUILD_TESTS` builds the framework tests; `CURSIV_WARNINGS_AS_ERRORS`
 treats warnings as errors. Both default to `ON` for repository builds and

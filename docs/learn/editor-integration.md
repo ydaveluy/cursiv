@@ -17,7 +17,7 @@ Open `example/hello.<ext>` there. Try completion and go-to-definition, then
 type an unknown reference to see a diagnostic. The language's output channel
 shows which server runs.
 
-GCC and Clang presets run a native server. WASI presets run a WebAssembly
+GCC, Clang and MSVC presets run a native server. WASI presets run a WebAssembly
 module through Node.
 
 To inspect completion from a native build, pass a file and a zero-based line
@@ -42,7 +42,7 @@ The client runs the first server it finds:
 3. `server/<id>_lsp.wasm` in the extension, as a packaged `.vsix` carries;
 4. a native `bin/<id>_lsp` in the extension, then `../build/src/<id>_lsp`.
 
-Before VS Code 1.101, select a GCC or Clang preset or set
+Before VS Code 1.101, select a native preset or set
 `<id>.server.path`. On Windows, native executables end in `.exe`.
 
 ## Declare the language to VS Code

@@ -45,6 +45,16 @@
       }
     },
     {
+      "name": "msvc-debug",
+      "inherits": "msvc-release",
+      "binaryDir": "${sourceDir}/build-msvc-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_FLAGS_DEBUG": "/Ob0 /Od",
+        "CMAKE_POLICY_DEFAULT_CMP0184": "NEW"
+      }
+    },
+    {
       "name": "gcc-asan",
       "inherits": "gcc-debug",
       "binaryDir": "${sourceDir}/build-asan",
@@ -91,6 +101,7 @@
     {"name": "clang-release", "configurePreset": "clang-release"},
     {"name": "clang-debug", "configurePreset": "clang-debug"},
     {"name": "msvc-release", "configurePreset": "msvc-release"},
+    {"name": "msvc-debug", "configurePreset": "msvc-debug"},
     {"name": "gcc-asan", "configurePreset": "gcc-asan"},
     {"name": "gcc-tsan", "configurePreset": "gcc-tsan"},
     {"name": "wasi-release", "configurePreset": "wasi-release"},
@@ -102,6 +113,7 @@
     {"name": "clang-release", "configurePreset": "clang-release"},
     {"name": "clang-debug", "configurePreset": "clang-debug"},
     {"name": "msvc-release", "configurePreset": "msvc-release"},
+    {"name": "msvc-debug", "configurePreset": "msvc-debug"},
     {
       "name": "gcc-asan",
       "configurePreset": "gcc-asan",

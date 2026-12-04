@@ -66,11 +66,12 @@ server then offers formatting to the editor. See
 
 Ship the WebAssembly server: the VS Code extension runs it with Node.js, on
 every platform VS Code supports. See
-[Cross-compiling to wasm](recipes/wasm.md). The native CI builds and runs
-tests on Linux, Windows (MSYS2 UCRT64) and macOS (Apple Clang).
+[Cross-compiling to wasm](recipes/wasm.md). Native CI targets Linux (GCC and Clang),
+Windows (MSVC x64) and macOS (Apple Clang).
 
 ### What C++ do I need?
 
 C++20, with a compiler that supports `std::format` and guaranteed tail calls
-(`musttail`). The tested compilers are GCC 16 and Clang 22, and wasi-sdk 34
-for WebAssembly. Older versions are not validated.
+(`musttail`). CI targets GCC 16 and Clang 22 on Linux, Apple Clang from
+Xcode 26.4 or later on macOS, and MSVC x64 (Build Tools 14.50 or newer) on
+Windows. The WebAssembly build uses wasi-sdk 34.

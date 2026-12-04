@@ -49,10 +49,11 @@ function(cursiv_rgram seed)
   set_source_files_properties(${own}/check.cpp PROPERTIES
       OBJECT_DEPENDS ${own}/generated.stamp)
   add_executable(${id}_check ${own}/check.cpp)
+  cursiv_msvc_parser_checks(${id}_check)
   # Match the other generated test parsers; keep the shared oracle optimized.
   target_compile_options(${id}_check PRIVATE
       $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-O0>
-      $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:MSVC>>:/O2>)
+      $<$<CXX_COMPILER_ID:MSVC>:/O2>)
   target_include_directories(${id}_check PRIVATE ${root})
   target_compile_definitions(${id}_check PRIVATE
       RGRAM_SEED=${seed} RGRAM_NS=${id}
