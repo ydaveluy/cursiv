@@ -64,8 +64,9 @@ function(cursiv_test_language_batch)
   set(_file "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${_name}.cpp")
   file(GENERATE OUTPUT "${_file}" CONTENT "${_source}")
   target_sources(${_name} PRIVATE "${_file}")
-  target_compile_options(${_name} PRIVATE
-      $<$<AND:$<CONFIG:Release>,$<NOT:$<PLATFORM_ID:WASI>>>:-O0>
+  target_compile_options(${_name} PRIVATE ${CURSIV_CONSTEXPR_LIMITS}
+      $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:MSVC>>:/O2>
+      $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>,$<NOT:$<PLATFORM_ID:WASI>>>:-O0>
       $<$<PLATFORM_ID:WASI>:-O1>
       $<$<AND:$<PLATFORM_ID:WASI>,$<CXX_COMPILER_ID:Clang>>:-mtail-call;-fno-optimize-sibling-calls>)
   if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|WASI)$")

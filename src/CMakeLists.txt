@@ -12,6 +12,10 @@ target_include_directories(cursivCore PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/core>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/cursiv/core>)
 target_compile_features(cursivCore PUBLIC cxx_std_20)
+# Grammar headers use UTF-8 literals. Instantiating large grammars can exceed
+# the section count of a regular COFF object, including in consumer projects.
+target_compile_options(cursivCore PUBLIC
+    "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8;/bigobj>")
 find_package(Threads REQUIRED)
 target_link_libraries(cursivCore PUBLIC Threads::Threads)
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CursivAllocator.cmake)
@@ -59,7 +63,7 @@ target_link_libraries(cursivGen PUBLIC cursiv::core)
 # The emitter only writes source files: the grammar's analysis keeps the
 # configured optimisation level.
 set_property(SOURCE ${_engine}/parser/EmitDrive.cpp
-    APPEND PROPERTY COMPILE_OPTIONS $<$<CONFIG:Release>:-O1>)
+    APPEND PROPERTY COMPILE_OPTIONS $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-O1>)
 
 # Protocol types, JSON-RPC and transports from our pinned lsp-framework fork.
 set(LSP_BUILD_EXAMPLES OFF CACHE BOOL "")

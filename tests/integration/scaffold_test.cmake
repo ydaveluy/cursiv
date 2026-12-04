@@ -86,10 +86,10 @@ file(WRITE ${_syntax} "${_json}")
 
 # One configure and one build over a tree without generated sources, as the
 # scaffolded README prints them. `fetchcontent_test` builds its consumer in
-# this tree: Cursiv is compiled here, strict and under the consumer's flags.
+# this tree: Cursiv is compiled here under the consumer's flags.
 _step("the configure" ${CMAKE_COMMAND} -S ${_project} -B ${_project}/build
       -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${CXX}
-      "-DCMAKE_CXX_FLAGS=${FLAGS}" -DCURSIV_WARNINGS_AS_ERRORS=ON
+      "-DCMAKE_CXX_FLAGS=${FLAGS}" -DCURSIV_WARNINGS_AS_ERRORS=${STRICT}
       -DCURSIV_SOURCE_DIR=${CURSIV})
 string(TIMESTAMP _t0 "%s")
 _step("the build" ${CMAKE_COMMAND} --build ${_project}/build)

@@ -26,8 +26,33 @@ inline constexpr bool dependent_false = false;
 template <bool Yes, class T, class F>
 using cond_t = std::conditional_t<Yes, T, F>;
 
+// Type to index in one overload resolution. The ellipsis overload is the
+// miss, which keeps `value < tl_size`. The list must hold no duplicates.
+template <std::size_t I, class T>
+struct idx_leaf {
+  static constexpr std::integral_constant<std::size_t, I> at(
+      std::type_identity<T>);
+};
+template <class S, class L>
+struct idx_tree;
+template <std::size_t... Is, class... Ts>
+struct idx_tree<std::index_sequence<Is...>, TypeList<Ts...>>
+    : idx_leaf<Is, Ts>... {
+  using idx_leaf<Is, Ts>::at...;
+  static constexpr std::integral_constant<std::size_t, sizeof...(Ts)> at(...);
+};
+
+#if defined(CURSIV_PACK_ELEMENT)
 template <std::size_t I, class... Ts>
 using pack_at_t = CURSIV_PACK_ELEMENT(I, Ts...);
+#else
+// Deducing the type of the base at I keeps indexing independent of pack depth.
+template <std::size_t I, class T>
+auto indexed_type(const idx_leaf<I, T>&) -> std::type_identity<T>;
+template <std::size_t I, class... Ts>
+using pack_at_t = typename decltype(indexed_type<I>(std::declval<
+    const idx_tree<std::index_sequence_for<Ts...>, TypeList<Ts...>>&>()))::type;
+#endif
 
 // Past sixteen lists, runs of sixteen are joined side by side: the depth is
 // that of a tree, not of a chain -- a grammar concatenates thousands at once.
@@ -143,7 +168,13 @@ struct dedupe_pack {
   // Where `T` first occurs in the pack: an alias, which no compiler names
   // as a symbol.
   template <class T>
-  using first = std::integral_constant<std::size_t, first_marked({__is_same(T, Ts)...})>;
+  using first = std::integral_constant<std::size_t, first_marked({
+#if CURSIV_HAS_BUILTIN(__is_same)
+      __is_same(T, Ts)...
+#else
+      std::is_same_v<T, Ts>...
+#endif
+  })>;
   static constexpr Kept kept = [] {
     Kept k;
     if constexpr (n != 0) {
@@ -155,7 +186,7 @@ struct dedupe_pack {
   }();
   template <std::size_t... K>
   static auto pick(std::index_sequence<K...>)
-      -> TypeList<CURSIV_PACK_ELEMENT(kept.at[K], Ts...)...>;
+      -> TypeList<pack_at_t<kept.at[K], Ts...>...>;
   using type = decltype(pick(std::make_index_sequence<kept.size>{}));
 };
 // A primary template, not the specialization itself: g++ pays member
@@ -168,21 +199,6 @@ struct dedupe<TypeList<Ts...>> : dedupe_pack<Ts...> {};
 template <class L>
 using dedupe_t = typename dedupe<L>::type;
 
-// Type to index in one overload resolution. The ellipsis overload is the
-// miss, which keeps `value < tl_size`. The list must hold no duplicates.
-template <std::size_t I, class T>
-struct idx_leaf {
-  static constexpr std::integral_constant<std::size_t, I> at(
-      std::type_identity<T>);
-};
-template <class S, class L>
-struct idx_tree;
-template <std::size_t... Is, class... Ts>
-struct idx_tree<std::index_sequence<Is...>, TypeList<Ts...>>
-    : idx_leaf<Is, Ts>... {
-  using idx_leaf<Is, Ts>::at...;
-  static constexpr std::integral_constant<std::size_t, sizeof...(Ts)> at(...);
-};
 template <class T, class L>
 struct index_of;
 // Inherited, not declared: lists of hundreds of types would each add a

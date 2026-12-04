@@ -21,7 +21,8 @@ cursiv_grammar(derivetextdialect core/grammar/DerivedGrammar.hpp ttext::Dialect)
 cursiv_grammar(duallr core/syntax-tree/DualGrammar.hpp tdual::D2)
 cursiv_test(threads_test core/threads_test.cpp cursiv::gen)
 cursiv_test(TypeList_test core/utils/TypeList_test.cpp)
-target_compile_options(TypeList_test PRIVATE -ftemplate-depth=100)
+target_compile_options(TypeList_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ftemplate-depth=100>)
 cursiv_test(utils_test core/utils/utils_test.cpp cursiv::lsp wsCore)
 # It instantiates a template of the library explicitly, at global scope.
 set_target_properties(utils_test PROPERTIES CURSIV_TEST_ALONE ON)

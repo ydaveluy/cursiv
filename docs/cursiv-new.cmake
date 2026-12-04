@@ -1416,6 +1416,16 @@ _cursiv_new_emit([==[CMakePresets.json]==] [==[{
       }
     },
     {
+      "name": "msvc-release",
+      "inherits": "gcc-release",
+      "binaryDir": "${sourceDir}/build-msvc",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"},
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "cl",
+        "CURSIV_WARNINGS_AS_ERRORS": "OFF"
+      }
+    },
+    {
       "name": "gcc-asan",
       "inherits": "gcc-debug",
       "binaryDir": "${sourceDir}/build-asan",
@@ -1461,6 +1471,7 @@ _cursiv_new_emit([==[CMakePresets.json]==] [==[{
     {"name": "gcc-debug", "configurePreset": "gcc-debug"},
     {"name": "clang-release", "configurePreset": "clang-release"},
     {"name": "clang-debug", "configurePreset": "clang-debug"},
+    {"name": "msvc-release", "configurePreset": "msvc-release"},
     {"name": "gcc-asan", "configurePreset": "gcc-asan"},
     {"name": "gcc-tsan", "configurePreset": "gcc-tsan"},
     {"name": "wasi-release", "configurePreset": "wasi-release"},
@@ -1471,6 +1482,7 @@ _cursiv_new_emit([==[CMakePresets.json]==] [==[{
     {"name": "gcc-debug", "configurePreset": "gcc-debug"},
     {"name": "clang-release", "configurePreset": "clang-release"},
     {"name": "clang-debug", "configurePreset": "clang-debug"},
+    {"name": "msvc-release", "configurePreset": "msvc-release"},
     {
       "name": "gcc-asan",
       "configurePreset": "gcc-asan",

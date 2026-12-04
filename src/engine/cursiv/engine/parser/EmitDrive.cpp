@@ -1295,7 +1295,7 @@ class Emitter {
       line("      }");
     }
     line("      case 0: break;");
-    line("      default: __builtin_unreachable();");
+    line("      default: CURSIV_UNREACHABLE();");
     line("    }");
     line("    return Token{p, kLexWalk};");
     line("  }");

@@ -22,8 +22,10 @@
 #define CURSIV_DEDUP_PACK(...) __builtin_dedup_pack<__VA_ARGS__>
 #endif
 
-// The Nth type of a pack, without a class per query.
+// The Nth type of a pack.
+#if CURSIV_HAS_BUILTIN(__type_pack_element)
 #define CURSIV_PACK_ELEMENT(I, ...) __type_pack_element<I, __VA_ARGS__>
+#endif
 
 // Hints, never semantics: an empty fallback costs code size and changes no
 // answer.
@@ -36,8 +38,16 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #define CURSIV_NOINLINE [[gnu::noinline]]
+#elif defined(_MSC_VER)
+#define CURSIV_NOINLINE __declspec(noinline)
 #else
 #define CURSIV_NOINLINE
+#endif
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#define CURSIV_UNREACHABLE() __assume(0)
+#else
+#define CURSIV_UNREACHABLE() __builtin_unreachable()
 #endif
 
 // Forced only where the compiler optimizes: unoptimised, GCC refuses tail
@@ -78,5 +88,9 @@
 #elif defined(__GNUC__)
 #if __has_cpp_attribute(gnu::musttail)
 #define CURSIV_MUSTTAIL [[gnu::musttail]]
+#endif
+#elif defined(_MSC_VER) && !defined(_M_ARM64EC)
+#if (defined(_M_X64) && _MSC_VER >= 1950) || (defined(_M_ARM64) && _MSC_VER >= 1952)
+#define CURSIV_MUSTTAIL [[msvc::musttail]]
 #endif
 #endif

@@ -71,13 +71,20 @@ endif()
 if(NOT CMAKE_CROSSCOMPILING)
   set(_scaffold ${CMAKE_CURRENT_BINARY_DIR}/integration/scaffold)
   # The consumer's own flags, which the shared build compiles Cursiv under.
-  string(JOIN " " _flags -fstack-protector-strong
-      -Werror=c++23-extensions -Werror=c++26-extensions)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    set(_flags "/GS /permissive-")
+    set(_scaffold_warnings ${CURSIV_WARNINGS_AS_ERRORS})
+  else()
+    set(_scaffold_warnings ON)
+    string(JOIN " " _flags -fstack-protector-strong
+        -Werror=c++23-extensions -Werror=c++26-extensions)
+  endif()
 
   # The new language, taken through its README: configure, generate,
   # configure, build, parse. Its build takes every core: it runs alone.
   add_test(NAME scaffold_test COMMAND ${CMAKE_COMMAND}
       -DSCAFFOLD=${CURSIV_SOURCE_ROOT}/docs/cursiv-new.cmake
+      -DSTRICT=${_scaffold_warnings}
       -DGENERATE=${CURSIV_SOURCE_ROOT}/cmake/GenerateScaffold.cmake
       -DWORK=${_scaffold}
       -DCURSIV=${CURSIV_SOURCE_ROOT}

@@ -46,7 +46,7 @@
 #include "workspace/lsp/LspModule.hpp"
 
 #ifndef __wasi__
-#include <unistd.h>
+#include "support/StreamCapture.hpp"
 #endif
 
 // The container every generated language is built through: the
@@ -808,10 +808,8 @@ void an_observation_is_one_line() {
 #ifndef __wasi__
 // Capturing the process's stderr needs dup/dup2, which WASI does not provide.
 void concurrent_publishes_never_splice_two_lines() {
-  std::fflush(stderr);
-  const int saved = dup(fileno(stderr));
   std::FILE* const capture = std::tmpfile();
-  dup2(fileno(capture), fileno(stderr));
+  const int saved = support::redirect_stream(stderr, capture);
 
   constexpr int kThreads = 8;
   constexpr int kPerThread = 300;
@@ -827,9 +825,7 @@ void concurrent_publishes_never_splice_two_lines() {
   }
   for (std::thread& th : threads) th.join();
 
-  std::fflush(stderr);
-  dup2(saved, fileno(stderr));
-  close(saved);
+  support::restore_stream(stderr, saved);
   std::rewind(capture);
 
   int lines = 0;

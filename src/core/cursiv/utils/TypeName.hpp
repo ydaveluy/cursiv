@@ -19,15 +19,17 @@ constexpr std::string_view signature() {
 }  // namespace cursiv::type_name_detail
 
 // How a thing with no identifier of its own is named: from reflection where
-// there is one, else from `__PRETTY_FUNCTION__`, cut to its last component.
+// there is one, else from the compiler's signature, cut to its last component.
 
 namespace cursiv::detail {
 
 // Compiler-rendered C++ literals may contain delimiters that belong to the
-// value, not the surrounding type. Returns `at` outside a quoted literal.
+// value, not the surrounding type. MSVC also quotes unnamed scopes between
+// a backtick and an apostrophe.
 constexpr std::size_t cpp_literal_end(std::string_view s, std::size_t at) {
-  if (at >= s.size() || (s[at] != '\'' && s[at] != '"')) return at;
-  const char quote = s[at++];
+  if (at >= s.size() || (s[at] != '\'' && s[at] != '"' && s[at] != '`')) return at;
+  const char quote = s[at] == '`' ? '\'' : s[at];
+  ++at;
   while (at < s.size()) {
     const char ch = s[at++];
     if (ch == quote) break;
@@ -121,12 +123,30 @@ constexpr std::string_view after(std::string_view pretty,
   return rest.substr(0, end);
 }
 
+#if defined(_MSC_VER) && !defined(__clang__)
+// __FUNCSIG__ spells the specialization as function<argument>(void), even
+// when the argument or the return type contains other template arguments.
+constexpr std::string_view msvc_template_argument(std::string_view sig,
+                                                  std::string_view function) {
+  auto rest = sig.substr(sig.find(function));
+  rest.remove_prefix(function.size());
+  return rest.substr(0, rest.rfind(">(void)"));
+}
+#endif
+
 template <class T>
 constexpr std::string_view raw_type_name() {
 #if defined(__clang__)
   return after(type_name_detail::signature<T>(), "[T = ");
 #elif defined(__GNUC__)
   return after(type_name_detail::signature<T>(), "[with T = ");
+#elif defined(_MSC_VER)
+  auto name = msvc_template_argument(__FUNCSIG__, "raw_type_name<");
+  constexpr std::string_view tags[] = {"class ", "struct ", "enum ", "union "};
+  for (const auto tag : tags) {
+    if (name.starts_with(tag)) return name.substr(tag.size());
+  }
+  return name;
 #else
   return "?";
 #endif
@@ -138,6 +158,8 @@ constexpr std::string_view raw_member_name() {
   return after(__PRETTY_FUNCTION__, "[P = ");
 #elif defined(__GNUC__)
   return after(__PRETTY_FUNCTION__, "[with auto P = ");
+#elif defined(_MSC_VER)
+  return msvc_template_argument(__FUNCSIG__, "raw_member_name<");
 #else
   return "?";
 #endif
@@ -149,6 +171,8 @@ constexpr std::string_view raw_enum_name() {
   return after(__PRETTY_FUNCTION__, "[E = ");
 #elif defined(__GNUC__)
   return after(__PRETTY_FUNCTION__, "[with auto E = ");
+#elif defined(_MSC_VER)
+  return msvc_template_argument(__FUNCSIG__, "raw_enum_name<");
 #else
   return "?";
 #endif

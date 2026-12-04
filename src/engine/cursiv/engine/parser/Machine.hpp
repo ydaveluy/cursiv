@@ -15,6 +15,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_X64) && !defined(_M_ARM64EC)
+#include <emmintrin.h>
+#endif
+
 #include "cursiv/engine/parser/Tables.hpp"
 #include "cursiv/grammar/ElementId.hpp"
 #include "cursiv/syntax-tree/CstRun.hpp"
@@ -106,6 +110,31 @@ CURSIV_ALWAYS_INLINE inline unsigned first_lane(LaneWord marked) {
 #endif
   return std::countr_zero(bits | (1u << sizeof(LaneWord)));
 }
+#elif defined(_MSC_VER) && !defined(__clang__) && defined(_M_X64) && !defined(_M_ARM64EC)
+struct LaneWord {
+  __m128i bytes;
+  friend LaneWord operator|(LaneWord a, LaneWord b) {
+    return {_mm_or_si128(a.bytes, b.bytes)};
+  }
+  friend LaneWord operator~(LaneWord a) {
+    return {_mm_xor_si128(a.bytes, _mm_set1_epi8(-1))};
+  }
+};
+
+inline LaneWord load_lanes(const char* p) {
+  return {_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))};
+}
+
+inline LaneWord lanes_in(LaneWord w, unsigned lo, unsigned hi, unsigned mask = 0x7f) {
+  const __m128i masked = _mm_and_si128(w.bytes, _mm_set1_epi8(static_cast<char>(mask | 0x80)));
+  if (lo == hi) return {_mm_cmpeq_epi8(masked, _mm_set1_epi8(static_cast<char>(lo)))};
+  const __m128i biased = _mm_add_epi8(masked, _mm_set1_epi8(static_cast<char>(127 - hi)));
+  return {_mm_cmpgt_epi8(biased, _mm_set1_epi8(static_cast<char>(126 - (hi - lo))))};
+}
+
+inline unsigned first_lane(LaneWord marked) {
+  return std::countr_zero(static_cast<unsigned>(_mm_movemask_epi8(marked.bytes)) | 0x10000u);
+}
 #else
 using LaneWord = std::uint64_t;
 inline constexpr std::uint64_t kLaneOnes = 0x0101010101010101ull;
@@ -115,8 +144,10 @@ inline constexpr std::uint64_t kLaneHighs = 0x8080808080808080ull;
 CURSIV_ALWAYS_INLINE inline std::uint64_t load_lanes(const char* p) {
   std::uint64_t word;
   std::memcpy(&word, p, 8);
-  if constexpr (std::endian::native == std::endian::big)
-    word = __builtin_bswap64(word);
+  if constexpr (std::endian::native == std::endian::big) {
+    auto* bytes = reinterpret_cast<unsigned char*>(&word);
+    std::reverse(bytes, bytes + sizeof word);
+  }
   return word;
 }
 

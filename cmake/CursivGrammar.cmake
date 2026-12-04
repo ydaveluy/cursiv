@@ -25,13 +25,15 @@ endif()
 set(CURSIV_CONSTEXPR_LIMITS
     "$<$<CXX_COMPILER_ID:Clang,AppleClang>:-fconstexpr-steps=2147483647>"
     "$<$<CXX_COMPILER_ID:GNU>:-fconstexpr-ops-limit=2147483647>"
+    "$<$<CXX_COMPILER_ID:MSVC>:/constexpr:steps2147483647>"
     CACHE INTERNAL "")
 
 # What a target holding generators links and is compiled with. Generators run
 # briefly; large grammars need generous compile-time limits.
 function(cursiv_generator_build target)
   target_link_libraries(${target} PRIVATE cursiv::core cursiv::gen)
-  target_compile_options(${target} PRIVATE -O0 -pipe ${CURSIV_CONSTEXPR_LIMITS}
+  target_compile_options(${target} PRIVATE ${CURSIV_CONSTEXPR_LIMITS}
+      "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-O0;-pipe>"
       $<$<CXX_COMPILER_ID:Clang,AppleClang>:-fbracket-depth=16384>
       $<$<CXX_COMPILER_ID:GNU>:--param=ggc-min-expand=200>
       $<$<CXX_COMPILER_ID:GNU>:--param=ggc-min-heapsize=1000000>)
@@ -341,11 +343,17 @@ function(_cursiv_generate_language test_only)
   endif()
   set_target_properties(${_name}Generated PROPERTIES CXX_SCAN_FOR_MODULES OFF)
   set(_parserOptimization -O2)
-  if(test_only)
-    set(_parserOptimization -O0)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    # MSVC requires optimisation for generated musttail edges.
+    set(_parserOptimization /O2)
+  elseif(test_only)
     if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
       set(_parserOptimization -O1)
+    else()
+      set(_parserOptimization -O0)
     endif()
+  endif()
+  if(test_only)
     # WASI runtimes limit function size and locals; unoptimised generated
     # parsers can exceed those limits even in otherwise Debug builds.
     target_compile_options(${_name}Generated PRIVATE

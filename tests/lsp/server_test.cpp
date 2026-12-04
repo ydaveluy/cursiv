@@ -104,7 +104,7 @@
 #include "workspace/generated/Workspace/Module.hpp"
 
 #ifndef __wasi__
-#include <unistd.h>
+#include "support/StreamCapture.hpp"
 #endif
 
 // Fails one allocation on the calling thread, after `after` others. Where the
@@ -3661,21 +3661,17 @@ void register_workspace(cursiv::SharedLspServices& shared) {
   std::vector<char*> argv;
   argv.push_back(const_cast<char*>("srv"));
   for (std::string& arg : args) argv.push_back(arg.data());
-  std::fflush(stdout);
 #ifndef __wasi__
-  const int saved = dup(fileno(stdout));
   std::FILE* const capture = std::tmpfile();
-  dup2(fileno(capture), fileno(stdout));
+  const int saved = support::redirect_stream(stdout, capture);
 #endif
   cursiv::SharedLspServices shared;
   const int status = cursiv::detail::run_language_server_main_on(
       static_cast<int>(argv.size()), argv.data(), "srv", &register_workspace,
       shared);
-  std::fflush(stdout);
   std::string printed;
 #ifndef __wasi__
-  dup2(saved, fileno(stdout));
-  close(saved);
+  support::restore_stream(stdout, saved);
   std::rewind(capture);
   for (int c; (c = std::getc(capture)) != EOF;)
     printed.push_back(static_cast<char>(c));

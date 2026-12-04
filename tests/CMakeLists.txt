@@ -1,5 +1,5 @@
 # Behaviour tests do not need the backend cost of full Release optimisation.
-add_compile_options($<$<CONFIG:Release>:-O1>)
+add_compile_options($<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-O1>)
 # `-fsanitize=undefined` implies this flag, under which g++ cannot compare
 # addresses in a constant expression: no grammar may need that.
 add_compile_options($<$<CXX_COMPILER_ID:GNU>:-fno-delete-null-pointer-checks>)
