@@ -785,7 +785,7 @@ class Emitter {
       line("    const LaneWord w = load_lanes(p);");
       const bool shuffle = held && whole && lanes.size() >= 3;
       if (shuffle) {
-        line("#if defined(__SSSE3__) || defined(__wasm_simd128__)");
+        line("#if defined(__SSSE3__)");
         append("    const unsigned n = leading_ascii(w, LaneWord{");
         for (unsigned lo = 0; lo < 16; ++lo) {
           unsigned mask = 0;
@@ -795,12 +795,11 @@ class Emitter {
           append(mask);
         }
         line("});");
-        line("    if (n != sizeof(LaneWord)) return p + n;");
-        line("    p += sizeof(LaneWord);");
         line("#else");
       }
       if (held) line("    const unsigned n = leading_members(", in, ", w);");
       else line("    const unsigned n = first_lane(", in, " | w);");
+      if (shuffle) line("#endif");
       line("    p += n;");
       line("    if (n == sizeof(LaneWord)) continue;");
       if (whole) {
@@ -809,7 +808,6 @@ class Emitter {
         line("    if (in[byte_at(p)] == 0) return p;");
         line("    ++p;");
       }
-      if (shuffle) line("#endif");
       line("  }");
       line("  if constexpr (Watched) return nullptr;");
     }
