@@ -121,7 +121,10 @@ endif()
 # The same project against this build once installed. Disconnected, a package
 # that is not found is an error, never a download.
 _step("the install" ${CMAKE_COMMAND} --install ${BUILD} --prefix ${WORK}/prefix)
-_step("the configure against the package" ${CMAKE_COMMAND} -S ${_project}
+if(CXX_ID STREQUAL "MSVC" AND BUILD_TYPE STREQUAL "Debug")
+  set(_packagePreset --preset msvc-debug)
+endif()
+_step("the configure against the package" ${CMAKE_COMMAND} ${_packagePreset} -S ${_project}
       -B ${_project}/build-package -G Ninja -DCMAKE_BUILD_TYPE=${BUILD_TYPE}
       -DCMAKE_CXX_COMPILER=${CXX} "-DCMAKE_CXX_FLAGS=${BUILD_FLAGS}"
       "-DCMAKE_EXE_LINKER_FLAGS=${BUILD_LINK_FLAGS}"

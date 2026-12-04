@@ -4,7 +4,11 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <exception>
+#include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -107,15 +111,33 @@ struct TagsOf<TypeList<Ts...>> {
   static constexpr std::size_t count = sizeof...(Ts);
 };
 
-// A data member pointer holds the member's offset in its class.
+// Order fields within their declaring class. The Microsoft ABI starts a data
+// member pointer with a signed 32-bit field displacement; Itanium uses ptrdiff_t.
 template <auto P>
 std::ptrdiff_t member_offset() {
+#if defined(_MSC_VER) || defined(__GXX_ABI_VERSION)
   constexpr auto member = P;
-  static_assert(sizeof member == sizeof(std::ptrdiff_t),
-                "this ABI's data member pointer is not an offset");
-  std::ptrdiff_t offset = 0;
+#if defined(_MSC_VER)
+  std::int32_t offset;
+  static_assert(sizeof member >= sizeof offset);
+#else
+  std::ptrdiff_t offset;
+  static_assert(sizeof member == sizeof offset);
+#endif
   std::memcpy(&offset, &member, sizeof offset);
   return offset;
+#else
+  using Owner = typename detail::member_traits<decltype(P)>::class_type;
+  static const std::ptrdiff_t offset = [] {
+    Owner owner{};
+    const void* field = std::addressof(owner.*P);
+    const auto bytes = std::as_bytes(std::span{std::addressof(owner), 1});
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+      if (bytes.data() + i == field) return static_cast<std::ptrdiff_t>(i);
+    std::terminate();
+  }();
+  return offset;
+#endif
 }
 
 template <auto P>

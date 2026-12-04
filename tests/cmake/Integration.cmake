@@ -89,6 +89,7 @@ if(NOT CMAKE_CROSSCOMPILING)
       -DWORK=${_scaffold}
       -DCURSIV=${CURSIV_SOURCE_ROOT}
       -DCXX=${CMAKE_CXX_COMPILER}
+      -DCXX_ID=${CMAKE_CXX_COMPILER_ID}
       "-DFLAGS=${_flags}"
       # This build, which the test installs, and what its libraries link under.
       -DBUILD=${CMAKE_BINARY_DIR}

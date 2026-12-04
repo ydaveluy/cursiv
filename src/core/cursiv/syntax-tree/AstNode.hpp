@@ -621,8 +621,13 @@ struct multi_reference {
 namespace detail {
 struct ref_size_probe : AstNode {};
 static_assert(sizeof(void*) != 8 || sizeof(reference<ref_size_probe>) == 48);
+// Checked iterators can enlarge the vector; the surrounding fields still
+// occupy the same 40 bytes.
 static_assert(sizeof(void*) != 8 ||
-              sizeof(multi_reference<ref_size_probe>) == 64);
+              sizeof(multi_reference<ref_size_probe>) == 40 + sizeof(MultiRefItems));
+#if !defined(_GLIBCXX_DEBUG) && (!defined(_ITERATOR_DEBUG_LEVEL) || _ITERATOR_DEBUG_LEVEL == 0)
+static_assert(sizeof(void*) != 8 || sizeof(MultiRefItems) == 24);
+#endif
 
 // The private parts of a reference that the builder and the linker read and
 // write.
