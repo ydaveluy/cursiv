@@ -99,6 +99,14 @@ struct Drive {
     else return L::keep(m.lexing(), p, mode);
   }
 
+  // Finish a fixed mode's token out of line, then act on it in the same row.
+  template <class M, std::uint32_t Mode, std::uint32_t Base, std::uint32_t... Cells>
+  [[gnu::cold]] CURSIV_NOINLINE CURSIV_PRESERVE_NONE static Exit read_slow(
+      M& m, const char* p, NodeCount, const char* tokenEnd, std::uint64_t tokenHead) {
+    const Token tok = m.read_slow({tokenEnd, tokenHead}, Mode, true, L::template lexMode<>);
+    CURSIV_MUSTTAIL return among<M, Base, Cells...>(m, p, 0, tok.end, tok.head);
+  }
+
   // The state on top entered with no token: it acts on the token its mode
   // reads, or on the indentation of a line that does not keep its level.
   // Written for a `Mode`, the `Base` of a state's row and the `Cells` of a
@@ -118,29 +126,32 @@ struct Drive {
         if (indented) tok = made;
       }
     }
-    if (!indented)
+    if constexpr (!M::kSteps && !L::indents && !L::linesIn && Mode != kNoStack &&
+                  requires { L::template lexMode<Mode>; }) {
+      tok = L::template lexMode<Mode>(m, p, Mode);
+      if (tok.terminal() >= kLexStop) [[unlikely]]
+        CURSIV_MUSTTAIL return read_slow<M, Mode, Base, Cells...>(m, p, 0, tok.end, tok.head);
+    } else if (!indented) {
       tok = lexed<Mode>(m, p, Mode == kNoStack ? m.lexing().t.stateMode[m.under()]
                                                : static_cast<std::uint16_t>(Mode));
+    }
     if constexpr (L::linesIn) {
       if (!indented && !m.indented.muted() && m.lexing().src + tok.begin(m.lexing()) != p)
         tok = m.lexing().line_in_trivia(p, tok, m.under(), m.indented);
     }
-    if constexpr (sizeof...(Cells) != 0) {
-      CURSIV_MUSTTAIL return among<M, Base, Cells...>(m, p, 0, tok.end, tok.head);
-    } else {
-      const Act next =
-          Base == kNoStack ? act(m.under(), tok.terminal()) : act_at(Base, tok.terminal());
-      CURSIV_MUSTTAIL return L::template steps<M>[next.step](m, p, next.at, tok.end, tok.head);
-    }
+    CURSIV_MUSTTAIL return among<M, Base, Cells...>(m, p, 0, tok.end, tok.head);
   }
 
-  // The row at `Base` acts on the token in hand: by the cell of its terminal
-  // among `Cells`, each a terminal then its step, else by `Otherwise`.
-  template <class M, std::uint32_t Base, std::uint32_t Otherwise,
+  // Act on the token by the row's table, or by its named cells and default.
+  template <class M, std::uint32_t Base, std::uint32_t Otherwise = kNoStack,
             std::uint32_t Terminal = kNoToken, std::uint32_t Step = 0, std::uint32_t... Cells>
   CURSIV_PRESERVE_NONE static Exit among(M& m, const char* p, NodeCount, const char* tokenEnd,
                                          std::uint64_t tokenHead) {
-    if constexpr (Terminal == kNoToken) {
+    if constexpr (Otherwise == kNoStack) {
+      const std::uint16_t terminal = Token{tokenEnd, tokenHead}.terminal();
+      const Act next = Base == kNoStack ? act(m.under(), terminal) : act_at(Base, terminal);
+      CURSIV_MUSTTAIL return L::template steps<M>[next.step](m, p, next.at, tokenEnd, tokenHead);
+    } else if constexpr (Terminal == kNoToken) {
       CURSIV_MUSTTAIL return L::template steps<M>[Otherwise](m, p, Base, tokenEnd, tokenHead);
     } else {
       if (Token{tokenEnd, tokenHead}.terminal() == Terminal)
@@ -435,7 +446,14 @@ struct Drive {
       if constexpr (((Prefix < 0) || ...)) m.lexing().capture_prefix(open);
       else (m.lexing().recall_prefix(open, Prefix), ...);
     }
-    GotoCell to = (Form & kOneSite) != 0 ? r.to : L::gotos[L::gotoBase[m.under()] + r.lhs];
+    GotoCell to = [&] {
+      if constexpr ((Form & kOneSite) != 0) return r.to;
+      if constexpr (!M::kSteps && R != nullptr && requires { L::template gotoWord<R->lhs>(m.under()); }) {
+        const std::uint32_t word = L::template gotoWord<R->lhs>(m.under());
+        return GotoCell{word & 0xFFu, static_cast<std::uint16_t>((word >> 8) & 0xFFu), 0, word >> 16};
+      }
+      return L::gotos[L::gotoBase[m.under()] + r.lhs];
+    }();
     // A machine that steps ends a turn of a list by the state that reduces it.
     if constexpr (M::kSteps) {
       if (to.tail != 0)

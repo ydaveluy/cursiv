@@ -96,15 +96,23 @@ CURSIV_ALWAYS_INLINE inline LaneWord lanes_in(LaneWord w, unsigned lo, unsigned 
   return std::bit_cast<SignedLanes>(w) >= static_cast<std::int8_t>(127 - (hi - lo));
 }
 
-// Index of the first flagged lane, or the full width.
-CURSIV_ALWAYS_INLINE inline unsigned first_lane(LaneWord marked) {
+CURSIV_ALWAYS_INLINE inline unsigned lane_bits(LaneWord marked) {
   using Chars = char __attribute__((vector_size(16)));
 #if defined(__SSE2__)
-  const unsigned bits = __builtin_ia32_pmovmskb128(std::bit_cast<Chars>(marked));
+  return __builtin_ia32_pmovmskb128(std::bit_cast<Chars>(marked));
 #else
-  const unsigned bits = __builtin_wasm_bitmask_i8x16(std::bit_cast<Chars>(marked));
+  return __builtin_wasm_bitmask_i8x16(std::bit_cast<Chars>(marked));
 #endif
-  return std::countr_zero(bits | (1u << sizeof(LaneWord)));
+}
+
+// Index of the first flagged lane, or the full width.
+CURSIV_ALWAYS_INLINE inline unsigned first_lane(LaneWord marked) {
+  return std::countr_zero(lane_bits(marked) | (1u << sizeof(LaneWord)));
+}
+
+// SIMD comparisons already exclude non-ASCII bytes; bit 16 ends a full run.
+CURSIV_ALWAYS_INLINE inline unsigned leading_members(LaneWord admitted, LaneWord) {
+  return std::countr_one(lane_bits(admitted));
 }
 #else
 using LaneWord = std::uint64_t;
@@ -135,6 +143,10 @@ CURSIV_ALWAYS_INLINE inline std::uint64_t lanes_in(std::uint64_t word,
 
 CURSIV_ALWAYS_INLINE inline unsigned first_lane(LaneWord marked) {
   return std::countr_zero(marked & kLaneHighs) / 8;
+}
+
+CURSIV_ALWAYS_INLINE inline unsigned leading_members(LaneWord admitted, LaneWord bytes) {
+  return first_lane(~admitted | bytes);
 }
 #endif
 

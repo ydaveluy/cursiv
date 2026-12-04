@@ -194,7 +194,7 @@ class Emitter {
     }
     const bool inlineLexer = lexer();
     const std::string lexers = take();
-    transitions();
+    const auto gotoColumns = transitions();
     matcher();
     prefixes();
     tables();
@@ -279,6 +279,12 @@ class Emitter {
     line("  static constexpr ::std::uint32_t followWords = ", (_p.terminalElement.size() + 63) / 64, ";");
     line("  static constexpr const ::std::uint32_t* gotoBase = kLrGotoBase;");
     line("  static constexpr GotoCells gotos{kLrGotos};");
+    for (const auto nt : gotoColumns) {
+      line("  template <::std::uint32_t Lhs> requires (Lhs == ", nt, ")");
+      line("  [[maybe_unused]] static CURSIV_ALWAYS_INLINE ::std::uint32_t gotoWord(::std::uint32_t state) {");
+      line("    return kLrGoto", nt, "[state];");
+      line("  }");
+    }
     line("  static constexpr const TieCheck* ties = kLrTieChecks;");
     line("  static constexpr const ReadAgain* agains = kLrAgains;");
     line("  static constexpr ::std::uint32_t againCount = ", _agains.size(), ";");
@@ -287,6 +293,8 @@ class Emitter {
     line("  static constexpr const ::std::uint32_t* fuseMap = kFuseMap;");
     line("  static constexpr Reader keep = full<true>;");
     if (inlineLexer) {
+      line("  template <::std::uint32_t Mode = kNoStack>");
+      line("  static constexpr Reader lexMode = lex<Mode == kNoStack ? kNoStack : kLexRow[Mode]>;");
       line("  template <::std::uint32_t Mode>");
       line("  static constexpr Reader keepMode = full<true, kLexRow[Mode]>;");
     }
@@ -759,10 +767,10 @@ class Emitter {
     // Whether the lanes say all of the set: its flags then only end the text.
     bool whole = true;
     for (unsigned b = 0x80; b < 256; ++b) whole = whole && !set.has(b);
-    // The lanes of a word that are out of the set, as an expression.
+    // Lanes matching the chosen ranges, as an expression.
     std::string in;
     if (swar) {
-      in = held ? "~(" : "(";
+      in = "(";
       for (std::size_t i = 0; i < lanes.size(); ++i)
         in += (i == 0 ? "lanes_in(w, " : " | lanes_in(w, ") + std::to_string(lanes[i].lo) +
               ", " + std::to_string(lanes[i].hi) +
@@ -775,7 +783,8 @@ class Emitter {
     if (swar) {
       line("  while (end - p >= static_cast<::std::ptrdiff_t>(sizeof(LaneWord))) {");
       line("    const LaneWord w = load_lanes(p);");
-      line("    const unsigned n = first_lane(", in, " | w);");
+      if (held) line("    const unsigned n = leading_members(", in, ", w);");
+      else line("    const unsigned n = first_lane(", in, " | w);");
       line("    p += n;");
       line("    if (n == sizeof(LaneWord)) continue;");
       if (whole) {
@@ -1104,15 +1113,21 @@ class Emitter {
     return terminal;
   }
 
+  // The run that finishes this terminal: every live byte stays in the state.
+  unsigned final_run(std::uint16_t mode, std::uint32_t state, std::uint16_t terminal) const {
+    const auto run = _p.lexRun[state];
+    if (run == 0 || win(mode, state) != terminal) return 0;
+    for (unsigned b = 0; b < 256; ++b) {
+      const auto to = _p.transition(state, b);
+      if (to != state && lives(mode, to)) return 0;
+    }
+    return run;
+  }
+
   // Scan the opening run and recognize a final successor before entering the DFA walk.
   void step(std::uint16_t mode, std::uint32_t state) {
     const auto ends = win(mode, state);
     const auto run = onward(mode, state) ? _p.lexRun[state] : 0;
-    if (run) {
-      line("  if (const char* r = run", run - 1, "<true>(m.t.runSets + ", (run - 1) * 256,
-           ", e, m.mark)) e = r;");
-      line("  else e = m.run_on(", run - 1, ", e);");
-    }
     std::map<std::uint16_t, std::vector<unsigned>> next;
     if (ends <= kWinNone && onward(mode, state))
       for (unsigned b = 0; b < 256; ++b) {
@@ -1121,6 +1136,30 @@ class Emitter {
         if (alone(mode, to)) next[win(mode, to)].push_back(b);
         else if (ends < kWinNone && lives(mode, to)) next[kNoToken].push_back(b);
       }
+    if (run) {
+      line("  if (const char* r = run", run - 1, "<true>(m.t.runSets + ", (run - 1) * 256,
+           ", e, m.mark)) e = r;");
+      // One separator extends a plain token with a final run, possibly empty.
+      if (ends < kWinNone && _p.terminalTrivia[ends] == Trivia::none && !_p.matcher.matched[ends] &&
+          next.size() == 1 && next.begin()->first == kNoToken && next.begin()->second.size() == 1) {
+        const unsigned byte = next.begin()->second.front();
+        if (const auto tail = final_run(mode, _p.transition(state, byte), ends)) {
+          _hasRunSuffix = true;
+          const std::string slow = "resume_run<" + std::to_string(state) + ", " +
+              std::to_string(run - 1) + ", " + std::to_string(ends) + ", " + std::to_string(byte) + ">";
+          line("  else return ", slow, "(m, p, mode, nullptr);");
+          line("  if (e != m.end && byte_at(e) == ", byte, ") {");
+          line("    if (e < m.mark)");
+          line("      if (const char* f = run", tail - 1, "<true>(m.t.runSets + ", (tail - 1) * 256,
+               ", e + 1, m.mark)) return token(begin, f, ", ends, ");");
+          line("    return ", slow, "(m, p, mode, e);");
+          line("  }");
+          line("  return token(begin, e, ", ends, ");");
+          return;
+        }
+      }
+      line("  else e = m.run_on(", run - 1, ", e);");
+    }
     if (!next.empty()) {
       line("  if (e != m.end) switch (byte_at(e)) {");
       for (const auto& [term, bytes] : next)
@@ -1153,6 +1192,18 @@ class Emitter {
   }
 
   void openings() {
+    if (_hasRunSuffix) {
+      line("template <unsigned State, unsigned Run, unsigned Terminal, unsigned Separator>");
+      line("CURSIV_NOINLINE inline Token resume_run(Machine& m, const char* p, unsigned mode, const char* e) {");
+      line("  if (!e) {");
+      line("    e = m.run_on(Run, p + 1);");
+      line("    if (e == m.end || byte_at(e) != Separator)");
+      line("      return token(static_cast<TextOffset>(p - m.src), e, Terminal);");
+      line("  }");
+      line("  return m.walk(p, mode, State, e);");
+      line("}");
+      line("");
+    }
     for (std::size_t id = 0; id < _openingBodies.size(); ++id) {
       // Out of the lexer, which stays small enough to stand in the steps.
       line("CURSIV_NOINLINE inline Token open", id,
@@ -1877,8 +1928,41 @@ class Emitter {
     return low | std::uint64_t{mid} << 32 | std::uint64_t{high} << 48;
   }
 
-  // The tables of the steps.
-  void transitions() {
+  // The most widely used goto columns whose target, step and row fit in one word.
+  // Together they take at most the size of the packed gotos, up to 32 KiB.
+  std::vector<std::uint32_t> goto_columns(std::span<const std::uint64_t> words,
+                                          std::span<const std::uint32_t> bases) {
+    constexpr std::size_t kMaxWords = 8192;
+    const std::size_t budget = std::min(words.size_bytes() / sizeof(std::uint32_t), kMaxWords);
+    if (bases.empty() || bases.size() > budget) return {};
+    const std::size_t limit = budget / bases.size();
+    std::vector<std::uint32_t> candidates, selected;
+    for (std::uint32_t nt = 0; nt < _p.gotos.size(); ++nt)
+      if (!_single[nt]) candidates.push_back(nt);
+    std::stable_sort(candidates.begin(), candidates.end(), [&](auto a, auto b) {
+      return _p.gotos[a].size() > _p.gotos[b].size();
+    });
+    const GotoCells packed{words.data()};
+    for (const auto nt : candidates) {
+      const auto cell = [&](const PackedGoto& site) { return packed[bases[site.from] + nt]; };
+      if (!std::ranges::all_of(_p.gotos[nt], [](const GotoCell& c) {
+            return c.target <= 0xFF && c.enter <= 0xFF && c.row <= 0xFFFF &&
+                   c.site == 0 && c.tail == 0 && c.back == 0;
+          }, cell)) continue;
+      std::vector<std::uint32_t> column(bases.size());
+      for (const PackedGoto& site : _p.gotos[nt]) {
+        const GotoCell c = cell(site);
+        column[site.from] = c.target | std::uint32_t{c.enter} << 8 | c.row << 16;
+      }
+      table("::std::uint32_t", "kLrGoto" + std::to_string(nt), column);
+      selected.push_back(nt);
+      if (selected.size() == limit) break;
+    }
+    return selected;
+  }
+
+  // The tables of the steps, with the nonterminals that have a direct goto column.
+  std::vector<std::uint32_t> transitions() {
     const std::size_t nterms = _cfg.terminals.size();
     std::vector<std::uint64_t> words;
     std::vector<std::uint32_t> operands;
@@ -1928,6 +2012,7 @@ class Emitter {
     std::vector<std::uint32_t> gotoBase;
     for (std::uint32_t s = 0; s < leads.size(); ++s) gotoBase.push_back(gotoBases[like[s]]);
     table("::std::uint32_t", "kLrGotoBase", gotoBase);
+    const auto gotoColumns = goto_columns(words, gotoBase);
 
     values.clear();
     for (const TieCheck& check : _ties) values.push_back(tie_check(check));
@@ -2059,6 +2144,7 @@ class Emitter {
     table("::std::uint64_t", "kLrRecords", records);
     _reductions = std::move(values);
     table("::std::uint32_t", "kFuseMap", map);
+    return gotoColumns;
   }
 
   // Whether `p` holds before tokens it names: the token read among those
@@ -2359,6 +2445,7 @@ class Emitter {
   // body once, numbered in the order met.
   std::map<std::string, std::size_t> _openings;
   std::vector<const std::string*> _openingBodies;
+  bool _hasRunSuffix = false;
 };
 
 }  // namespace
