@@ -1150,21 +1150,15 @@ class Emitter {
     return terminal;
   }
 
-  // The run that finishes this terminal: every live byte stays in the state.
-  unsigned final_run(std::uint16_t mode, std::uint32_t state, std::uint16_t terminal) const {
-    const auto run = _p.lexRun[state];
-    if (run == 0 || win(mode, state) != terminal) return 0;
-    for (unsigned b = 0; b < 256; ++b) {
-      const auto to = _p.transition(state, b);
-      if (to != state && lives(mode, to)) return 0;
-    }
-    return run;
-  }
-
   // Scan the opening run and recognize a final successor before entering the DFA walk.
   void step(std::uint16_t mode, std::uint32_t state) {
     const auto ends = win(mode, state);
     const auto run = onward(mode, state) ? _p.lexRun[state] : 0;
+    if (run) {
+      line("  if (const char* r = run", run - 1, "<true>(m.t.runSets + ", (run - 1) * 256,
+           ", e, m.mark)) e = r;");
+      line("  else e = m.run_on(", run - 1, ", e);");
+    }
     std::map<std::uint16_t, std::vector<unsigned>> next;
     if (ends <= kWinNone && onward(mode, state))
       for (unsigned b = 0; b < 256; ++b) {
@@ -1173,34 +1167,6 @@ class Emitter {
         if (alone(mode, to)) next[win(mode, to)].push_back(b);
         else if (ends < kWinNone && lives(mode, to)) next[kNoToken].push_back(b);
       }
-    if (run) {
-      line("  if (const char* r = run", run - 1, "<true>(m.t.runSets + ", (run - 1) * 256,
-           ", e, m.mark)) e = r;");
-      // One separator extends a plain token with a final run, possibly empty.
-      if (ends < kWinNone && _p.terminalTrivia[ends] == Trivia::none && !_p.matcher.matched[ends] &&
-          next.size() == 1 && next.begin()->first == kNoToken && next.begin()->second.size() == 1) {
-        const unsigned byte = next.begin()->second.front();
-        if (const auto tail = final_run(mode, _p.transition(state, byte), ends)) {
-          _hasRunSuffix = true;
-          const std::string slow = "resume_run<" + std::to_string(state) + ", " +
-              std::to_string(run - 1) + ", " + std::to_string(ends) + ", " + std::to_string(byte) + ">";
-          line("  else return ", slow, "(m, p, mode, nullptr);");
-          line("  if (e != m.end && byte_at(e) == ", byte, ") {");
-          // Leave long suffixes to the DFA walk so it can cache their end.
-          line("    if (e < m.mark) {");
-          line("      const char* const from = e + 1;");
-          line("      const char* const near = from + ::std::min(m.mark - from, kQuietSpan);");
-          line("      if (const char* f = run", tail - 1, "<true>(m.t.runSets + ", (tail - 1) * 256,
-               ", from, near)) return token(begin, f, ", ends, ");");
-          line("    }");
-          line("    return ", slow, "(m, p, mode, e);");
-          line("  }");
-          line("  return token(begin, e, ", ends, ");");
-          return;
-        }
-      }
-      line("  else e = m.run_on(", run - 1, ", e);");
-    }
     if (!next.empty()) {
       line("  if (e != m.end) switch (byte_at(e)) {");
       for (const auto& [term, bytes] : next)
@@ -1233,18 +1199,6 @@ class Emitter {
   }
 
   void openings() {
-    if (_hasRunSuffix) {
-      line("template <unsigned State, unsigned Run, unsigned Terminal, unsigned Separator>");
-      line("CURSIV_NOINLINE inline Token resume_run(Machine& m, const char* p, unsigned mode, const char* e) {");
-      line("  if (!e) {");
-      line("    e = m.run_on(Run, p + 1);");
-      line("    if (e == m.end || byte_at(e) != Separator)");
-      line("      return token(static_cast<TextOffset>(p - m.src), e, Terminal);");
-      line("  }");
-      line("  return m.walk(p, mode, State, e);");
-      line("}");
-      line("");
-    }
     for (std::size_t id = 0; id < _openingBodies.size(); ++id) {
       // Out of the lexer, which stays small enough to stand in the steps.
       line("CURSIV_NOINLINE inline Token open", id,
@@ -2498,7 +2452,6 @@ class Emitter {
   // body once, numbered in the order met.
   std::map<std::string, std::size_t> _openings;
   std::vector<const std::string*> _openingBodies;
-  bool _hasRunSuffix = false;
 };
 
 }  // namespace
