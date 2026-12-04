@@ -91,9 +91,11 @@ struct Drive {
 
   // The token at `p` as `mode` reads it: by the reader that keeps what it
   // reads over the machine, by the mode's own over one that steps.
-  template <class M>
+  template <std::uint32_t Mode = kNoStack, class M>
   CURSIV_ALWAYS_INLINE static Token lexed(M& m, const char* p, std::uint16_t mode) {
     if constexpr (M::kSteps) return m.lexing().t.modes[mode].read(m.lexing(), p, mode);
+    else if constexpr (Mode != kNoStack && requires { L::template keepMode<Mode>; })
+      return L::template keepMode<Mode>(m.lexing(), p, mode);
     else return L::keep(m.lexing(), p, mode);
   }
 
@@ -117,8 +119,8 @@ struct Drive {
       }
     }
     if (!indented)
-      tok = lexed(m, p, Mode == kNoStack ? m.lexing().t.stateMode[m.under()]
-                                          : static_cast<std::uint16_t>(Mode));
+      tok = lexed<Mode>(m, p, Mode == kNoStack ? m.lexing().t.stateMode[m.under()]
+                                               : static_cast<std::uint16_t>(Mode));
     if constexpr (L::linesIn) {
       if (!indented && !m.indented.muted() && m.lexing().src + tok.begin(m.lexing()) != p)
         tok = m.lexing().line_in_trivia(p, tok, m.under(), m.indented);

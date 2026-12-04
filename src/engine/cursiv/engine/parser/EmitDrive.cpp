@@ -192,7 +192,7 @@ class Emitter {
       }
       if (state.again != kNoMode) _read[state.again] = true;
     }
-    lexer();
+    const bool inlineLexer = lexer();
     const std::string lexers = take();
     transitions();
     matcher();
@@ -286,6 +286,10 @@ class Emitter {
     line("  static constexpr const ::std::uint64_t* records = kLrRecords;");
     line("  static constexpr const ::std::uint32_t* fuseMap = kFuseMap;");
     line("  static constexpr Reader keep = full<true>;");
+    if (inlineLexer) {
+      line("  template <::std::uint32_t Mode>");
+      line("  static constexpr Reader keepMode = full<true, kLexRow[Mode]>;");
+    }
     line("  template <class M>");
     line("  static constexpr State<M>* const steps[] = {");
     for (const auto& expression : _stepping) line("      ", expression, ",");
@@ -1164,7 +1168,7 @@ class Emitter {
   // The lexer of every mode: one switch over the arm of the first byte, read
   // in the mode's row of `kLexArms`. Arm 0 leaves the token to the walk, arm
   // 1 drops the byte.
-  void lexer() {
+  bool lexer() {
     static constexpr std::string_view kWalk = "        return Token{p, kLexWalk};\n";
     // What an arm reads: its code, or the function it goes on in.
     struct Arm {
@@ -1272,11 +1276,22 @@ class Emitter {
       line("}");
     }
     _ownWord = false;
+    // A fixed row can enter only the arms named by one of its first bytes.
+    std::vector<std::vector<std::uint32_t>> rows;
+    if (inlined) {
+      rows.resize(bodies.size() + 2);
+      for (const auto& [bytes, row] : rowOf) {
+        for (const auto id : bytes)
+          if (rows[id].empty() || rows[id].back() != row) rows[id].push_back(row);
+      }
+      line("template <::std::uint32_t Row = kNoStack>");
+    }
     line(inlined ? "CURSIV_ALWAYS_INLINE" : "CURSIV_NOINLINE",
          " inline Token lex(Machine& m, const char* p, ::std::uint32_t mode) {");
     line("  [[maybe_unused]] const Tables& t = m.t;");
     line("  [[maybe_unused]] const char* const end = m.end;");
-    line("  const auto* const arms = kLexArms + kLexRow[mode];");
+    line("  const auto* const arms = kLexArms + ",
+         inlined ? "(Row == kNoStack ? kLexRow[mode] : Row);" : "kLexRow[mode];");
     line("  for (;;) {");
     line("    [[maybe_unused]] const char* const first = p;");
     line("    const char* const stop = m.mark;");
@@ -1288,6 +1303,11 @@ class Emitter {
     line("    switch (arms[byte_at(p)]) {");
     for (std::size_t id = 0; id < bodies.size(); ++id) {
       line("      case ", id + 2, ": {");
+      if (inlined && rows[id + 2].size() != rowOf.size()) {
+        append("        if constexpr (Row != kNoStack");
+        for (const auto row : rows[id + 2]) _out += " && Row != " + std::to_string(row);
+        line(") __builtin_unreachable();");
+      }
       // A called lexer goes on by a tail call: it keeps nothing across it.
       if (bodies[id].callee.empty()) _out += bodies[id].code;
       else if (inlined) line("        return ", bodies[id].callee, "(m, p, mode);");
@@ -1301,13 +1321,15 @@ class Emitter {
     line("  }");
     line("}");
     line("");
-    line("template <bool Keep>");
+    line(inlined ? "template <bool Keep, ::std::uint32_t Row = kNoStack>" : "template <bool Keep>");
     line("CURSIV_ALWAYS_INLINE inline Token full(Machine& m, const char* p, ::std::uint32_t mode) {");
-    line("  const Token x = lex(m, p, mode);");
-    line("  if (x.terminal() >= kLexStop) [[unlikely]] return m.read_slow(x, mode, Keep, lex);");
+    line("  const Token x = ", inlined ? "lex<Row>" : "lex", "(m, p, mode);");
+    line("  if (x.terminal() >= kLexStop) [[unlikely]] return m.read_slow(x, mode, Keep, ",
+         inlined ? "lex<>);" : "lex);");
     line("  return x;");
     line("}");
     line("");
+    return inlined;
   }
 
   // The step an expression names, a function over machine `M`; `stepping`
