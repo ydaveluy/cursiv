@@ -177,6 +177,24 @@ jobs:
           examples/domainmodel/example/blog.dmodel
           --folder examples/domainmodel/example
 
+  msvc:
+    name: MSVC x64 Release
+    runs-on: windows-2025
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: configure
+        run: cmake --preset msvc-release
+      - name: build
+        run: cmake --build --preset msvc-release
+      - name: test
+        run: ctest --preset msvc-release --output-on-failure
+
   # MinGW-w64 GCC supports the guaranteed tail calls used by generated parsers.
   windows:
     runs-on: windows-2025
