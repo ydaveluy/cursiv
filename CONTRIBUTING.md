@@ -17,7 +17,8 @@ compiler version and build preset.
 ## Build and test
 
 You need Git, CMake 3.30 or later, Ninja and a C++20 compiler with `std::format`
-and `musttail` support. CI tests GCC 16 and Clang 22.
+and `musttail` support. Linux CI uses GCC 16 and Clang 22 for native builds
+and wasi-sdk 34 for WebAssembly.
 
 Run from the repository root:
 
@@ -33,9 +34,18 @@ the tests under the address and undefined-behaviour sanitizers or the thread
 sanitizer. Clang presets use `clang++`; pass
 `-DCMAKE_CXX_COMPILER=clang++-22` when your installation uses that name.
 
-On Windows, run the `gcc-*` presets in an MSYS2 UCRT64 shell. On macOS, run the
-`clang-*` presets with Xcode 26.4 or later. MSVC is not supported: generated parsers require
-guaranteed tail calls.
+On Windows, CI uses Clang in the MSYS2 CLANG64 shell. Install the same build
+tools there, then use `clang-debug` or `clang-release` for the configure,
+build and test commands above.
+
+```bash
+pacman -S --needed git mingw-w64-clang-x86_64-{clang,cmake,ninja}
+```
+
+On macOS, use the `clang-*` presets with Apple Clang from Xcode 26.4 or later.
+
+On pushes to `main`, CI dispatches the exact commit to `cursiv-grammar` after
+the GCC, Clang, Windows, macOS and WASI build and test jobs pass.
 
 `CURSIV_BUILD_TESTS` builds the framework tests; `CURSIV_WARNINGS_AS_ERRORS`
 treats warnings as errors. Both default to `ON` for repository builds and
@@ -122,19 +132,26 @@ directly.
 
 ## Measure performance
 
-Each pull request runs the performance workflow. It builds `language_bench`
-and `recover_bench` for the target branch and for the merge result with the
-same configuration, runs both on one corpus in alternation, and writes the
-change in time, instructions, cycles and peak memory of each benchmark to the
-run's summary. A change is listed only when it passes the metric's threshold
-and its 99 % interval excludes zero. Instructions and cycles appear only where
-the machine exposes its processor counters.
+The GCC 16, Clang 22 and threaded WASI release jobs in CI save the
+`language_bench` and `recover_bench` binaries on pushes. On pull requests
+and pushes to `main`, each job compares its binaries with the saved binaries
+of the first parent of the tested commit. When the exact parent artifact is
+unavailable, the job records the skip in its summary.
+
+Both builds run in alternation on one corpus. The summary reports deltas
+in time and, for native builds, peak memory and any available processor
+counters. WASI uses timings measured inside the benchmarks under Node.js.
+A change is listed when it passes the metric's threshold and its 99 %
+interval excludes zero.
 
 To compare two local Release builds, give the runs a set of idle cores:
 
 ```sh
 python3 tools/bench_compare.py build-base/bench build/bench --cpus 2-9
 ```
+
+For two threaded WASI builds, use Node.js 26 and add
+`--wasi-runner tools/wasi-run.mjs` to the comparison command.
 
 ## Propose a change
 

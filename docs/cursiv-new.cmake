@@ -266,7 +266,8 @@ Start with the sample, then edit the grammar and AST to define your language.
 ## Build and run
 
 You need CMake 3.30 or later, Git and a C++20 compiler with `std::format` and
-`musttail` support. Cursiv's CI uses GCC 16 and Clang 22.
+`musttail` support. Use GCC 16 or Clang 22 on Linux, Apple Clang from Xcode
+26.4 or later on macOS, or Clang from MSYS2 CLANG64 on Windows.
 
 ```bash
 cmake -B build
@@ -274,6 +275,9 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ./build/src/@CURSIV_NEW_ID@_cli example/hello@CURSIV_NEW_EXT@
 ```
+
+On Windows, run the build and tests from the MSYS2 CLANG64 shell with the
+`clang-release` preset. The CLI is `build-clang/src/@CURSIV_NEW_ID@_cli.exe`.
 
 CMake generates the parser automatically, including when the grammar changes.
 Generated files are under `build/src/generated-src/`; do not edit them.

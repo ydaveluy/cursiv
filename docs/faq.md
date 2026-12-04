@@ -67,7 +67,7 @@ server then offers formatting to the editor. See
 Ship the WebAssembly server: the VS Code extension runs it with Node.js, on
 every platform VS Code supports. See
 [Cross-compiling to wasm](recipes/wasm.md). The native CI builds and runs
-tests on Linux, Windows (MSYS2 UCRT64) and macOS (Apple Clang).
+tests on Linux, Windows (Clang from MSYS2 CLANG64) and macOS (Apple Clang).
 
 ### What C++ do I need?
 

@@ -30,6 +30,16 @@ ctest --test-dir build --output-on-failure
 After a grammar change, build again with `cmake --build build --parallel`:
 the build regenerates the parser.
 
+On Windows, run the build and tests from the MSYS2 CLANG64 shell with the
+`clang-release` preset.
+
+```bash
+cmake --preset clang-release
+cmake --build --preset clang-release --parallel
+ctest --preset clang-release --output-on-failure
+./build-clang/src/mylang_cli.exe example/hello.mylang
+```
+
 ## What you got
 
 ```

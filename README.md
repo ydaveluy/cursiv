@@ -50,7 +50,8 @@ editor extension.
 ## Get started
 
 You need CMake 3.30 or later, Git, and a C++20 compiler with `std::format`
-and `musttail` support. GCC 16 and Clang 22 are tested.
+and `musttail` support. CI uses GCC 16 and Clang 22 on Linux, Clang from
+MSYS2 CLANG64 on Windows, and Apple Clang from Xcode 26.4 or later on macOS.
 
 Create a language project, build it and parse its sample document:
 
