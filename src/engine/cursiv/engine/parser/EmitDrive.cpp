@@ -1948,11 +1948,15 @@ class Emitter {
                    c.site == 0 && c.tail == 0 && c.back == 0;
           }, cell)) continue;
       Sites sites;
+      bool usesEnter = false;
       for (const PackedGoto& site : _p.gotos[nt]) {
         const GotoCell c = cell(site);
+        usesEnter = usesEnter || c.enter != kRefuse;
         const auto word = c.target | std::uint32_t{c.enter} << 8 | c.row << 16;
         if (word != 0) sites.emplace_back(site.from, word);
       }
+      // A column used only with a held token keeps its packed gotos.
+      if (!usesEnter) continue;
       auto it = known.find(sites);
       if (it == known.end()) {
         if (known.size() == limit) continue;
