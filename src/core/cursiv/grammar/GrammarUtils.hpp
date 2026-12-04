@@ -188,11 +188,11 @@ struct override_decl<G, R, true> {
 
 // An override keeps the rule's name: `declared` is the base rule, the rest is
 // the override's. `I` is the rule it replaces, used for a slot it leaves empty.
-template <class R, class O, auto B, class I>
+template <class R, class O, class OverrideBody, class I>
 struct Overridden : O {
   using declared = R;
   using inherited = I;
-  static constexpr auto body = B;
+  static constexpr OverrideBody body{};
   static_assert(std::is_same_v<typename O::kind, typename R::kind>,
                 "an override must keep the kind of the rule it replaces: "
                 "override a terminal with a terminal<>, a rule with a "
@@ -227,7 +227,7 @@ struct eff_rule<G, R, true> {
   static_assert(!slot_empty<typename D::type> || slots_agree<R, W>::value,
                 "two parent grammars give this rule different converters: "
                 "state one in the override here");
-  using type = Overridden<R, typename D::type, eff_body_t<G, R>{},
+  using type = Overridden<R, typename D::type, eff_body_t<G, R>,
                           typename parent_rule<R, W>::type>;
 };
 
@@ -237,8 +237,8 @@ template <class R>
 struct slot_decl_of {
   using type = void;
 };
-template <class R, class O, auto B, class I>
-struct slot_decl_of<Overridden<R, O, B, I>>
+template <class R, class O, class OverrideBody, class I>
+struct slot_decl_of<Overridden<R, O, OverrideBody, I>>
     : cond_t<slot_empty<O>, slot_decl_of<I>, std::type_identity<O>> {};
 template <class R>
 using slot_decl_t = typename slot_decl_of<R>::type;
@@ -759,10 +759,10 @@ struct rule_body<X, true>
 
 // The stage hands back a rule, not a body on the side: asking the rule and
 // asking the stage must not give two answers.
-template <class R, auto B>
-struct Materialized : R {
-  using declared = R;
-  static constexpr auto body = B;
+template <class OriginalRule>
+struct Materialized : OriginalRule {
+  using declared = OriginalRule;
+  static constexpr typename rule_body<OriginalRule>::type body{};
   static constexpr bool produced_body = true;
 };
 
@@ -794,7 +794,7 @@ template <class X, bool Same = std::is_same_v<typename rule_body<X>::type,
                                               typename ov::stage_body<X>::type>>
 struct mat_rule {
   static_assert(node_kept<X>);
-  using type = Materialized<X, typename rule_body<X>::type{}>;
+  using type = Materialized<X>;
 };
 template <class X>
 struct mat_rule<X, true> {

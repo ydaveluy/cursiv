@@ -287,7 +287,7 @@ class Emitter {
     line("  static constexpr const ::std::uint32_t* fuseMap = kFuseMap;");
     line("  static constexpr Reader keep = full<true>;");
     line("  template <class M>");
-    line("  static constexpr State<M>* const steps[] = {");
+    line("  static constexpr State<M>* const steps[", _stepping.size(), "] = {");
     for (const auto& expression : _stepping) line("      ", expression, ",");
     line("  };");
     line("};");
@@ -309,7 +309,7 @@ class Emitter {
       if (_stepReduces[step] != kNone)
         line("constexpr Reduction kR", step, " = ", _reductions[step], ";");
     line("template <>");
-    line("constexpr State<M>* const L::steps<M>[] = {");
+    line("constexpr State<M>* const L::steps<M>[", _steps.size(), "] = {");
     for (const auto& expression : _steps) line("    ", entering(expression), ",");
     line("};");
     line("}  // namespace");
