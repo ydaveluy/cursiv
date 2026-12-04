@@ -17,6 +17,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
 #include "cursiv/text/Position.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/Utf8.hpp"
@@ -409,19 +413,33 @@ void TextDocument::scanLines(TextOffset from, TextOffset to, bool last,
                              std::vector<std::uint64_t>& ascii,
                              std::vector<std::uint64_t>& wellFormed) const {
   const char* const p = _text.data();
-  const TextOffset words = to >= 8 ? to - 7 : 0;
   // The high bits of what the line being filled has read.
   std::uint64_t high = 0;
-  // The next "\n" or "\r" at or after `at`, with what it passed folded in: a
-  // word holding neither opens no line, so the byte walk only ever finishes
-  // one.
+  // Find the next line break and collect high bits only from bytes before it.
   const auto nextBreak = [&](TextOffset at) {
+#if defined(__wasm_simd128__)
+    for (; to - at >= 16; at += 16) {
+      const v128_t bytes = wasm_v128_load(p + at);
+      const v128_t cr = wasm_i8x16_eq(bytes, wasm_i8x16_splat('\r'));
+      const v128_t lf = wasm_i8x16_eq(bytes, wasm_i8x16_splat('\n'));
+      const unsigned breaks = wasm_i8x16_bitmask(wasm_v128_or(cr, lf));
+      const unsigned nonAscii = wasm_i8x16_bitmask(bytes);
+      if (breaks != 0) {
+        const unsigned first = std::countr_zero(breaks);
+        high |= nonAscii & ((1u << first) - 1);
+        return at + first;
+      }
+      high |= nonAscii;
+    }
+#else
+    const TextOffset words = to >= 8 ? to - 7 : 0;
     for (; at < words; at += 8) {
       const std::uint64_t w = load_word(p + at);
       if ((zero_byte(w ^ (kOnes * '\n')) | zero_byte(w ^ (kOnes * '\r'))) != 0)
         break;
       high |= w & kHighs;
     }
+#endif
     for (; at < to && p[at] != '\n' && p[at] != '\r'; ++at)
       high |= static_cast<unsigned char>(p[at]) & 0x80u;
     return at;
