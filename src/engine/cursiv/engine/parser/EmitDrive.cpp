@@ -795,11 +795,12 @@ class Emitter {
           append(mask);
         }
         line("});");
+        line("    if (n != sizeof(LaneWord)) return p + n;");
+        line("    p += sizeof(LaneWord);");
         line("#else");
       }
       if (held) line("    const unsigned n = leading_members(", in, ", w);");
       else line("    const unsigned n = first_lane(", in, " | w);");
-      if (shuffle) line("#endif");
       line("    p += n;");
       line("    if (n == sizeof(LaneWord)) continue;");
       if (whole) {
@@ -808,6 +809,7 @@ class Emitter {
         line("    if (in[byte_at(p)] == 0) return p;");
         line("    ++p;");
       }
+      if (shuffle) line("#endif");
       line("  }");
       line("  if constexpr (Watched) return nullptr;");
     }
