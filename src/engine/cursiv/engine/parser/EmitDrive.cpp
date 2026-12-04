@@ -1148,6 +1148,29 @@ class Emitter {
     return terminal;
   }
 
+  // Partition all byte values by action and emit the largest group as the default.
+  void successors(std::map<std::uint16_t, std::vector<unsigned>>& next, std::uint32_t state) {
+    std::array<bool, 256> listed{};
+    for (const auto& [terminal, bytes] : next)
+      for (const unsigned b : bytes) listed[b] = true;
+    auto& rest = next[kWinNone];
+    for (unsigned b = 0; b < listed.size(); ++b)
+      if (!listed[b]) rest.push_back(b);
+    auto largest = next.find(kWinNone);
+    for (auto it = next.begin(); it != next.end(); ++it)
+      if (it->second.size() > largest->second.size()) largest = it;
+    const auto branch = [&](const std::string& label, std::uint16_t terminal) {
+      if (terminal == kWinNone) line(label, " break;");
+      else if (terminal == kNoToken) line(label, " return m.walk(p, mode, ", state, ", e);");
+      else line(label, " return token(begin, e + 1, ", terminal, ");");
+    };
+    line("  if (e != m.end) switch (byte_at(e)) {");
+    for (const auto& [terminal, bytes] : next)
+      if (terminal != largest->first && !bytes.empty()) branch(cases(bytes, "    "), terminal);
+    branch("    default:", largest->first);
+    line("  }");
+  }
+
   // Scan the opening run and recognize a final successor before entering the DFA walk.
   void step(std::uint16_t mode, std::uint32_t state) {
     const auto ends = win(mode, state);
@@ -1165,14 +1188,7 @@ class Emitter {
         if (alone(mode, to)) next[win(mode, to)].push_back(b);
         else if (ends < kWinNone && lives(mode, to)) next[kNoToken].push_back(b);
       }
-    if (!next.empty()) {
-      line("  if (e != m.end) switch (byte_at(e)) {");
-      for (const auto& [term, bytes] : next)
-        if (term == kNoToken) line(cases(bytes, "    "), " return m.walk(p, mode, ", state, ", e);");
-        else line(cases(bytes, "    "), " return token(begin, e + 1, ", term, ");");
-      line("    default: break;");
-      line("  }");
-    }
+    if (!next.empty()) successors(next, state);
     if (ends < kWinNone) line("  return token(begin, e, ", ends, ");");
     else {
       const bool match = ends != kWinNone && _p.resolutions[ends & ~kWinResolved].test == LexTest::match;
