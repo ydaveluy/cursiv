@@ -49,6 +49,7 @@ jobs:
       # one source path, one build tree and one configure command.
       - name: build
         run: |
+          git config --global --add safe.directory "$PWD"
           ccache --zero-stats
           merge=$(git rev-parse HEAD)
           for side in base head; do
