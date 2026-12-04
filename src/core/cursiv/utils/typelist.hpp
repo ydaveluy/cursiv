@@ -26,8 +26,8 @@ inline constexpr bool dependent_false = false;
 template <bool Yes, class T, class F>
 using cond_t = std::conditional_t<Yes, T, F>;
 
-// Type to index in one overload resolution. The ellipsis overload is the
-// miss, which keeps `value < tl_size`. The list must hold no duplicates.
+// Each base carries both a type and its position. Looking up a type with at()
+// requires unique types and returns the list size on a miss.
 template <std::size_t I, class T>
 struct idx_leaf {
   static constexpr std::integral_constant<std::size_t, I> at(
@@ -168,13 +168,7 @@ struct dedupe_pack {
   // Where `T` first occurs in the pack: an alias, which no compiler names
   // as a symbol.
   template <class T>
-  using first = std::integral_constant<std::size_t, first_marked({
-#if CURSIV_HAS_BUILTIN(__is_same)
-      __is_same(T, Ts)...
-#else
-      std::is_same_v<T, Ts>...
-#endif
-  })>;
+  using first = std::integral_constant<std::size_t, first_marked({CURSIV_IS_SAME(T, Ts)...})>;
   static constexpr Kept kept = [] {
     Kept k;
     if constexpr (n != 0) {

@@ -22,7 +22,15 @@
 #define CURSIV_DEDUP_PACK(...) __builtin_dedup_pack<__VA_ARGS__>
 #endif
 
-// The Nth type of a pack.
+// Compare the types directly where the compiler can avoid one instantiation per pair.
+#if CURSIV_HAS_BUILTIN(__is_same)
+#define CURSIV_IS_SAME(T, U) __is_same(T, U)
+#else
+#include <type_traits>
+#define CURSIV_IS_SAME(T, U) ::std::is_same_v<T, U>
+#endif
+
+// The Nth type of a pack. typelist uses indexed bases without this builtin.
 #if CURSIV_HAS_BUILTIN(__type_pack_element)
 #define CURSIV_PACK_ELEMENT(I, ...) __type_pack_element<I, __VA_ARGS__>
 #endif
