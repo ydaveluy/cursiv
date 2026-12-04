@@ -785,7 +785,7 @@ class Emitter {
       line("    const LaneWord w = load_lanes(p);");
       const bool shuffle = held && whole && lanes.size() >= 3;
       if (shuffle) {
-        line("#if defined(__SSSE3__)");
+        line("#if defined(__SSSE3__) || defined(__wasm_simd128__)");
         append("    const unsigned n = leading_ascii(w, LaneWord{");
         for (unsigned lo = 0; lo < 16; ++lo) {
           unsigned mask = 0;
