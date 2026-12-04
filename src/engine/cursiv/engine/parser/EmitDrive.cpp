@@ -1184,9 +1184,13 @@ class Emitter {
               std::to_string(run - 1) + ", " + std::to_string(ends) + ", " + std::to_string(byte) + ">";
           line("  else return ", slow, "(m, p, mode, nullptr);");
           line("  if (e != m.end && byte_at(e) == ", byte, ") {");
-          line("    if (e < m.mark)");
+          // Leave long suffixes to the DFA walk so it can cache their end.
+          line("    if (e < m.mark) {");
+          line("      const char* const from = e + 1;");
+          line("      const char* const near = from + ::std::min(m.mark - from, kQuietSpan);");
           line("      if (const char* f = run", tail - 1, "<true>(m.t.runSets + ", (tail - 1) * 256,
-               ", e + 1, m.mark)) return token(begin, f, ", ends, ");");
+               ", from, near)) return token(begin, f, ", ends, ");");
+          line("    }");
           line("    return ", slow, "(m, p, mode, e);");
           line("  }");
           line("  return token(begin, e, ", ends, ");");

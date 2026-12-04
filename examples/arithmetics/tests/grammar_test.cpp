@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -22,6 +23,7 @@
 #include "arithmetics/Evaluator.hpp"
 #include "arithmetics/Interpreter.hpp"
 #include "arithmetics/LspModule.hpp"
+#include "arithmetics/generated/Arith/Table.hpp"
 #include "arithmetics/validation/ArithmeticsValidator.hpp"
 #include "cursiv/Check.hpp"
 #include "cursiv/ExpectDiagnosticOptions.hpp"
@@ -30,6 +32,7 @@
 #include "cursiv/ValidationResult.hpp"
 #include "cursiv/actions/CodeActionProvider.hpp"
 #include "cursiv/cli.hpp"
+#include "cursiv/engine/parser/Machine.hpp"
 #include "cursiv/services/CoreLanguage.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/JsonValue.hpp"
@@ -81,6 +84,30 @@ void a_literal_zero_divisor_is_an_error() {
   CHECK(count(modulo.validate("module m\n5 % 0;\n"), kDivByZero) == 1);
   const World computed;
   CHECK(count(computed.validate("module m\n5 / (3 - 3);\n"), kDivByZero) == 1);
+}
+
+void rereading_a_long_decimal_reuses_its_fraction() {
+  const auto& tables = arith::generated::Arith::kTables;
+  std::string text = "1." + std::string(4096, '7');
+  const auto length = text.size();
+  text.push_back(';');
+  text.append(32, ' ');  // Keep a full scan word past the decimal.
+  bool readNumber = false;
+  for (std::uint16_t mode = 0; mode < tables.modes.size(); ++mode) {
+    const auto read = tables.modes[mode].read;
+    if (!read) continue;
+    cursiv::CstRun tape;
+    cursiv::engine::Machine machine(tables, text, tape, cursiv::kNoCancel);
+    const auto first = read(machine, machine.src, mode);
+    if (first.end != machine.src + length) continue;
+    readNumber = true;
+    // A fresh scan stops here. A cached run retains its original end.
+    text[length / 2] = ';';
+    const auto again = read(machine, machine.src, mode);
+    text[length / 2] = '7';
+    CHECK(again.head == first.head && again.end == first.end);
+  }
+  CHECK(readNumber);
 }
 
 // A name standing for zero is zero: the check evaluates the divisor rather
@@ -546,6 +573,7 @@ void a_misplaced_colon_names_every_operator() {
 
 int main() {
   cursiv::test::countExpectations();
+  rereading_a_long_decimal_reuses_its_fraction();
   a_literal_zero_divisor_is_an_error();
   a_call_reaching_zero_is_an_error();
   a_call_reaching_a_number_says_nothing();
