@@ -279,10 +279,10 @@ class Emitter {
     line("  static constexpr ::std::uint32_t followWords = ", (_p.terminalElement.size() + 63) / 64, ";");
     line("  static constexpr const ::std::uint32_t* gotoBase = kLrGotoBase;");
     line("  static constexpr GotoCells gotos{kLrGotos};");
-    for (const auto nt : gotoColumns) {
+    for (const auto& [nt, column] : gotoColumns) {
       line("  template <::std::uint32_t Lhs> requires (Lhs == ", nt, ")");
       line("  [[maybe_unused]] static CURSIV_ALWAYS_INLINE ::std::uint32_t gotoWord(::std::uint32_t state) {");
-      line("    return kLrGoto", nt, "[state];");
+      line("    return kLrGoto", column, "[state];");
       line("  }");
     }
     line("  static constexpr const TieCheck* ties = kLrTieChecks;");
@@ -783,8 +783,23 @@ class Emitter {
     if (swar) {
       line("  while (end - p >= static_cast<::std::ptrdiff_t>(sizeof(LaneWord))) {");
       line("    const LaneWord w = load_lanes(p);");
+      const bool shuffle = held && whole && lanes.size() >= 3;
+      if (shuffle) {
+        line("#if defined(__SSSE3__)");
+        append("    const unsigned n = leading_ascii(w, LaneWord{");
+        for (unsigned lo = 0; lo < 16; ++lo) {
+          unsigned mask = 0;
+          for (unsigned hi = 0; hi < 8; ++hi)
+            if (set.has(hi * 16 + lo)) mask |= 1u << hi;
+          if (lo != 0) append(", ");
+          append(mask);
+        }
+        line("});");
+        line("#else");
+      }
       if (held) line("    const unsigned n = leading_members(", in, ", w);");
       else line("    const unsigned n = first_lane(", in, " | w);");
+      if (shuffle) line("#endif");
       line("    p += n;");
       line("    if (n == sizeof(LaneWord)) continue;");
       if (whole) {
@@ -988,16 +1003,36 @@ class Emitter {
     bool guarded = false;
     for (unsigned b = 0; b < (path.wide ? 0x80u : 256u); ++b)
       guarded = guarded || (_p.wordBytes[b] != 0 && !_p.runBytes[path.run].has(b));
-    line("        const char* const e = run", path.run, "<true>(t.runSets + ",
-         std::size_t{path.run} * 256, ", p + 1, stop);");
+    const Terminal* term = lone_literal(path);
+    const bool first = term && !path.wide && !guarded &&
+        std::ranges::all_of(term->text.substr(1), [&](unsigned char c) {
+          return c < 0x80 && _p.runBytes[path.run].has(c);
+        });
+    const auto set = std::size_t{path.run} * 256;
+    if (first) {
+      const std::string n = std::to_string(term->text.size());
+      std::vector<std::string> tests{"stop - p > " + n,
+          "t.runSets[" + std::to_string(set) + " + byte_at(p + " + n + ")] == 0"};
+      spells(term->text, term->folded, tests);
+      line("        const bool keyword = ", all_of(tests), ";");
+      // A watched run may stop at the mark before seeing the word's delimiter.
+      line("        const char* const e = keyword && stop - (p + ", n,
+           ") >= static_cast<::std::ptrdiff_t>(sizeof(LaneWord)) ? p + ", n, " :");
+      line("            run", path.run, "<true>(t.runSets + ", set, ", p + 1, stop);");
+    } else {
+      line("        const char* const e = run", path.run, "<true>(t.runSets + ", set, ", p + 1, stop);");
+    }
     line("        if (e == nullptr) return Token{p, kLexWalk};");
     if (path.wide) line("        if (e != end && byte_at(e) >= 0x80) return Token{p, kLexWalk};");
-    if (const auto* term = lone_literal(path)) {
-      std::vector<std::string> tests{"e - p == " + std::to_string(term->text.size())};
-      spells(term->text, term->folded, tests);
-      if (guarded) {
-        walk_before_wide(tests, "e");
-        tests.push_back(no_word_at("e"));
+    if (term) {
+      std::vector<std::string> tests{"keyword"};
+      if (!first) {
+        tests = {"e - p == " + std::to_string(term->text.size())};
+        spells(term->text, term->folded, tests);
+        if (guarded) {
+          walk_before_wide(tests, "e");
+          tests.push_back(no_word_at("e"));
+        }
       }
       line("        if (", all_of(tests), ") {");
       give(path.spelled.front().terminal, "e", "          ");
@@ -1928,41 +1963,53 @@ class Emitter {
     return low | std::uint64_t{mid} << 32 | std::uint64_t{high} << 48;
   }
 
-  // The most widely used goto columns whose target, step and row fit in one word.
-  // Together they take at most the size of the packed gotos, up to 32 KiB.
-  std::vector<std::uint32_t> goto_columns(std::span<const std::uint64_t> words,
-                                          std::span<const std::uint32_t> bases) {
+  using GotoColumns = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+
+  // The direct column for each selected nonterminal. Identical columns share
+  // storage, up to the size of the packed gotos or 32 KiB, whichever is smaller.
+  GotoColumns goto_columns(std::span<const std::uint64_t> words,
+                           std::span<const std::uint32_t> bases) {
     constexpr std::size_t kMaxWords = 8192;
     const std::size_t budget = std::min(words.size_bytes() / sizeof(std::uint32_t), kMaxWords);
     if (bases.empty() || bases.size() > budget) return {};
     const std::size_t limit = budget / bases.size();
-    std::vector<std::uint32_t> candidates, selected;
+    std::vector<std::uint32_t> candidates;
     for (std::uint32_t nt = 0; nt < _p.gotos.size(); ++nt)
       if (!_single[nt]) candidates.push_back(nt);
     std::stable_sort(candidates.begin(), candidates.end(), [&](auto a, auto b) {
       return _p.gotos[a].size() > _p.gotos[b].size();
     });
     const GotoCells packed{words.data()};
+    using Sites = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+    std::map<Sites, std::uint32_t> known;
+    GotoColumns selected;
     for (const auto nt : candidates) {
       const auto cell = [&](const PackedGoto& site) { return packed[bases[site.from] + nt]; };
       if (!std::ranges::all_of(_p.gotos[nt], [](const GotoCell& c) {
             return c.target <= 0xFF && c.enter <= 0xFF && c.row <= 0xFFFF &&
                    c.site == 0 && c.tail == 0 && c.back == 0;
           }, cell)) continue;
-      std::vector<std::uint32_t> column(bases.size());
+      Sites sites;
       for (const PackedGoto& site : _p.gotos[nt]) {
         const GotoCell c = cell(site);
-        column[site.from] = c.target | std::uint32_t{c.enter} << 8 | c.row << 16;
+        const auto word = c.target | std::uint32_t{c.enter} << 8 | c.row << 16;
+        if (word != 0) sites.emplace_back(site.from, word);
       }
-      table("::std::uint32_t", "kLrGoto" + std::to_string(nt), column);
-      selected.push_back(nt);
-      if (selected.size() == limit) break;
+      auto it = known.find(sites);
+      if (it == known.end()) {
+        if (known.size() == limit) continue;
+        it = known.emplace(std::move(sites), nt).first;
+        std::vector<std::uint32_t> column(bases.size());
+        for (const auto& [state, word] : it->first) column[state] = word;
+        table("::std::uint32_t", "kLrGoto" + std::to_string(nt), column);
+      }
+      selected.emplace_back(nt, it->second);
     }
     return selected;
   }
 
   // The tables of the steps, with the nonterminals that have a direct goto column.
-  std::vector<std::uint32_t> transitions() {
+  GotoColumns transitions() {
     const std::size_t nterms = _cfg.terminals.size();
     std::vector<std::uint64_t> words;
     std::vector<std::uint32_t> operands;

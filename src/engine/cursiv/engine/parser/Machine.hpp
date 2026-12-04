@@ -110,6 +110,19 @@ CURSIV_ALWAYS_INLINE inline unsigned first_lane(LaneWord marked) {
   return std::countr_zero(lane_bits(marked) | (1u << sizeof(LaneWord)));
 }
 
+#if defined(__SSSE3__)
+// For each ASCII byte, the low nibble selects a mask and the high nibble its bit.
+CURSIV_ALWAYS_INLINE inline unsigned leading_ascii(LaneWord w, LaneWord masks) {
+  using Chars = char __attribute__((vector_size(16)));
+  using Words = std::uint16_t __attribute__((vector_size(16)));
+  constexpr LaneWord bits{1, 2, 4, 8, 16, 32, 64, 128};
+  const LaneWord high = std::bit_cast<LaneWord>(std::bit_cast<Words>(w) >> 4) & 15;
+  const auto mask = __builtin_ia32_pshufb128(std::bit_cast<Chars>(masks), std::bit_cast<Chars>(w));
+  const auto bit = __builtin_ia32_pshufb128(std::bit_cast<Chars>(bits), std::bit_cast<Chars>(high));
+  return first_lane(std::bit_cast<LaneWord>((mask & bit) == 0));
+}
+#endif
+
 // SIMD comparisons already exclude non-ASCII bytes; bit 16 ends a full run.
 CURSIV_ALWAYS_INLINE inline unsigned leading_members(LaneWord admitted, LaneWord) {
   return std::countr_one(lane_bits(admitted));

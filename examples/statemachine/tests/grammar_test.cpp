@@ -133,13 +133,18 @@ void a_keyword_is_not_a_name() {
   ct::expectError(said, kMessage, at(text.rfind("state end end") + 6, 3));
 }
 
-// ...and a name that is not a keyword reports nothing about keywords.
-void a_plain_name_says_nothing_about_keywords() {
+void a_keyword_prefix_is_part_of_the_identifier() {
   const World world;
   ct::expectNoIssues(
       world.validate("statemachine M\n"
-                     "initialState Idle\n"
-                     "state Idle end\n"));
+                     "events commandsX end1 actions_\n"
+                     "CoMmAnDs initialState2\n"
+                     "InItIaLsTaTe Idle\n"
+                     "state Idle AcTiOnS { initialState2 }\n"
+                     "  end1 => Idle\n"
+                     "  actions_ => Idle\n"
+                     "  commandsX => Idle\n"
+                     "EnD"));
 }
 
 std::string read_file(const std::filesystem::path& path) {
@@ -251,7 +256,7 @@ int main() {
   a_lowercase_state_is_a_warning_on_its_name();
   a_capitalised_state_says_nothing();
   a_keyword_is_not_a_name();
-  a_plain_name_says_nothing_about_keywords();
+  a_keyword_prefix_is_part_of_the_identifier();
   the_shipped_machines_generate_their_golden_programs();
   one_event_makes_one_handler_per_state();
   a_failed_generation_is_an_error_and_keeps_the_old_output();
