@@ -51,7 +51,8 @@ class SourceTranslation {
   // A range of the text in the document. A bound strictly inside a
   // replacement widens to the whole replaced source.
   [[nodiscard]] TextRange original(TextRange range) const noexcept;
-  // A document offset in the text; none strictly inside a replaced piece.
+  // A document offset in the text. Out-of-range offsets and the interior
+  // of a replaced piece have no translation.
   [[nodiscard]] std::optional<TextOffset> translated(
       TextOffset offset) const noexcept;
   // The spans a parse of the text wrote, moved to the document's offsets.

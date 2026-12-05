@@ -46,6 +46,19 @@
       }
     },
     {
+      "name": "clang-fuzz",
+      "inherits": "clang-release",
+      "binaryDir": "${sourceDir}/build-fuzz",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS": "-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize=null -fno-sanitize-recover=all -fsanitize-address-use-after-return=never -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O1 -g1",
+        "CURSIV_LIBFUZZER": "ON",
+        "CURSIV_WARNINGS_AS_ERRORS": "OFF"
+      }
+    },
+    {
       "name": "gcc-tsan",
       "inherits": "gcc-debug",
       "binaryDir": "${sourceDir}/build-tsan",
@@ -81,6 +94,7 @@
     {"name": "clang-release", "configurePreset": "clang-release"},
     {"name": "clang-debug", "configurePreset": "clang-debug"},
     {"name": "gcc-asan", "configurePreset": "gcc-asan"},
+    {"name": "clang-fuzz", "configurePreset": "clang-fuzz"},
     {"name": "gcc-tsan", "configurePreset": "gcc-tsan"},
     {"name": "wasi-release", "configurePreset": "wasi-release"},
     {"name": "wasi-debug", "configurePreset": "wasi-debug"}

@@ -55,7 +55,8 @@ struct Lane {
   std::uint64_t bytes = 0;
   std::uint64_t capHits = 0, unrendered = 0;
   // The oracle: the tree the grammar builds against the tree the engine built.
-  std::uint64_t judged = 0, treeGaps = 0;
+  // `reread` counts those built from a reading preferred over the one written.
+  std::uint64_t judged = 0, reread = 0, treeGaps = 0;
   // A tree the walk did not model is this harness's limit; a tree the engine
   // did not build is a broken contract. Never the same skip.
   std::uint64_t unmodelled = 0, nullTrees = 0;
@@ -68,6 +69,82 @@ struct Lane {
   std::map<std::string, unsigned> blind;
 };
 
+// Writes document `index` from the decisions of `src` and weighs what the
+// parser makes of it. False where the parser broke a contract; `lane` counts,
+// and prints the first of each kind.
+inline bool judge(const char* lang, unsigned index, const GrammarGenerator& gen,
+                  DecisionSource& src, const cursiv::Parser& parser,
+                  const cursiv::AstReflection& reflection, Lane& lane) {
+  // Owns the walk's own tree and the bytes its values view; it dies with the
+  // document that was judged on it.
+  WalkTree arena;
+  const GrammarDerivation d = gen.generate(src, arena);
+
+  ++lane.docs;
+  lane.capHits += d.capHits;
+  lane.unrendered += d.unrendered;
+  if (!d.complete) return true;
+  ++lane.complete;
+  lane.bytes += d.text.size();
+  lane.styles |= d.styles;
+
+  const cursiv::ParseResult r = parser.parse(d.text);
+  if (!r.cst().accepted()) {
+    if (++lane.refused == 1)
+      std::printf("FAIL %s: a generated document is refused: <<%s>>\n", lang,
+                  shown(d.text).c_str());
+    return false;
+  }
+  if (r.cst().recovered()) {
+    if (++lane.repaired == 1)
+      std::printf("FAIL %s: a generated document is repaired: <<%s>>\n", lang,
+                  shown(d.text).c_str());
+    return false;
+  }
+
+  ++lane.tapes;
+  const CstInvariants::Result inv = CstInvariants{}.run(r.cst(), d.text);
+  if (!inv.ok && ++lane.tapeGaps == 1)
+    std::printf(
+        "FAIL %s: the tape the parser wrote is not a tree: %s at record %u "
+        "for <<%s>>\n",
+        lang, inv.why.c_str(), inv.at, shown(d.text).c_str());
+
+  // The oracle checks the AST, not the CST. An accepted, unrepaired document
+  // without a tree breaks the contract.
+  if (r.value == nullptr) {
+    if (++lane.nullTrees == 1)
+      std::printf("FAIL %s: a document is accepted with no tree built: <<%s>>\n",
+                  lang, shown(d.text).c_str());
+    return false;
+  }
+  if (d.tree == nullptr) {
+    ++lane.unmodelled;
+    return inv.ok;
+  }
+  ++lane.judged;
+  for (const AstUnwritten& x : d.unwritten) ++lane.unwritten[x.member];
+  const AstCompare compare{reflection, gen.act};
+  AstCompare::Result diff = compare.run(*d.tree, *r.value, d.unwritten);
+  if (!diff.equal) {
+    // The grammar may prefer another reading of this text over the one written.
+    WalkTree other;
+    const GrammarDerivation preferred = gen.reread(d, other);
+    if (preferred.tree != nullptr) {
+      diff = compare.run(*preferred.tree, *r.value, preferred.unwritten);
+      if (diff.equal) ++lane.reread;
+    }
+  }
+  for (const std::string& n : diff.blind) ++lane.blind[n];
+  if (!diff.equal && ++lane.treeGaps == 1)
+    std::printf(
+        "FAIL %s/#%u at %s: the grammar builds <%s>, the engine built <%s> "
+        "for <<%s>>\n",
+        lang, index, diff.where.c_str(), shown(diff.want).c_str(),
+        shown(diff.got).c_str(), shown(d.text).c_str());
+  return inv.ok && diff.equal;
+}
+
 template <class G>
 std::uint64_t run(const char* lang, const cursiv::Parser& parser,
                   const cursiv::AstReflection& reflection, unsigned docs,
@@ -77,71 +154,12 @@ std::uint64_t run(const char* lang, const cursiv::Parser& parser,
 
   for (unsigned i = 0; i < docs; ++i) {
     SeededSource src(seed + std::uint64_t{i} * 0x9e3779b97f4a7c15ull);
-    // Owns the walk's own tree and the bytes its values view; it dies with the
-    // document that was judged on it.
-    WalkTree arena;
-    GrammarGenerator gen{kDeclaredModel<G>,
-                         kLexicon<G>,
-                         kActions<G>,
-                         cost,
-                         3 + (i % 12) * 3,
-                         nullptr};
-    const GrammarDerivation d = gen.generate(src, arena);
-
-    ++lane.docs;
-    lane.capHits += d.capHits;
-    lane.unrendered += d.unrendered;
-    if (!d.complete) continue;
-    ++lane.complete;
-    lane.bytes += d.text.size();
-    lane.styles |= d.styles;
-
-    const cursiv::ParseResult r = parser.parse(d.text);
-    if (!r.cst().accepted()) {
-      if (++lane.refused == 1)
-        std::printf("FAIL %s: a generated document is refused: <<%s>>\n",
-                    lang, shown(d.text).c_str());
-      continue;
-    }
-    if (r.cst().recovered()) {
-      if (++lane.repaired == 1)
-        std::printf("FAIL %s: a generated document is repaired: <<%s>>\n",
-                    lang, shown(d.text).c_str());
-      continue;
-    }
-
-    ++lane.tapes;
-    const CstInvariants::Result inv = CstInvariants{}.run(r.cst(), d.text);
-    if (!inv.ok && ++lane.tapeGaps == 1)
-      std::printf(
-          "FAIL %s: the tape the parser wrote is not a tree: %s at record %u "
-          "for <<%s>>\n",
-          lang, inv.why.c_str(), inv.at, shown(d.text).c_str());
-
-    // The oracle checks the AST, not the CST. An accepted, unrepaired document
-    // without a tree breaks the contract.
-    if (r.value == nullptr) {
-      if (++lane.nullTrees == 1)
-        std::printf(
-            "FAIL %s: a document is accepted with no tree built: <<%s>>\n",
-            lang, shown(d.text).c_str());
-      continue;
-    }
-    if (d.tree == nullptr) {
-      ++lane.unmodelled;
-      continue;
-    }
-    ++lane.judged;
-    for (const AstUnwritten& x : d.unwritten) ++lane.unwritten[x.member];
-    const AstCompare::Result diff =
-        AstCompare{reflection, kActions<G>}.run(*d.tree, *r.value, d.unwritten);
-    for (const std::string& n : diff.blind) ++lane.blind[n];
-    if (!diff.equal && ++lane.treeGaps == 1)
-      std::printf(
-          "FAIL %s/#%u at %s: the grammar builds <%s>, the engine built <%s> "
-          "for <<%s>>\n",
-          lang, i, diff.where.c_str(), shown(diff.want).c_str(),
-          shown(diff.got).c_str(), shown(d.text).c_str());
+    const GrammarGenerator gen{kDeclaredModel<G>,
+                               kLexicon<G>,
+                               kActions<G>,
+                               cost,
+                               3 + (i % 12) * 3};
+    judge(lang, i, gen, src, parser, reflection, lane);
   }
 
   std::printf(
@@ -151,9 +169,11 @@ std::uint64_t run(const char* lang, const cursiv::Parser& parser,
       (unsigned long long)lane.bytes, std::popcount(lane.styles),
       (unsigned long long)lane.capHits, (unsigned long long)lane.unrendered);
   std::printf(
-      "     ORACLE: %llu trees judged against the grammar's directives, %llu "
-      "gaps | refused=%llu repaired=%llu unmodelled=%llu\n",
-      (unsigned long long)lane.judged, (unsigned long long)lane.treeGaps,
+      "     ORACLE: %llu trees judged against the grammar's directives (%llu "
+      "on a preferred reading), %llu gaps | refused=%llu repaired=%llu "
+      "unmodelled=%llu\n",
+      (unsigned long long)lane.judged, (unsigned long long)lane.reread,
+      (unsigned long long)lane.treeGaps,
       (unsigned long long)lane.refused, (unsigned long long)lane.repaired,
       (unsigned long long)lane.unmodelled);
   std::printf("     TAPE: %llu weighed as postorder trees, %llu gaps\n",

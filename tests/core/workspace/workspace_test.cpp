@@ -1673,7 +1673,8 @@ void a_wait_follows_a_document_made_again() {
   });
   CHECK(waiter.wait_for(20ms) == std::future_status::timeout);
   const std::string_view again[] = {FakeFiles::kA};
-  builder.update(again, again);
+  world.shared.workspaceLock->write(
+      [&](const cursiv::CancellationToken& token) { builder.update(again, again, token); });
   const bool answered = waiter.wait_for(2s) == std::future_status::ready;
   CHECK(answered);
   if (!answered) stop.request_stop();
@@ -3913,9 +3914,7 @@ void a_uri_that_names_no_path_is_a_failed_read() {
   CHECK(support::throws<cursiv::FileSystemError>([&] {
     (void)fs.readFile("http://example.com/a.txt");
   }));
-  CHECK(support::throws<cursiv::FileSystemError>([&] {
-    (void)fs.exists("http://example.com/a.txt");
-  }));
+  CHECK(!fs.exists("http://example.com/a.txt"));
   CHECK(support::throws<cursiv::FileSystemError>([&] {
     (void)fs.stat("untitled:one");
   }));
@@ -5507,22 +5506,22 @@ void an_ascii_line_answers_in_bytes() {
   CHECK(d.positionAt(21) == (cursiv::Position{3, 2}));
 }
 
-// The scan reads eight bytes at a time, so a terminator on a word's last byte
-// and its partner on the next word's first are the pair that must count once.
-void a_pair_across_a_word_still_counts_once() {
-  //                    0123456 7 8
-  const cursiv::TextDocument d = doc("abcdefg\r\nhij");
-  CHECK(d.lineCount() == 2);
-  CHECK(d.positionAt(7) == (cursiv::Position{0, 7}));
-  CHECK(d.positionAt(8) == (cursiv::Position{0, 7}));  // inside the pair
-  CHECK(d.positionAt(9) == (cursiv::Position{1, 0}));
-  const cursiv::TextDocument e = doc("abcdefgh\r\nij");
-  CHECK(e.lineCount() == 2);
-  CHECK(e.positionAt(10) == (cursiv::Position{1, 0}));
-  // A lone byte over 0x7F on the far side of a word boundary marks its line.
-  const cursiv::TextDocument f = doc("abcdefgh\xC3\xA9j\nk");
-  CHECK(f.positionAt(11) == (cursiv::Position{0, 10}));
-  CHECK(f.positionAt(12) == (cursiv::Position{1, 0}));
+// Mixed terminators preserve empty lines and UTF-16 columns at every alignment.
+void mixed_line_breaks_at_every_alignment() {
+  for (cursiv::TextOffset n = 0; n <= 32; ++n) {
+    const std::string prefix(n, 'x');
+    const auto d = doc(prefix + "\r\n" + prefix + "\xC3\xA9j\n\n\r\r\n0123456789abcdef");
+    CHECK(d.lineCount() == 6);
+    CHECK(d.positionAt(n) == (cursiv::Position{0, n}));
+    CHECK(d.positionAt(n + 1) == (cursiv::Position{0, n}));
+    CHECK(d.positionAt(n + 2) == (cursiv::Position{1, 0}));
+    CHECK(d.positionAt(2 * n + 5) == (cursiv::Position{1, n + 2}));
+    CHECK(d.offsetAt({1, n + 1}) == 2 * n + 4);
+    CHECK(d.offsetAt({2, 0}) == 2 * n + 6);
+    CHECK(d.offsetAt({3, 0}) == 2 * n + 7);
+    CHECK(d.offsetAt({4, 0}) == 2 * n + 8);
+    CHECK(d.offsetAt({5, 0}) == 2 * n + 10);
+  }
 }
 
 // One bit per line: the word the bits live in fills at 64, and the line that
@@ -5854,7 +5853,7 @@ void run() {
   a_moved_from_document_forgets_its_lines();
   columns_count_utf16_units();
   an_ascii_line_answers_in_bytes();
-  a_pair_across_a_word_still_counts_once();
+  mixed_line_breaks_at_every_alignment();
   the_flag_holds_past_sixty_four_lines();
   a_far_column_costs_a_block_of_its_line();
   a_line_end_costs_no_count_of_its_line();

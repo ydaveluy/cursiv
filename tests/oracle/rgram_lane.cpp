@@ -31,7 +31,7 @@ constexpr unsigned kWatchSeconds = 10;
 
 // The alarm spans both parser calls and their comparison.
 char gHang[512];
-std::size_t gHangLen = 0;
+[[maybe_unused]] std::size_t gHangLen = 0;
 enum Phase { Reading, FullElection, Comparing };
 volatile std::sig_atomic_t gPhase = Reading;
 

@@ -408,8 +408,9 @@ struct Outputs {
 #endif
     Directory(const Directory&) = delete;
   };
-  struct File { fs::path target, staged, previous; std::optional<std::string> original; };
+  struct File { const fs::path& target; fs::path staged, previous; std::optional<std::string> original; };
   std::map<fs::path, Directory> directories;
+  std::unordered_set<fs::path> targets;
   std::vector<File> files;
 #ifdef __wasi__
   // The build uses native generators. A WASI guest can coordinate only its own writers.
@@ -430,9 +431,12 @@ struct Outputs {
 
   void write(const fs::path& path, std::initializer_list<std::string_view> text,
              std::optional<std::string> original = {}) {
-    auto target = fs::weakly_canonical(path);
-    while (fs::is_symlink(fs::symlink_status(target)))
-      target = fs::weakly_canonical(target.parent_path() / fs::read_symlink(target));
+    auto resolved = fs::weakly_canonical(path);
+    while (fs::is_symlink(fs::symlink_status(resolved)))
+      resolved = fs::weakly_canonical(resolved.parent_path() / fs::read_symlink(resolved));
+    const auto [it, fresh] = targets.insert(std::move(resolved));
+    const auto& target = *it;
+    if (!fresh) throw std::runtime_error("two outputs resolve to " + target.string());
     const auto parent = target.parent_path();
     auto& dir = directories.try_emplace(parent, parent).first->second.stage;
     const auto status = fs::status(target);
@@ -501,7 +505,7 @@ void write_keywords(Outputs& files, const fs::path& path, const std::string& mat
   std::string json{std::istreambuf_iterator<char>(in), {}};
   if (in.is_open() && !in.bad())
     if (auto edited = with_keyword_match(json, match)) {
-      if (*edited != json) files.write(path, {*edited}, std::move(json));
+      files.write(path, {*edited}, std::move(json));
       return;
     }
   throw std::runtime_error(path.string() + " must be JSON with a string at repository.keywords.match");
@@ -754,9 +758,9 @@ int generate(GrammarImage& image, const LowerDesc& desc, const LanguageNames& na
       files.write(fs::path(dir) / name, text);
     };
     emit_drive(cfg, packed, names, write);
-    cfg.swapRecordInputs();
-    write("Ast.cpp", {emit_ast(cfg, packed, ns, names.header, names.grammar)});
-    cfg.swapRecordInputs();
+    write("Ast.cpp", {cfg.withRecordInputs([&] {
+      return emit_ast(cfg, packed, ns, names.header, names.grammar);
+    })});
     write("Grammar.cpp", {grammar_facts(cfg, packed, ns)});
     write("GrammarSource.hpp", {grammar_source(names, dump, wrapped)});
     write("GRAMMAR.txt", {wrapped});

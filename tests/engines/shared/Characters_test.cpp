@@ -373,6 +373,12 @@ void gaps(const cursiv::Parser& p, std::string_view prefix = {}) {
   holds("unless a0b", true);
   holds("ahead a01b", true);
   holds("ahead a02b", false);
+  holds("hasword a0b", true);
+  holds("hasword a 0!b", true);
+  holds("hasword a0$b", false);
+  holds("hasword a0éb", false);
+  holds("isword a0b", true);
+  holds("isword a0!b", false);
   holds("hn a b", true);
   holds("hn ab", false);
   holds(

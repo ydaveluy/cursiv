@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <span>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -31,33 +30,56 @@ struct Routes;
 
 // Shared stacks, identified by one node. Between clears an instance either
 // shares the stacks of the same states (`intern`), or keeps a node per state,
-// parent, end of the text read and token in hand, with the ways readings
-// made it (`push`).
+// parent, place and token in hand, with the ways readings made it (`push`).
+// The nodes `push` made alike but for their parents stand together: readings
+// stand on the first of them, which is the parent of what they push.
 class Cactus {
  public:
   static constexpr TextOffset kNoHeldEnd = kNoStack;
   static_assert(kMaxDocument < kNoHeldEnd);
 
+  // Where a reading stands as it makes a node: the text read past the tokens
+  // of no text, how many of those it took, and its indentation.
+  struct Place {
+    TextOffset end = 0;
+    TextOffset invented = 0;
+    Indented indent{};
+  };
+
   // Forgets every node. The frames of `stack`, then the states `above` it,
   // are then nodes too, each by its place: a reading stands on that stack
   // with none of its frames copied.
   void clear(std::span<const Frame> stack = {}, std::span<const std::uint32_t> above = {}) {
+    _slotBase += static_cast<std::uint32_t>(_nodes.size());
+    if (_slotBase >= kSlotWrap) [[unlikely]] {
+      std::ranges::fill(_slots, 0u);
+      _slotBase = 1;
+    }
+    forget();
+    _waited.clear();
+    _kept = 0;
     _nodes.clear();
     _ways.resize(1);
     _choices.clear();
     _kids.clear();
-    if (!_alternatives.empty()) _alternatives.clear();
-    _others.clear();
-    _alias = 0;
-    _marks.clear();
-    _marked = 0;
+    _alternatives.clear();
+    _entries.clear();
+    _entryBase += static_cast<std::uint32_t>(_entrySlots.size());
+    if (_entryBase == 0) std::ranges::fill(_entrySlots, kNoStack);
+    _joined = 0;
+    _forks.clear();
+    _late.clear();
+    _seen.clear();
+    _seenLinks.clear();
+    _seenOf.clear();
+    _group.clear();
+    _parts = false;
     _revision = 0;
-    _joinBase += static_cast<std::uint32_t>(_joined.size());
-    if (_joinBase == 0) std::ranges::fill(_joined, kNoStack);
     _frames = stack.data();
     _framed = static_cast<std::uint32_t>(stack.size());
     _above.assign(above.begin(), above.end());
     _base = _framed + static_cast<std::uint32_t>(above.size());
+    _fresh = _base;
   }
   // The first node that is no frame of the stack stood on.
   [[nodiscard]] std::uint32_t base() const { return _base; }
@@ -80,36 +102,42 @@ class Cactus {
     return node < _base ? node + 1 : _nodes[node - _base].second;
   }
 
-  // The node of `state` over `parent`: a reading reduces into the same state
-  // again and again, so the first child is asked first.
+  // Canonical readings often reduce to the last child visited from this parent.
   CURSIV_ALWAYS_INLINE std::uint32_t intern(std::uint32_t state, std::uint32_t parent) {
     if (parent >= _base && parent != kNoStack) [[likely]] {
       const std::uint32_t first = _nodes[parent - _base].first;
       if (first != kNoStack && _nodes[first - _base].state == state) [[likely]] return first;
     }
-    const auto at = intern_node(state, parent, parent == kNoStack ? 1u : depth(parent) + 1, 0,
-                                kNoHeldEnd);
+    const auto at = intern_node(state, parent, parent == kNoStack ? 1u : depth(parent) + 1, 0);
     if (parent >= _base && parent != kNoStack) _nodes[parent - _base].first = at;
     return at;
   }
   // A state reached while probing a held token. Its nodes carry no derivations.
   std::uint32_t probe(std::uint32_t state, std::uint32_t parent) {
-    return intern_node(state, parent, 0, kNoToken, kNoHeldEnd);
+    return intern_node(state, parent, 0, kNoToken);
   }
-  struct Pushed { std::uint32_t node; bool shared; };
+  // The node made, whether it was made before, and whether what is read on
+  // from it is read already: it was made before, or it stands with another.
+  struct Pushed {
+    std::uint32_t node;
+    bool shared;
+    bool met;
+  };
   // Intern a forest node and its derivation over the last `count` children.
-  Pushed push(std::uint32_t state, std::uint32_t parent, TextOffset end, std::uint64_t heldHead,
+  Pushed push(std::uint32_t state, std::uint32_t parent, Place place, std::uint64_t heldHead,
               TextOffset heldEnd, Derivation made, std::size_t count);
   std::uint32_t choose(std::uint32_t arm, std::uint32_t path, std::uint32_t pending) {
     _choices.push_back({arm, path, pending});
     return static_cast<std::uint32_t>(_choices.size() - 1);
   }
-  // Append the entire reading, or just the decisions since its last derived node.
-  void append(std::vector<std::uint32_t>& out, std::uint32_t choice, bool pending) const;
+  // Append choices from newest to oldest, stopping at the last derived node when pending.
+  void append_reverse(std::vector<std::uint32_t>& out, std::uint32_t choice, bool pending) const;
   // Changes when an existing node gains a distinct derivation.
   [[nodiscard]] std::uint32_t revision() const { return _revision; }
-  // Descend along the selected route. A reduction keeps its children, while
+  // Descend from the top of a reading. A reduction keeps its children, while
   // a guard inspects the same path without taking any frames off the stack.
+  // Where a node stands for others the way down is the one `routes` pins,
+  // else its own.
   template <bool Inspect = false>
   CURSIV_ALWAYS_INLINE std::uint32_t down(std::uint32_t node, std::uint32_t count,
                                           Routes* routes, bool keep = true) {
@@ -122,42 +150,111 @@ class Cactus {
       if (Inspect && count > node) return kNoStack;
       return node - count;
     }
-    const bool others = !_others.empty();
+    if (Inspect || _parts) [[unlikely]] return descend(node, node, count, 0, *routes, keep, Inspect);
+    const std::uint32_t top = node, whole = count;
     for (; count != 0; --count) {
-      if (Inspect && node == kNoStack) return kNoStack;
-      if (others && node >= _base && _nodes[node - _base].next != kNoStack) [[unlikely]]
-        node = route(node, *routes, Inspect);
-      if constexpr (!Inspect) {
+      if (node >= _base) [[likely]] {
+        Node& n = _nodes[node - _base];
+        if ((n.tag & kStands) != 0) [[unlikely]]
+          return descend(top, node, count, whole - count, *routes, keep, false);
+        if (keep) {
+          if (node >= _fresh && node != top) [[unlikely]] noted(top, node, whole - count, true);
+          n.tag |= kPassed;
+          _kids.push_back(node);
+        }
+        node = n.parent;
+      } else {
         if (keep) _kids.push_back(node);
+        --node;
       }
-      node = parent(node);
     }
     return node;
   }
-  // `node`, made by `push` alike `head` over another parent, stands for
-  // `head`. While both were made the same way over parents alike, their
-  // parents stand so instead, unless a reading went down through `head`'s.
-  void alias(std::uint32_t head, std::uint32_t node, const Tables& t, const CancellationToken& stop);
+  // The readings take a token each from here: the nodes made from now on are
+  // those a node may still come to stand with.
+  void round() {
+    forget();
+    _waited.clear();
+    _fresh = _base + static_cast<std::uint32_t>(_nodes.size());
+    _seen.clear();
+    _seenLinks.clear();
+    _seenOf.clear();
+  }
+  // A reading waits on `node`, made in a round before: a node alike made
+  // this round stands with it.
+  void wait(std::uint32_t node);
+  // The nodes that came to stand with one a reading had gone down already,
+  // each with that one; and they are told.
+  struct Late { std::uint32_t first, node; };
+  [[nodiscard]] std::span<const Late> grown() const { return _late; }
+  void settled() { _late.clear(); }
+  // Each walk that came down through `node` since the round began: the node
+  // it left from and the nodes it took down to `node`.
+  template <class Visit>
+  void walks(std::uint32_t node, Visit&& visit) {
+    if (node < _fresh || node - _fresh >= _seenOf.size()) return;
+    for (std::uint32_t at = _seenOf[node - _fresh]; at != 0; at = _seen[at - 1].next) {
+      const Seen seen = _seen[at - 1];
+      if (seen.links != kNoStack) {
+        visit(seen.top, std::span<const std::uint32_t>(_seenLinks).subspan(seen.links, seen.depth));
+        continue;
+      }
+      _trail.clear();
+      for (std::uint32_t down = seen.top; _trail.size() != seen.depth; down = parent(down))
+        _trail.push_back(down);
+      visit(seen.top, std::span<const std::uint32_t>(_trail));
+    }
+  }
+  // The first of the nodes `node` stands with.
+  [[nodiscard]] std::uint32_t first_of(std::uint32_t node) const {
+    const Node& n = _nodes[node - _base];
+    return (n.tag & kWith) != 0 ? n.last : node;
+  }
+  // Where a reading that comes to stand on a node `push` made by a reduction
+  // goes on from: its state, place, token in hand and indentation.
+  struct Stand {
+    std::uint32_t state;
+    TextOffset at, invented;
+    std::uint64_t held;
+    TextOffset heldEnd;
+    Indented indent;
+  };
+  [[nodiscard]] Stand stand(std::uint32_t node) const {
+    const Node& n = _nodes[node - _base];
+    const TextOffset invented = n.tag >> kTagBits;
+    return {n.state, n.second - invented, invented, n.held, n.heldEnd, n.indent};
+  }
+  // Whether the reduction under way goes down where a node stands for
+  // others: a walk of it met one, or its step set out down a way `pinned`.
+  // It no longer does once over.
+  [[nodiscard]] bool parts() const { return _parts; }
+  void pinned(bool follows) { _parts = follows; }
+  // `push` for the reduction under way and the ways down it takes along:
+  // those that come down to the same state make nodes that stand with its
+  // own, the others are read from the reduction again.
+  [[gnu::cold]] CURSIV_NOINLINE Pushed push_group(std::uint32_t state, std::uint32_t parent,
+                                                  Place place, std::uint64_t heldHead,
+                                                  TextOffset heldEnd, Derivation made,
+                                                  std::size_t count, Routes& routes);
   // Whether a reading on `node` goes down through a node that stands for
   // others.
   [[nodiscard]] bool forks(std::uint32_t node);
+  // Whether some node stands for others.
+  [[nodiscard]] bool branched() const { return _joined != 0; }
   // Each node `node` stands for.
   template <class Visit>
   void others(std::uint32_t node, Visit&& visit) const {
-    for (std::uint32_t at = _nodes[node - _base].next; at != kNoStack; at = _others[at].second)
-      visit(_others[at].first);
+    if ((_nodes[node - _base].tag & kStands) == 0) return;
+    for (std::uint32_t at = _nodes[node - _base].next; at != kNoStack; at = _nodes[at - _base].next)
+      visit(at);
   }
   // What nodes `push` made alike share, whatever their parents: the state,
-  // where the text ends, and the token; and a hash of it.
+  // where the text ends, and the token.
   [[nodiscard]] std::tuple<std::uint32_t, TextOffset, std::uint64_t, TextOffset> key(
       std::uint32_t node) const {
     const Node& n = _nodes[node - _base];
     return {n.state, n.second, n.held, n.heldEnd};
   }
-  [[nodiscard]] std::uint64_t hash(std::uint32_t node) const;
-  // Whether `a` and `b` were each made one way, the same way over kids made
-  // the same way.
-  bool same(std::uint32_t a, std::uint32_t b, const Tables& t, const CancellationToken& stop);
   // Where the kids the next `down` keeps begin.
   [[nodiscard]] std::uint32_t kept() const { return static_cast<std::uint32_t>(_kids.size()); }
 
@@ -181,29 +278,72 @@ class Cactus {
   void settle(std::uint32_t node, std::uint32_t elected) {
     _nodes[node - _base].first = elected;
     _ways[elected].next = kNoStack;
-    _alternatives.erase(node);
+    if (const auto at = node - _base; at < _alternatives.size())
+      _alternatives[at] = {kNoStack, static_cast<std::uint32_t>(_ways.size())};
   }
 
  private:
-  // A canonical node caches its last child and depth in first and second.
-  // A forest node holds its aliases, first derivation and end in next, first and second.
+  // The low bits of `tag`, under the count of tokens of no text its reading
+  // took: a reading went down it; it stands for others; it stands with the
+  // node `last` names; `intern` or `probe` made it.
+  static constexpr std::uint32_t kPassed = 1, kStands = 2, kWith = 4, kPlain = 8;
+  static constexpr unsigned kTagBits = 4;
+  // first and second are the cached child and depth of a canonical stack,
+  // or the head of the derivations and text end of a forest node. The nodes
+  // that stand together are listed by `next` from the first, whose `last`
+  // ends the list.
   struct Node {
+    std::uint32_t state;
+    std::uint32_t second;
     std::uint64_t held;
     TextOffset heldEnd;
-    std::uint32_t state;
     std::uint32_t parent;
-    std::uint32_t next;
-    std::uint32_t first;
-    std::uint32_t second;
+    std::uint32_t tag = 0;
+    std::uint32_t first = kNoStack;
+    std::uint32_t next = kNoStack;
+    std::uint32_t last = kNoStack;
+    Indented indent{};
   };
-  static_assert(sizeof(Node) == 32);
+  static_assert(sizeof(Node) == 48);
 
-  std::uint32_t intern_node(std::uint32_t state, std::uint32_t parent, TextOffset end,
-                            std::uint64_t held, TextOffset heldEnd);
-  // The node `routes` takes where `node` stands for others.
-  CURSIV_NOINLINE std::uint32_t route(std::uint32_t node, Routes& routes, bool inspect);
+  // Where a table keeps the node of a canonical stack, the first of nodes
+  // alike whatever their parents, and the one of those over `parent`.
+  [[nodiscard]] static std::uint32_t place_of(const Node& n);
+  [[nodiscard]] static std::uint32_t place_with(std::uint32_t first, std::uint32_t parent);
+  [[gnu::cold]] CURSIV_NOINLINE void grow(bool front, std::size_t size);
+  // Empties `_front`.
+  void forget() {
+    _frontBase += static_cast<std::uint32_t>(_nodes.size());
+    if (_frontBase >= kSlotWrap) [[unlikely]] {
+      std::ranges::fill(_front, 0u);
+      _frontBase = 1;
+    }
+  }
+  std::uint32_t intern_node(std::uint32_t state, std::uint32_t parent, std::uint32_t depth,
+                            std::uint64_t held);
+  Pushed add_way(std::uint32_t node, Derivation made, std::size_t count);
+  // The rest of a walk down from `top`, `done` nodes down: `count` nodes
+  // from `node`, where nodes stand for others, a guard inspects, or the walk
+  // follows a way pinned. It takes the way `routes` pins, else each node's
+  // own, and has the other ways read from the reduction again; a reduction
+  // takes them along where they are plain.
+  CURSIV_NOINLINE std::uint32_t descend(std::uint32_t top, std::uint32_t node, std::uint32_t count,
+                                        std::uint32_t done, Routes& routes, bool keep, bool inspect);
+  // A walk from `top` comes down through `node`, made this round, `depth`
+  // nodes down, by each node's `own` way or by the last kids kept: it is
+  // read again should `node` gain another to stand with.
+  CURSIV_NOINLINE void noted(std::uint32_t top, std::uint32_t node, std::uint32_t depth, bool own);
 
   std::vector<Node> _nodes;
+  // Per place, the node kept there counted from a base: in `_slots` the
+  // `_kept` nodes of canonical stacks, in `_front` the nodes `push` made
+  // this round and those readings wait on. A slot that names no node is free.
+  std::vector<std::uint32_t> _slots = std::vector<std::uint32_t>(64, 0u);
+  std::vector<std::uint32_t> _front = std::vector<std::uint32_t>(64, 0u);
+  static constexpr std::uint32_t kSlotWrap = 0xC0000000u;
+  std::uint32_t _slotBase = 1, _frontBase = 1;
+  std::uint32_t _kept = 0;
+  std::vector<std::uint32_t> _waited;
   std::vector<Derivation> _ways{Derivation{}};
   std::vector<std::uint32_t> _kids;
   // The stack stood on.
@@ -214,31 +354,36 @@ class Cactus {
   std::uint32_t _revision = 0;
   struct Choice { std::uint32_t arm, path, pending; };
   std::vector<Choice> _choices;
-  // Only a node with competing derivations needs an index.
+  // A settled node retires its indexed ways before floor; its winner stays first.
   struct Alternatives {
-    std::uint32_t first;
-    std::unordered_multimap<std::uint64_t, std::uint32_t> others;
+    std::uint32_t first = kNoStack, floor = 0;
   };
-  std::unordered_map<std::uint32_t, Alternatives> _alternatives;
-  // The nodes a node stands for, each with the next.
-  std::vector<std::pair<std::uint32_t, std::uint32_t>> _others;
-  // Even generation of the alias links. A current fork mark uses bit zero for its answer.
-  std::uint32_t _alias = 0;
-  // Per node `push` made, the node it stands for, and whether a reading went
-  // down through it, as known at the last alias; the kids told so far.
-  struct Mark {
-    std::uint32_t head = kNoStack;
-    bool passed = false;
-    std::uint32_t fork = 0;
-  };
-  std::vector<Mark> _marks;
-  std::size_t _marked = 0;
-  // The pairs of nodes `same` has yet to compare.
-  std::vector<std::pair<std::uint32_t, std::uint32_t>> _pairs;
-  // Slots hold node indices biased by a new table-width on each clear.
-  [[gnu::cold]] CURSIV_NOINLINE void grow_join();
-  std::vector<std::uint32_t> _joined = std::vector<std::uint32_t>(64, kNoStack);
-  std::uint32_t _joinBase = 0;
+  std::vector<Alternatives> _alternatives;
+  struct Alternative { std::uint64_t hash; std::uint32_t node, way; };
+  std::vector<Alternative> _entries;
+  std::vector<std::uint32_t> _entrySlots = std::vector<std::uint32_t>(64, kNoStack);
+  std::uint32_t _entryBase = 0;
+  [[gnu::cold]] CURSIV_NOINLINE void grow_alternatives();
+  // How many nodes came to stand with another, doubled; and per node what
+  // `forks` found at that count, in bit zero.
+  std::uint32_t _joined = 0;
+  std::vector<std::uint32_t> _forks;
+  std::vector<Late> _late;
+  // The first node of the round under way; the walks that came down through
+  // its nodes, each with the nodes it took from `links` on, or kNoStack for
+  // each node's own, and per node of the round the last of them plus one.
+  std::uint32_t _fresh = 0;
+  struct Seen { std::uint32_t top, links, depth, next; };
+  std::vector<Seen> _seen;
+  std::vector<std::uint32_t> _seenLinks, _seenOf, _trail;
+  // The other ways down of the reduction under way: the pin that reads each
+  // by itself, the node it takes where the ways part and the node it comes
+  // down to. They part `_groupRest` nodes above where they come down.
+  struct Member { std::uint32_t pin, node, under; };
+  std::vector<Member> _group;
+  std::vector<std::uint32_t> _groupKids;
+  std::uint32_t _groupRest = 0;
+  bool _parts = false;
 };
 
 // A reading's stack, resume point, text position, token and indentation.
@@ -259,6 +404,8 @@ using SplitSite = decltype(Reading{}.site(0));
 
 struct Explorer : Reading {
   struct Closure;
+  // With `routes` its nodes keep how they were made and stand together where
+  // alike; with `closure` alone an empty reduction it took before ends it.
   struct Options {
     Routes* routes = nullptr;
     Closure* closure = nullptr;
@@ -267,13 +414,10 @@ struct Explorer : Reading {
   Machine& text;
   Cactus& stacks;
   Options options;
-  Closure* const roundClosure;
 
   Explorer(Machine& text, Cactus& stacks, const Reading& reading,
            Options options = {nullptr, nullptr, true})
-      : Reading(reading), text(text), stacks(stacks), options(options), roundClosure(options.closure) {
-    if (options.routes) this->options.closure = nullptr;
-  }
+      : Reading(reading), text(text), stacks(stacks), options(options) {}
 
   Exit step() {
     ++text.explored;
@@ -310,7 +454,16 @@ struct Explorer : Reading {
   static constexpr bool flushed() { return true; }
   static void make_room() {}
   CURSIV_ALWAYS_INLINE void forget(const char*) {}
-  CURSIV_NOINLINE void shift(std::uint32_t state, std::uint32_t, Token token);
+  // The token taken: its node is made by `shifted`, once the step has moved
+  // the indentation.
+  CURSIV_ALWAYS_INLINE void shift(std::uint32_t state, std::uint32_t, Token token) {
+    if (token.end == text.src + token.begin(text)) ++invented;
+    from = under();
+    at = token.end;
+    left = 0;
+    resume = 2 * state;
+    taken = token;
+  }
   template <unsigned Shapes, class Fuse = std::nullptr_t>
   CURSIV_ALWAYS_INLINE NodeCount close(NodeCount open, std::uint32_t, const char*,
                                        Fuse&& = nullptr) {
@@ -319,9 +472,9 @@ struct Explorer : Reading {
   template <class Fuse>
   CURSIV_ALWAYS_INLINE void take(std::uint32_t, std::uint32_t, Fuse&&) {}
   CURSIV_ALWAYS_INLINE void accept() {}
-  CURSIV_ALWAYS_INLINE Exit shifted() {
-    return Exit::shifted;
-  }
+  // Makes the node of the token taken; `Exit::joined` where what is read on
+  // from it is read already.
+  CURSIV_NOINLINE Exit shifted();
   Exit refused(Token held) {
     tok = held;
     resume = 2 * under() + 1;
@@ -343,7 +496,18 @@ struct Explorer : Reading {
   // The node of `state` with `held` in hand or shifted, made by `production`.
   std::uint32_t made(std::uint32_t state, Token held, std::uint32_t production);
 
+  // Whether it took the empty reduction of `production` before from the
+  // same node, place and token.
   bool visited(std::uint32_t production, const char* p, Token held) const;
+  // What the reduction at hand met, 0 for nothing: `kMet`, the node it made
+  // is read on from already; `kParted`, a way down that other nodes stand
+  // with.
+  static constexpr std::uint8_t kMet = 1, kParted = 2;
+  std::uint8_t events = 0;
+  // Has the other ways down read from the reduction again, which step `again`
+  // takes with these operands; true where this reading ends there.
+  [[gnu::cold]] CURSIV_NOINLINE bool parted(State<Explorer>* again, const char* p, NodeCount at,
+                                            const char* tokenEnd, std::uint64_t tokenHead);
 
   // The token it shifted last and the number of zero-width tokens shifted.
   Token taken{nullptr, 0};

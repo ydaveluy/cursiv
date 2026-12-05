@@ -157,6 +157,9 @@ void scanners(const cursiv::Parser& parser) {
   check(parser, "scan:four:A0B0C0D0", {"A0", "B0", "C0", "D0"});
   check(parser, "scan:prefix:A0B0C0D0", {"A0", "B0", "C0", "D0"});
   check(parser, "scan:probe:Z1x", {"Z1x"});
+  check(parser, "scan:direct:Z1x", {"Z1x"});
+  check(parser, "scan:direct:Z1xmore", {});
+  check(parser, "scan:direct:other", {});
   Items tokens(32768, "D0");
   std::string frames;
   frames.reserve(2 * tokens.size());
@@ -320,6 +323,21 @@ void exercise(const cursiv::Parser& parser) {
   check(parser, "manual:", "/**/");
   check(parser, "manual:", "/* *almost/ closed */");
   check(parser, "manual:", "/*unfinished", false);
+  check(parser, "bracket:", "[abc]");
+  // A refused closing bracket leaves the token's text available to recovery.
+  for (const std::string body : {"[abcdefghijklmnop]x]", "[abcdefghijklmnop]x"}) {
+    const std::string prefix = "capture:bracket:";
+    const std::string input = prefix + body;
+    const auto repaired = parser.parse(input);
+    const auto* node = repaired.valueAs<tthrough::Node>();
+    CHECK(repaired.accepted && node && node->text == body);
+    CHECK(repaired.diagnostics.size() == 1);
+    if (repaired.diagnostics.size() == 1) {
+      const auto& d = repaired.diagnostics.front();
+      CHECK(d.kind == cursiv::DiagnosticKind::Replaced);
+      CHECK(d.begin == prefix.size() && d.end == prefix.size() + body.size());
+    }
+  }
   check(parser, "manual:", "/**/trailing*/", false);
   check(parser, "folded:", "[ender EnD");
   check(parser, "folded:", "[EnD");
@@ -343,6 +361,10 @@ void exercise(const cursiv::Parser& parser) {
   check(parser, "inside:", "[aab");
   check(parser, "inside:", "[xaa", false);
   check(parser, "inside:", "[xaac", false);
+  check(parser, "begun:", "[xa");
+  check(parser, "begun:", "[xabc");
+  check(parser, "begun:", "[xa", true, "bza");
+  check(parser, "begun:", "[xab", false);
   for (auto prefix : {"heredoc:", "explicit:"}) {
     check(parser, prefix, "<<<TAG\nTAG");
     check(parser, prefix, "<<<TAG\nbody\n  TAG");

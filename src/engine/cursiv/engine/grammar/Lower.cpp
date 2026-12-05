@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -11,6 +12,7 @@
 #include <utility>
 
 #include "cursiv/grammar/expr.hpp"
+#include "cursiv/engine/grammar/Worklist.hpp"
 #include "cursiv/engine/lexer/LexAutomaton.hpp"
 #include "cursiv/engine/parser/Bits.hpp"
 #include "cursiv/utils/Descent.hpp"
@@ -117,7 +119,7 @@ class Lowering {
     // Virtual-only starts can be shared below a level's gate. Bit zero marks
     // a lexical start; the remaining bits name virtual tokens.
     std::vector<std::uint16_t> virtuals;
-    for (std::uint16_t t = 0; t < _cfg.terminals.size(); ++t)
+    for (std::uint16_t t = 0, end = static_cast<std::uint16_t>(_cfg.terminals.size()); t < end; ++t)
       if (_cfg.terminals[t].body == kNoImage) virtuals.push_back(t);
     std::vector<Bits> first(_cfg.nonterminals);
     std::vector<std::vector<std::uint32_t>> callers(_cfg.nonterminals);
@@ -211,10 +213,11 @@ class Lowering {
     std::vector<std::vector<std::uint32_t>> tested;
     std::map<std::vector<std::uint32_t>, std::uint32_t> listed;
     const auto and_then = [&](std::uint32_t guard, std::span<const std::uint32_t> more) {
-      std::vector<std::uint32_t> list = guard == kNone ? std::vector<std::uint32_t>{} : tested[guard];
-      for (const std::uint32_t g : more)
-        if (const auto at = std::ranges::lower_bound(list, g); at == list.end() || *at != g)
-          list.insert(at, g);
+      std::span<const std::uint32_t> prior;
+      if (guard != kNone) prior = tested[guard];
+      std::vector<std::uint32_t> list;
+      list.reserve(prior.size() + more.size());
+      std::ranges::set_union(prior, more, std::back_inserter(list));
       const auto [known, fresh] = listed.try_emplace(list, static_cast<std::uint32_t>(tested.size()));
       if (fresh) tested.push_back(std::move(list));
       return known->second;
@@ -759,19 +762,15 @@ class Lowering {
     if (_cfg.newline == 0)
       throw Refused("indent_newline_in names trivia, but indent_newline names no line terminal");
     std::vector<std::uint16_t> named;
-    for (std::vector<ImageId> open{_image.indentNewlineIn}; !open.empty();) {
-      const ImageNode n = _image.nodes[open.back()];
-      open.pop_back();
-      if (n.kind == ImageKind::choice) {
-        for (std::uint32_t i = 0; i < n.count; ++i) open.push_back(_image.children[n.first + i]);
-        continue;
-      }
+    const auto choice = [](const ImageNode& n) { return n.kind == ImageKind::choice; };
+    walk(_image.indentNewlineIn, choice, [&](ImageId, const ImageNode& n) {
       if (n.kind != ImageKind::ref || _image.stage(n.a).kind != ImageRuleKind::terminal)
         throw Refused("indent_newline_in names a token that is not trivia");
       named.push_back(terminal_of(n.a));
-    }
+      return true;
+    });
     std::ranges::sort(named);
-    for (std::uint16_t t = 1; t < _cfg.terminals.size(); ++t) {
+    for (std::uint16_t t = 1, end = static_cast<std::uint16_t>(_cfg.terminals.size()); t < end; ++t) {
       const Terminal& x = _cfg.terminals[t];
       if (x.trivia != Trivia::none &&
           (std::ranges::binary_search(named, t) || std::ranges::binary_search(named, x.twin)))
@@ -788,8 +787,6 @@ class Lowering {
   void brackets(ImageId id, std::vector<std::uint16_t>& out) {
     if (id == kNoImage) return;
     if (!named(id, out)) throw Refused("an indentation bracket is not one token");
-    std::ranges::sort(out);
-    out.erase(std::unique(out.begin(), out.end()), out.end());
   }
 
   // Terminal `t` as a scope passes it with `role`: a twin of it where the
@@ -925,10 +922,10 @@ class Lowering {
   // The nonterminal kept in `symbols` for `id`, and whether this call made
   // it: its maker then writes its productions.
   std::pair<std::uint32_t, bool> auxiliary(std::vector<Symbol>& symbols, ImageId id) {
-    if (const Symbol known = slot(symbols, id); known != kNone)
-      return {index_of(known), false};
+    Symbol& known = slot(symbols, id);
+    if (known != kNone) return {index_of(known), false};
     const std::uint32_t nt = _cfg.nonterminals++;
-    slot(symbols, id) = nonterminal(nt);
+    known = nonterminal(nt);
     return {nt, true};
   }
 
@@ -1021,9 +1018,9 @@ class Lowering {
         const auto [nt, made] = auxiliary(nodes(), id);
         put(out, nonterminal(nt));
         if (!made) co_return;
-        Test test = co_await condition(n);
+        std::vector<Test> tests = co_await asks(n);
         produce(nt, {});
-        _cfg.productions.back().tests.push_back(std::move(test));
+        _cfg.productions.back().tests = std::move(tests);
         co_return;
       }
       case ImageKind::implied: {
@@ -1147,6 +1144,53 @@ class Lowering {
     }
   }
 
+  // The tests one of which holds where the condition `n` does. An `&` of a
+  // choice that tests a gap asks each alternative: the gap reads no text.
+  Descent<std::vector<Test>> asks(ImageNode n) {
+    std::vector<Test> all;
+    const auto gap = [&](ImageId id) {
+      const ImageKind kind = _image.nodes[id].kind;
+      return kind == ImageKind::gapHas || kind == ImageKind::gapIs;
+    };
+    const ImageNode tested = _image.nodes[_image.children[n.first]];
+    const auto alternatives = std::span(_image.children).subspan(tested.first, tested.count);
+    if (n.kind != ImageKind::andOf || tested.kind != ImageKind::choice ||
+        std::ranges::none_of(alternatives, gap)) {
+      all.push_back(co_await condition(n));
+      co_return all;
+    }
+    std::size_t groups[2]{alternatives.size(), alternatives.size()};
+    for (std::uint32_t i = 0; i < tested.count; ++i) {
+      // Read by its place: lowering an alternative may grow the children.
+      const ImageId child = _image.children[tested.first + i];
+      if (gap(child)) {
+        gap_of(child, false, all.emplace_back());
+        continue;
+      }
+      ImageNode alternative;
+      alternative.kind = ImageKind::andOf;
+      alternative.first = tested.first + i;
+      alternative.count = 1;
+      Test test = co_await condition(alternative);
+      // Token alternatives share their first test in each election mode.
+      auto& group = groups[test.elected];
+      if (test.condition == 0 && group < all.size()) {
+        auto& ahead = all[group].ahead;
+        ahead.insert(ahead.end(), test.ahead.begin(), test.ahead.end());
+      } else {
+        if (test.condition == 0) group = all.size();
+        all.push_back(std::move(test));
+      }
+    }
+    for (const auto group : groups) {
+      if (group == alternatives.size()) continue;
+      auto& ahead = all[group].ahead;
+      std::ranges::sort(ahead);
+      ahead.erase(std::ranges::unique(ahead).begin(), ahead.end());
+    }
+    co_return all;
+  }
+
   // What the condition `n`, an `&e` or a `!e`, asks of the text that comes.
   Descent<Test> condition(ImageNode n) {
     Test test;
@@ -1154,8 +1198,6 @@ class Lowering {
     test.elected = _image.nodes[_image.children[n.first]].kind == ImageKind::trigger;
     const bool outer = std::exchange(_conditional, true);
     if (named(_image.children[n.first], test.ahead)) {
-      std::ranges::sort(test.ahead);
-      test.ahead.erase(std::unique(test.ahead.begin(), test.ahead.end()), test.ahead.end());
       _conditional = outer;
       co_return test;
     }
@@ -1179,17 +1221,13 @@ class Lowering {
     // The data rules the image `id` calls, each where it is named.
     const auto calls = [&](ImageId id) {
       std::vector<std::uint32_t> out;
-      for (std::vector<ImageId> open{id}; !open.empty();) {
-        const ImageNode n = _image.nodes[open.back()];
-        open.pop_back();
+      const auto expands = [](const ImageNode& n) { return n.kind != ImageKind::embed && n.kind != ImageKind::ref; };
+      walk(id, expands, [&](ImageId, const ImageNode& n) {
         if (n.kind == ImageKind::embed)
           throw Refused("`section<G>(open, close)` is allowed in a rule, not in a condition");
-        if (n.kind == ImageKind::ref) {
-          if (_image.stage(n.a).kind == ImageRuleKind::data) out.push_back(n.a);
-          continue;
-        }
-        for (std::uint32_t i = 0; i < n.count; ++i) open.push_back(_image.children[n.first + i]);
-      }
+        if (_image.stage(n.a).kind == ImageRuleKind::data) out.push_back(n.a);
+        return true;
+      });
       if (_reads.size() < _image.rules.size()) _reads.resize(_image.rules.size(), 0);
       return out;
     };
@@ -1369,19 +1407,35 @@ class Lowering {
     _unordered = outer;
   }
 
-  // The terminals a condition names, where it tests one token, the next:
-  // the tokens it is true of. False where it reads more than a token.
-  bool named(ImageId id, std::vector<std::uint16_t>& out) {
-    std::vector<ImageId> open{id};
-    while (!open.empty()) {
-      const ImageId at = open.back();
+  // Expand each shared expression once, visiting the leaves in stack order.
+  bool walk(ImageId id, auto expands, auto leaf) {
+    _expanded.next();
+    std::vector<ImageId> open;
+    for (;;) {
+      const ImageNode n = _image.nodes[id];
+      if (expands(n)) {
+        if (n.count && _expanded.first(id))
+          for (std::uint32_t i = 0; i < n.count; ++i) open.push_back(_image.children[n.first + i]);
+      } else if (!leaf(id, n)) return false;
+      if (open.empty()) return true;
+      id = open.back();
       open.pop_back();
-      const ImageNode n = _image.nodes[at];
+    }
+  }
+
+  // The distinct terminals a condition names, ascending, when it tests one token.
+  bool named(ImageId id, std::vector<std::uint16_t>& out) {
+    const auto expands = [](const ImageNode& n) {
+      return n.kind == ImageKind::choice || n.kind == ImageKind::doc || n.kind == ImageKind::trigger ||
+             (n.kind == ImageKind::seq && n.count == 1);
+    };
+    const auto terminal = [&](ImageId at, const ImageNode& n) {
       switch (n.kind) {
         case ImageKind::lit:
         case ImageKind::cpset:
         case ImageKind::byte:
         case ImageKind::through:
+        case ImageKind::scan:
           out.push_back(static_cast<std::uint16_t>(unread(token(at))));
           break;
         case ImageKind::eof:
@@ -1397,21 +1451,14 @@ class Lowering {
           out.push_back(static_cast<std::uint16_t>(unread(s)));
           break;
         }
-        case ImageKind::choice:
-        case ImageKind::doc:
-        case ImageKind::trigger:
-          for (std::uint32_t i = 0; i < n.count; ++i) open.push_back(_image.children[n.first + i]);
-          break;
-        case ImageKind::seq:
-          if (n.count == 1) {
-            open.push_back(_image.children[n.first]);
-            break;
-          }
-          [[fallthrough]];
         default:
           return false;
       }
-    }
+      return true;
+    };
+    if (!walk(id, expands, terminal)) return false;
+    std::ranges::sort(out);
+    out.erase(std::unique(out.begin(), out.end()), out.end());
     return true;
   }
 
@@ -1597,6 +1644,7 @@ class Lowering {
   std::map<std::pair<std::uint16_t, Trivia>, std::uint16_t> _twins;
   // Per image node in postorder, whether it holds a nest of its own context.
   std::vector<std::uint8_t> _wraps;
+  VisitMarks _expanded;
   // The unordered group whose prefix each marked nonterminal carries.
   std::vector<std::uint32_t> _prefixes;
   std::uint32_t _unordered = kNone;

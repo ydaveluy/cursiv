@@ -103,6 +103,36 @@ constexpr std::string_view kRequirements =
     "req Req1 \"covered\" applicable for Win\n"
     "req Alpha \"neither numbered nor covered\"\n";
 
+void each_requirement_keeps_its_own_environment_sites(bool missing) {
+  World world;
+  constexpr std::size_t count = 33'001;
+  std::string source = "environment A: 'first'\nenvironment B: 'second'\n"
+                       "req R1 'empty'\nreq R2 'many' applicable for B /* first */";
+  for (std::size_t i = 1; i < count; ++i) {
+    if (missing && i == count - 2) source += ',';
+    source += i % 2 ? ", A" : ", B";
+  }
+  source += "\nreq R3 'one' applicable for A\n";
+  world.add("file:///w/a.req", std::move(source));
+  world.build();
+  const auto& result = world.opened.front()->parseResult;
+  CHECK(result.cst().recovered() == missing);
+  const auto* model = result.valueAs<req::ast::RequirementModel>();
+  CHECK(model && model->requirements.size() == 3 && model->environments.size() == 2);
+  if (!model || model->requirements.size() != 3 || model->environments.size() != 2) return;
+  const auto& many = *model->requirements[1];
+  CHECK(model->requirements[0]->environments.empty());
+  CHECK(many.name == "R2" && many.text == "many" && many.environments.size() == count);
+  CHECK(model->requirements[2]->environments.size() == 1);
+  if (many.environments.size() != count || model->requirements[2]->environments.size() != 1) return;
+  for (std::size_t i = 0; i < many.environments.size(); ++i) {
+    const auto* target = model->environments[i % 2 ? 0 : 1];
+    CHECK(many.environments[i].refText == target->name);
+    CHECK(many.environments[i].get() == target);
+  }
+  CHECK(model->requirements[2]->environments[0].get() == model->environments[0]);
+}
+
 // The `.req` half: a name with no digit, and a requirement no test names.
 void a_requirement_says_what_it_lacks() {
   World world;
@@ -505,6 +535,7 @@ void simultaneous_coverage_checks_scan_the_workspace_once() {
 
 int main() {
   cursiv::test::countExpectations();
+  for (bool missing : {false, true}) each_requirement_keeps_its_own_environment_sites(missing);
   a_requirement_says_what_it_lacks();
   an_uncovered_requirement_is_the_workspace_speaking();
   a_test_says_what_it_lacks();

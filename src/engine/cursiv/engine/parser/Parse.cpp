@@ -12,17 +12,20 @@
 
 namespace cursiv::engine {
 
-void Machine::flush() {
+NodeCount Machine::flush() {
   const NodeCount before = tape.records();
-  for (const Hidden& x : pending)
+  for (const Hidden& x : pending) {
+    before_leaf(x.begin);
     if (x.entry == kSkippedElement) [[unlikely]]
       tape.repairedLeaf(x.begin, x.end, x.entry);
     else
       tape.hidden(x.begin, x.end, x.entry);
+  }
   pending.clear();
   const NodeCount after = tape.records();
   for (Frame* f = top; f != frames && f[-1].open == before; --f)
     f[-1].open = after;
+  return after;
 }
 
 void Machine::capture_prefix(NodeCount open) {
@@ -53,60 +56,75 @@ void Machine::recall_prefix(NodeCount open, std::uint32_t depth) {
   if (!tape.room()) tape.makeRoom(std::size_t{tape.records()} + 1);
 }
 
-void Machine::place_prefixes() {
+void Machine::place_records() {
+  const bool recalled = prefixes && !prefixes->recalls.empty();
+  if (!recalled && !disordered) return;
   const auto n = tape.records();
-  // Link each newly written block before its operand in constant time.
-  std::vector<NodeCount> first(n), prev(n);
-  NodeCount tail = kNoNode, at = 0;
   unsigned work = 0;
   const auto watch = [&] { if ((++work & 4095u) == 0) throwIfCancelled(stop); };
-  const auto append = [&](NodeCount end) {
-    while (at < end) {
-      watch();
-      first[at] = at;
-      prev[at] = tail;
-      tail = at++;
-    }
-  };
-  for (const auto& moved : prefixes->recalls) {
-    append(moved.from);
-    const auto last = tail;
-    const auto following = moved.open < at ? tape.at(first[moved.open]).begin
-                                           : static_cast<TextOffset>(end - src);
-    if (moved.open < at) tail = prev[first[moved.open]];
-    const auto preceding = tail == kNoNode ? TextOffset{0} : tape.at(tail).end;
-    for (NodeCount i = 0; i < moved.count; ++i) {
-      auto& node = tape.at(at + i);
-      const auto& original = prefixes->records[moved.source + i];
-      if (original.begin == original.end) {
-        // Lookahead can place an empty prefix beyond its operand's first empty child.
-        node.begin = node.end = std::clamp(original.begin, preceding, following);
-      } else {
-        node.begin = original.begin;
-        node.end = original.end;
+  if (recalled) {
+    // Link each newly written block before its operand in constant time.
+    std::vector<NodeCount> first(n), prev(n);
+    NodeCount tail = kNoNode, at = 0;
+    const auto append = [&](NodeCount end) {
+      while (at < end) {
+        watch();
+        first[at] = at;
+        prev[at] = tail;
+        tail = at++;
+      }
+    };
+    for (const auto& moved : prefixes->recalls) {
+      append(moved.from);
+      const auto last = tail;
+      const auto following = moved.open < at ? tape.at(first[moved.open]).begin
+                                             : static_cast<TextOffset>(end - src);
+      if (moved.open < at) tail = prev[first[moved.open]];
+      const auto preceding = tail == kNoNode ? TextOffset{0} : std::min(tape.at(tail).end, following);
+      for (NodeCount i = 0; i < moved.count; ++i) {
+        auto& node = tape.at(at + i);
+        const auto& original = prefixes->records[moved.source + i];
+        if (original.begin == original.end) {
+          // Lookahead can place an empty prefix beyond its operand's first empty child.
+          node.begin = node.end = std::clamp(original.begin, preceding, following);
+        } else {
+          node.begin = original.begin;
+          node.end = original.end;
+        }
+      }
+      append(at + moved.count);
+      if (moved.open < moved.from) {
+        prev[first[moved.open]] = tail;
+        first[moved.open] = moved.from;
+        tail = last;
       }
     }
-    append(at + moved.count);
-    if (moved.open < moved.from) {
-      prev[first[moved.open]] = tail;
-      first[moved.open] = moved.from;
-      tail = last;
+    append(n);
+    for (NodeCount i = n; i-- > 0; tail = prev[tail]) { watch(); first[i] = tail; }
+    for (NodeCount i = 0; i < n; ++i) {
+      if (first[i] == i) continue;
+      const auto saved = tape.at(i);
+      auto at = i;
+      while (first[at] != i) {
+        watch();
+        const auto from = std::exchange(first[at], at);
+        tape.at(at) = tape.at(from);
+        at = from;
+      }
+      first[at] = at;
+      tape.at(at) = saved;
     }
   }
-  append(n);
-  for (NodeCount i = n; i-- > 0; tail = prev[tail]) { watch(); first[i] = tail; }
-  for (NodeCount i = 0; i < n; ++i) {
-    if (first[i] == i) continue;
-    const auto saved = tape.at(i);
-    auto at = i;
-    while (first[at] != i) {
+  if (disordered) {
+    // Resolve empty lookahead anchors against the text actually written next.
+    auto next = static_cast<TextOffset>(end - src);
+    for (NodeCount i = n; i-- > 0;) {
       watch();
-      const auto from = std::exchange(first[at], at);
-      tape.at(at) = tape.at(from);
-      at = from;
+      auto& node = tape.at(i);
+      if (node.subtreeSize != 1) continue;
+      if (node.begin == node.end) node.begin = node.end = std::min(node.begin, next);
+      next = node.begin;
     }
-    first[at] = at;
-    tape.at(at) = saved;
   }
   for (NodeCount i = 0; i < n; ++i) {
     watch();
@@ -119,9 +137,9 @@ void Machine::place_prefixes() {
 }
 
 void Machine::accept() {
-  if (prefixes && !prefixes->recalls.empty()) place_prefixes();
   root = tape.records() - 1;
   flush();
+  place_records();
   const auto skipped = [&](NodeCount id) { return tape.at(id).element() == kSkippedElement; };
   const auto apart = [&](NodeCount id) { return tape.at(id).isHidden() || skipped(id); };
   CstNode whole = tape.at(root);
@@ -265,33 +283,40 @@ void Machine::indent(Indented& at, Token tok, bool muted) {
       }
     }
     if (known == &levels) {
-      at.level = static_cast<std::uint32_t>(levels.inherited() + levels.opened.size() + 1);
+      const auto made = static_cast<std::uint32_t>(levels.inherited() + levels.opened.size() + 1);
       if (follows && levels.ordered == levels.opened.size()) {
+        levels.opened.push_back(opening);
         ++levels.ordered;
       } else {
-        const auto [it, fresh] = levels.rest.try_emplace(key, at.level);
+        const auto [it, fresh] = levels.rest.try_emplace(key, made);
         if (!fresh) { at.level = it->second; return; }
+        try {
+          levels.opened.push_back(opening);
+        } catch (...) {
+          levels.rest.erase(it);
+          throw;
+        }
       }
-      break;
+      at.level = made;
+      return;
     }
     if (const auto it = known->rest.find(key); it != known->rest.end()) {
       at.level = it->second;
       return;
     }
   }
-  levels.opened.push_back(opening);
 }
 
 std::uint32_t Machine::Levels::opening(std::uint32_t bracket, bool mutes) {
   const std::size_t b = bracket >> 1, n = base ? base->brackets.size() : 0;
   if (n == 0 && brackets.empty()) brackets.emplace_back();
   if (b < n && base->brackets[b].inner[mutes] != 0) return base->brackets[b].inner[mutes];
-  std::uint32_t& known = b < n ? innerOfBase[std::uint64_t{bracket} << 1 | mutes] : brackets[b - n].inner[mutes];
-  if (known != 0) return known;
+  auto* inherited = b < n ? &innerOfBase[std::uint64_t{bracket} << 1 | mutes] : nullptr;
+  const auto slot = [&]() -> std::uint32_t& { return inherited ? *inherited : brackets[b - n].inner[mutes]; };
+  if (const auto known = slot()) return known;
   const auto made = static_cast<std::uint32_t>((n + brackets.size()) << 1 | mutes);
-  known = made;
   brackets.push_back({bracket, {}});
-  return made;
+  return slot() = made;
 }
 
 Token Machine::line_in_trivia(const char* p, Token tok, std::uint32_t state, Indented at) {
@@ -334,7 +359,7 @@ Token Machine::indentation(const char* p, Indented& at) {
   }
   const auto blanks = lineBlanks;
   const char* q = blanks.data() + blanks.size();
-  if (q == end ? ended == kEndOfInput : *q == '\n' || *q == '\r') return Token{nullptr, 0};
+  if (observe_end(q == end) ? ended == kEndOfInput : *q == '\n' || *q == '\r') return Token{nullptr, 0};
   const auto spelled = [&](std::uint32_t l) {
     return l == 0 ? std::string_view{}
                   : std::string_view(src + levels[l].begin, levels[l].length);
@@ -369,7 +394,7 @@ Token Machine::indentation(const char* p, Indented& at) {
 bool Machine::walks_to_line(const char* p, std::uint16_t mode) {
   for (const char* q = p;;) {
     // The end of the text ends the line as its terminal does.
-    if (q == end) return ended == kEndOfInput;
+    if (observe_end(q == end)) return ended == kEndOfInput;
     const Token x = walk(q, mode, 1, q);
     if (x.end <= q || x.terminal() >= t.terminalCount) return false;
     if (t.terminalTrivia[x.terminal()] == Trivia::none) return t.inSet(t.lines, x.terminal());
@@ -488,6 +513,11 @@ bool Machine::tied(Token tok, std::uint32_t tie) const {
 
 bool Machine::reads_as(Token tok, std::uint32_t mode, std::uint16_t terminal) {
   const char* const begin = src + tok.begin(*this);
+  // A matcher may start before the first byte if the DFA root has an accept set.
+  if (begin < tok.end && begin < mark && t.lexStates[1].accept == 0) {
+    const auto state = t.transition(1, t.byteClass[byte_at(begin)]);
+    if (!t.inSet(t.lexStates[state].reach, terminal)) return false;
+  }
   const Token again = carried_line(tok) ? line_at(begin, mode) : walk(begin, mode, 1, begin);
   return again.end == tok.end && again.terminal() == terminal && rank(again) == rank(tok);
 }
@@ -509,11 +539,15 @@ Token Machine::read_slow(Token x, unsigned mode, bool keep, Reader lex) {
       watch(p);
       if (p >= end) return token(static_cast<TextOffset>(end - src), end, ended);
     } else {
-      x = walk(p, mode, 1, p);
-      const auto trivia = t.terminalTrivia[x.terminal()];
-      if (trivia == Trivia::none) return x;
-      if (keep && trivia == Trivia::hidden) hide(x.begin(*this), x.end, t.terminalEntry[x.terminal()]);
-      p = x.end;
+      // The bytes the reader dropped are walked up to their end, each token once.
+      const char* const dropped = p + (x.head >> 32);
+      do {
+        x = walk(p, mode, 1, p);
+        const auto trivia = t.terminalTrivia[x.terminal()];
+        if (trivia == Trivia::none) return x;
+        if (keep && trivia == Trivia::hidden) hide(x.begin(*this), x.end, t.terminalEntry[x.terminal()]);
+        p = x.end;
+      } while (p < dropped);
     }
     x = lex(*this, p, mode);
   } while (x.terminal() >= kLexStop);
@@ -544,7 +578,7 @@ const char* Machine::run_on(std::uint32_t run, const char* p) {
     }
     const char* const until = std::min(mark, next);
     p = t.runScanners[run](in, p, until);
-    if (p < until || p == end) {
+    if (p < until || observe_end(p == end)) {
       if (p - src - static_cast<TextOffset>(place) >= kQuietSpan)
         stretches.insert_or_assign(place, Stretch{static_cast<TextOffset>(p - src)});
       return p;
@@ -699,7 +733,7 @@ bool parse(const Tables& tables, std::string_view text, Cst& cst,
   text = cst.text();
   CstBuilder builder(cst);
   reserve_for(builder.stream(), text.size());
-  for (bool speculate = tables.predict != nullptr;; speculate = false) {
+  for (bool speculate = true;; speculate = false) {
     CstRun::Watch watch(builder.stream(), cancelToken);
     Machine machine(tables, text, builder.stream(), cancelToken);
     bool retry = false;
@@ -709,7 +743,7 @@ bool parse(const Tables& tables, std::string_view text, Cst& cst,
       continue;
     }
     const bool accepted = exit == Exit::accepted || repair(machine, builder);
-    if (!accepted && machine.prefixes && !machine.prefixes->recalls.empty()) machine.place_prefixes();
+    if (!accepted) machine.place_records();
     builder.finish(accepted ? machine.root : kNoNode, accepted);
     return accepted;
   }

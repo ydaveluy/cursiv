@@ -301,10 +301,9 @@ void a_call_of_one_token_gives_that_token(const cursiv::Parser& parser) {
   check(parser, "l a literal b", "a|LITERAL|b");
 }
 
-void a_misspelt_token_keeps_its_text_in_a_call(const cursiv::Parser& parser) {
-  check(parser, "p litera;", "litera", {}, true);
-  check(parser, "l a litera b", "a|LITERA|b", {}, true);
-  check(parser, "k litera;", "", "LITERA", true);
+void a_misspelt_token_yields_no_converted_value(const cursiv::Parser& parser) {
+  for (const auto source : {"p litera;", "l a litera b", "k litera;"})
+    check(parser, source, {}, {}, true);
 }
 
 // A text nested deep on either side, each level answering what it read or a
@@ -358,7 +357,7 @@ void every_engine(const cursiv::Parser& parser) {
   a_call_that_read_nothing_is_an_empty_part(parser);
   a_token_whose_converter_is_no_text_gives_its_spelling(parser);
   a_call_of_one_token_gives_that_token(parser);
-  a_misspelt_token_keeps_its_text_in_a_call(parser);
+  a_misspelt_token_yields_no_converted_value(parser);
   a_nested_text_is_kept_in_a_few_times_its_length(parser);
 }
 

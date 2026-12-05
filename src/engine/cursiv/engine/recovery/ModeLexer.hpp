@@ -24,34 +24,42 @@ struct Ending {
 };
 
 struct ModeLexer {
-  // The mode of `state`: the terminals it acts on, and the trivia. With
-  // `fault`, the mode the text of a fault there is read in.
-  ModeLexer(Machine& machine, std::uint32_t state, bool fault = false)
-      : m(machine), t(machine.t),
-        mode(fault ? t.modeFault[t.stateMode[state]] : t.stateMode[state]),
-        win(t.modes[mode].win),
-        onward(t.modes[mode].onward),
-        follow(fault ? nullptr : t.setOf(t.followOf[state])) {}
+  Machine& m;
+  // A fault mode has no LR follow set.
+  std::uint16_t mode, followSet;
 
+  ModeLexer(Machine& machine, std::uint32_t state, Indented where)
+      : m(machine), mode(m.t.readMode(state, where.muted())), followSet(m.t.followOf[state]) {}
+  ModeLexer fault() const {
+    ModeLexer fault = *this;
+    fault.mode = m.t.modeFault[mode];
+    fault.followSet = kNoToken;
+    return fault;
+  }
+  std::uint64_t key(TextOffset at) const {
+    return std::uint64_t{mode} << 48 | std::uint64_t{followSet} << 32 | at;
+  }
   // Whether a terminal of the mode ends in `s` or past it.
   [[nodiscard]] bool lives(std::uint16_t s) const {
-    return s != 0 && (accepts(s) || ((onward[s >> 3] >> (s & 7)) & 1) != 0);
+    return s != 0 && (accepts(s) || lex_continues(m.t.modes[mode].onward, s));
   }
   // Whether mode `other` reads in `s` as this one does.
   [[nodiscard]] bool alike(std::uint16_t other, std::uint16_t s) const {
-    const LexMode& o = t.modes[other];
-    const std::uint16_t accept = t.lexStates[s].accept;
-    return win.at(0, accept) == o.win.at(0, accept) &&
-           (((onward[s >> 3] ^ o.onward[s >> 3]) >> (s & 7)) & 1) == 0;
+    const auto& here = m.t.modes[mode];
+    const auto& there = m.t.modes[other];
+    const std::uint16_t accept = m.t.lexStates[s].accept;
+    return here.win.at(0, accept) == there.win.at(0, accept) &&
+           lex_continues(here.onward, s) == lex_continues(there.onward, s);
   }
   // Whether the mode reads `terminal`.
   [[nodiscard]] bool reads(std::uint16_t terminal) const {
-    return follow == nullptr || t.terminalTrivia[terminal] != Trivia::none ||
-           ((follow[terminal / 64] >> (terminal % 64)) & 1) != 0;
+    return followSet == kNoToken || m.t.terminalTrivia[terminal] != Trivia::none ||
+           m.t.inSet(followSet, terminal);
   }
   // The terminal of the mode that `s` leads to, the one the lexer ranks
   // first: what a token's body waits for. `kNoToken` for none.
   [[nodiscard]] std::uint16_t leads_to(std::uint16_t s) const {
+    const Tables& t = m.t;
     const std::uint64_t* reach = t.setOf(t.lexStates[s].reach);
     std::uint16_t first = kNoToken;
     for (std::uint32_t w = 0; w < t.followWords; ++w)
@@ -65,6 +73,7 @@ struct ModeLexer {
   }
   // Whether a terminal of `set` ends in `s` or past it.
   [[nodiscard]] bool reaches(std::uint16_t s, const std::vector<std::uint64_t>& set) const {
+    const Tables& t = m.t;
     const std::uint64_t* reach = t.setOf(t.lexStates[s].reach);
     for (std::uint32_t w = 0; w < t.followWords; ++w)
       if ((reach[w] & set[w]) != 0) return true;
@@ -73,31 +82,29 @@ struct ModeLexer {
   // The state byte `b` leads to from `s`, none where the mode reads nothing
   // through it.
   [[nodiscard]] std::uint16_t step(std::uint16_t s, unsigned char b) const {
-    const std::uint16_t to = t.transition(s, t.byteClass[b]);
+    const std::uint16_t to = m.t.transition(s, m.t.byteClass[b]);
     return lives(to) ? to : std::uint16_t{0};
   }
+  std::uint16_t winner(std::uint16_t s) const {
+    return m.t.modes[mode].win.at(0, m.t.lexStates[s].accept);
+  }
   // Whether a terminal of the mode ends in `s`.
-  [[nodiscard]] bool accepts(std::uint16_t s) const { return win.at(0, t.lexStates[s].accept) != kWinNone; }
-  // What the mode reads with the automaton in `s` at `p`: nothing where the
-  // terminal would end before the text, past bytes a fault invented.
-  [[nodiscard]] Ending ending(std::uint16_t s, TextOffset p, LexWork& work) const {
-    // The first bytes of a terminal the matcher reads end nothing.
-    LexResolution r = m.reading(win.at(0, t.lexStates[s].accept), m.src + p, &work);
-    while (r.test == LexTest::match) r = m.reading(r.otherwise, m.src + p, &work);
+  [[nodiscard]] bool accepts(std::uint16_t s) const { return winner(s) != kWinNone; }
+  // Visit matchers in lexical rank order and return the first ordinary ending.
+  template <class Match>
+  Ending ending(std::uint16_t s, TextOffset p, LexWork& work, Match match) const {
+    auto r = m.reading(winner(s), m.src + p, &work);
+    while (r.test == LexTest::match && !work.cut) {
+      match(r);
+      r = m.reading(r.otherwise, m.src + p, &work);
+    }
     if (work.cut || r.token == kNoToken || r.back > p) return {};
     return {r.token, r.test == LexTest::word && r.otherwise < kWinNone ? r.otherwise : kNoToken,
             p - r.back, r.back != 0 || r.test != LexTest::none, r.literal};
   }
-
-  Machine& m;
-  const Tables& t;
-  std::uint16_t mode;
-  // How the mode reads each set of terminals ending together.
-  LexBlocks win;
-  // Per state, whether a terminal of the mode ends past it.
-  const std::uint8_t* onward;
-  // The terminals the state acts on; none for a fault mode.
-  const std::uint64_t* follow;
+  Ending ending(std::uint16_t s, TextOffset p, LexWork& work) const {
+    return ending(s, p, work, [](const LexResolution&) {});
+  }
 };
 
 }  // namespace cursiv::engine

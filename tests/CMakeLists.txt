@@ -37,3 +37,8 @@ endif()
 include(cmake/BatchLanguages.cmake)
 include(cmake/BatchTests.cmake)
 cursiv_batch_tests()
+
+option(CURSIV_LIBFUZZER "Build the libFuzzer harnesses (clang)" OFF)
+if(CURSIV_LIBFUZZER)
+  add_subdirectory(fuzz)
+endif()

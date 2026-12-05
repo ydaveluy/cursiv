@@ -8,7 +8,6 @@
 #include <vector>
 
 #include "cursiv/grammar/Association.hpp"
-#include "cursiv/utils/Descent.hpp"
 
 // A grammar as flat data: its types become constant descriptors
 // (`ImageOf.hpp`) interned into vectors that ordinary code reads. Two
@@ -223,7 +222,6 @@ struct GrammarImage {
   ImageId bare(ImageId id);
 
  private:
-  detail::Descent<ImageId> make_node(const ImageDesc& desc, bool folded);
   std::vector<ImageId> _bare;
 
   std::unordered_map<const ImageDesc*, ImageId> _nodes;

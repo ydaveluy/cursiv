@@ -40,6 +40,9 @@ struct LrState {
   // The terminals a merge of contexts may have given it, which may stand
   // where a terminal it reads does: its stack may not take them. Ascending.
   std::vector<std::uint16_t> doubted;
+  // The terminals it reduces on only for a token in hand that a gate let
+  // through: its lexer reads none of them. Ascending.
+  std::vector<std::uint16_t> through;
 };
 
 struct LrAutomaton {

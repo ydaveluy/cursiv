@@ -24,7 +24,9 @@
 #include "conv/generated/G/Module.hpp"
 #include "core/syntax-tree/ConvertGrammars.hpp"
 #include "cursiv/Check.hpp"
+#include "cursiv/engine/grammar/Cfg.hpp"
 #include "cursiv/engine/parser/Explorer.hpp"
+#include "cursiv/engine/parser/Routes.hpp"
 #include "cursiv/execution/TaskQueue.hpp"
 #include "cursiv/execution/WorkerPool.hpp"
 #include "cursiv/parser/Parser.hpp"
@@ -1035,25 +1037,178 @@ void a_join_writes_its_parts_where_they_stay() {
   CHECK(joined == left + right);
 }
 
+void a_refused_action_entry_can_be_retried() {
+  using namespace cursiv::engine::gen;
+  for (int step = 0;; ++step) {
+    Cfg cfg;
+    fail_allocation(step);
+    try {
+      (void)cfg.extended(kNone, 1);
+    } catch (const std::bad_alloc&) {
+      failAfter.store(-1);
+      CHECK(cfg.entries.empty());
+      const auto other = cfg.extended(kNone, 2);
+      const auto retried = cfg.extended(kNone, 1);
+      CHECK(other != retried && cfg.entries.size() == 2);
+      CHECK(cfg.extended(kNone, 1) == retried);
+      continue;
+    }
+    failAfter.store(-1);
+    break;
+  }
+}
+
+void a_refused_lexical_tie_can_be_retried() {
+  using namespace cursiv::engine;
+  for (bool wide : {false, true}) {
+    for (int step = 0;; ++step) {
+      Tables tables{};
+      cursiv::CstRun tape;
+      Machine m(tables, "ab", tape, cursiv::kNoCancel);
+      const auto tok = token(1, m.end, 1);
+      if (wide)
+        for (std::uint16_t t = 0; t < Token::kGroupMask; ++t) (void)m.grouped(tok, {t});
+      std::vector<std::uint16_t> peers{4096, 4097};
+      fail_allocation(step);
+      try {
+        (void)m.grouped(tok, std::move(peers));
+      } catch (const std::bad_alloc&) {
+        failAfter.store(-1);
+        const auto other = m.grouped(tok, {4098});
+        const auto retried = m.grouped(tok, {4097, 4096});
+        CHECK(other.head != retried.head && retried.begin(m) == 1);
+        CHECK(m.reads_tied(retried, 4096) && !m.reads_tied(retried, 4098));
+        continue;
+      }
+      failAfter.store(-1);
+      break;
+    }
+  }
+}
+
+void a_refused_forest_derivation_can_be_retried() {
+  using namespace cursiv::engine;
+  for (bool sibling : {false, true}) {
+    for (int step = 0;; ++step) {
+      Cactus graph;
+      const std::array<Frame, 2> frames{};
+      graph.clear(frames);
+      const auto push = [&](unsigned parent, unsigned production) {
+        return graph.push(7, parent, {4}, 0, Cactus::kNoHeldEnd, {.production = production}, 0);
+      };
+      const auto first = push(0, 1).node;
+      const auto original = graph.ways(first);
+      Routes routes;
+      (void)graph.down(first, 1, &routes);
+      fail_allocation(step);
+      try {
+        (void)push(sibling, 2);
+      } catch (const std::bad_alloc&) {
+        failAfter.store(-1);
+        CHECK(graph.size() == 1 && graph.revision() == 0 && graph.grown().empty());
+        CHECK(graph.ways(first) == original);
+        const auto retried = push(sibling, 2);
+        CHECK(retried.shared == !sibling && retried.met);
+        CHECK(graph.way(graph.ways(retried.node)).production == 2);
+        CHECK(push(sibling, 2).node == retried.node);
+        CHECK(graph.size() == (sibling ? 2u : 1u) && graph.revision() == (sibling ? 0u : 1u));
+        if (sibling) {
+          CHECK(graph.grown().size() == 1);
+          CHECK(graph.grown().front().first == first && graph.grown().front().node == retried.node);
+        }
+        continue;
+      }
+      failAfter.store(-1);
+      break;
+    }
+  }
+}
+
 void a_full_cactus_only_grows_for_a_new_node() {
   using namespace cursiv::engine;
   for (int fail : {0, 1}) {
     Cactus graph;
-    for (unsigned i = 0; i < 32; ++i) CHECK(graph.probe(i, kNoStack) == i);
+    const std::array<Frame, 2> frames{};
+    graph.clear(frames);
+    constexpr unsigned count = 32;
+    const auto probe = [&](unsigned state) { return graph.probe(state, 0) - graph.base(); };
+    for (unsigned i = 0; i < count; ++i) CHECK(probe(2 * i) == i);
     fail_allocation(fail);
     try {
-      for (unsigned i = 0; i < 32; ++i) CHECK(graph.probe(i, kNoStack) == i);
+      for (unsigned i = 0; i < count; ++i) CHECK(probe(2 * i) == i);
     } catch (const std::bad_alloc&) { CHECK(false); }
     fail_allocation(fail);
     try {
-      CHECK(graph.probe(32, kNoStack) == 32);
-    } catch (const std::bad_alloc&) { CHECK(graph.size() == 32); }
+      CHECK(probe(1) == count);
+    } catch (const std::bad_alloc&) { CHECK(graph.size() == count); }
     failAfter.store(-1, std::memory_order_release);
-    for (unsigned i = 0; i <= 32; ++i) CHECK(graph.probe(i, kNoStack) == i);
+    for (unsigned i = 0; i < count; ++i) CHECK(probe(2 * i) == i);
+    CHECK(probe(1) == count);
+  }
+
+  Cactus graph;
+  const std::array<Frame, 32> frames{};
+  graph.clear(frames);
+  for (unsigned parent = 0; parent < frames.size(); ++parent)
+    graph.push(7, parent, {4}, 0, Cactus::kNoHeldEnd, {}, 0);
+  graph.round();
+  graph.wait(graph.base() + frames.size() / 2);
+  fail_allocation(0);
+  try { graph.wait(graph.base()); } catch (const std::bad_alloc&) {}
+  failAfter.store(-1);
+  graph.wait(graph.base());
+  fail_allocation(0);
+  try {
+    for (unsigned i = 0; i < frames.size(); ++i) graph.wait(graph.base() + i);
+  } catch (const std::bad_alloc&) { CHECK(false); }
+  failAfter.store(-1, std::memory_order_release);
+  for (unsigned parent = 0; parent < frames.size(); ++parent)
+    CHECK(graph.push(7, parent, {4}, 0, Cactus::kNoHeldEnd, {}, 0).node == graph.base() + parent);
+}
+
+void indentation_openings_survive_a_refused_allocation() {
+  using namespace cursiv::engine;
+  for (bool ordered : {false, true}) {
+    for (int fail : {0, 1}) {
+      Tables tables{};
+      cursiv::CstRun tape;
+      Machine m(tables, "    ", tape, cursiv::kNoCancel);
+      Indented first, next, again;
+      m.indent(first, token(1, m.src + 2, 1));
+      const auto at = ordered ? 2u : 0u;
+      const auto blanks = token(at, m.src + at + 1, 1);
+      fail_allocation(fail);
+      try {
+        m.indent(next, blanks);
+      } catch (const std::bad_alloc&) {
+        CHECK(next.level == 0 && m.levels.ordered == 1 && m.levels.opened.size() == 1);
+      }
+      failAfter.store(-1, std::memory_order_release);
+      m.indent(again, blanks);
+      CHECK(again.level == 2 && m.levels.opened.size() == 2 && m.levels[again.level].begin == at);
+    }
+  }
+  for (bool inherited : {false, true}) {
+    for (int fail : {0, 1}) {
+      Machine::Levels base, trial;
+      const auto parent = base.inner(0, false);
+      trial.base = &base;
+      auto& levels = inherited ? trial : base;
+      fail_allocation(fail);
+      try { (void)levels.inner(parent, true); } catch (const std::bad_alloc&) {}
+      failAfter.store(-1, std::memory_order_release);
+      const auto child = levels.inner(parent, true);
+      CHECK(child == 5 && levels.brackets.size() == (inherited ? 1u : 3u) &&
+            levels.outer(child) == parent);
+    }
   }
 }
 
 int main() {
+  a_refused_action_entry_can_be_retried();
+  a_refused_lexical_tie_can_be_retried();
+  a_refused_forest_derivation_can_be_retried();
+  indentation_openings_survive_a_refused_allocation();
   a_full_cactus_only_grows_for_a_new_node();
   reservation_sizes_do_not_wrap();
   a_join_writes_its_parts_where_they_stay();

@@ -15,12 +15,49 @@
 #include "cursiv/engine/grammar/Optimize.hpp"
 #include "cursiv/engine/grammar/View.hpp"
 #include "cursiv/engine/grammar/WritesOnce.hpp"
+#include "cursiv/engine/parser/Closers.hpp"
 #include "cursiv/engine/parser/EmitDrive.hpp"
 #include "engines/shared/ConformanceGrammars.hpp"
 
 namespace {
 
 using namespace cursiv::engine::gen;
+
+void kernel_costs_fit_their_packed_fields() {
+  using cursiv::engine::KernelCost;
+  Cfg cfg;
+  cfg.nonterminals = KernelCost::kNone;
+  const auto last = cfg.nonterminals - 1;
+  cfg.terminals.resize(2);
+  cfg.productions.resize(2);
+  cfg.productionsOf.resize(cfg.nonterminals);
+  cfg.productionsOf[0] = {0};
+  cfg.productionsOf[last] = {1};
+  cfg.productions[0].rhs = {nonterminal(last), 1, 1};
+  cfg.productions[1].lhs = last;
+  cfg.productions[1].rhs.assign(65535, 1);
+  LrAutomaton lr;
+  lr.states.emplace_back().kernel = {{0, 0}, {1, 65535}};
+  const auto costs = closers(cfg, lr);
+  const auto start = KernelCost::of(costs.kernels[0][0]);
+  CHECK(start.symbol == last && start.tail == 2);
+  const auto completed = KernelCost::of(costs.kernels[0][1]);
+  CHECK(completed.lhs == last && completed.dot == 65535);
+  const auto refused = [&](std::string_view message) {
+    try {
+      (void)closers(cfg, lr);
+      CHECK(false);
+    } catch (const Refused& error) {
+      CHECK(error.what() == message);
+    }
+  };
+  cfg.productions[1].rhs.push_back(1);
+  refused("a production has too many symbols");
+  ++cfg.nonterminals;
+  cfg.productions[1].rhs.pop_back();
+  cfg.productionsOf.emplace_back();
+  refused("the grammar has too many nonterminals");
+}
 
 struct Postfix : cursiv::Extends<cursiv::AstNode> {
   Postfix* child = nullptr;
@@ -104,17 +141,17 @@ void overlapping_runs_keep_their_own_matcher_entry(bool reversed) {
   }
   const auto dfa = lexer.build(cfg.terminals.size());
   const auto lead = dfa.next[dfa.nclasses + dfa.classOf['a']];
-  const auto& branches = dfa.acceptSets[dfa.acceptSet[lead]];
+  const auto& branches = dfa.endings(lead);
   CHECK(branches.size() == 2);
   const auto space = dfa.next[lead * dfa.nclasses + dfa.classOf['!']];
-  const auto& ignored = dfa.acceptSets[dfa.acceptSet[space]];
+  const auto& ignored = dfa.endings(space);
   CHECK(ignored.size() == 1);
   for (const auto& a : ignored)
     CHECK(a.guard == cursiv::engine::LexTest::none && cfg.terminals[a.term].name == "WS");
   const auto c = dfa.next[dfa.nclasses + dfa.classOf['c']];
   const auto z = dfa.next[c * dfa.nclasses + dfa.classOf['z']];
-  CHECK(dfa.acceptSets[dfa.acceptSet[c]].empty());
-  const auto& direct = dfa.acceptSets[dfa.acceptSet[z]];
+  CHECK(dfa.endings(c).empty());
+  const auto& direct = dfa.endings(z);
   CHECK(direct.size() == 1);
   for (const auto& branch : direct) {
     CHECK(cfg.terminals[branch.term].name == "Z");
@@ -126,8 +163,8 @@ void overlapping_runs_keep_their_own_matcher_entry(bool reversed) {
     const auto a = m.next[m.entries.at(branch.waits) * m.nclasses + m.classOf['a']];
     const auto x = m.next[a * m.nclasses + m.classOf['x']];
     const auto y = m.next[a * m.nclasses + m.classOf['y']];
-    CHECK(!m.accepts[x].empty() == (cfg.terminals[branch.term].name == "X"));
-    CHECK(!m.accepts[y].empty() == (cfg.terminals[branch.term].name == "Y"));
+    CHECK(!m.endings(x).empty() == (cfg.terminals[branch.term].name == "X"));
+    CHECK(!m.endings(y).empty() == (cfg.terminals[branch.term].name == "Y"));
   }
 }
 
@@ -142,6 +179,38 @@ struct UnboundedCondition : cursiv::GrammarSpec {
   struct Root : rule<create<Postfix>(some(ref<Name>))> {};
   using entry = Root;
 };
+
+struct MixedGapCondition : cursiv::GrammarSpec {
+  static constexpr auto digit = [](std::string_view text) -> std::size_t {
+    return text.starts_with('1');
+  };
+  static constexpr auto gate = &(lit<"z"> | gap::line | (lit<"a"> + lit<"b">) |
+                                 scan<digit> | lit<"a"> | lit<"z">);
+  struct Root : rule<create<Postfix>(gate + lit<"z">)> {};
+  using entry = Root;
+};
+
+void token_alternatives_keep_their_first_place_among_other_tests() {
+  auto image = grammar_image<View<MixedGapCondition>>();
+  const auto cfg = lower(image, kLowerDesc<MixedGapCondition>);
+  CHECK(std::ranges::any_of(cfg.productions, [](const Production& p) {
+    const auto& t = p.tests;
+    return t.size() == 3 && t[0].ahead.size() == 3 && t[0].ahead[0] < t[0].ahead[1] &&
+           t[0].ahead[1] < t[0].ahead[2] && t[1].gap == Test::Gap::line && t[2].condition != 0;
+  }));
+}
+
+void shared_bracket_choices_keep_each_terminal_once() {
+  auto image = grammar_image<View<MixedGapCondition>>();
+  const ImageDesc paren{.kind = ImageKind::lit, .text = "("}, brace{.kind = ImageKind::lit, .text = "{"};
+  ImageId choices = image.group(ImageKind::choice, std::array{image.node(paren), image.node(brace)});
+  for (int level = 0; level < 8; ++level)
+    choices = image.group(ImageKind::choice, std::array{choices, choices});
+  image.indentOpen = choices;
+  const auto cfg = lower(image, kLowerDesc<MixedGapCondition>);
+  CHECK(cfg.opens.size() == 2);
+  CHECK(cfg.terminals[cfg.opens.front()].text == "{" && cfg.terminals[cfg.opens.back()].text == "(");
+}
 
 void an_unbounded_condition_is_read_by_one_matcher_thread() {
   using cursiv::engine::LexTest;
@@ -169,13 +238,14 @@ void a_chain_of_terminal_calls_is_followed_once() {
   const ImageDesc letter{.kind = ImageKind::lit, .text = "a"};
   std::vector<ImageStageDesc> stages(kLinks);
   std::vector<ImageRuleDesc> rules(kLinks);
-  std::vector<ImageDesc> calls(kLinks);
+  std::vector<ImageDesc> calls(kLinks), docs(kLinks);
   std::vector<const ImageDesc*> arms(kLinks);
   for (std::size_t k = 0; k < kLinks; ++k) {
-    stages[k].body = k == 0 ? &letter : &calls[k - 1];
+    stages[k].body = k == 0 ? &letter : &docs[k - 1];
     rules[k] = {.name = "Link", .stage = &stages[k]};
     calls[k] = {.kind = ImageKind::ref, .rule = &rules[k]};
     arms[k] = &calls[k];
+    docs[k] = {.kind = ImageKind::doc, .count = 1, .children = &arms[k]};
   }
   const ImageDesc any{.kind = ImageKind::choice, .count = kLinks, .children = arms.data()};
   const auto start = std::chrono::steady_clock::now();
@@ -183,6 +253,7 @@ void a_chain_of_terminal_calls_is_followed_once() {
   Terminal terminal;
   terminal.name = "Any";
   terminal.body = image.node(any);
+  CHECK(image.bare(image.node(docs.back())) == image.node(letter));
   LexAutomatonBuilder lexer(image);
   lexer.add(1, terminal);
   (void)lexer.build(2);
@@ -310,6 +381,17 @@ void a_chain_of_rules_shares_its_inherited_writes() {
   } catch (const Refused& error) {
     CHECK(std::string_view(error.what()).find("'repeated' twice") != std::string_view::npos);
   }
+
+  // Both arms share the same writes, however many choices lead to them.
+  parts[0] = {&flags[0], &flags[1]};
+  constexpr std::size_t depth = 12;
+  for (std::size_t i = 1; i <= depth; ++i) {
+    parts[i] = {&seqs[i - 1], &seqs[i - 1]};
+    seqs[i].kind = ImageKind::choice;
+  }
+  GrammarImage leaf, shared;
+  CHECK(check_writes_once(shared, {rowList, &rules[depth]}) ==
+        check_writes_once(leaf, {rowList, &rules[0]}));
 }
 
 template <auto Word>
@@ -331,6 +413,47 @@ struct SectionHost : cursiv::GrammarSpec {
   struct Root : rule<create<Postfix>(lit<"ÉND!more"> | section<Inner>(lit<"<">, Close)) + eof> {};
   using entry = Root;
 };
+
+void record_inputs_are_restored_after_a_refusal() {
+  Cfg cfg;
+  auto& p = cfg.productions.emplace_back();
+  p.rhs = {1};
+  p.takes = {2};
+  cfg.recordInputs.push_back({0, {3}, {4}});
+  try {
+    cfg.withRecordInputs([&] {
+      CHECK(p.rhs.front() == 3 && p.takes.front() == 4);
+      throw Refused("refused");
+    });
+  } catch (const Refused&) {}
+  CHECK(p.rhs.front() == 1 && p.takes.front() == 2);
+  CHECK(cfg.withRecordInputs([&] { return p.rhs.front() == 3 && p.takes.front() == 4; }));
+  CHECK(p.rhs.front() == 1 && p.takes.front() == 2);
+}
+
+void folding_wrappers_preserves_the_entries_already_on_operands() {
+  Cfg cfg;
+  cfg.nonterminals = 3;
+  const auto inner = cfg.extended(kNone, 1), outer = cfg.extended(kNone, 2);
+  const auto item = nonterminal(0), wrapper = nonterminal(1);
+  const auto add = [&](std::uint32_t lhs, std::vector<Symbol> rhs, std::uint32_t entry = kNone) {
+    auto& p = cfg.productions.emplace_back();
+    p.lhs = lhs;
+    p.rhs = std::move(rhs);
+    p.entry = entry;
+  };
+  add(0, {1});
+  add(0, {item, 1}, inner);
+  add(1, {item}, inner);
+  add(2, {wrapper, wrapper, wrapper, wrapper, wrapper});
+  cfg.productions.back().takes = {outer, kNone, outer, outer, outer};
+  cfg.productionsOf = {{0, 1}, {2}, {3}};
+  optimize(cfg);
+  const auto& user = cfg.productions.back();
+  const auto both = cfg.fuse(inner, outer);
+  CHECK((user.rhs == std::vector<Symbol>{item, wrapper, item, item, item}));
+  CHECK((user.takes == std::vector<std::uint32_t>{both, kNone, both, both, both}));
+}
 
 Packed plain_tables(GrammarImage& image, Cfg& cfg) {
   optimize(cfg);
@@ -748,7 +871,7 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
   p.states[1].actions = {{3, shift, 3}};
   p.states[2].actions = {{2, shift, 3}, {3, shift, 3}};
   const auto predict = [&] {
-    PrefixPredictions out;
+    PrefixPredictions out(p);
     prefix_predictions(out, cfg, p, 0, 8, p.states[0].actions, false);
     return out;
   };
@@ -760,6 +883,37 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
   const auto apart = predict();
   CHECK(apart.plans.size() == 1 && apart.shifts.size() == 2);
   for (const auto& [row, id] : apart.shifts) CHECK(row[cfg.newline] == 1);
+}
+
+void a_repeating_prefix_requires_a_complete_row_on_every_arm() {
+  Cfg cfg;
+  cfg.terminals.resize(5);
+  Packed p;
+  p.modeCount = 1;
+  p.modeTies.resize(1);
+  p.states.resize(6);
+  p.gotos.resize(3);
+  using enum PackedAction::Kind;
+  p.states[0].actions = {{1, shift, 1}, {1, shift, 2}};
+  p.states[1].actions = {{2, shift, 3}, {3, shift, 4}};
+  p.states[2].actions = {{3, shift, 5}, {4, shift, 3}};
+  for (unsigned arm : {1u, 2u}) {
+    p.states[3 + arm].reduce = static_cast<std::uint32_t>(cfg.productions.size());
+    auto& run = cfg.productions.emplace_back();
+    run.lhs = arm;
+    run.rhs = {nonterminal(arm), 3};
+    p.gotos[arm].push_back({0, arm});
+  }
+  const auto check = [&](unsigned shift) {
+    PrefixPredictions out(p);
+    prefix_predictions(out, cfg, p, 0, 8, p.states[0].actions, false);
+    CHECK(out.shifts.size() == 2);
+    CHECK(out.readers.size() == (shift == 3 ? 2u : 0u));
+    for (const auto& [row, id] : out.shifts) CHECK(row[3] == shift);
+  };
+  check(3);
+  cfg.productions.back().opening = 1;
+  check(2);
 }
 
 struct Spelled : cursiv::GrammarSpec {
@@ -792,6 +946,8 @@ bool refuses_too_many_actions(std::size_t rows) {
 }  // namespace
 
 int main() {
+  shared_bracket_choices_keep_each_terminal_once();
+  kernel_costs_fit_their_packed_fields();
   a_shared_shift_requires_one_trivia_setting();
   const auto small = prefix_lexer_size(64), medium = prefix_lexer_size(128);
   // Doubling the prefixes adds twice the code, allowing for wider state numbers.
@@ -810,7 +966,10 @@ int main() {
   overlapping_runs_keep_their_own_matcher_entry(false);
   overlapping_runs_keep_their_own_matcher_entry(true);
   an_unbounded_condition_is_read_by_one_matcher_thread();
+  token_alternatives_keep_their_first_place_among_other_tests();
   a_chain_of_terminal_calls_is_followed_once();
+  record_inputs_are_restored_after_a_refusal();
+  folding_wrappers_preserves_the_entries_already_on_operands();
   shared_words_are_listed_once();
   using N = NamedClosers;
   // A closer behind a doc or a terminal's name is read as its literal is.
@@ -850,6 +1009,7 @@ int main() {
   rebuilding_preserves_opening_slots();
   a_ceiling_refines_choices_without_exceeding_it();
   a_shared_reader_needs_a_terminal_that_separates_its_arms();
+  a_repeating_prefix_requires_a_complete_row_on_every_arm();
   CHECK(a_cycle_of_rules_is_refused<Cycles::SilentList>());
   CHECK(a_cycle_of_rules_is_refused<Cycles::NodeList>());
   CHECK(!a_cycle_of_rules_is_refused<Cycles::SolidList>());

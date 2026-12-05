@@ -1,5 +1,6 @@
 #include "cursiv/engine/grammar/GrammarImage.hpp"
 
+#include "cursiv/engine/grammar/Worklist.hpp"
 #include "cursiv/utils/CaseFold.hpp"
 
 namespace cursiv::engine::gen {
@@ -19,45 +20,38 @@ void GrammarImage::open(const ImageGrammarDesc& g) {
   if (g.indentNewlineIn != nullptr) indentNewlineIn = node(*g.indentNewlineIn, caseInsensitive);
 }
 
-ImageId GrammarImage::node(const ImageDesc& d, bool folded) {
-  return detail::descend(make_node(d, folded));
-}
-
-detail::Descent<ImageId> GrammarImage::make_node(const ImageDesc& d, bool folded) {
+ImageId GrammarImage::node(const ImageDesc& desc, bool folded) {
   auto& known = folded ? _foldedNodes : _nodes;
-  if (const auto it = known.find(&d); it != known.end()) co_return it->second;
-  std::vector<ImageId> childIds;
-  childIds.reserve(d.count);
-  for (std::uint32_t i = 0; i < d.count; ++i)
-    childIds.push_back(co_await make_node(*d.children[i], folded));
-  const bool folds = folded && d.kind == ImageKind::lit &&
-                     detail::has_cased_letter(d.text);
-  ImageNode n{.kind = d.kind,
-              .flags = static_cast<std::uint8_t>(
-                  d.flags | (folds ? kLitFolded : 0)),
-              .m = d.m,
-              .n = d.n,
-              .text = d.text,
-              .text2 = d.text2,
-              .row = d.row};
-  if (d.kind == ImageKind::skip)
-    n.trivia = d.trivia;
-  else if (d.rule != nullptr)
-    n.a = rule(*d.rule);
-  if (d.kind == ImageKind::lit && (d.flags & kLitKeyword) && (d.flags & kLitGuardExpr)) {
-    const ImageNode& guard = nodes[childIds.front()];
-    if (bound == nodes[children[guard.first]].characterClass()) {
-      n.flags = (n.flags & ~kLitGuardExpr) | kLitGuardWord;
-      childIds.clear();
+  const auto parts = [](const ImageDesc* d) { return std::span(d->children, d->count); };
+  return postorder(&desc, known, parts, [&](const ImageDesc* current, auto operands) {
+    const auto& d = *current;
+    const bool folds = folded && d.kind == ImageKind::lit &&
+                       detail::has_cased_letter(d.text);
+    ImageNode n{.kind = d.kind,
+                .flags = static_cast<std::uint8_t>(
+                    d.flags | (folds ? kLitFolded : 0)),
+                .first = static_cast<ImageId>(children.size()),
+                .count = d.count,
+                .m = d.m,
+                .n = d.n,
+                .text = d.text,
+                .text2 = d.text2,
+                .row = d.row};
+    if (d.kind == ImageKind::skip)
+      n.trivia = d.trivia;
+    else if (d.rule != nullptr)
+      n.a = rule(*d.rule);
+    if (d.kind == ImageKind::lit && (d.flags & kLitKeyword) && (d.flags & kLitGuardExpr)) {
+      const ImageNode& guard = nodes[known.at(operands.front())];
+      if (bound == nodes[children[guard.first]].characterClass()) {
+        n.flags = (n.flags & ~kLitGuardExpr) | kLitGuardWord;
+        n.count = 0;
+      }
     }
-  }
-  n.first = static_cast<ImageId>(children.size());
-  n.count = static_cast<std::uint32_t>(childIds.size());
-  children.insert(children.end(), childIds.begin(), childIds.end());
-  nodes.push_back(n);
-  const auto id = static_cast<ImageId>(nodes.size() - 1);
-  known.emplace(&d, id);
-  co_return id;
+    for (std::uint32_t i = 0; i < n.count; ++i) children.push_back(known.at(operands[i]));
+    nodes.push_back(n);
+    return static_cast<ImageId>(nodes.size() - 1);
+  });
 }
 
 ImageId GrammarImage::group(ImageKind kind, std::span<const ImageId> parts) {
@@ -86,15 +80,14 @@ ImageId GrammarImage::bare(ImageId id) {
       return node(*stage(n.a).body, folds(n.a));
     return at;
   };
-  // A chain of more terminals than the grammar has turns back on itself: the
-  // call stays, for the compile to refuse. Each node of the chain then keeps
-  // where it ends.
+  // Only terminal calls can form a cycle. Leave a repeated call for the compiler.
   ImageId end = id;
-  for (std::size_t calls = 0; calls <= rules.size(); ++calls) {
+  for (std::size_t calls = 0;;) {
     if (end < _bare.size() && _bare[end] != kNoImage) {
       end = _bare[end];
       break;
     }
+    if (nodes[end].kind == ImageKind::ref && ++calls > rules.size()) break;
     const ImageId to = next(end);
     if (to == end) break;
     end = to;

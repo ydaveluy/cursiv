@@ -391,8 +391,7 @@ std::optional<std::string> first_sentence() {
                                  fd::kLexicon<G>,
                                  fd::kActions<G>,
                                  cost,
-                                 8,
-                                 nullptr};
+                                 8};
   fd::FixedSource first;
   cursiv::fuzzer::WalkTree tree;
   auto sentence = gen.generate(first, tree);
@@ -441,8 +440,7 @@ void a_non_associative_level_is_not_chained() {
                                  fd::kLexicon<G>,
                                  fd::kActions<G>,
                                  cost,
-                                 8,
-                                 nullptr};
+                                 8};
   Chained longest;
   cursiv::fuzzer::WalkTree tree;
   const fd::GrammarDerivation d = gen.generate(longest, tree);
@@ -481,8 +479,7 @@ void an_operand_builds_the_value_of_its_member() {
                                  fd::kLexicon<G>,
                                  fd::kActions<G>,
                                  cost,
-                                 8,
-                                 nullptr};
+                                 8};
   fd::FixedSource first;
   cursiv::fuzzer::WalkTree tree;
   const fd::GrammarDerivation d = gen.generate(first, tree);
@@ -492,6 +489,123 @@ void an_operand_builds_the_value_of_its_member() {
   CHECK(root && root->names.size() == 2 && root->names[0].refText == "parts:n" &&
         root->names[1].refText == "z");
   CHECK(d.unwritten.empty());
+}
+
+// Texts that later alternatives write and the grammar reads another way.
+namespace freread {
+struct Item : cursiv::Extends<cursiv::AstNode> {};
+struct Name : cursiv::Extends<Item> {
+  string_view text;
+};
+struct Pair : cursiv::Extends<Item> {
+  Item* first = nullptr;
+};
+struct List : cursiv::Extends<cursiv::AstNode> {
+  vector<Item*> items;
+};
+struct Statement : cursiv::Extends<cursiv::AstNode> {};
+struct Skip : cursiv::Extends<Statement> {};
+struct If : cursiv::Extends<Statement> {
+  Statement* then = nullptr;
+  Statement* otherwise = nullptr;
+};
+struct Bang : cursiv::Extends<Statement> {
+  Statement* operand = nullptr;
+};
+struct G : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct Element
+      : rule<create<Name>(assign<&Name::text>(ref<ID>)) |
+             create<Pair>(lit<"("> + assign<&Pair::first>(ref<Element>) +
+                          lit<","> + lit<")">)> {};
+  struct Root
+      : rule<create<List>(
+            (lit<"("> + some(append<&List::items>(ref<Element>), lit<",">) +
+             option(lit<",">) + lit<")">) |
+            some(append<&List::items>(ref<Element>), lit<",">))> {};
+  using entry = Root;
+  using ignored = WS;
+};
+struct Dangling : G {
+  struct Body
+      : rule<create<If>(kw<"if"> + assign<&If::then>(ref<Body>) +
+                        option(kw<"else"> +
+                               assign<&If::otherwise>(ref<Body>))) |
+             create<Skip>(kw<"skip">)> {};
+  using entry = Body;
+};
+struct LeftRecursive : G {
+  struct Body : rule<create<Bang>(assign<&Bang::operand>(ref<Body>) +
+                                  lit<"!">) |
+                     create<Skip>(kw<"skip">)> {};
+  using entry = Body;
+};
+}  // namespace freread
+
+// Takes the alternatives and the counts it is given, in order, then the first.
+struct Scripted final : cursiv::fuzzer::detail::DecisionSource {
+  Scripted(std::vector<unsigned> alternatives, std::vector<unsigned> counts)
+      : _entries(std::move(alternatives)), _bytes(std::move(counts)) {}
+  unsigned choose(cursiv::fuzzer::detail::DecisionKind kind,
+                  unsigned n) override {
+    using cursiv::fuzzer::detail::DecisionKind;
+    if (kind == DecisionKind::style) return 0;
+    auto& left = kind == DecisionKind::entry ? _entries : _bytes;
+    if (left.empty()) return 0;
+    const unsigned next = left.front() % n;
+    left.erase(left.begin());
+    return next;
+  }
+
+ private:
+  std::vector<unsigned> _entries, _bytes;
+};
+
+// The document a script writes, and the reading of it the grammar prefers.
+template <class G>
+void reread(Scripted script, std::string_view text, auto&& check) {
+  namespace fd = cursiv::fuzzer::detail;
+  const fd::GrammarCost cost(fd::kDeclaredModel<G>, fd::kActions<G>);
+  const fd::GrammarGenerator gen{fd::kDeclaredModel<G>, fd::kLexicon<G>,
+                                 fd::kActions<G>, cost};
+  cursiv::fuzzer::WalkTree written, other;
+  const fd::GrammarDerivation d = gen.generate(script, written);
+  CHECK(d.complete);
+  CHECK(d.text == text);
+  const fd::GrammarDerivation preferred = gen.reread(d, other);
+  check(d.tree, preferred.tree);
+}
+
+void the_preferred_reading_is_found() {
+  using cursiv::ast_cast;
+  // An earlier alternative reads the same text.
+  reread<freread::G>(
+      {{1, 1, 0}, {}}, "(\ta\t,\t)", [](auto* written, auto* preferred) {
+        const auto* w = ast_cast<freread::List>(written);
+        const auto* p = ast_cast<freread::List>(preferred);
+        CHECK(w && w->items.size() == 1 &&
+              ast_cast<freread::Pair>(w->items[0]));
+        CHECK(p && p->items.size() == 1 &&
+              ast_cast<freread::Name>(p->items[0]));
+      });
+  // An option is present as early as it can be.
+  reread<freread::Dangling>(
+      {{0, 0, 1, 1}, {0, 1}}, "if\tif\tskip\telse\tskip",
+      [](auto* written, auto* preferred) {
+        const auto* w = ast_cast<freread::If>(written);
+        const auto* p = ast_cast<freread::If>(preferred);
+        CHECK(w && w->otherwise);
+        CHECK(p && !p->otherwise);
+        const auto* inner = p ? ast_cast<freread::If>(p->then) : nullptr;
+        CHECK(inner && inner->otherwise);
+      });
+  // A left recursion has an order of its own, which the walk does not search.
+  reread<freread::LeftRecursive>(
+      {{0, 1}, {}}, "skip\t!", [](auto* written, auto* preferred) {
+        CHECK(ast_cast<freread::Bang>(written));
+        CHECK(preferred == nullptr);
+      });
 }
 
 // Two values a floating type tells apart never read as one.
@@ -541,6 +655,7 @@ int main() {
   a_non_associative_level_is_not_chained();
   a_wide_float_is_not_read_as_a_double();
   an_operand_builds_the_value_of_its_member();
+  the_preferred_reading_is_found();
   namespace g = finfix::generated::InfixEntryG;
   const std::unique_ptr<cursiv::Parser> parser = g::createParser();
   const std::unique_ptr<cursiv::AstReflection> reflection =

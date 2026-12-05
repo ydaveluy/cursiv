@@ -84,6 +84,19 @@ struct Ending : cursiv::GrammarSpec {
   using ignored = WS;
 };
 
+// Empty rules give back a lookahead across hidden trivia before it is read again.
+struct NullableTrivia : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct E : rule<create<ast::Node>(&lit<"b">)> {};
+  struct F : rule<create<ast::Node>(!lit<"x">)> {};
+  struct A : rule<create<ast::Node>(append<&ast::Node::body>(ref<E>) +
+                                  append<&ast::Node::body>(ref<F>))> {};
+  struct Root : rule<create<ast::Node>(lit<"a"> + append<&ast::Node::body>(ref<A>) +
+                                     &lit<"b"> + lit<"b">)> {};
+  using entry = Root;
+  using hidden = WS;
+};
+
 }  // namespace ttrivia
 
 // A closing tag that opens on an operator: where the implied `;` may stand,
@@ -409,6 +422,8 @@ struct Suite : cursiv::GrammarSpec {
                                     ref<Ranked::Root> + eof)) |
              (lit<"ending:"> + skip(ignore<Ending::WS>, hide<>,
                                     ref<Ending::Root> + eof)) |
+             (lit<"nullabletrivia:"> + skip(ignore<>, hide<NullableTrivia::WS>,
+                                            ref<NullableTrivia::Root> + eof)) |
              (lit<"bracketed:"> + skip(ignore<Bracketed::WS>,
                                        hide<Bracketed::NOTE>,
                                        ref<Bracketed::Root> + eof)) |

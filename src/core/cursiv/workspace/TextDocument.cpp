@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/text/ByteLanes.hpp"
 #include "cursiv/text/Position.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/Utf8.hpp"
@@ -107,8 +108,8 @@ TextDocument& TextDocument::operator=(TextDocument&& o) noexcept {
     const std::scoped_lock lock(_lineIndexMutex);
     _text = std::move(o._text);
     _lineStarts = std::move(o._lineStarts);
-    _asciiLines = std::move(o._asciiLines);
-    _wellFormedLines = std::move(o._wellFormedLines);
+    _nonAsciiLines = std::move(o._nonAsciiLines);
+    _malformedLines = std::move(o._malformedLines);
     _marks = std::move(o._marks);
     _lineIndexReady.store(o._lineIndexReady.load(std::memory_order_relaxed),
                           std::memory_order_release);
@@ -307,13 +308,13 @@ void TextDocument::patchLineIndex(TextOffset from, TextOffset to,
   };
   const TextOffset end = next < lines ? moved(starts[next]) : size();
   std::vector<TextOffset> fresh;
-  std::vector<std::uint64_t> ascii;
-  std::vector<std::uint64_t> wellFormed;
-  scanLines(starts[first], end, next == lines, fresh, ascii, wellFormed);
+  std::vector<std::uint64_t> nonAscii;
+  std::vector<std::uint64_t> malformed;
+  scanLines(starts[first], end, next == lines, fresh, nonAscii, malformed);
   const std::size_t added = fresh.size() + 1;
   const std::size_t removed = next - first;
-  splice_flags(_asciiLines, lines, first, removed, ascii, added);
-  splice_flags(_wellFormedLines, lines, first, removed, wellFormed, added);
+  splice_flags(_nonAsciiLines, lines, first, removed, nonAscii, added);
+  splice_flags(_malformedLines, lines, first, removed, malformed, added);
   const auto at = [&](std::size_t line) {
     return starts.begin() + static_cast<std::ptrdiff_t>(line);
   };
@@ -329,8 +330,8 @@ void TextDocument::patchLineIndex(TextOffset from, TextOffset to,
 
 void TextDocument::dropLineIndex() {
   _lineStarts.clear();
-  _asciiLines.clear();
-  _wellFormedLines.clear();
+  _nonAsciiLines.clear();
+  _malformedLines.clear();
   _marks.clear();
   _lineIndexReady.store(false, std::memory_order_release);
 }
@@ -398,69 +399,90 @@ void TextDocument::ensureLineIndex() const {
   if (_lineIndexReady.load(std::memory_order_relaxed)) return;
   _lineStarts.clear();
   _lineStarts.push_back(0);
-  _asciiLines.clear();
-  _wellFormedLines.clear();
-  scanLines(0, size(), true, _lineStarts, _asciiLines, _wellFormedLines);
+  _nonAsciiLines.clear();
+  _malformedLines.clear();
+  scanLines(0, size(), true, _lineStarts, _nonAsciiLines, _malformedLines);
   _lineIndexReady.store(true, std::memory_order_release);
 }
 
 void TextDocument::scanLines(TextOffset from, TextOffset to, bool last,
                              std::vector<TextOffset>& starts,
-                             std::vector<std::uint64_t>& ascii,
-                             std::vector<std::uint64_t>& wellFormed) const {
+                             std::vector<std::uint64_t>& nonAscii,
+                             std::vector<std::uint64_t>& malformed) const {
   const char* const p = _text.data();
-  const TextOffset words = to >= 8 ? to - 7 : 0;
-  // The high bits of what the line being filled has read.
-  std::uint64_t high = 0;
-  // The next "\n" or "\r" at or after `at`, with what it passed folded in: a
-  // word holding neither opens no line, so the byte walk only ever finishes
-  // one.
-  const auto nextBreak = [&](TextOffset at) {
-    for (; at < words; at += 8) {
+  unsigned high = 0;
+  struct BreakBlock {
+    TextOffset at;
+    unsigned breaks;
+    unsigned highBytes;
+  };
+  const auto nextBlock = [&](TextOffset at) -> BreakBlock {
+#if defined(__SSE2__) || defined(__wasm_simd128__)
+    for (; to - at >= 16; at += 16) {
+      const auto bytes = detail::load_lanes(p + at);
+      const unsigned breaks = detail::lane_bits((bytes == '\r') | (bytes == '\n'));
+      const unsigned highBytes = detail::lane_bits(bytes);
+      if (breaks) return {at, breaks, highBytes};
+      high |= highBytes;
+    }
+#else
+    for (; to - at >= 8; at += 8) {
       const std::uint64_t w = load_word(p + at);
       if ((zero_byte(w ^ (kOnes * '\n')) | zero_byte(w ^ (kOnes * '\r'))) != 0)
         break;
-      high |= w & kHighs;
+      high |= (w & kHighs) != 0;
     }
+#endif
     for (; at < to && p[at] != '\n' && p[at] != '\r'; ++at)
       high |= static_cast<unsigned char>(p[at]) & 0x80u;
-    return at;
+    return {at, 1, 0};
   };
-  // Two bits per line, in line order: a line opens the word they go in. A
-  // line with a high byte is decoded once, here, to know which walk it takes.
+  // Only lines with a high byte need UTF-8 validation.
   std::size_t line = 0;
   TextOffset start = from;
   const auto markLine = [&](TextOffset end) {
     if (line % 64 == 0) {
-      ascii.push_back(0);
-      wellFormed.push_back(0);
+      nonAscii.push_back(0);
+      malformed.push_back(0);
     }
-    const std::uint64_t bit = std::uint64_t{1} << (line % 64);
-    if (high == 0) ascii.back() |= bit;
-    if (high == 0 || detail::utf8_well_formed({p + start, end - start}))
-      wellFormed.back() |= bit;
-    high = 0;
+    if (high != 0) {
+      const std::uint64_t bit = std::uint64_t{1} << (line % 64);
+      nonAscii.back() |= bit;
+      if (!detail::utf8_well_formed({p + start, end - start}))
+        malformed.back() |= bit;
+      high = 0;
+    }
     ++line;
   };
-  // The LSP terminators, the "\r\n" pair counting once.
-  for (TextOffset at = from;;) {
-    const TextOffset brk = nextBreak(at);
-    if (brk == to) break;
-    at = brk + 1;
-    if (p[brk] == '\r' && at < to && p[at] == '\n') ++at;
-    markLine(brk);
-    if (!last && at == to) return;
-    starts.push_back(start = at);
+  for (TextOffset at = from; at < to;) {
+    auto [base, breaks, highBytes] = nextBlock(at);
+    if (base == to) break;
+    do {
+      const unsigned first = std::countr_zero(breaks);
+      const unsigned before = (1u << first) - 1;
+      const TextOffset brk = base + first;
+      breaks &= breaks - 1;
+      high |= highBytes & before;
+      markLine(brk);
+      at = brk + 1;
+      if (p[brk] == '\r' && at < to && p[at] == '\n') {
+        breaks &= ~(2u << first);  // Consume the LF if it is in this block.
+        ++at;
+      }
+      if (!last && at == to) return;
+      starts.push_back(start = at);
+      highBytes &= ~before;
+    } while (breaks);
   }
   markLine(to);
 }
 
 bool TextDocument::asciiLine(std::uint32_t line) const noexcept {
-  return (_asciiLines[line / 64] >> (line % 64)) & 1u;
+  return ((_nonAsciiLines[line / 64] >> (line % 64)) & 1u) == 0;
 }
 
 bool TextDocument::wellFormedLine(std::uint32_t line) const noexcept {
-  return (_wellFormedLines[line / 64] >> (line % 64)) & 1u;
+  return ((_malformedLines[line / 64] >> (line % 64)) & 1u) == 0;
 }
 
 TextOffset TextDocument::lineEnd(std::uint32_t line) const noexcept {

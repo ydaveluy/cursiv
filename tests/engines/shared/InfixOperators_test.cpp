@@ -89,6 +89,7 @@ void check(const cursiv::Parser& parser, std::string_view tag,
 }
 
 void a_sequence_hands_over_its_parts_joined(const cursiv::Parser& p) {
+  check(p, "collected:", "a + b + c", "[[a][b]][c]");
   check(p, "joined:", "a NOT EQUAL b", "(a NOTEQUAL b)");
   check(p, "enumerated:", "a NOT EQUAL b", "(a NOTEQUAL b)");
   for (const auto& [text, doc] : {std::pair{"joined:a NOT EQUAL b", "Infix negation."},

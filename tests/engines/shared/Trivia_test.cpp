@@ -5,6 +5,7 @@
 #include "cursiv/Check.hpp"
 #include "engines/shared/CaretOffers.hpp"
 #include "engines/shared/Checks.hpp"
+#include "engines/shared/CstAudit.hpp"
 #include "engines/shared/TriviaGrammar.hpp"
 #include <cstdio>
 #include <string>
@@ -95,6 +96,44 @@ void an_implied_condition_reads_the_trivia_of_its_place(
        {"twice:k x y t k x y e", "twice:k x y t k x /*c*/ y e"}) {
     const cursiv::ParseResult r = parser.parse(text);
     CHECK(r.accepted && r.diagnostics.empty());
+  }
+}
+
+void empty_rules_keep_hidden_trivia_once(const cursiv::Parser& parser) {
+  constexpr std::string_view mode = "nullabletrivia:";
+  for (const std::string_view text : {"a b", "a  b"}) {
+    const std::string source = std::string(mode) + std::string(text);
+    const cursiv::ParseResult r = parser.parse(source);
+    CHECK(r.accepted && r.diagnostics.empty() &&
+          r.error == cursiv::AstBuildError::None);
+    const auto* const root = r.valueAs<ttrivia::ast::Node>();
+    const auto* const empty =
+        root != nullptr && root->body.size() == 1 ? root->body[0] : nullptr;
+    CHECK(empty != nullptr && empty->parent == root && empty->body.size() == 2 &&
+          empty->body[0] != nullptr && empty->body[1] != nullptr &&
+          empty->body[0]->parent == empty && empty->body[1]->parent == empty &&
+          empty->body[0]->body.empty() && empty->body[1]->body.empty() &&
+          r.nodes().size() == 4);
+
+    unsigned hidden = 0;
+    for (cursiv::NodeId i = 0; i < r.cst().size(); ++i) {
+      const auto& node = r.cst()[i];
+      if (!node.isHidden()) {
+        // An empty rule stands behind the trivia read before it.
+        CHECK(node.begin != node.end || node.begin == source.size() - 1);
+        continue;
+      }
+      ++hidden;
+      CHECK(node.subtreeSize == 1 && node.begin == mode.size() + 1 &&
+            node.end == source.size() - 1);
+    }
+    CHECK(hidden == 1);
+    bool ordered = true;
+    checks::audit_cst_structure(r, source, [&](const char* breach) {
+      std::printf("  %s: %s\n", source.c_str(), breach);
+      ordered = false;
+    });
+    CHECK(ordered);
   }
 }
 
@@ -287,6 +326,7 @@ void run() {
   a_region_head_is_its_callers(*parser);
   a_region_end_leaves_the_blank_to_its_caller(*parser);
   an_implied_condition_reads_the_trivia_of_its_place(*parser);
+  empty_rules_keep_hidden_trivia_once(*parser);
 }
 
 }  // namespace trivia_cases

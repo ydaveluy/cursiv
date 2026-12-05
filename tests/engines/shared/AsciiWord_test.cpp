@@ -33,17 +33,19 @@ Token walked(Machine& m, std::uint16_t mode) {
   }
 }
 
-void same_reading(const Tables& tables, std::string_view text) {
+void same_reading(const Tables& tables, std::string_view text, const CancellationToken& stop = kNoCancel) {
   static constexpr std::array<std::uint8_t, 1u << 16> noRuns{};
   Tables scalar = tables;
   scalar.lexRun = noRuns.data();
   Cst a(text), b(text);
   CstBuilder writeA(a), writeB(b);
-  Machine generated(tables, a.text(), writeA.stream(), kNoCancel);
+  Machine generated(tables, a.text(), writeA.stream(), stop);
   Machine reference(scalar, b.text(), writeB.stream(), kNoCancel);
   for (std::uint16_t mode = 0; mode < tables.modes.size(); ++mode) {
     if (!tables.modes[mode].read) continue;
+    const auto before = generated.endReads;
     const Token got = tables.modes[mode].read(generated, generated.src, mode);
+    if (stop.stop_possible() && got.end == generated.end) CHECK(generated.endReads != before);
     const Token want = walked(reference, mode);
     const bool same = got.head == want.head && got.end - generated.src == want.end - reference.src;
     if (!same)
@@ -74,10 +76,11 @@ void generated_readers_agree_with_the_automaton() {
     same_reading(words, text);
     same_reading(bytes, text);
   }
-  for (const std::string_view suffix : {";", "é;", "β;", "é!;", "\xc3"}) {
-    const std::string text = std::string(2 * 1024 * 1024, 'a') + std::string(suffix);
-    same_reading(words, text);
-    same_reading(bytes, text);
+  const CancellationTokenSource source;
+  for (const std::string_view suffix : {"", ";", "é;", "β;", "é!;", "\xc3"}) {
+    const std::string text = std::string(2 * kWatchedBytes, 'a') + std::string(suffix);
+    same_reading(words, text, source.get_token());
+    same_reading(bytes, text, source.get_token());
   }
 }
 

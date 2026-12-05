@@ -5,7 +5,9 @@
 #include <bit>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <tuple>
@@ -13,39 +15,50 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/engine/parser/Routes.hpp"
+
 namespace cursiv::engine {
 
-// A fork names its last choice. Siblings share their prefix in the arena
-// and in the path already prepared for replay.
-struct Routes {
-  struct Pin { std::uint32_t node, parent, depth; };
-  std::vector<Pin> pins;
-  std::vector<std::uint32_t> path, forks;
-  std::unordered_map<std::uint32_t, std::uint32_t> inspected;
-  std::uint32_t used = 0;
+namespace {
 
-  std::uint32_t pin(std::uint32_t node) {
-    pins.push_back({node, path.empty() ? kNoStack : path.back(), used + 1});
-    return static_cast<std::uint32_t>(pins.size() - 1);
-  }
+// A reading ahead, read on where it stands a token at a time: its explorer,
+// which holds the split action it has not derived yet.
+struct Ahead : Explorer {
+  Ahead(Machine& text, Cactus& stacks, const Reading& from, Routes& routes)
+      : Explorer(text, stacks, from, {.routes = &routes}) {}
 
-  CURSIV_ALWAYS_INLINE void replay(std::uint32_t pin) {
-    if (pin == kNoStack && path.empty()) return;
-    path.resize(pin == kNoStack ? 0 : pins[pin].depth, kNoStack);
-    for (auto i = path.size(); i && path[i - 1] != pin; pin = pins[pin].parent)
-      path[--i] = pin;
-    used = 0;
-    forks.clear();
-    if (!inspected.empty()) inspected.clear();
+  // Its last choice, or kNoStack to recover the plan from the graph.
+  std::uint32_t path = kNoStack;
+  // The text is read to its end; it took a token that is no indentation in
+  // the round under way.
+  bool done = false;
+  bool stepped = false;
+  // The step it takes first and the way it goes down, where a way down or a
+  // split made it.
+  Routes::Again again{};
+
+  struct Trace {
+    std::uint32_t node, arm, path;
+  };
+  Trace trace() const { return {node, arm, path}; }
+
+  // Takes a token, its step begun as a reading just made begins it.
+  Exit take() {
+    fresh = left = kids = 0;
+    solid = false;
+    events = 0;
+    const Exit exit = again.step != nullptr ? engine::again(*this, again) : step();
+    again.step = nullptr;
+    again.pin = kNoStack;
+    return exit;
   }
 };
 
+}  // namespace
+
 bool Explorer::visited(std::uint32_t production, const char* p, Token held) const {
-  // A selected route still distinguishes this reading.
-  if (options.routes && (options.routes->used < options.routes->path.size() ||
-                         !options.routes->inspected.empty())) return false;
   const auto closure = options.closure;
-  return !closure->seen.insert({node, options.routes ? invented : fresh, production,
+  return !closure->seen.insert({node, fresh, production,
       closure->guards ? *closure->guards : 0, static_cast<TextOffset>(p - text.src),
       held.end ? static_cast<TextOffset>(held.end - text.src) : kNoStack, held.head,
       closure->context, indented}).second;
@@ -62,264 +75,485 @@ std::uint64_t join_hash(std::uint32_t state, std::uint32_t parent, TextOffset en
 
 }  // namespace
 
-void Cactus::grow_join() {
-  _joined = std::vector<std::uint32_t>(2 * _joined.size(), kNoStack);
-  _joinBase = 0;
-  const std::size_t mask = _joined.size() - 1;
-  for (std::uint32_t i = 0; i < _nodes.size(); ++i) {
-    const Node& n = _nodes[i];
-    std::size_t slot = join_hash(n.state, n.parent, n.second, n.held, n.heldEnd) & mask;
-    while (_joined[slot] != kNoStack) slot = (slot + 1) & mask;
-    _joined[slot] = i;
+std::uint32_t Cactus::place_of(const Node& n) {
+  std::uint32_t key = n.state ^ n.heldEnd << 9 ^ static_cast<std::uint32_t>(n.held) << 4 ^
+                      n.second << 18 ^ n.tag >> kTagBits ^ n.indent.level << 13 ^ n.indent.bracket;
+  if ((n.tag & kPlain) != 0) key ^= n.parent * 0x85EBCA6Bu;
+  key *= 0x9E3779B9u;
+  return key ^ key >> 15;
+}
+
+std::uint32_t Cactus::place_with(std::uint32_t first, std::uint32_t parent) {
+  const std::uint32_t key = (first ^ parent << 11 ^ parent >> 7) * 0x9E3779B9u;
+  return key ^ key >> 15;
+}
+
+void Cactus::grow(bool front, std::size_t size) {
+  auto& slots = front ? _front : _slots;
+  // The new table is made first: a failed allocation keeps the old one.
+  slots = std::vector<std::uint32_t>(size, 0u);
+  const std::uint32_t base = front ? _frontBase : _slotBase;
+  const std::size_t mask = slots.size() - 1;
+  const auto keep = [&](std::uint32_t index) {
+    const Node& n = _nodes[index];
+    std::size_t slot = ((n.tag & kWith) != 0 ? place_with(n.last, n.parent) : place_of(n)) & mask;
+    while (slots[slot] != 0) slot = (slot + 1) & mask;
+    slots[slot] = base + index;
+  };
+  const auto count = static_cast<std::uint32_t>(_nodes.size());
+  if (!front) {
+    for (std::uint32_t index = 0; index < count; ++index)
+      if ((_nodes[index].tag & kPlain) != 0) keep(index);
+    return;
+  }
+  for (const std::uint32_t node : _waited) keep(node - _base);
+  for (std::uint32_t index = _fresh - _base; index < count; ++index)
+    if ((_nodes[index].tag & kPlain) == 0) keep(index);
+}
+
+void Cactus::wait(std::uint32_t node) {
+  if (node < _base) return;
+  const auto count = static_cast<std::uint32_t>(_nodes.size());
+  const auto slot_of = [&](std::uint32_t at) -> std::uint32_t& {
+    const Node& n = _nodes[at - _base];
+    const auto mask = _front.size() - 1;
+    auto slot = ((n.tag & kWith) != 0 ? place_with(n.last, n.parent) : place_of(n)) & mask;
+    while (_front[slot] - _frontBase < count && _front[slot] - _frontBase != at - _base)
+      slot = (slot + 1) & mask;
+    return _front[slot];
+  };
+  // An indexed node includes its entire suffix. Publish the new prefix together.
+  const auto first = _waited.size();
+  try {
+    for (auto at = node; at != kNoStack && slot_of(at) - _frontBase >= count; at = _nodes[at - _base].next)
+      _waited.push_back(at);
+    const auto needed = 2 * (_waited.size() + count - (_fresh - _base));
+    if (first != _waited.size() && needed > _front.size()) {
+      grow(true, std::bit_ceil(needed));
+      return;
+    }
+  } catch (...) {
+    _waited.resize(first);
+    throw;
+  }
+  for (auto i = first; i < _waited.size(); ++i) slot_of(_waited[i]) = _frontBase + (_waited[i] - _base);
+}
+
+std::uint32_t Cactus::intern_node(std::uint32_t state, std::uint32_t parent, std::uint32_t depth,
+                                  std::uint64_t held) {
+  const auto count = static_cast<std::uint32_t>(_nodes.size());
+  const Node sought{state, depth, held, kNoHeldEnd, parent, kPlain};
+  const auto same = [&](const Node& n) {
+    return (n.tag & kPlain) != 0 && n.state == state && n.parent == parent && n.second == depth &&
+           n.held == held;
+  };
+  // A parent's first child is often made right after it; the last node has none.
+  const std::uint32_t child = parent + 1 - _base;
+  if (child < count && same(_nodes[child])) return parent + 1;
+  const std::uint32_t place = place_of(sought);
+  std::size_t mask = _slots.size() - 1;
+  std::size_t slot = place & mask;
+  for (std::uint32_t at; (at = _slots[slot] - _slotBase) < count; slot = (slot + 1) & mask)
+    if (child != count && same(_nodes[at])) return _base + at;
+  if (2 * (std::size_t{_kept} + 1) > _slots.size()) {
+    grow(false, 2 * _slots.size());
+    mask = _slots.size() - 1;
+    for (slot = place & mask; _slots[slot] - _slotBase < count; slot = (slot + 1) & mask) {}
+  }
+  _nodes.push_back(sought);
+  _slots[slot] = _slotBase + count;
+  ++_kept;
+  return _base + count;
+}
+
+Cactus::Pushed Cactus::push(std::uint32_t state, std::uint32_t parent, Place place,
+                           std::uint64_t heldHead, TextOffset heldEnd, Derivation made,
+                           std::size_t childCount) {
+  const Node sought{state, place.end, heldHead, heldEnd, parent, place.invented << kTagBits,
+                    kNoStack, kNoStack, kNoStack, place.indent};
+  const auto count = static_cast<std::uint32_t>(_nodes.size());
+  std::size_t mask = _front.size() - 1;
+  std::uint32_t hash = place_of(sought);
+  std::size_t slot = hash & mask;
+  std::uint32_t first = kNoStack;
+  for (std::uint32_t at; (at = _front[slot] - _frontBase) < count; slot = (slot + 1) & mask) {
+    const Node& n = _nodes[at];
+    if ((n.tag & kWith) == 0 && n.state == sought.state && n.second == sought.second &&
+        n.held == sought.held && n.heldEnd == sought.heldEnd &&
+        n.tag >> kTagBits == sought.tag >> kTagBits && n.indent == sought.indent) {
+      first = at;
+      break;
+    }
+  }
+  if (first != kNoStack) {
+    if (_nodes[first].parent == sought.parent) return add_way(_base + first, made, childCount);
+    // The nodes that stand with the first are found by their parents.
+    hash = place_with(_base + first, sought.parent);
+    slot = hash & mask;
+    for (std::uint32_t at; (at = _front[slot] - _frontBase) < count; slot = (slot + 1) & mask) {
+      const Node& n = _nodes[at];
+      if ((n.tag & kWith) != 0 && n.last == _base + first && n.parent == sought.parent)
+        return add_way(_base + at, made, childCount);
+    }
+  }
+  if (2 * (std::size_t{count - (_fresh - _base)} + _waited.size() + 1) > _front.size()) {
+    grow(true, 2 * _front.size());
+    mask = _front.size() - 1;
+    for (slot = hash & mask; _front[slot] - _frontBase < count; slot = (slot + 1) & mask) {}
+  }
+  Node& node = _nodes.emplace_back(sought);
+  const auto way = _ways.size();
+  try {
+    if (made.production != kNoProduction || made.arm != kNoStack) {
+      made.next = kNoStack;
+      _ways.push_back(made);
+      node.first = static_cast<std::uint32_t>(way);
+    } else {
+      node.first = 0;
+    }
+    if (first != kNoStack && (_nodes[first].tag & kPassed) != 0)
+      _late.push_back({_base + first, _base + count});
+  } catch (...) {
+    _ways.resize(way);
+    _nodes.pop_back();
+    throw;
+  }
+  _front[slot] = _frontBase + count;
+  if (first == kNoStack) return {_base + count, false, false};
+  // It stands with the first: what readings went down the first for is read
+  // again down it.
+  Node& head = _nodes[first];
+  _nodes[head.last == kNoStack ? first : head.last - _base].next = _base + count;
+  head.last = _base + count;
+  head.tag |= kStands;
+  if ((_joined += 2) == (1u << 31)) [[unlikely]] {
+    std::ranges::fill(_forks, 0u);
+    _joined = 2;
+  }
+  node.tag |= kWith;
+  node.last = _base + first;
+  return {_base + count, false, true};
+}
+
+void Cactus::grow_alternatives() {
+  _entrySlots = std::vector<std::uint32_t>(2 * _entrySlots.size(), kNoStack);
+  _entryBase = 0;
+  const auto mask = _entrySlots.size() - 1;
+  for (std::uint32_t i = 0; i < _entries.size(); ++i) {
+    const auto& entry = _entries[i];
+    if (entry.way < _alternatives[entry.node - _base].floor) continue;
+    auto slot = entry.hash & mask;
+    while (_entrySlots[slot] != kNoStack) slot = (slot + 1) & mask;
+    _entrySlots[slot] = i;
   }
 }
 
-std::uint64_t Cactus::hash(std::uint32_t node) const {
-  const Node& n = _nodes[node - _base];
-  return join_hash(n.state, 0, n.second, n.held, n.heldEnd);
-}
-
-std::uint32_t Cactus::intern_node(std::uint32_t state, std::uint32_t parent, TextOffset end,
-                                  std::uint64_t heldHead, TextOffset heldEnd) {
-  const auto count = static_cast<std::uint32_t>(_nodes.size());
-  const auto hash = join_hash(state, parent, end, heldHead, heldEnd);
+Cactus::Pushed Cactus::add_way(std::uint32_t node, Derivation made, std::size_t count) {
+  const Pushed pushed{node, true, true};
+  auto& head = _nodes[node - _base].first;
+  const auto children = kids(made, count);
+  const auto same = [&](std::uint32_t at) {
+    return _ways[at].production == made.production &&
+           std::ranges::equal(children, kids(_ways[at], count));
+  };
+  const auto reuse = [&] {
+    _kids.resize(_kids.size() - count);
+    return pushed;
+  };
+  if (same(head)) return reuse();
+  if (_alternatives.size() < _nodes.size()) _alternatives.resize(_nodes.size());
+  auto& ways = _alternatives[node - _base];
+  if (ways.first == kNoStack) ways.first = head;
+  if (ways.first != head && same(ways.first)) return reuse();
+  std::uint64_t key = (std::uint64_t{node} << 32) | made.production;
+  key *= 0xC2B2AE3D27D4EB4Full;
+  for (const auto child : children) key = (key ^ child) * 0x9E3779B97F4A7C15ull;
+  key = std::rotl(key, 32) * 0xC2B2AE3D27D4EB4Full;
   for (;;) {
-    const auto mask = _joined.size() - 1;
-    std::size_t slot = hash & mask;
-    for (std::uint32_t i; (i = _joined[slot] - _joinBase) < count;) {
-      const Node& n = _nodes[i];
-      if (n.state == state && n.parent == parent && n.second == end &&
-          n.held == heldHead && n.heldEnd == heldEnd) return i + _base;
+    const auto mask = _entrySlots.size() - 1;
+    auto slot = key & mask;
+    std::size_t vacant = _entrySlots.size();
+    for (std::uint32_t at; (at = _entrySlots[slot] - _entryBase) < _entries.size();) {
+      const auto& entry = _entries[at];
+      if (entry.way < _alternatives[entry.node - _base].floor) {
+        if (vacant == _entrySlots.size()) vacant = slot;
+      } else if (entry.hash == key && entry.node == node && same(entry.way)) {
+        return reuse();
+      }
       slot = (slot + 1) & mask;
     }
-    if (count > mask / 2) [[unlikely]] {
-      grow_join();
+    if (_entries.size() > mask / 2) {
+      grow_alternatives();
       continue;
     }
-    _nodes.push_back({heldHead, heldEnd, state, parent, kNoStack, kNoStack, end});
-    _joined[slot] = _joinBase + count;
-    return count + _base;
-  }
-}
-
-Cactus::Pushed Cactus::push(std::uint32_t state, std::uint32_t parent, TextOffset end,
-                           std::uint64_t heldHead, TextOffset heldEnd, Derivation made,
-                           std::size_t count) {
-  const auto node = intern_node(state, parent, end, heldHead, heldEnd);
-  auto& head = _nodes[node - _base].first;
-  const bool shared = head != kNoStack;
-  if (shared) [[unlikely]] {
-    const auto children = kids(made, count);
-    const auto same = [&](std::uint32_t at) {
-      return _ways[at].production == made.production &&
-             std::ranges::equal(children, kids(_ways[at], count));
-    };
-    const auto reuse = [&] {
-      _kids.resize(_kids.size() - count);
-      return Pushed{node, true};
-    };
-    if (same(head)) return reuse();
-    auto& ways = _alternatives.try_emplace(node, head).first->second;
-    if (ways.first != head && same(ways.first)) return reuse();
-    std::uint64_t key = made.production;
-    for (const auto child : children) key = (key ^ child) * 0x9E3779B97F4A7C15ull;
-    const auto [begin, end] = ways.others.equal_range(key);
-    for (auto it = begin; it != end; ++it)
-      if (same(it->second)) return reuse();
+    if (vacant == _entrySlots.size()) vacant = slot;
+    const auto id = static_cast<std::uint32_t>(_entries.size());
+    _entries.push_back({key, node, static_cast<std::uint32_t>(_ways.size())});
+    made.next = head;
+    try {
+      _ways.push_back(made);
+    } catch (...) {
+      _entries.pop_back();
+      throw;
+    }
+    head = _entries.back().way;
+    _entrySlots[vacant] = _entryBase + id;
     ++_revision;
-    ways.others.emplace(key, static_cast<std::uint32_t>(_ways.size()));
-  } else if (made.production == kNoProduction && made.arm == kNoStack) {
-    // A shift with no pending choice shares the empty leaf at index zero.
-    head = 0;
-    return {node, false};
+    return pushed;
   }
-  made.next = head;
-  head = static_cast<std::uint32_t>(_ways.size());
-  _ways.push_back(made);
-  return {node, shared};
 }
 
-void Cactus::append(std::vector<std::uint32_t>& out, std::uint32_t choice, bool pending) const {
-  const auto begin = out.size();
+Cactus::Pushed Cactus::push_group(std::uint32_t state, std::uint32_t parent, Place place,
+                                  std::uint64_t heldHead, TextOffset heldEnd, Derivation made,
+                                  std::size_t count, Routes& routes) {
+  if (_group.empty()) return push(state, parent, place, heldHead, heldEnd, made, count);
+  // Each way down keeps the children above where they part, then its own.
+  const std::size_t above = count - _groupRest - 1;
+  _groupKids.clear();
+  for (Member& member : _group) {
+    if (this->state(member.under) != this->state(parent)) {
+      routes.forks.push_back(member.pin);
+      member.node = kNoStack;
+      continue;
+    }
+    for (std::size_t i = 0; i < above; ++i) _groupKids.push_back(_kids[made.kids + i]);
+    std::uint32_t node = member.node;
+    for (std::size_t i = above; i < count; ++i, node = this->parent(node)) _groupKids.push_back(node);
+  }
+  const Pushed all = push(state, parent, place, heldHead, heldEnd, made, count);
+  std::size_t kids = 0;
+  for (const Member& member : _group) {
+    if (member.node == kNoStack) continue;
+    std::uint32_t node = _nodes[member.node - _base].parent;
+    for (std::size_t i = above + 1; i < count; ++i, node = this->parent(node))
+      if (node >= _base) _nodes[node - _base].tag |= kPassed;
+    made.kids = static_cast<std::uint32_t>(_kids.size());
+    _kids.insert(_kids.end(), _groupKids.begin() + kids, _groupKids.begin() + kids + count);
+    kids += count;
+    push(state, member.under, place, heldHead, heldEnd, made, count);
+  }
+  _group.clear();
+  return all;
+}
+
+void Cactus::append_reverse(std::vector<std::uint32_t>& out, std::uint32_t choice, bool pending) const {
   while (choice != kNoStack) {
     const Choice& c = _choices[choice];
     out.push_back(c.arm);
     choice = pending ? c.pending : c.path;
   }
-  std::reverse(out.begin() + begin, out.end());
 }
 
-bool Cactus::same(std::uint32_t a, std::uint32_t b, const Tables& t, const CancellationToken& stop) {
-  if (a == b) return true;
-  _pairs.clear();
-  for (;;) {
-    throwIfCancelled(stop);
-    if (a < _base || b < _base || key(a) != key(b)) return false;
-    const Derivation& u = _ways[ways(a)];
-    const Derivation& v = _ways[ways(b)];
-    if (u.next != kNoStack || v.next != kNoStack || u.production != v.production ||
-        (state(parent(a)) != state(parent(b)) && hops(t, a, u) != hops(t, b, v)))
-      return false;
-    for (auto i = u.arm, j = v.arm; i != j; i = _choices[i].pending, j = _choices[j].pending)
-      if (i == kNoStack || j == kNoStack || _choices[i].arm != _choices[j].arm) return false;
-    if (u.production != kNoProduction)
-      for (std::uint32_t i = 0; i < t.productionSize[u.production]; ++i)
-        if (_kids[u.kids + i] != _kids[v.kids + i])
-          _pairs.emplace_back(_kids[u.kids + i], _kids[v.kids + i]);
-    if (_pairs.empty()) return true;
-    std::tie(a, b) = _pairs.back();
-    _pairs.pop_back();
-  }
-}
-
-void Cactus::alias(std::uint32_t head, std::uint32_t node, const Tables& t, const CancellationToken& stop) {
-  if ((_alias += 2) == 0) [[unlikely]] {
-    for (auto& mark : _marks) mark.fork = 0;
-    _alias = 2;
-  }
-  // The nodes readings went down through since the last alias.
-  _marks.resize(_nodes.size());
-  for (; _marked < _kids.size(); ++_marked)
-    if (_kids[_marked] >= _base) _marks[_kids[_marked] - _base].passed = true;
-  const auto pushed = [&](std::uint32_t n) { return n != kNoStack && n >= _base; };
-  for (;;) {
-    std::uint32_t& first = _nodes[head - _base].next;
-    for (std::uint32_t at = std::exchange(_nodes[node - _base].next, kNoStack); at != kNoStack;) {
-      const std::uint32_t after = _others[at].second;
-      _others[at].second = first;
-      _marks[_others[at].first - _base].head = head;
-      first = std::exchange(at, after);
-    }
-    const std::uint32_t over = parent(head), under = parent(node);
-    const bool joined = pushed(over) && pushed(under) && _marks[under - _base].head == over;
-    if ((!joined && (!pushed(over) || !pushed(under) || _marks[over - _base].passed ||
-                     _nodes[under - _base].next != kNoStack || key(over) != key(under))) ||
-        !same(head, node, t, stop)) {
-      _others.emplace_back(node, first);
-      first = static_cast<std::uint32_t>(_others.size()) - 1;
-      _marks[node - _base].head = head;
+void Cactus::noted(std::uint32_t top, std::uint32_t node, std::uint32_t depth, bool own) {
+  if (node - _fresh >= _seenOf.size()) _seenOf.resize(_nodes.size() + _base - _fresh, 0u);
+  auto& last = _seenOf[node - _fresh];
+  // The actions of one split come down the same way one after the other.
+  if (last != 0) {
+    const Seen& before = _seen[last - 1];
+    if (before.top == top && before.depth == depth &&
+        (own ? before.links == kNoStack
+             : before.links != kNoStack && std::equal(_kids.end() - depth, _kids.end(),
+                                                      _seenLinks.begin() + before.links)))
       return;
-    }
-    if (joined) return;
-    head = over;
-    node = under;
   }
+  _seen.push_back({top, own ? kNoStack : static_cast<std::uint32_t>(_seenLinks.size()), depth, last});
+  last = static_cast<std::uint32_t>(_seen.size());
+  if (!own) _seenLinks.insert(_seenLinks.end(), _kids.end() - depth, _kids.end());
 }
 
-std::uint32_t Cactus::route(std::uint32_t node, Routes& routes, bool inspect) {
-  _marks[node - _base].passed = true;
-  if (!routes.inspected.empty())
-    if (const auto seen = routes.inspected.find(node); seen != routes.inspected.end()) return seen->second;
-  std::uint32_t chosen = node;
-  if (routes.used < routes.path.size()) {
-    chosen = routes.pins[routes.path[routes.used]].node;
-  } else {
-    for (std::uint32_t at = _nodes[node - _base].next; at != kNoStack; at = _others[at].second)
-      routes.forks.push_back(routes.pin(_others[at].first));
-    routes.path.push_back(routes.pin(node));
+std::uint32_t Cactus::descend(std::uint32_t top, std::uint32_t node, std::uint32_t count,
+                              std::uint32_t done, Routes& routes, bool keep, bool inspect) {
+  if (inspect) routes.inspected = true;
+  routes.top = top;
+  // A guard keeps the nodes it takes too, until it has looked.
+  const bool marks = keep || inspect;
+  const std::size_t kept = _kids.size();
+  std::uint32_t used = 0;
+  // Whether it took each node's own way so far.
+  bool own = true;
+  for (; count != 0; --count, ++done) {
+    if (inspect && node == kNoStack) break;
+    std::uint32_t taken = node;
+    if (node < _base) {
+      --node;
+    } else {
+      Node& n = _nodes[node - _base];
+      if (marks) {
+        // A way pinned was noted as it was first taken.
+        if (node >= _fresh && node != top && used == routes.path.size()) noted(top, node, done, own);
+        n.tag |= kPassed;
+      }
+      if (used < routes.path.size() && routes.pins[routes.path[used]].first == node) {
+        taken = routes.pins[routes.path[used++]].node;
+      } else if ((n.tag & kStands) != 0 && used == routes.path.size()) {
+        // A reduction takes along the other ways down of one node only.
+        for (const Member& member : _group) routes.forks.push_back(member.pin);
+        _group.clear();
+        const std::uint32_t rest = count - 1;
+        const bool takes = keep && routes.path.empty() && !routes.inspected;
+        for (std::uint32_t at = n.next; at != kNoStack; at = _nodes[at - _base].next) {
+          const std::uint32_t pin = routes.pin(at, node, routes.last());
+          std::uint32_t under = _nodes[at - _base].parent;
+          bool plain = takes;
+          for (std::uint32_t left = rest; plain && left != 0; --left) {
+            plain = under < _fresh && (under < _base || (_nodes[under - _base].tag & kStands) == 0);
+            under = parent(under);
+          }
+          if (plain) _group.push_back({pin, at, under});
+          else routes.forks.push_back(pin);
+        }
+        _groupRest = rest;
+        routes.path.push_back(routes.pin(node, node, routes.last()));
+        ++used;
+        _parts = true;
+      }
+      // Else it came to stand for others after the way was pinned: its own.
+      own &= taken == node;
+      node = _nodes[taken - _base].parent;
+    }
+    if (marks) _kids.push_back(taken);
   }
-  ++routes.used;
-  if (inspect) routes.inspected.emplace(node, chosen);
-  return chosen;
+  if (inspect) _kids.resize(kept);
+  return node;
 }
 
 bool Cactus::forks(std::uint32_t node) {
-  if (_others.empty()) return false;
-  _marks.resize(_nodes.size());
+  if (!branched()) return false;
+  _forks.resize(_nodes.size());
   auto at = node;
   bool found = false;
   for (; at != kNoStack && at >= _base; at = parent(at)) {
-    const auto known = _marks[at - _base].fork;
-    if (known >= _alias) {
+    const auto known = _forks[at - _base];
+    if (known >= _joined) {
       found = (known & 1) != 0;
       break;
     }
-    if (_nodes[at - _base].next != kNoStack) {
+    if ((_nodes[at - _base].tag & kStands) != 0) {
       found = true;
       break;
     }
   }
   while (node != at) {
-    _marks[node - _base].fork = _alias | found;
+    _forks[node - _base] = _joined | found;
     node = parent(node);
   }
   return found;
 }
 
 [[gnu::flatten]] void Explorer::push(std::uint32_t state, std::uint32_t production, Token held) {
-  if (options.routes && options.keepShift) [[likely]] node = made(state, held, production);
-  else node = options.keepShift ? stacks.intern(state, node) : stacks.probe(state, node);
+  if (options.routes && options.keepShift) [[likely]] {
+    node = made(state, held, production);
+  } else {
+    node = options.keepShift ? stacks.intern(state, node) : stacks.probe(state, node);
+    if (options.routes && stacks.parts()) {
+      options.routes->arm = arm;
+      events = kParted;
+    }
+  }
   fresh = solid ? 0 : fresh + 1;
   ++text.explored;
 }
 
-[[gnu::flatten]] void Explorer::shift(std::uint32_t state, std::uint32_t, Token token) {
-  if (token.end == text.src + token.begin(text)) ++invented;
-  from = under();
-  at = token.end;
-  left = 0;
-  resume = 2 * state;
-  if (options.keepShift)
-    node = options.routes ? made(state, token, kNoProduction) : stacks.intern(state, node);
-  taken = token;
+[[gnu::flatten]] Exit Explorer::shifted() {
   ++text.explored;
+  if (!options.keepShift) return Exit::shifted;
+  if (options.routes == nullptr) {
+    node = stacks.intern(resume >> 1, node);
+    return Exit::shifted;
+  }
+  node = made(resume >> 1, taken, kNoProduction);
+  return (events & kMet) != 0 ? Exit::joined : Exit::shifted;
 }
 
 std::uint32_t Explorer::made(std::uint32_t state, Token held, std::uint32_t production) {
   const TextOffset heldEnd = held.end == nullptr
                                  ? Cactus::kNoHeldEnd
                                  : static_cast<TextOffset>(held.end - text.src);
-  const auto [made, shared] = stacks.push(state, node, read(), held.head, heldEnd,
-                                         {.production = production, .kids = kids, .arm = arm}, left);
-  // Only a previously reached forest node can have a duplicate continuation.
-  options.closure = shared ? roundClosure : nullptr;
+  const Derivation way{.production = production, .kids = kids, .arm = arm};
+  const Cactus::Place place{read(), invented, indented};
+  Cactus::Pushed pushed;
+  if (stacks.parts()) [[unlikely]] {
+    options.routes->arm = arm;
+    pushed = stacks.push_group(state, node, place, held.head, heldEnd, way, left, *options.routes);
+    events = static_cast<std::uint8_t>(kParted | (pushed.met ? kMet : 0));
+  } else {
+    pushed = stacks.push(state, node, place, held.head, heldEnd, way, left);
+    events = pushed.met ? kMet : 0;
+  }
   arm = kNoStack;
-  return made;
+  return pushed.node;
+}
+
+bool Explorer::parted(State<Explorer>* again, const char* p, NodeCount cell, const char* tokenEnd,
+                      std::uint64_t tokenHead) {
+  Routes& routes = *options.routes;
+  // A reduction that made its node took its split action with it.
+  const std::uint32_t pending = (events & kParted) != 0 ? routes.arm : arm;
+  for (const std::uint32_t pin : routes.forks)
+    routes.entries.push_back({{routes.top, resume, at, {tokenEnd, tokenHead}, indented}, pending,
+                              invented, {again, cell, p, pin}});
+  routes.forks.clear();
+  routes.path.clear();
+  routes.inspected = false;
+  stacks.pinned(false);
+  // A node gained another to stand with after readings went down it: each
+  // reads on again from where it left, down the way it took then the node
+  // gained.
+  for (const Cactus::Late& late : stacks.grown()) {
+    const auto reread = [&](std::uint32_t from, std::span<const std::uint32_t> taken) {
+      std::uint32_t pin = kNoStack;
+      for (const std::uint32_t node : taken) pin = routes.pin(node, stacks.first_of(node), pin);
+      pin = routes.pin(late.node, late.first, pin);
+      const Cactus::Stand stand = stacks.stand(from);
+      const bool holds = stand.heldEnd != Cactus::kNoHeldEnd;
+      routes.entries.push_back(
+          {{from, 2 * stand.state + holds, text.src + stand.at,
+            holds ? Token{text.src + stand.heldEnd, stand.held} : Token{nullptr, 0}, stand.indent},
+           kNoStack, stand.invented, {nullptr, 0, nullptr, pin}});
+    };
+    reread(late.first, {});
+    stacks.walks(late.first, reread);
+  }
+  stacks.settled();
+  const bool met = (events & kMet) != 0;
+  events = 0;
+  return met;
 }
 
 namespace {
 
-// Explore each branch of a lexical fallback until it leaves the split or
-// returns to the same stack and token without advancing.
-template <class R, class Context>
+// The readings one reading forks into as it takes its token, by their places,
+// the one opened last read first. A lexical fallback is read until it leaves
+// its split or returns to the same stack and token without advancing.
 struct Forks {
-  struct Entry { R reading; Context context{}; bool leave = false; };
-  std::vector<Entry> open;
-  std::set<SplitSite> active;
+  static constexpr std::uint32_t kLeave = ~std::uint32_t{0};
+  std::vector<std::uint32_t> open;
 
-  bool enter(R r, std::uint32_t first) {
-    if (!active.insert(r.site(first)).second) return false;
-    r.resume = first;
-    open.push_back({r, {}, true});
+  void clear() {
+    open.clear();
+    _active.clear();
+    _entered.clear();
+  }
+  // Whether the fallback of the split `r` stands at, of actions from `first`,
+  // is not read already: it is left once what opens after it is read.
+  bool enter(const Reading& r, std::uint32_t first) {
+    const auto [site, fresh] = _active.insert(r.site(first));
+    if (!fresh) return false;
+    _entered.push_back(site);
+    open.push_back(kLeave);
     return true;
   }
-
   bool pending() {
-    while (!open.empty() && open.back().leave) {
-      const auto& r = open.back().reading;
-      active.erase(r.site(r.resume));
-      open.pop_back();
+    for (; !open.empty() && open.back() == kLeave; open.pop_back()) {
+      _active.erase(_entered.back());
+      _entered.pop_back();
     }
     return !open.empty();
   }
-};
 
-// A reading ahead, with the split action it has not derived yet and the
-// token it shifted last.
-struct Ahead : Reading {
-  std::uint32_t arm = kNoStack;
-  Token taken{nullptr, 0};
-  TextOffset invented = 0;
-  // Its last choice, or kNoStack to recover the plan from the graph.
-  std::uint32_t path = kNoStack;
-  // The text is read to its end; it took a token in the round under way.
-  bool done = false;
-  bool stepped = false;
-
-  struct Trace {
-    std::uint32_t node, arm, path;
-  };
-  Trace trace() const { return {node, arm, path}; }
+ private:
+  std::set<SplitSite> _active;
+  std::vector<std::set<SplitSite>::iterator> _entered;
 };
 
 // A derivation and the level reached in its unit chain. An original frame has no way.
@@ -342,7 +576,9 @@ class Election {
   Election(const Machine& text, Cactus& stacks)
       : t(text.t), text(text), stacks(stacks), stop(text.stop) {}
 
-  void clear() {
+  // Forgets what was elected. The frames end where the readings begin, at `origin`.
+  void clear(TextOffset origin) {
+    _origin = origin;
     _need = kNoStack;
     _open.clear();
     _folds.clear();
@@ -353,6 +589,7 @@ class Election {
   // `b` at the first place their texts since they parted read different
   // tokens; 0 where none tells.
   int lexical(std::uint32_t a, std::uint32_t b) {
+    if (_apart.empty()) return 0;
     std::uint32_t x = a, y = b;
     while (x != y) {
       if (x > y) x = stacks.parent(x);
@@ -380,28 +617,82 @@ class Election {
     if (at == _apart.end() || *at != place) _apart.insert(at, place);
   }
 
-  // The actions of the splits met by the reading that stands on `top`, as
-  // the ways elected for its nodes took them.
-  void plan(std::uint32_t top, std::vector<std::uint32_t>& out) {
-    for (std::uint32_t node = top; node != kNoStack && node >= stacks.base();
-         node = stacks.parent(node))
-      _open.push_back({node, false});
-    while (!_open.empty()) {
-      throwIfCancelled(stop);
-      const auto [node, closed] = _open.back();
-      _open.pop_back();
-      if (closed) {
-        stacks.append(out, node, true);
-        continue;
+  // The split actions in reading order. A merged reading takes its choices from the elected ways.
+  void plan(const Ahead::Trace& trace, std::vector<std::uint32_t>& out) {
+    const auto begin = out.size();
+    if (trace.path != kNoStack && stacks.revision() == 0) {
+      stacks.append_reverse(out, trace.path, false);
+    } else {
+      stacks.append_reverse(out, trace.arm, true);
+      for (auto top = trace.node; top != kNoStack && top >= stacks.base(); top = stacks.parent(top)) {
+        std::span<const std::uint32_t> nodes(&top, 1);
+        for (;;) {
+          while (!nodes.empty()) {
+            throwIfCancelled(stop);
+            const auto node = nodes.front();
+            nodes = nodes.subspan(1);
+            if (node < stacks.base() || stacks.ways(node) == 0) continue;
+            const auto& way = selected(node);
+            if (way.arm != kNoStack) stacks.append_reverse(out, way.arm, true);
+            const auto children = kids(way);
+            if (children.empty()) continue;
+            if (!nodes.empty()) _open.push_back(nodes);
+            nodes = children;
+          }
+          if (_open.empty()) break;
+          nodes = _open.back();
+          _open.pop_back();
+        }
       }
-      const auto first = stacks.ways(node);
-      const Derivation& made = stacks.way(stacks.way(first).next == kNoStack ? first : elected(node));
-      // Its children first, the leftmost first of them, then its own action.
-      if (made.arm != kNoStack) _open.push_back({made.arm, true});
-      if (made.production != kNoProduction)
-        for (const std::uint32_t kid : stacks.kids(made, t.productionSize[made.production]))
-          if (kid >= stacks.base()) _open.push_back({kid, false});
     }
+    std::reverse(out.begin() + begin, out.end());
+  }
+
+  // What `shared` found of one plan. Per node: where its own actions stop
+  // matching the plan from `from`, and where those of its stack do from the
+  // first, each with whether all of them match. Then the nodes being
+  // compared, each with where it began and the children done; the nodes of a
+  // stack not compared yet; and the actions of one way.
+  struct Compared {
+    struct Node {
+      std::uint32_t from = 0, to = 0, stack = 0;
+      bool known = false, whole = false, stackKnown = false, stackWhole = false;
+    };
+    struct Open { std::uint32_t node, from, kids; };
+    std::vector<Node> nodes;
+    std::vector<Open> open;
+    std::vector<std::uint32_t> spine, listed;
+  };
+
+  // How many of the first actions of `plan` the reading that stands on `top`
+  // took too, up to the first that differs or to its last. `found` serves one
+  // plan, which may only shorten between two calls.
+  [[gnu::cold]] CURSIV_NOINLINE std::size_t shared(std::uint32_t top,
+                                                   std::span<const std::uint32_t> plan,
+                                                   Compared& found) {
+    std::uint32_t node = top;
+    for (; node != kNoStack && node >= stacks.base() && !compared(found, node).stackKnown;
+         node = stacks.parent(node))
+      found.spine.push_back(node);
+    std::uint32_t at = 0;
+    bool whole = true;
+    if (node != kNoStack && node >= stacks.base()) {
+      const Compared::Node& under = compared(found, node);
+      at = under.stack;
+      whole = under.stackWhole;
+    }
+    for (; !found.spine.empty(); found.spine.pop_back()) {
+      if (whole) {
+        const auto [to, all] = matched(found.spine.back(), at, plan, found);
+        at = to;
+        whole = all;
+      }
+      Compared::Node& kept = compared(found, found.spine.back());
+      kept.stackKnown = true;
+      kept.stack = at;
+      kept.stackWhole = whole;
+    }
+    return at;
   }
 
   // Compare the symbols reached over the same parent, in the state above them.
@@ -424,6 +715,66 @@ class Election {
   }
 
  private:
+  const Derivation& selected(std::uint32_t node) {
+    const auto first = stacks.ways(node);
+    return stacks.way(stacks.way(first).next == kNoStack ? first : elected(node));
+  }
+  [[nodiscard]] Compared::Node& compared(Compared& found, std::uint32_t node) const {
+    const std::size_t at = node - stacks.base();
+    if (at >= found.nodes.size()) found.nodes.resize(at + 1);
+    return found.nodes[at];
+  }
+  // Where the actions of `root`, listed as `plan` lists them, stop matching
+  // `plan` read from `from`, and whether all of them match. Each node is
+  // compared once from one place; past the end of `plan` none is.
+  std::pair<std::uint32_t, bool> matched(std::uint32_t root, std::uint32_t from,
+                                         std::span<const std::uint32_t> plan, Compared& found) {
+    if (const Compared::Node& known = compared(found, root); known.known && known.from == from)
+      return {known.to, known.whole};
+    // A plan lists each choice of the graph once at most.
+    const auto end = static_cast<std::uint32_t>(plan.size());
+    std::uint32_t at = from;
+    bool whole = true;
+    found.open.push_back({root, from, 0});
+    while (!found.open.empty()) {
+      throwIfCancelled(stop);
+      const std::uint32_t node = found.open.back().node;
+      const auto& made = selected(node);
+      const auto children = kids(made);
+      bool opened = false;
+      for (auto& done = found.open.back().kids; whole && at < end && done < children.size();) {
+        const auto kid = children[children.size() - ++done];
+        if (kid < stacks.base() || stacks.ways(kid) == 0) continue;
+        if (const auto& known = compared(found, kid); known.known && known.from == at) {
+          at = known.to;
+          whole = known.whole;
+          continue;
+        }
+        found.open.push_back({kid, at, 0});
+        opened = true;
+        break;
+      }
+      if (opened) continue;
+      if (at >= end) whole = false;
+      if (whole && made.arm != kNoStack) {
+        found.listed.clear();
+        stacks.append_reverse(found.listed, made.arm, true);
+        for (const std::uint32_t action : found.listed | std::views::reverse) {
+          whole = at < end && plan[at] == action;
+          if (!whole) break;
+          ++at;
+        }
+      }
+      Compared::Node& kept = compared(found, node);
+      kept.known = true;
+      kept.from = found.open.back().from;
+      kept.to = at;
+      kept.whole = whole;
+      found.open.pop_back();
+    }
+    return {at, whole};
+  }
+
   // The way of `root` the grammar prefers, the only one the node keeps. The
   // nodes its order waits for are elected first.
   std::uint32_t elected(std::uint32_t root) {
@@ -445,8 +796,8 @@ class Election {
         if (const TextOffset last = apart(stacks.parent(node), stacks.end(node)); last != kNoPlace) {
           // A walk left for the election of a node goes on where it stopped.
           if (_x.size() == x && _y.size() == y) {
-            kids(_x, other);
-            kids(_y, best);
+            std::ranges::copy(kids(stacks.way(other)), std::back_inserter(_x));
+            std::ranges::copy(kids(stacks.way(best)), std::back_inserter(_y));
           }
           const int lex = tokens(x, y, last);
           if (_need != kNoStack) {
@@ -482,12 +833,9 @@ class Election {
     const auto past = std::ranges::lower_bound(_apart, end);
     return past == _apart.begin() || past[-1] < begin ? kNoPlace : past[-1];
   }
-  // Push the nodes a way was reduced over, the first read on top.
-  void kids(std::vector<std::uint32_t>& side, std::uint32_t way) {
-    const Derivation& made = stacks.way(way);
-    if (made.production != kNoProduction)
-      std::ranges::copy(stacks.kids(made, t.productionSize[made.production]),
-                        std::back_inserter(side));
+  std::span<const std::uint32_t> kids(const Derivation& way) const {
+    return way.production == kNoProduction ? std::span<const std::uint32_t>{}
+                                           : stacks.kids(way, t.productionSize[way.production]);
   }
   // Whether a node is a frame or a shifted token.
   [[nodiscard]] bool leaf(std::uint32_t node) const {
@@ -549,7 +897,7 @@ class Election {
         return 0;
       }
       side.pop_back();
-      kids(side, way);
+      std::ranges::copy(kids(stacks.way(way)), std::back_inserter(side));
     }
   }
 
@@ -560,10 +908,23 @@ class Election {
       way = stacks.ways(node);
       if (way != kNoStack && stacks.way(way).next != kNoStack) _need = node;
     }
-    return {node, way, 0, way == kNoStack ? 0 : stacks.hops(t, node, stacks.way(way))};
+    if (way != kNoStack) return {node, way, 0, stacks.hops(t, node, stacks.way(way))};
+    const std::uint32_t made = sole(node);
+    const std::uint32_t under = made == kNoProduction ? kNoStack : stacks.parent(node);
+    return {node, way, 0, under == kNoStack ? 0 : t.derivation(stacks.state(under), made, 0)};
+  }
+  // The one production that made a frame, where its state tells it.
+  [[nodiscard]] std::uint32_t sole(std::uint32_t node) const {
+    return t.soleOf != nullptr && node != kNoStack && node < stacks.base() ? t.soleOf[stacks.state(node)]
+                                                                         : kNoProduction;
   }
   [[nodiscard]] std::uint32_t production(const Cursor& c) const {
-    return c.unit(t) ? t.unitProduction(c.list, c.level) : stacks.way(c.way).production;
+    if (c.unit(t)) return t.unitProduction(c.list, c.level);
+    return c.way == kNoStack ? sole(c.node) : stacks.way(c.way).production;
+  }
+  // Where the text of a node ends: a frame's is read before the readings begin.
+  [[nodiscard]] TextOffset end_of(std::uint32_t node) const {
+    return node != kNoStack && node >= stacks.base() ? stacks.end(node) : _origin;
   }
   // The left operand of the turn `c` stands on; none for a base or a frame.
   Cursor lead(const Cursor& c) {
@@ -608,24 +969,6 @@ class Election {
         fold(node) = static_cast<std::uint32_t>(count - before);
       }
     return count;
-  }
-  // Queue children right to left so the leftmost decision is compared first.
-  void children(const Cursor& x, const Cursor& y, bool skipFirst) {
-    const bool unitX = x.unit(t), unitY = y.unit(t);
-    const Derivation& dx = stacks.way(x.way);
-    const Derivation& dy = stacks.way(y.way);
-    if (unitX || unitY) {
-      if (!skipFirst) {
-        const Cursor cx = unitX ? x.inner() : Cursor{stacks.kids(dx, 1).front()};
-        const Cursor cy = unitY ? y.inner() : Cursor{stacks.kids(dy, 1).front()};
-        _remaining.push_back({cx, cy});
-      }
-      return;
-    }
-    const std::size_t size = t.productionSize[dx.production];
-    const auto kx = stacks.kids(dx, size), ky = stacks.kids(dy, size);
-    for (std::size_t i = 0; i < size - skipFirst; ++i)
-      if (kx[i] != ky[i]) _remaining.push_back({{kx[i]}, {ky[i]}});
   }
 
   // Where a fold stops and another goes on with the turn `past`, each to its
@@ -675,16 +1018,18 @@ class Election {
 
   int compare(Cursor x, Cursor y, std::uint32_t over, bool folded) {
     for (;;) {
-      const bool frame = x.way == kNoStack || y.way == kNoStack;
-      const std::uint32_t px = frame ? kNoProduction : production(x);
-      const std::uint32_t py = frame ? kNoProduction : production(y);
+      // A frame is known by the one production that makes its symbol, if any.
+      const std::uint32_t px = x.node == kNoStack ? kNoProduction : production(x);
+      const std::uint32_t py = y.node == kNoStack ? kNoProduction : production(y);
+      const bool frame = (x.way == kNoStack && px == kNoProduction) ||
+                         (y.way == kNoStack && py == kNoProduction);
       if (!folded && (frame || (px != kNoProduction && (t.productionOrder[px] & 3) != 0))) {
         // A left recursion reads as its fold, told apart from the base on:
         // one that goes on where the other stops is preferred. Two folds of
         // one text end together, else the one that ends further goes on.
         if (over == kNoStack && !frame && (t.productionOrder[px] & 2) != 0) {
-          const TextOffset endX = stacks.end(x.node);
-          const TextOffset endY = stacks.end(y.node);
+          const TextOffset endX = end_of(x.node);
+          const TextOffset endY = end_of(y.node);
           if (endX != endY) return endX > endY ? -1 : 1;
         }
         const std::size_t countX = turns(x), countY = turns(y);
@@ -704,11 +1049,38 @@ class Election {
         folded = true;
         continue;
       }
-      if (px != kNoProduction && py != kNoProduction) {
-        if (px != py) return t.productionOrder[px] < t.productionOrder[py] ? -1 : 1;
-        children(x, y, folded && (t.productionOrder[px] & 1));
+      if (px == kNoProduction || py == kNoProduction) return 0;
+      // Equally ranked copies of one shape compare their children's choices.
+      if (px != py && (t.productionOrder[px] != t.productionOrder[py] ||
+                       t.productionSize[px] != t.productionSize[py])) {
+        if (t.productionOrder[px] != t.productionOrder[py])
+          return t.productionOrder[px] < t.productionOrder[py] ? -1 : 1;
+        // Of equally ranked forms of different shapes, the one that reads on.
+        const TextOffset endX = end_of(x.node), endY = end_of(y.node);
+        return endX > endY ? -1 : 1;
       }
-      return 0;
+      const bool skipFirst = folded && (t.productionOrder[px] & 1);
+      const bool unitX = x.unit(t), unitY = y.unit(t);
+      // A frame keeps no children.
+      if ((x.way == kNoStack && !unitX) || (y.way == kNoStack && !unitY)) return 0;
+      if (!unitX && !unitY) {
+        // Compare the leftmost child first.
+        const auto size = t.productionSize[px];
+        const auto kx = stacks.kids(stacks.way(x.way), size), ky = stacks.kids(stacks.way(y.way), size);
+        for (std::size_t i = 0; i < size - skipFirst; ++i)
+          if (kx[i] != ky[i]) _remaining.push_back({{kx[i]}, {ky[i]}});
+        return 0;
+      }
+      if (skipFirst) return 0;
+      x = unitX ? x.inner() : Cursor{stacks.kids(stacks.way(x.way), 1).front()};
+      y = unitY ? y.inner() : Cursor{stacks.kids(stacks.way(y.way), 1).front()};
+      if (!unitX || !unitY) {
+        _remaining.push_back({x, y});
+        return 0;
+      }
+      throwIfCancelled(stop);
+      folded = false;
+      over = kNoStack;
     }
   }
 
@@ -719,16 +1091,15 @@ class Election {
   // The places readings took different tokens from, ascending, and the
   // nodes of the two derivations whose tokens are compared.
   static constexpr TextOffset kNoPlace = ~TextOffset{0};
+  TextOffset _origin = 0;
   std::vector<TextOffset> _apart;
   std::vector<std::uint32_t> _x, _y;
-  // The node an order waits for; the nodes being elected, each with its
-  // comparisons above `base` in `_remaining` and its token walk above `x` and
-  // `y`; and the nodes whose actions a plan still lists, each with whether its
-  // children are listed.
+  // A suspended election keeps its comparisons and token walks above these offsets.
   std::uint32_t _need = kNoStack;
   struct Ballot { std::uint32_t node, best, other; std::size_t base, x, y; };
   std::vector<Ballot> _waiting;
-  std::vector<std::pair<std::uint32_t, bool>> _open;
+  // Unread siblings in the elected forest. Its child storage is fixed during a plan.
+  std::vector<std::span<const std::uint32_t>> _open;
   // Later siblings or outer turns, in reverse reading order.
   struct Comparison { Cursor left, right; bool turn = false; std::uint32_t over = kNoStack; };
   std::vector<Comparison> _remaining;
@@ -737,29 +1108,36 @@ class Election {
   std::vector<std::pair<std::uint32_t, std::size_t>> _counted;
 };
 
-// Where a reading of a round stands: a hash of its node's key and its
-// indentation, its node, and its place in the round.
-struct Alike {
-  std::uint64_t hash;
-  std::uint32_t node;
-  std::uint32_t index;
-  auto operator<=>(const Alike&) const = default;
-};
-
 }  // namespace
 
 struct Machine::Lookahead {
-  explicit Lookahead(const Machine& text) : election(text, stacks) {}
+  explicit Lookahead(const Machine& text) : election(text, stacks) {
+    // Room for the readings of a common split, taken at once.
+    readings.reserve(8);
+    live.reserve(8);
+    next.reserve(8);
+    spare.reserve(8);
+    forks.open.reserve(8);
+  }
+
+  struct Lexed {
+    const char* at = nullptr;
+    Token token{};
+    std::uint16_t mode = kNoToken;
+    bool atCut = false;
+  };
 
   Cactus stacks;
   Election election;
-  Explorer::Closure closure;
-  std::vector<Ahead> live, next;
-  Forks<Ahead, std::uint32_t> forks;
-  // The ways down of a step; the readings of a round that may stand alike;
-  // the first token taken from each place a reading may still read from.
+  // The readings, each read on in its place; the places of those of the round
+  // and of the next, and the places free to take.
+  std::vector<Ahead> readings;
+  std::vector<std::uint32_t> live, next, spare;
+  Forks forks;
+  // The ways down the stack and the tokens shared by their lexer modes.
   Routes routes;
-  std::vector<Alike> alike;
+  std::array<Lexed, 8> tokens{};
+  // The first token taken at each position.
   std::vector<Token> took;
   // The readings that fell in each of the last real token positions; the
   // nodes they stood on still to walk, and per node the last walk that met it.
@@ -770,13 +1148,27 @@ struct Machine::Lookahead {
   std::uint32_t walk = 0;
 };
 
+Token Machine::lookahead_token(const char* p, std::uint16_t mode) {
+  auto& tokens = lookahead->tokens;
+  auto& read = tokens[mode % tokens.size()];
+  if (read.at == p && read.mode == mode) {
+    observe_end(read.atCut);
+    return read.token;
+  }
+  const auto before = endReads;
+  const Token token = t.modes[mode].read(*this, p, mode);
+  read = {p, token, mode, endReads != before};
+  return token;
+}
+
 void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::uint32_t> above,
              const char* at, Token tok, Indented indented, std::uint32_t first,
-             std::uint32_t count, std::uint32_t rereads, std::vector<std::uint32_t>& plan) {
+             std::uint32_t count, std::uint32_t rereads, std::vector<std::uint32_t>& plan,
+             Owed* owed) {
   const Tables& t = text.t;
   if (text.lookahead == nullptr) text.lookahead = new Machine::Lookahead(text);
-  auto& [stacks, election, closure, live, next, forks, routes, alike, took, falls, fellPlan, stood,
-         walked, walk] = *text.lookahead;
+  auto& [stacks, election, readings, live, next, spare, forks, routes, tokens, took, falls, fellPlan,
+         stood, walked, walk] = *text.lookahead;
   stacks.clear(stack, above);
   const std::uint32_t top = stacks.base() - 1;
   if (rereads) {
@@ -788,184 +1180,180 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
       return;
     }
   }
-  live.clear();
-  took.clear();
-  forks.open.clear();
-  forks.active.clear();
-  election.clear();
-  for (std::uint32_t arm = 0; arm < count; ++arm) {
-    const auto path = stacks.choose(first + arm, kNoStack, kNoStack);
-    live.push_back({{top, first + arm, at, tok, indented}, path, {nullptr, 0}, 0, path});
-  }
-  // The actions of the splits a reading met, as it took them: over nodes
-  // each made one way and by itself, those it took.
-  const auto plan_of = [&](const Ahead::Trace& r, std::vector<std::uint32_t>& out) {
-    if (r.path == kNoStack || stacks.revision()) {
-      election.plan(r.node, out);
-      stacks.append(out, r.arm, true);
-      return;
-    }
-    stacks.append(out, r.path, false);
-  };
-  Ahead elected{};
-  // The real tokens read: a reading that fell stays one a repair may take
-  // until kValidateShifts more are read.
+  // The reading the plan is read from: where the first reading a round left
+  // stood and the token it held, else those of the best reading refused.
+  struct {
+    Ahead::Trace trace{kNoStack, kNoStack, kNoStack};
+    Token tok{nullptr, 0};
+  } elected;
+  // Refusals stay in the ring until kValidateShifts real tokens pass.
+  // due counts the shifts left for the newest refusal.
   std::size_t round = 0;
+  std::uint8_t due = 0;
+  readings.clear();
+  live.clear();
+  spare.clear();
+  took.clear();
+  forks.clear();
+  routes.entries.clear();
+  election.clear(static_cast<TextOffset>(at - text.src));
+  // The place of a reading made to read on from `from`, which is none of them.
+  const auto begun = [&](const Reading& from) {
+    if (spare.empty()) {
+      readings.emplace_back(text, stacks, from, routes);
+      return static_cast<std::uint32_t>(readings.size() - 1);
+    }
+    const std::uint32_t place = spare.back();
+    spare.pop_back();
+    std::construct_at(&readings[place], text, stacks, from, routes);
+    return place;
+  };
+  for (std::uint32_t arm = 0; arm < count; ++arm) {
+    Ahead& r = readings[live.emplace_back(begun({top, first + arm, at, tok, indented}))];
+    r.arm = r.path = stacks.choose(first + arm, kNoStack, kNoStack);
+  }
   for (auto& group : falls) group.clear();
   for (;;) {
-    // The readings furthest back take a token each.
+    // The readings furthest back take a token each; the others wait.
     const char* back = nullptr;
-    for (const Ahead& r : live)
-      if (!r.done && (back == nullptr || r.at < back)) back = r.at;
-    if (!closure.seen.empty()) closure.seen.clear();
+    for (const std::uint32_t place : live)
+      if (const Ahead& r = readings[place]; !r.done && (back == nullptr || r.at < back)) back = r.at;
     next.clear();
-    bool fell = false;
+    // Of the readings refused in the round, one that stands at a caret first,
+    // then the one that read furthest.
+    std::uint32_t fallen = kNoStack;
     std::erase_if(took, [&](Token u) { return text.src + u.begin(text) < back; });
-    for (const Ahead& from : live) {
-      if (from.done || from.at != back) {
-        next.push_back(from);
-        next.back().stepped = false;
+    stacks.round();
+    for (const std::uint32_t place : live)
+      if (const Ahead& r = readings[place]; !r.done && r.at != back) stacks.wait(r.node);
+    for (const std::uint32_t place : live) {
+      if (Ahead& waits = readings[place]; waits.done || waits.at != back) {
+        waits.stepped = false;
+        next.push_back(place);
         continue;
       }
+      // One reading takes its token, with those it forks into: from the
+      // actions of the splits it meets, and down the other ways of the nodes
+      // that stand for others.
       auto& open = forks.open;
-      Forks<Ahead, std::uint32_t>::Entry fork{from, kNoStack};
       routes.pins.clear();
-      for (;;) {
+      for (std::uint32_t taking = place;;) {
         throwIfCancelled(text.stop);
-        const auto& start = fork.reading;
-        routes.replay(fork.context);
-        Explorer x(text, stacks, start, {.routes = &routes, .closure = forks.active.empty() ? &closure : nullptr});
-        x.arm = start.arm;
-        x.invented = start.invented;
-        Exit exit = x.step();
-        // A reading that goes down another way where a node stands for others
-        // reads the step again from where it began.
-        for (const auto route : routes.forks) {
-          open.push_back({start, route});
-          open.back().reading.path = kNoStack;
+        routes.follow(readings[taking].again.pin);
+        stacks.pinned(readings[taking].again.pin != kNoStack);
+        Exit exit = readings[taking].take();
+        for (const Routes::Entry& way : routes.entries) {
+          Ahead& other = readings[open.emplace_back(begun(way.reading))];
+          other.arm = way.arm;
+          other.invented = way.invented;
+          other.again = way.again;
         }
-        Ahead r{x.reading(), x.arm, x.taken, x.invented, start.path};
+        routes.entries.clear();
+        Ahead& r = readings[taking];
         const Followed arms = exit == Exit::split
-                                  ? followed(text, stacks, x, x.arms, x.armCount, x.rereads)
+                                  ? followed(text, stacks, r, r.arms, r.armCount, r.rereads)
                                   : Followed{};
-        if (arms.fallback && !forks.enter(r, x.arms)) exit = Exit::joined;
+        if (arms.fallback && !forks.enter(r, r.arms)) exit = Exit::joined;
         // A forced reread owns only the forced prefix up to the next decision.
         if (count == 1 && (exit == Exit::joined || !arms.fallback || arms.end - arms.begin != 1)) {
-          if (exit != Exit::joined) plan_of(r.trace(), plan);
+          if (exit != Exit::joined) election.plan(r.trace(), plan);
           return;
         }
         if (exit == Exit::refused) {
-          // Of the readings refused, one that stands at a caret first, then
-          // the one that read furthest.
-          const bool caret = r.tok.terminal() == text.ended;
-          const bool before = elected.tok.terminal() == text.ended;
-          if (!fell || (caret && !before) || (caret == before && r.at > elected.at)) elected = r;
           falls[round].push_back(r.trace());
-          fell = true;
+          due = kValidateShifts;
+          if (fallen == kNoStack) {
+            fallen = taking;
+          } else {
+            const Ahead& best = readings[fallen];
+            const bool caret = r.tok.terminal() == text.ended;
+            const bool before = best.tok.terminal() == text.ended;
+            const bool better = (caret && !before) || (caret == before && r.at > best.at);
+            spare.push_back(better ? std::exchange(fallen, taking) : taking);
+          }
         } else if (exit == Exit::split) {
           // A split met on the way: a reading goes on from each action.
-          if (stacks.revision()) r.path = kNoStack;
+          const Reading from = r;
+          const std::uint32_t path = stacks.revision() ? kNoStack : r.path;
+          const std::uint32_t pending = r.arm;
+          const TextOffset invented = r.invented;
           for (std::uint32_t arm = arms.end; arm-- > arms.begin;) {
-            Ahead& branch = open.emplace_back(r, kNoStack).reading;
+            Ahead& branch = readings[open.emplace_back(begun(from))];
             branch.resume = arm;
-            branch.arm = stacks.choose(arm, r.path, r.arm);
-            if (r.path != kNoStack) branch.path = branch.arm;
+            branch.arm = stacks.choose(arm, path, pending);
+            branch.invented = invented;
+            if (path != kNoStack) branch.path = branch.arm;
+            // An action taken as a reading reads on again goes down the same way.
+            branch.again.pin = routes.last();
           }
-        } else if (exit != Exit::joined) {
+          spare.push_back(taking);
+        } else if (exit == Exit::joined) {
+          spare.push_back(taking);
+        } else {
           r.done = exit == Exit::accepted;
-          r.stepped = !r.done && r.taken.end != text.src + r.taken.begin(text);
+          r.stepped = false;
+          const Token taken = r.taken;
           // Tokens taken apart from one place are the lexer's to choose between.
-          if (r.stepped) {
+          if (!r.done && taken.end != text.src + taken.begin(text)) {
+            r.stepped = taken.terminal() != t.indentTerminal;
             const auto place = std::ranges::find_if(
-                took, [&](Token u) { return u.begin(text) == r.taken.begin(text); });
-            if (place == took.end()) took.push_back(r.taken);
-            else if (place->head != r.taken.head || place->end != r.taken.end)
-              election.readApart(r.taken.begin(text) + r.invented);
+                took, [&](Token u) { return u.begin(text) == taken.begin(text); });
+            if (place == took.end()) took.push_back(taken);
+            else if (place->head != taken.head || place->end != taken.end)
+              election.readApart(taken.begin(text) + r.invented);
           }
-          next.push_back(r);
+          next.push_back(taking);
         }
         if (!forks.pending()) break;
-        fork = open.back();
+        taking = open.back();
         open.pop_back();
       }
     }
     live.swap(next);
-    // Readings can share a continuation only after a shift to the same
-    // state. Most rounds have no candidate pair.
-    std::uint64_t seen = 0;
-    bool twice = false;
-    unsigned accepts = 0;
-    bool dropped = false;
-    for (const Ahead& r : live) {
-      if (r.done) {
-        ++accepts;
-      } else {
-        const auto bit = std::uint64_t{1} << ((r.resume / 2) & 63);
-        twice |= (seen & bit) != 0;
-        seen |= bit;
+    if (live.size() > 1) {
+      // Keep the elected reading among those that reached the end of the text.
+      const auto first = std::ranges::find_if(live, [&](auto place) { return readings[place].done; });
+      if (first != live.end()) {
+        const auto end = std::remove_if(first + 1, live.end(), [&](std::uint32_t place) {
+          if (!readings[place].done) return false;
+          if (election.before(readings[place].node, readings[*first].node)) std::swap(*first, place);
+          spare.push_back(place);
+          return true;
+        });
+        live.erase(end, live.end());
       }
     }
-    if (twice) {
-      alike.clear();
-      for (std::uint32_t i = 0; i < live.size(); ++i) {
-        const Ahead& r = live[i];
-        if (!r.done)
-          alike.push_back({stacks.hash(r.node) ^ (std::uint64_t{r.indented.level} << 40) ^
-                               r.indented.bracket, r.node, i});
-      }
-      const auto key = [&](const Alike& a) {
-        const Indented& in = live[a.index].indented;
-        return std::tuple_cat(stacks.key(a.node), std::tuple(in.level, in.bracket));
-      };
-      if (!std::ranges::is_sorted(alike)) std::ranges::sort(alike);
-      std::uint32_t head = kNoStack;
-      for (std::size_t k = 0; k < alike.size(); ++k) {
-        if (k == 0 || alike[k - 1].hash != alike[k].hash || key(alike[k - 1]) != key(alike[k])) {
-          head = alike[k].node;
-          continue;
-        }
-        if (alike[k - 1].node != alike[k].node) stacks.alias(head, alike[k].node, t, text.stop);
-        live[alike[k].index].node = kNoStack;
-        dropped = true;
-      }
+    if (live.empty()) {
+      if (fallen != kNoStack) elected = {readings[fallen].trace(), readings[fallen].tok};
+      break;
     }
-    if (accepts > 1) {
-      Ahead* first = nullptr;
-      for (Ahead& r : live) {
-        if (!r.done) continue;
-        if (first == nullptr) {
-          first = &r;
-        } else {
-          if (election.before(r.node, first->node)) *first = r;
-          r.node = kNoStack;
-        }
-      }
-      dropped = true;
-    }
-    if (dropped) std::erase_if(live, [](const Ahead& r) { return r.node == kNoStack; });
-    if (live.empty()) break;
-    elected = live.front();
-    if (elected.stepped && elected.taken.terminal() != t.indentTerminal) {
-      round = (round + 1) % falls.size();
+    if (fallen != kNoStack) spare.push_back(fallen);
+    const Ahead& left = readings[live.front()];
+    elected = {left.trace(), left.tok};
+    if (left.stepped && due != 0) {
+      if (++round == falls.size()) round = 0;
       falls[round].clear();
+      --due;
     }
-    // One reading is left once none that fell may still be taken, and no
-    // node under it stands for others.
-    if (live.size() == 1) {
-      const bool clear = std::ranges::all_of(falls, &std::vector<Ahead::Trace>::empty);
-      if (elected.done || (clear && !stacks.forks(elected.node))) break;
+    // One reading is left once no node under it stands for others, and none
+    // that fell may still be taken: told early, the choice is owed the real
+    // tokens that put the last of them out of reach.
+    if (live.size() == 1 &&
+        (left.done || ((due == 0 || owed != nullptr) && !stacks.forks(left.node)))) {
+      if (due != 0 && !left.done) {
+        auto& after = (*owed)[due - 1];
+        after = std::max(after, static_cast<TextOffset>(left.at - text.src) + 1u);
+      }
+      break;
     }
   }
-  plan_of(elected.trace(), plan);
+  election.plan(elected.trace, plan);
   if (live.empty()) {
     if (text.ended != kEndOfInput && elected.tok.terminal() == text.ended) {
       text.forked = std::min(text.forked, tok.begin(text));
     } else {
       // Leave recovery at the last choice shared by the recently refused
       // readings, and by the readings each stood for.
-      const auto shared = [&] {
-        plan.erase(std::ranges::mismatch(plan, fellPlan).in1, plan.end());
-      };
       if (++walk == 0) {
         std::ranges::fill(walked, 0);
         walk = 1;
@@ -974,12 +1362,13 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
       const auto met = [&](std::uint32_t node) {
         return std::exchange(walked[node - stacks.base()], walk) == walk;
       };
+      Election::Compared compared;
       for (std::size_t i = 1; i <= falls.size(); ++i)
         for (const Ahead::Trace& fallen : falls[(round + i) % falls.size()]) {
           if (plan.empty()) break;
           fellPlan.clear();
-          plan_of(fallen, fellPlan);
-          shared();
+          election.plan(fallen, fellPlan);
+          plan.erase(std::ranges::mismatch(plan, fellPlan).in1, plan.end());
           stood.assign(1, fallen.node);
           while (!stood.empty() && !plan.empty()) {
             std::uint32_t node = stood.back();
@@ -987,9 +1376,7 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
             for (; node != kNoStack && node >= stacks.base() && !met(node);
                  node = stacks.parent(node))
               stacks.others(node, [&](std::uint32_t other) {
-                fellPlan.clear();
-                election.plan(other, fellPlan);
-                shared();
+                plan.resize(std::min(plan.size(), election.shared(other, plan, compared)));
                 stood.push_back(other);
               });
           }
@@ -1002,30 +1389,44 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
 // the text read on from there makes its condition hold. It serves one end of
 // text.
 struct Machine::Conditions {
-  // A stack of states at a place of the text and of the indentation.
+  // An initial state and its held token, or a stack node after a shift (from == kNoStack).
   struct Place {
-    std::uint64_t at;
+    std::uint32_t stateOrNode;
+    TextOffset end;
     Indented indented;
-    TextOffset from;
-    std::uint64_t token;
+    TextOffset from = kNoStack;
+    std::uint64_t token = 0;
     bool operator==(const Place&) const = default;
   };
   struct Hash {
     std::size_t operator()(const Place& p) const {
-      return join_hash(static_cast<std::uint32_t>(p.at >> 32), p.indented.level,
-                       static_cast<TextOffset>(p.at), p.token ^ (std::uint64_t{p.indented.bracket} << 48),
-                       p.from);
+      return join_hash(p.stateOrNode, p.indented.level, p.end,
+                       p.token ^ (std::uint64_t{p.indented.bracket} << 48), p.from);
     }
   };
+  struct Open {
+    Reading reading;
+    std::uint32_t trail;
+    std::uint32_t tokens;
+  };
+  struct Asked {
+    PredicateResult* result;
+    std::size_t first;
+    std::uint64_t observedFrom;
+    std::set<SplitSite> seen{};
+  };
+  struct Suffix {
+    Place place;
+    std::uint32_t prior;
+    std::uint64_t observedFrom;
+  };
+  std::vector<Suffix> trail;
+  std::vector<Open> open;
+  std::vector<Asked> asked;
   Cactus stacks;
-  std::unordered_map<Place, Machine::PredicateResult, Hash> found;
-  // While conditions are read: the one a reading met that is not known yet,
-  // and where that reading stood in the indentation.
-  bool reading = false;
-  std::uint32_t wantedRoot = 0;
-  const char* wanted = nullptr;
-  Token wantedToken{nullptr, 0};
-  Indented wantedAt{};
+  std::unordered_map<Place, PredicateResult, Hash> found;
+  // The first unresolved request of a step. Entries stay in place as the table grows.
+  decltype(found)::value_type* wanted = nullptr;
 };
 
 void Machine::read_to(const char* to, std::uint16_t ending) {
@@ -1033,6 +1434,7 @@ void Machine::read_to(const char* to, std::uint16_t ending) {
   end = to;
   ended = ending;
   blankLine = nullptr;
+  if (lookahead) lookahead->tokens = {};
   stretches.erase(stretches.begin(), stretches.lower_bound(std::uint64_t{kNoToken} << 48));
   settled.clear();
   if (conditions != nullptr) {
@@ -1054,87 +1456,55 @@ bool Machine::reads(std::uint32_t state, const char* from, Token tok, Indented i
   if (conditions == nullptr) conditions = new Conditions;
   Conditions& kept = *conditions;
   Cactus& stacks = kept.stacks;
-  const auto place = [&](std::uint32_t node, const char* at, Indented level,
-                         const char* start = nullptr, std::uint64_t token = 0) {
-    return Conditions::Place{std::uint64_t{node} << 32 | static_cast<TextOffset>(at - src), level,
-                             start ? static_cast<TextOffset>(start - src) : kNoStack, token};
-  };
-  const auto initialRoot = stacks.intern(state, kNoStack);
-  const auto initial = place(initialRoot, tok.end, indented, from, tok.head);
-  if (const auto known = kept.found.find(initial); known != kept.found.end()) {
-    observe_end(known->second.atCut);
-    return known->second.value;
+  const Conditions::Place initial{state, static_cast<TextOffset>(tok.end - src),
+                                  indented, static_cast<TextOffset>(from - src), tok.head};
+  // A step can ask several questions. Solve its first unknown before retrying it.
+  const auto [hit, fresh] = kept.wanted ? std::pair{kept.found.find(initial), false}
+                                       : kept.found.try_emplace(initial);
+  if (!fresh) {
+    if (hit == kept.found.end()) return false;
+    observe_end(hit->second.atCut);
+    return hit->second.value;
   }
-  // A condition a reading meets is read before it, not within it: the
-  // reading is read again once the condition is known.
-  if (kept.reading) {
-    if (kept.wanted == nullptr) {
-      kept.wanted = from;
-      kept.wantedToken = tok;
-      kept.wantedRoot = initialRoot;
-      kept.wantedAt = indented;
-    }
-    return false;
-  }
-  // Every way the condition's states read the text is tried, the last met
-  // first. A reading that stands where the same states stood before reads
-  // nothing again; the places it went through since its last split are told
-  // what it came to. A condition holds nowhere it is asked while it is read.
-  struct Open {
-    Reading reading;
-    std::uint32_t trail;
-    std::uint32_t tokens;
-  };
-  struct Asked {
-    Conditions::Place place;
-    std::vector<Open> open;
-    std::uint64_t observedFrom;
-    std::set<SplitSite> seen{};
-  };
-  struct Suffix {
-    Conditions::Place place;
-    std::uint32_t prior;
-    std::uint64_t observedFrom;
-  };
-  std::vector<Suffix> trail;
-  const auto tell = [&](std::uint32_t link, bool holds) {
-    for (; link != kNoStack; link = trail[link].prior) {
-      throwIfCancelled(stop);
-      kept.found[trail[link].place] = {holds, endReads != trail[link].observedFrom};
-    }
-  };
-  std::vector<Asked> asked;
+  kept.wanted = &*hit;
+  if (!kept.asked.empty()) return false;
+  // Each question owns the alternatives above its stack boundary.
+  // Its initial false answer breaks cycles until an alternative succeeds.
+  auto& open = kept.open;
+  auto& asked = kept.asked;
+  auto& trail = kept.trail;
+  trail.clear();
   // Synthetic and replaced tokens keep their identity; lexical tokens are
   // read in the condition's mode.
-  const auto ask = [&](std::uint32_t root, const char* p, Token next, Indented level) {
-    const auto s = stacks.state(root);
+  const auto ask = [&] {
+    auto& [at, result] = *std::exchange(kept.wanted, nullptr);
+    const auto s = at.stateOrNode;
     const auto before = endReads;
+    const Token next{src + at.end, at.token};
     Token first = next;
-    if (const auto mode = t.stateMode[s]; mode != kNoToken && (next.head & kReplaced) == 0 &&
+    if (const auto mode = t.readMode(s, at.indented.muted()); mode != kNoToken && (next.head & kReplaced) == 0 &&
         (next.terminal() == kEndOfInput ||
          (next.terminal() != t.indentTerminal && next.terminal() != t.dedentTerminal))) {
       const Token read = observed(t.modes[mode].read(*this, src + next.begin(*this), mode));
       if (read.begin(*this) != next.begin(*this) || read.end == next.end) first = read;
     }
-    asked.push_back({place(root, next.end, level, p, next.head),
-                     {{{root, 2 * s + 1, p, first, level}, kNoStack, 0}}, before});
-    kept.found[asked.back().place] = {};
+    asked.push_back({&result, open.size(), before});
+    const auto node = stacks.intern(s, kNoStack);
+    open.push_back({{node, 2 * s + 1, src + at.from, first, at.indented}, kNoStack, 0});
   };
-  ask(initialRoot, from, tok, indented);
-  kept.reading = true;
+  ask();
   for (;;) {
-    Asked& a = asked.back();
+    auto& a = asked.back();
     bool holds = false;
     throwIfCancelled(stop);
-    if (!a.open.empty()) {
-      const Open o = a.open.back();
-      a.open.pop_back();
-      Reading r = o.reading;
+    if (open.size() > a.first) {
+      auto& o = open.back();
+      const Reading& r = o.reading;
       std::uint32_t link = o.trail;
       // After a shift, what follows is told by its states and its place.
       std::optional<bool> told;
       if (o.tokens >= kAskedAfter && r.resume == 2 * stacks.state(r.node)) {
-        const Conditions::Place at = place(r.node, r.at, r.indented);
+        const Conditions::Place at{r.node, static_cast<TextOffset>(r.at - src), r.indented};
         if (const auto known = kept.found.find(at); known != kept.found.end()) {
           observe_end(known->second.atCut);
           told = known->second.value;
@@ -1151,35 +1521,42 @@ bool Machine::reads(std::uint32_t state, const char* from, Token tok, Indented i
         if (exit == Exit::split && kept.wanted == nullptr)
           arms = followed(*this, stacks, x, x.arms, x.armCount, x.rereads);
         if (kept.wanted != nullptr) {
-          a.open.push_back(o);
-          ask(kept.wantedRoot, std::exchange(kept.wanted, nullptr), kept.wantedToken,
-              kept.wantedAt);
+          ask();
           continue;
         }
-        if (exit == Exit::split && !a.seen.insert(x.site(x.arms)).second) continue;
-        if (exit == Exit::accepted || exit == Exit::refused) {
-          told = exit == Exit::accepted;
-        } else {
-          r = x.reading();
-          if (exit == Exit::shifted) a.open.push_back({r, link, o.tokens + 1});
-          for (auto arm = arms.end; arm-- > arms.begin;) {
-            r.resume = arm;
-            a.open.push_back({r, kNoStack, o.tokens});
+        if (exit == Exit::shifted) {
+          o = {x.reading(), link, o.tokens + 1};
+          continue;
+        }
+        if (exit == Exit::split || exit == Exit::joined) {
+          const auto tokens = o.tokens;
+          open.pop_back();
+          if (exit == Exit::split && a.seen.insert(x.site(x.arms)).second) {
+            Reading next = x.reading();
+            for (auto arm = arms.end; arm-- > arms.begin;) {
+              next.resume = arm;
+              open.push_back({next, kNoStack, tokens});
+            }
           }
           continue;
         }
+        told = exit == Exit::accepted;
       }
-      tell(link, *told);
-      if (!*told) continue;
+      for (; link != kNoStack; link = trail[link].prior) {
+        throwIfCancelled(stop);
+        kept.found[trail[link].place] = {*told, endReads != trail[link].observedFrom};
+      }
+      if (!*told) {
+        open.pop_back();
+        continue;
+      }
       holds = true;
     }
     // The condition is known: the reading that waits for it goes on.
-    kept.found[a.place] = {holds, endReads != a.observedFrom};
+    *a.result = {holds, endReads != a.observedFrom};
+    open.resize(a.first);
     asked.pop_back();
-    if (asked.empty()) {
-      kept.reading = false;
-      return holds;
-    }
+    if (asked.empty()) return holds;
   }
 }
 
@@ -1242,7 +1619,7 @@ Prediction predict_cell(Machine& m, const PrefixTable& table) {
   return predict_prefix(m, {table.arms + table.planAt[plan], table.arms + table.planAt[plan + 1]}, path);
 }
 
-std::uint32_t arm(Machine& m, Prediction* prediction) {
+std::uint32_t arm(Machine& m, Prediction* prediction, Owed* owed) {
   // A plan made for another split says nothing of this one.
   if (m.planned != m.plan.size() &&
       (m.plan[m.planned] < m.arms || m.plan[m.planned] >= m.arms + m.armCount))
@@ -1254,7 +1631,8 @@ std::uint32_t arm(Machine& m, Prediction* prediction) {
       *prediction = m.t.predict(m);
       if (prediction->arm != kNoStack) return prediction->arm;
     }
-    resolve(m, {m.frames, m.top}, {}, m.at, m.tok, m.indented, m.arms, m.armCount, m.rereads, m.plan);
+    resolve(m, {m.frames, m.top}, {}, m.at, m.tok, m.indented, m.arms, m.armCount, m.rereads, m.plan,
+            owed);
     if (m.plan.empty()) return kNoStack;
   }
   return m.plan[m.planned++];
@@ -1262,11 +1640,11 @@ std::uint32_t arm(Machine& m, Prediction* prediction) {
 
 bool takes(Machine& text, Cactus& stacks, const Reading& from,
            std::uint32_t first, std::uint32_t count, std::uint16_t terminal, Token* shifted) {
-  // A query walks under the route each reading pins.
+  // A query walks down the way each reading pins.
   struct Query {
     Token token;
     std::uint16_t terminal;
-    Walk<std::uint32_t> walk{};
+    Walk<Routes::Again> walk{};
     Token found{};
     bool matched = false;
   };
@@ -1277,12 +1655,12 @@ bool takes(Machine& text, Cactus& stacks, const Reading& from,
     std::map<SplitSite, std::optional<bool>>::iterator answer;
   };
   Query q{from.tok, terminal};
-  q.walk.branch(from, {first, first + count, false}, kNoStack);
+  q.walk.branch(from, {first, first + count, false}, {});
   std::vector<Pending> pending;
   std::map<SplitSite, std::optional<bool>> answers;
   Routes routes;
   const auto branch = [&](const Explorer& x, bool taken) {
-    q.walk.branch(x, followed(x.arms, x.armCount, x.rereads, taken), kNoStack);
+    q.walk.branch(x, followed(x.arms, x.armCount, x.rereads, taken), {});
   };
   for (;;) {
     if (q.walk.open.empty() || (q.matched && q.terminal == kNoToken)) {
@@ -1301,10 +1679,12 @@ bool takes(Machine& text, Cactus& stacks, const Reading& from,
     const auto step = q.walk.open.back();
     q.walk.open.pop_back();
     throwIfCancelled(text.stop);
-    routes.replay(step.context);
+    routes.follow(step.context.pin);
+    stacks.pinned(step.context.pin != kNoStack);
     Explorer x(text, stacks, step.reading, {.routes = &routes, .keepShift = false});
-    const Exit exit = x.step();
-    for (const auto pin : routes.forks) q.walk.open.push_back({step.reading, pin});
+    const Exit exit = step.context.step != nullptr ? again(x, step.context) : x.step();
+    for (const Routes::Entry& way : routes.entries) q.walk.open.push_back({way.reading, way.again});
+    routes.entries.clear();
     const auto same = [&](Token tok) {
       return tok.end == q.token.end && tok.begin(text) == q.token.begin(text) &&
              ((tok.head ^ q.token.head) & (kReplaced | kMixedIndent)) == 0 &&
@@ -1339,7 +1719,41 @@ bool takes(Machine& text, Cactus& stacks, const Reading& from,
   }
 }
 
-Exit run(Machine& m, bool* retry, FunctionRef<bool()> stops) {
+namespace {
+
+// Whether the record is a token with text, written as a leaf.
+bool written(const CstNode& node) {
+  return node.subtreeSize == 1 && !node.isHidden() && node.end != node.begin;
+}
+
+// Check the outstanding elections against the last real tokens of the refused text.
+bool unproved(const Machine& m, const Owed& owed) {
+  auto due = owed.size();
+  while (due && owed[due - 1] == 0) --due;
+  if (!due) return false;
+  // As `resolve` counts them: where a language has indentation, a token of
+  // blanks counts for none.
+  const auto real = [&](const CstNode& node) {
+    return written(node) &&
+           (m.t.indentTerminal == 0 ||
+            !std::all_of(m.src + node.begin, m.src + node.end,
+                         [](char c) { return c == ' ' || c == '\t' || c == '\f' || c == '\v'; }));
+  };
+  TextOffset first = kMaxDocument;
+  std::size_t found = 0;
+  for (NodeCount i = m.tape.records(); i != 0;) {
+    const auto& node = m.tape.at(--i);
+    if ((i & 1023) == 0) throwIfCancelled(m.stop);
+    if (!real(node)) continue;
+    first = std::min(first, node.begin);
+    if (first + 1u < owed[found]) return true;
+    if (++found == due) return false;
+  }
+  return true;
+}
+
+CURSIV_NOINLINE Exit run_splits(Machine& m, bool* retry, FunctionRef<bool()> stops) {
+  Exit exit = Exit::split;
   struct Choice { std::uint32_t arm; bool continuation, confirmed = false; };
   struct Site {
     std::size_t choice, keep, end;
@@ -1353,12 +1767,13 @@ Exit run(Machine& m, bool* retry, FunctionRef<bool()> stops) {
   std::vector<Choice> choices;
   std::vector<Site> sites;
   std::vector<Frame> frames;
+  Owed owed{};
   NodeCount records = 0;
-  Exit exit = m.t.drive(m);
-  while (exit == Exit::split && !stops()) [[unlikely]] {
+  do {
+    if (stops()) break;
     Prediction prediction;
     const bool advanced = sites.empty() || m.tape.records() != records;
-    const auto next = arm(m, retry && advanced ? &prediction : nullptr);
+    const auto next = arm(m, retry && advanced ? &prediction : nullptr, retry ? &owed : nullptr);
     const bool predicted = prediction.arm != kNoStack;
     if (predicted) {
       // At most the frame spanning the previous record boundary and its
@@ -1385,10 +1800,15 @@ Exit run(Machine& m, bool* retry, FunctionRef<bool()> stops) {
     m.resume = next;
     exit = m.t.drive(m);
     if (predicted) sites.back().limit = m.tape.records();
-  }
+  } while (exit == Exit::split);
   if (!retry) return exit;
   *retry = false;
-  if (exit == Exit::accepted || sites.empty()) return exit;
+  if (exit == Exit::accepted) return exit;
+  if (unproved(m, owed)) {
+    *retry = true;
+    return exit;
+  }
+  if (sites.empty()) return exit;
 
   // A failed reader expires after enough real shifts. If the next split
   // is already confirmed, reaching it past the sole token suffices.
@@ -1401,7 +1821,7 @@ Exit run(Machine& m, bool* retry, FunctionRef<bool()> stops) {
       const auto& node = m.tape.at(--i);
       if (node.end < s.sole) break;
       if ((i & 1023) == 0) throwIfCancelled(m.stop);
-      if (node.subtreeSize == 1 && !node.isHidden() && node.end != node.begin && --need == 0) {
+      if (written(node) && --need == 0) {
         choices[s.choice].confirmed = true;
         break;
       }
@@ -1439,6 +1859,15 @@ Exit run(Machine& m, bool* retry, FunctionRef<bool()> stops) {
     }
   }
   if (next == choices.size()) m.planned = m.plan.size();
+  return exit;
+}
+
+}  // namespace
+
+Exit run(Machine& m, bool* retry, FunctionRef<bool()> stops) {
+  const Exit exit = m.t.drive(m);
+  if (exit == Exit::split) [[unlikely]] return run_splits(m, retry, stops);
+  if (retry) *retry = false;
   return exit;
 }
 

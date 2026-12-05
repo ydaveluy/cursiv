@@ -50,10 +50,13 @@ class Matching {
     MatchThread then;
   };
 
-  void start(Machine& machine, const MatchThread& first, bool any) {
+  // An exact-span search needs one specified end of its root, even if a longer one exists.
+  static constexpr std::uint32_t kExactRoot = ~std::uint32_t{0};
+  void start(Machine& machine, const MatchThread& first, bool any, TextOffset wanted = kNoMark) {
     _machine = &machine;
     _endReads = machine.endReads;
     _any = any;
+    _wanted = wanted;
     _furthest = kNoMark;
     _made = 0;
     _jumped = false;
@@ -66,7 +69,25 @@ class Matching {
     _pending.clear();
     _passed.clear();
     asked.clear();
+    _alone.state = 0;
     go(first);
+  }
+  // Where one thread stopped reading an entry alone: the state a search
+  // reads on from at `at`, its furthest end so far, and whether a scanner
+  // found one.
+  struct Alone {
+    std::uint32_t state;
+    TextOffset at;
+    TextOffset furthest;
+    bool jumped;
+  };
+  // Its first thread reads on from where it `stopped` alone, the text's end
+  // watched since `endReads`.
+  void read_on(const Alone& stopped, std::uint64_t endReads) {
+    _alone = stopped;
+    _furthest = stopped.furthest;
+    _jumped = stopped.jumped;
+    _endReads = endReads;
   }
   // Whether a thread waits, no condition waits for its answer, and more may
   // be found.
@@ -114,9 +135,9 @@ class Matching {
   void run(Machine& m);
   // The furthest end of `entry` at `begin`, null for none, where one thread
   // reads it within its first stride and only ends: false where a search
-  // must read it.
+  // must read on from where it `stopped`.
   [[nodiscard]] static bool alone(Machine& m, std::uint32_t entry, const char* begin,
-                                  const char*& found);
+                                  const char*& found, Alone& stopped);
   // The place past `p` where a thread stops to be watched and weighed: a
   // stride of the text on.
   [[nodiscard]] static const char* stride(const Machine& m, const char* p) {
@@ -245,11 +266,14 @@ class Matching {
   Machine* _machine = nullptr;
   std::uint64_t _endReads = 0;
   bool _any = false;
+  TextOffset _wanted = kNoMark;
   TextOffset _furthest = kNoMark;
   // The threads made, counted up to the first unchecked one.
   std::uint32_t _made = 0;
   // Whether a scanner's end was found.
   bool _jumped = false;
+  // Where its first thread stopped reading alone, until that thread is taken.
+  Alone _alone{};
   std::uint32_t _steps = 0;
   std::vector<MatchThread> _todo;
   Table<MatchThread, bool> _seen;

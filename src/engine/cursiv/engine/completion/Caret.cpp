@@ -19,6 +19,7 @@
 #include "cursiv/engine/ast/AstBuilder.hpp"
 #include "cursiv/engine/parser/Explorer.hpp"
 #include "cursiv/engine/parser/Parse.hpp"
+#include "cursiv/engine/parser/Routes.hpp"
 #include "cursiv/engine/parser/Split.hpp"
 #include "cursiv/engine/recovery/Repair.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
@@ -52,16 +53,54 @@ class CutLexer {
     return state;
   }
 
-  // Whether any lexer already running at this byte can reach the cut.
-  bool crossed(TextOffset from) {
-    const auto cls = t.byteClass[byte_at(_prefix.data() + from)];
-    std::uint16_t last = 0;
-    for (const auto& s : t.lexStates) {
-      const auto next = t.lexNext.at(s.row, cls);
-      if (next && next != last && (*this)(from + 1, next)) return true;
-      if (next) last = next;
+  // Visit token starts before `limit` that reach the cut, from last to first.
+  template <class Visit>
+  void reaching(TextOffset limit, Visit&& visit) {
+    if (limit == 0) return;
+    using States = std::vector<std::uint16_t>;
+    const auto count = static_cast<std::uint32_t>(t.lexStates.size());
+    std::map<States, std::uint32_t> ids;
+    std::vector<const States*> sets;
+    // Per set and byte class, one plus the predecessor set, zero until computed.
+    std::vector<std::uint32_t> before;
+    std::vector<std::uint8_t> in(count);
+    const auto id = [&](States states) {
+      const auto [at, fresh] = ids.try_emplace(std::move(states), sets.size());
+      if (fresh) {
+        sets.push_back(&at->first);
+        before.resize(before.size() + t.lexClassCount);
+      }
+      return at->second;
+    };
+    States states;
+    for (std::uint32_t s = 1; s < count; ++s) states.push_back(static_cast<std::uint16_t>(s));
+    std::uint32_t set = id(std::move(states));
+    const char* const text = _prefix.data();
+    std::size_t i = _prefix.size();
+    // A byte back, the stop read every 64 KiB.
+    const auto back = [&] {
+      if ((--i & 0xFFFF) == 0) throwIfCancelled(_stop);
+    };
+    while (i != 0 && !sets[set]->empty()) {
+      const std::size_t row = static_cast<std::size_t>(set) * t.lexClassCount;
+      // A set that begins no token is left as it is by the bytes that lead to it.
+      if (sets[set]->front() != 1)
+        while (i != 0 && before[row + t.byteClass[byte_at(text + i - 1)]] == set + 1) back();
+      if (i == 0) break;
+      back();
+      const unsigned cls = t.byteClass[byte_at(text + i)];
+      if (before[row + cls] == 0) {
+        for (const auto s : *sets[set]) in[s] = 1;
+        States led;
+        for (std::uint32_t s = 1; s < count; ++s)
+          if (in[t.transition(s, cls)]) led.push_back(static_cast<std::uint16_t>(s));
+        for (const auto s : *sets[set]) in[s] = 0;
+        before[row + cls] = id(std::move(led)) + 1;
+      }
+      set = before[row + cls] - 1;
+      if (i < limit && !sets[set]->empty() && sets[set]->front() == 1)
+        visit(static_cast<TextOffset>(i));
     }
-    return false;
   }
 
  private:
@@ -139,79 +178,194 @@ class Stand : private Machine::CaretTests {
       }
       return at->second.data();
     };
-    // A split met again by a reading that holds the same token and tests
-    // opens nothing.
-    Walk<Root> paths;
-    auto& open = paths.open;
-    open.push_back({{top, 2 * m.under(), past, Token{nullptr, 0}, m.indented}, {}});
+    // The readings of one place and context take their tokens in one round,
+    // those furthest back first, on stacks they share: readings that meet go
+    // on as one. A split met again in the same context and way opens nothing.
+    struct Live {
+      Reading reading;
+      TextOffset invented;
+      Routes::Again again;
+      Root context;
+      bool alone = false;
+    };
+    // The readings to come, by the place of their round and the order of its
+    // first reading, in the order a reading at a time would meet them; and the
+    // number of the round to come of each place and context, in that order.
+    std::map<std::pair<const char*, std::uint32_t>, std::vector<Live>> later;
+    std::map<std::pair<const char*, std::uint64_t>, std::uint32_t> rounds;
+    std::uint32_t numbered = 1;
+    later[{past, 0}].push_back({{top, 2 * m.under(), past, Token{nullptr, 0}, m.indented}, 0, {}, {}});
+    std::vector<Live> open, made, ways;
+    Routes routes;
+    std::set<std::tuple<SplitSite, std::uint64_t, std::uint32_t>> splits;
     std::unordered_set<Root, Root::Hash> known;
     std::map<std::tuple<std::uint32_t, TextOffset, std::uint32_t, std::uint32_t, std::uint16_t,
                         TextOffset, std::uint32_t>,
              std::uint32_t>
         readers;
-    Explorer::Closure closure{&chain};
-    while (!open.empty()) {
-      throwIfCancelled(_stop);
-      auto o = open.back();
-      open.pop_back();
-      const auto state = _stacks.state(o.reading.node);
-      const std::uint16_t mode = t.stateMode[state];
-      chain = o.context.tests;
-      closure.context = o.context.held;
-      Explorer x(m, _stacks, o.reading, {.closure = &closure});
-      const Exit exit = x.step();
-      const Token seen = exit == Exit::shifted ? x.taken : x.tok;
-      // A suffix can change which terminal reads a token whose reading goes on to
-      // the caret: the one touching it, or one before it that reads on that far.
-      // Try its other readings here and elect them on the edited text in keeps_held.
-      const auto begin = seen.begin(m);
-      const bool touches = held < cut && begin == held;
-      if ((touches || reads_on(begin, seen.end)) && seen.terminal() != t.indentTerminal &&
-          seen.terminal() != t.dedentTerminal && mode != kNoToken &&
-          o.reading.resume == 2 * state && o.reading.at <= m.src + begin) {
-        const auto reach = touches ? possible(mode) : t.setOf(t.lexStates[_atCut(begin)].reach);
-        const char* const end = touches ? m.end : seen.end;
-        const auto follow = t.setOf(t.followOf[state]);
-        for (std::uint32_t w = 0; w < t.followWords; ++w)
-          for (auto bits = reach[w] & follow[w]; bits; bits &= bits - 1) {
-            const auto term = static_cast<std::uint16_t>(64 * w + std::countr_zero(bits));
-            if (term == seen.terminal() && seen.end == end) continue;
-            Reading other = o.reading;
-            other.resume += 1;
-            other.tok = token(begin, end, term);
-            open.push_back({other, o.context});
-          }
+    // The spans of the tokens whose reading read the caret.
+    std::unordered_set<std::uint64_t> reached;
+    // Per node a shift made, the tokens held by the reading that made it.
+    std::unordered_map<std::uint32_t, std::uint32_t> shiftedBy;
+    const auto context = [](const Root& r) { return std::uint64_t{r.held} << 32 | r.tests; };
+    const char* here = past;
+    std::uint64_t round = 0;
+    // The readings a step made, in that order: those in the round's context
+    // and place take their tokens next, the first first; any other in its own
+    // round.
+    const auto add = [&] {
+      const auto mid = std::ranges::stable_partition(made, [&](const Live& l) {
+        return l.reading.at != here || context(l.context) != round;
+      }).begin();
+      for (auto l = made.begin(); l != mid; ++l) {
+        const auto [at, fresh] = rounds.try_emplace({l->reading.at, context(l->context)}, numbered);
+        numbered += fresh ? 1 : 0;
+        later[{l->reading.at, at->second}].push_back(*l);
       }
-      o.context.tests = chain;
-      if (exit == Exit::split) {
-        if (paths.first(x, std::uint64_t{o.context.held} << 32 | o.context.tests))
-          paths.branch(x, followed(m, _stacks, x, x.arms, x.armCount, x.rereads), o.context);
-      } else if (exit == Exit::shifted) {
-        // The tokens read on to the caret, the one touching it last, are held.
-        const auto taken = x.taken.begin(m);
-        if ((taken == held && x.taken.end == m.end) || reads_on(taken, x.taken.end)) {
-          const auto node = mode != kNoToken ? o.reading.node : _stacks.parent(x.node);
-          const auto from = static_cast<TextOffset>(o.reading.at - m.src);
-          const auto end = static_cast<TextOffset>(x.taken.end - m.src);
-          const auto indent = o.reading.indented;
-          const auto [at, added] = readers.try_emplace(
-              std::tuple{node, from, indent.level, indent.bracket, x.taken.terminal(), end,
-                         o.context.held},
-              _readers.size());
-          if (added)
-            _readers.push_back({node, from, indent, x.taken.terminal(), taken, end, o.context.held});
-          o.context.held = at->second;
+      for (auto l = made.end(); l != mid;) open.push_back(*--l);
+      made.clear();
+    };
+    // The tokens held once `o` shifted `taken` from `node`: they read on to the caret.
+    const auto holds_after = [&](const Live& o, Token taken, std::uint32_t node) {
+      const auto begin = taken.begin(m);
+      const auto mode = t.readMode(_stacks.state(node), o.reading.indented.muted());
+      if ((begin != held || taken.end != m.end) && !reads_on(taken, reached, mode, chain))
+        return o.context.held;
+      const auto from = static_cast<TextOffset>(o.reading.at - m.src);
+      const auto end = static_cast<TextOffset>(taken.end - m.src);
+      const auto indent = o.reading.indented;
+      const auto [at, added] = readers.try_emplace(
+          std::tuple{node, from, indent.level, indent.bracket, taken.terminal(), end,
+                     o.context.held},
+          _readers.size());
+      if (added)
+        _readers.push_back({node, from, indent, taken.terminal(), begin, end, o.context.held});
+      return at->second;
+    };
+    while (!later.empty()) {
+      auto next = later.extract(later.begin());
+      here = next.key().first;
+      open = std::move(next.mapped());
+      round = context(open.front().context);
+      rounds.erase({here, round});
+      std::ranges::reverse(open);
+      _stacks.round();
+      while (!open.empty()) {
+        throwIfCancelled(_stop);
+        Live o = open.back();
+        open.pop_back();
+        if (o.alone) _stacks.round();
+        const auto state = _stacks.state(o.reading.node);
+        const std::uint16_t mode = t.readMode(state, o.reading.indented.muted());
+        chain = o.context.tests;
+        routes.follow(o.again.pin);
+        _stacks.pinned(o.again.pin != kNoStack);
+        Explorer x(m, _stacks, o.reading, {.routes = &routes});
+        x.invented = o.invented;
+        const auto reads = m.endReads;
+        _sharing = &routes;
+        const Exit exit = o.again.step != nullptr ? again(x, o.again) : x.step();
+        _sharing = nullptr;
+        // Met before its shift, it reads on alone on probes, its tests left as
+        // they were, to the token it acts on or shifts.
+        Token taken = x.taken;
+        if (exit == Exit::joined && taken.end == nullptr && o.again.step == nullptr) {
+          const std::size_t tests = _tests.size();
+          const std::uint32_t kept = chain;
+          _stacks.pinned(false);
+          Explorer probe(m, _stacks, o.reading, {.keepShift = false});
+          if (probe.step() == Exit::shifted) taken = probe.taken;
+          else if (x.tok.end == nullptr) x.tok = probe.tok;
+          _tests.erase(_tests.begin() + static_cast<std::ptrdiff_t>(tests), _tests.end());
+          chain = kept;
         }
-        Reading next = x.reading();
-        next.tok = {nullptr, 0};
-        open.push_back({next, o.context});
-      } else if (exit == Exit::refused && x.tok.terminal() == m.ended && x.tok.begin(m) == cut &&
-                 (held == cut ||
-                  (o.context.held != kNoStack && _readers[o.context.held].begin == held))) {
-        o.context.node = x.node;
-        o.context.at = x.at;
-        o.context.indented = x.indented;
-        if (known.insert(o.context).second) _roots.push_back(o.context);
+        const Token seen = taken.end != nullptr ? taken : x.tok;
+        // A step with no token in hand reads the one it acts on.
+        if (o.reading.tok.end == nullptr && seen.end != nullptr && m.endReads != reads)
+          reached.insert(span(m, seen));
+        // Met where its token's shift made a node another reading went on
+        // from, it takes its step again alone if it holds other tokens; met
+        // before, if it holds the token it shifts.
+        if (exit == Exit::joined && taken.end != nullptr && !o.alone && _turns.empty()) {
+          const auto node = mode != kNoToken ? o.reading.node : _stacks.parent(x.node);
+          auto maker = shiftedBy.find(x.node);
+          if (maker == shiftedBy.end()) maker = shiftedBy.find(_stacks.first_of(x.node));
+          if (x.taken.end != nullptr
+                  ? maker == shiftedBy.end() || maker->second != holds_after(o, taken, node)
+                  : mode != kNoToken && holds_after(o, taken, node) != o.context.held) {
+            routes.entries.clear();
+            o.alone = true;
+            open.push_back(o);
+            continue;
+          }
+        }
+        // The ways down it parted into, each in the context it parted in.
+        for (std::size_t k = 0, turn = 0; k < routes.entries.size(); ++k) {
+          for (; turn < _turns.size() && _turns[turn].first <= k; ++turn) {}
+          Root parted = o.context;
+          if (turn != 0) parted.tests = _turns[turn - 1].second;
+          const Routes::Entry& way = routes.entries[k];
+          ways.push_back({way.reading, way.invented, way.again, parted});
+        }
+        routes.entries.clear();
+        const bool turned = !_turns.empty();
+        _turns.clear();
+        const Root before = o.context;
+        o.context.tests = chain;
+        if (exit == Exit::split) {
+          if (splits.emplace(x.site(x.arms), context(o.context), routes.last()).second) {
+            const Followed arms = followed(m, _stacks, x, x.arms, x.armCount, x.rereads);
+            Reading r = x;
+            for (std::uint32_t arm = arms.begin; arm != arms.end; ++arm) {
+              r.resume = arm;
+              made.push_back({r, x.invented, {.pin = routes.last()}, o.context});
+            }
+          }
+        } else if (exit == Exit::shifted) {
+          // The tokens read on to the caret, the one touching it last, are held.
+          const auto node = mode != kNoToken ? o.reading.node : _stacks.parent(x.node);
+          o.context.held = holds_after(o, x.taken, node);
+          shiftedBy.emplace(x.node, o.context.held);
+          Reading next = x.reading();
+          next.tok = {nullptr, 0};
+          made.push_back({next, x.invented, {}, o.context});
+        } else if (exit == Exit::refused && x.tok.terminal() == m.ended && x.tok.begin(m) == cut &&
+                   (held == cut ||
+                    (o.context.held != kNoStack && _readers[o.context.held].begin == held))) {
+          o.context.node = x.node;
+          o.context.at = x.at;
+          o.context.indented = x.indented;
+          if (known.insert(o.context).second) _roots.push_back(o.context);
+        }
+        // A suffix can change which terminal reads a token whose reading goes on to
+        // the caret: the one touching it, or one before it that reads on that far.
+        // Try its other readings here and elect them on the edited text in keeps_held.
+        const auto begin = seen.begin(m);
+        const bool touches = held < cut && begin == held;
+        if ((touches || reads_on(seen, reached, mode, chain)) &&
+            seen.terminal() != t.indentTerminal && seen.terminal() != t.dedentTerminal &&
+            mode != kNoToken && o.again.step == nullptr && o.reading.resume == 2 * state &&
+            o.reading.at <= m.src + begin) {
+          const auto reach = touches ? possible(mode) : t.setOf(t.lexStates[_atCut(begin)].reach);
+          const char* const end = touches ? m.end : seen.end;
+          const auto follow = t.setOf(t.followOf[state]);
+          // The other terminals, the highest first.
+          for (std::uint32_t w = t.followWords; w-- != 0;)
+            for (auto bits = reach[w] & follow[w]; bits;) {
+              const auto bit = static_cast<unsigned>(std::bit_width(bits) - 1);
+              bits &= ~(std::uint64_t{1} << bit);
+              const auto term = static_cast<std::uint16_t>(64 * w + bit);
+              if (term == seen.terminal() && seen.end == end) continue;
+              Reading other = o.reading;
+              other.resume += 1;
+              other.tok = token(begin, end, term);
+              made.push_back({other, o.invented, {}, before});
+            }
+        }
+        made.insert(made.end(), ways.begin(), ways.end());
+        ways.clear();
+        add();
+        if (turned || o.alone) _stacks.round();
       }
     }
   }
@@ -231,39 +385,41 @@ class Stand : private Machine::CaretTests {
     const auto replaced = text.substr(_cut, resume - _cut);
     _suffix = text.substr(resume);
     CutLexer suffix(t, _suffix, _stop);
-    _spliced.clear();
-    _wordAt = 0;
-    std::unordered_map<std::uint16_t, std::size_t> modeAt;
+    std::unordered_map<std::uint16_t, Mode> modes;
+    std::vector<std::uint64_t> candidates(t.followWords);
     for (const Root& root : _roots) {
-      const std::uint32_t state = _stacks.state(root.node);
-      const auto [at, added] = modeAt.try_emplace(t.stateMode[state], _modes.size());
-      if (added) {
-        Mode& mode = _modes.emplace_back(t.stateMode[state], std::vector<std::uint64_t>(t.followWords));
-        if (mode.mode != kNoToken) {
-          Machine source(t, text, _builder.stream(), _stop);
-          source.ended = t.terminalCount;
-          if (!replaced.empty()) {
-            const auto begin = source.src + _cut;
-            const auto tok = source.walk(begin, mode.mode, 1, begin);
-            mode.replaced = {tok.terminal(), static_cast<std::size_t>(tok.end - begin)};
-          }
-          if (_gap < _cut) {
-            mode.trivia = trivia_at(source, _gap, _cut, mode.mode);
-            const auto* cut = text.data() + _cut;
-            if (mode.trivia.end && mode.trivia.end > cut) {
-              const auto width = t.word_width(cut, text.data() + text.size());
-              source.read_to(source.src + _cut + width, t.terminalCount);
-              mode.inside = trivia_at(source, mode.trivia.begin, _cut, mode.mode).end != cut;
-            }
+      const auto state = _stacks.state(root.node);
+      const auto reader = t.readMode(state, root.indented.muted());
+      auto [it, added] = modes.try_emplace(reader, reader);
+      if (added && reader != kNoToken) {
+        Mode& mode = it->second;
+        Machine source(t, text, _builder.stream(), _stop);
+        source.ended = t.terminalCount;
+        if (!replaced.empty()) {
+          const auto begin = source.src + _cut;
+          const auto tok = source.walk(begin, mode.mode, 1, begin);
+          mode.replaced = {tok.terminal(), static_cast<std::size_t>(tok.end - begin)};
+        }
+        if (_gap < _cut) {
+          mode.trivia = trivia_at(source, _gap, _cut, mode.mode);
+          const auto* cut = text.data() + _cut;
+          if (mode.trivia.end && mode.trivia.end > cut) {
+            const auto width = t.word_width(cut, text.data() + text.size());
+            source.read_to(source.src + _cut + width, t.terminalCount);
+            mode.inside = trivia_at(source, mode.trivia.begin, _cut, mode.mode).end != cut;
           }
         }
       }
-      for (std::uint32_t w = 0; w < t.followWords; ++w)
-        _modes[at->second].takes[w] |= t.setOf(t.followOf[state])[w];
+      const auto* follow = t.setOf(t.followOf[state]);
+      for (std::uint32_t w = 0; w < t.followWords; ++w) candidates[w] |= follow[w];
     }
-    struct Continuation { std::uint32_t tests, fresh; };
+    struct Continuation {
+      std::uint32_t tests, fresh;
+      Routes::Again again;
+    };
     Walk<Continuation> paths;
     auto& open = paths.open;
+    Routes routes;
     std::map<std::uint32_t, bool> fits;
     // Each feature offered once, in the order first found.
     using Key = std::tuple<std::uint16_t, std::string_view, std::uint8_t, const AstTypeTag*, bool>;
@@ -276,11 +432,10 @@ class Stand : private Machine::CaretTests {
       if (offered.insert(key(f)).second) out.push_back(f);
     };
     for (std::uint32_t w = 0; w < t.followWords; ++w) {
-      std::uint64_t candidates = 0;
-      for (const Mode& mode : _modes) candidates |= mode.takes[w];
-      if (w == 0) candidates &= ~std::uint64_t{1};
-      for (; candidates != 0; candidates &= candidates - 1) {
-        const auto terminal = static_cast<std::uint16_t>(64 * w + std::countr_zero(candidates));
+      auto bits = candidates[w];
+      if (w == 0) bits &= ~std::uint64_t{1};
+      for (; bits != 0; bits &= bits - 1) {
+        const auto terminal = static_cast<std::uint16_t>(64 * w + std::countr_zero(bits));
         // Indentation is made by the parse, never written.
         if (t.terminalTrivia[terminal] != Trivia::none || terminal == t.indentTerminal ||
             terminal == t.dedentTerminal)
@@ -295,7 +450,7 @@ class Stand : private Machine::CaretTests {
           // A terminal the root's state has no action for is refused there.
           const std::uint32_t state = _stacks.state(root.node);
           if (!t.inSet(t.followOf[state], terminal)) continue;
-          const Mode& mode = _modes[modeAt.at(t.stateMode[state])];
+          const Mode& mode = modes.at(t.readMode(state, root.indented.muted()));
           fits.clear();
           const auto fits_text = [&](std::uint32_t tests) {
             const auto [fit, fresh] = fits.try_emplace(tests);
@@ -306,27 +461,35 @@ class Stand : private Machine::CaretTests {
           if (!fits_text(root.tests)) continue;
           closure.context = std::uint64_t{mode.mode} << 32 | root.held;
           paths.clear();
-          open.push_back({{root.node, 2 * state + 1, root.at, pinned, root.indented}, {root.tests, 0}});
+          routes.pins.clear();
+          open.push_back(
+              {{root.node, 2 * state + 1, root.at, pinned, root.indented}, {root.tests, 0, {}}});
+          // Each way down the stacks the readings share.
           while (!open.empty()) {
             throwIfCancelled(_stop);
             const auto r = open.back().reading;
-            const auto [tests, fresh] = open.back().context;
+            const auto [tests, fresh, way] = open.back().context;
             chain = tests;
             open.pop_back();
-            Explorer x(m, _stacks, r, {.closure = &closure});
+            routes.follow(way.pin);
+            _stacks.pinned(way.pin != kNoStack);
+            Explorer x(m, _stacks, r, {.routes = &routes, .closure = &closure, .keepShift = false});
             x.fresh = fresh;
-            const Exit exit = x.step();
+            const Exit exit = way.step != nullptr ? again(x, way) : x.step();
+            for (const Routes::Entry& other : routes.entries)
+              open.push_back({other.reading, {tests, fresh, other.again}});
+            routes.entries.clear();
             if (exit == Exit::split) {
               if (paths.first(x, std::uint64_t{chain} << 32 | x.fresh))
                 paths.branch(x, followed(m, _stacks, x, x.arms, x.armCount, x.rereads),
-                             {chain, x.fresh});
+                             {chain, x.fresh, {.pin = routes.last()}});
               continue;
             }
             if (exit != Exit::shifted || x.taken.terminal() != terminal ||
                 (chain != root.tests && !fits_text(chain))) continue;
             // The member the token is read for: the write its own leaf
             // carries, else that of the innermost rule it begins.
-            const std::uint32_t below = _stacks.parent(x.node);
+            const std::uint32_t below = x.node;
             bool named = false;
             const auto each = [&](std::uint32_t state, auto&& visit) {
               if (const std::uint32_t list = ast.caretOf[state]; list != 0)
@@ -381,6 +544,8 @@ class Stand : private Machine::CaretTests {
   }
 
  private:
+  // A test left to the candidate, and the first place it or one before it
+  // in its chain reads from.
   struct PendingTest {
     Machine::Predicate predicate;
     const char* at;
@@ -388,6 +553,7 @@ class Stand : private Machine::CaretTests {
     Token token;
     Indented indent;
     std::uint32_t prior;
+    const char* first;
   };
 
   bool test(Machine::Predicate predicate, const char* p, const char* gap, Token tok,
@@ -400,8 +566,16 @@ class Stand : private Machine::CaretTests {
         return result.value;
       }
     }
-    _tests.push_back({predicate, p, gap, tok, indent, chain});
+    const char* first = std::min(p, gap);
+    if (chain) first = std::min(first, _tests[chain - 1].first);
+    _tests.push_back({predicate, p, gap, tok, indent, chain, first});
     chain = static_cast<std::uint32_t>(_tests.size());
+    // A reading on the shared stacks goes on in a context of its own: it
+    // meets no node made before.
+    if (_sharing != nullptr) {
+      _turns.emplace_back(_sharing->entries.size(), chain);
+      _stacks.round();
+    }
     return true;
   }
 
@@ -469,11 +643,9 @@ class Stand : private Machine::CaretTests {
     TextOffset begin = 0;
     const char* end = nullptr;
   };
-  // A mode at the caret: the terminals it acts on, what it reads of the text
-  // replaced, the trivia before the caret and whether the caret is inside it.
+  // What the mode reads of the replaced text and the trivia before the caret.
   struct Mode {
     std::uint16_t mode;
-    std::vector<std::uint64_t> takes;
     struct Read {
       std::uint16_t terminal = kNoToken;
       std::size_t length = 0;
@@ -497,7 +669,7 @@ class Stand : private Machine::CaretTests {
   // that read it before the edit.
   [[nodiscard]] bool keeps_held(Machine& m, const Holder& held) {
     const std::uint32_t state = _stacks.state(held.node);
-    const std::uint16_t mode = t.stateMode[state];
+    const std::uint16_t mode = t.readMode(state, held.indented.muted());
     const bool indent = held.terminal == t.indentTerminal || held.terminal == t.dedentTerminal;
     if (indent) {
       Indented level = held.indented;
@@ -532,10 +704,25 @@ class Stand : private Machine::CaretTests {
            m.walk(start, t.modeFault[site.mode], 1, start).end <= m.src + _cut;
   }
 
+  // A pending test can read the token in any mode.
+  std::uint16_t reader(TextOffset begin, std::uint16_t mode, std::uint32_t tests) const {
+    return tests && _tests[tests - 1].first <= _m.src + begin ? kNoToken : mode;
+  }
+
+  // Where a token begins and ends, as one key.
+  static std::uint64_t span(Machine& m, Token tok) {
+    return std::uint64_t{tok.begin(m)} << 32 | static_cast<TextOffset>(tok.end - m.src);
+  }
+
   // Whether a token before the one touching the caret is read by a lexer that
-  // goes on to the caret.
-  bool reads_on(TextOffset begin, const char* end) {
-    return end <= _m.src + _held && end > _m.src + begin && _atCut(begin) != 0;
+  // goes on to the caret: reading it read the caret, its span then `reached`,
+  // or it is read for every terminal and the automaton from it reaches the caret.
+  bool reads_on(Token tok, const std::unordered_set<std::uint64_t>& reached, std::uint16_t mode,
+                std::uint32_t tests) {
+    const TextOffset begin = tok.begin(_m);
+    return tok.end <= _m.src + _held && tok.end > _m.src + begin &&
+           (reached.contains(span(_m, tok)) ||
+            (reader(begin, mode, tests) == kNoToken && _atCut(begin) != 0));
   }
 
   enum class Fit : std::uint8_t { refused, opaque, elected, fits };
@@ -659,7 +846,7 @@ class Stand : private Machine::CaretTests {
       std::uint16_t terminal = kNoToken;
       std::uint8_t back = 0;
       LexTest test = LexTest::none;
-      bool tied = false;
+      std::uint16_t accept = 0;
     };
     const auto ending = [&](std::uint16_t state, bool eof) {
       const auto accept = t.lexStates[state].accept;
@@ -667,7 +854,7 @@ class Stand : private Machine::CaretTests {
       if (how > kWinNone && t.resolutions[how & ~kWinResolved].test == LexTest::match)
         how = t.modes[mode].win.at(0, accept);
       End out;
-      out.tied = how != kWinNone && t.lexTieEnds && t.inSet(t.lexTieEnds[accept], terminal);
+      if (how != kWinNone) out.accept = accept;
       for (; how != kWinNone;) {
         if (how < kWinNone) {
           out.terminal = eof ? kNoToken : how;
@@ -709,15 +896,16 @@ class Stand : private Machine::CaretTests {
         alone = true;
       } else if (!site.trivia.end) {
         const Holder& held = _readers[root.held];
-        leftMode = t.stateMode[_stacks.state(held.node)];
+        leftMode = t.readMode(_stacks.state(held.node), held.indented.muted());
         alone = !t.retries[_stacks.state(held.node)] &&
                 held.terminal != t.indentTerminal &&
                 held.terminal != t.dedentTerminal;
       }
       if (leftMode == kNoToken) left = 0;
     }
-    // Keep every distinct DFA reading begun before the adjacent token.
-    using States = std::vector<std::uint32_t>;
+    // Keep every distinct reading begun at a held token before the adjacent
+    // one: its reader, the last end its reader takes, and its DFA state.
+    using States = std::vector<std::uint64_t>;
     std::map<States, std::uint32_t> groups;
     std::vector<const States*> saved;
     const auto group = [&](const States& states) -> std::uint64_t {
@@ -728,7 +916,10 @@ class Stand : private Machine::CaretTests {
     };
     States sides;
     for (auto k = root.held; k != kNoStack; k = _readers[k].prior)
-      if (_readers[k].begin < _held) sides.push_back(_atCut(_readers[k].begin));
+      if (const Holder& h = _readers[k]; h.begin < _held) {
+        const auto mode = t.readMode(_stacks.state(h.node), h.indented.muted());
+        sides.push_back(std::uint64_t{reader(h.begin, mode, root.tests)} << 32 | _atCut(h.begin));
+      }
     std::ranges::sort(sides);
     sides.erase(std::unique(sides.begin(), sides.end()), sides.end());
     const auto opening = group(sides) | left;
@@ -751,7 +942,13 @@ class Stand : private Machine::CaretTests {
       needsEnd |= eof;
       const bool matcher = ends && end.test == LexTest::match;
       if (s == 1 && matcher) opaque = true;
-      if (s != 1 && (ends || end.tied) && (!eof || firstEnd))
+      const auto tied = [&] {
+        if (!end.accept) return false;
+        const auto row = t.endings(end.accept);
+        return row.front().term != row.back().term &&
+               std::ranges::binary_search(row, terminal, {}, &LexAccept::term);
+      };
+      if (s != 1 && (ends || tied()) && (!eof || firstEnd))
         if (const auto word = spelled.before(_queue[next].word, end.back);
             word && tried(word, matcher))
           return true;
@@ -770,14 +967,23 @@ class Stand : private Machine::CaretTests {
         if (const auto prior = context >> 32) {
           const auto [at, fresh] = advanced.try_emplace(prior << 8 | c);
           if (fresh) {
-            sides = *saved[prior - 1];
+            sides.clear();
             unsigned checked = 0;
-            for (auto& word : sides) {
+            // A reading that its reader takes no further and that took no end
+            // changes nothing.
+            for (const auto word : *saved[prior - 1]) {
               if ((checked++ & 1023) == 0) throwIfCancelled(_stop);
-              const auto state = t.transition(static_cast<std::uint16_t>(word), c);
+              const auto by = static_cast<std::uint16_t>(word >> 32);
+              auto state = t.transition(static_cast<std::uint16_t>(word), c);
               const auto accept = t.lexStates[state].accept;
-              word = (accept ? std::uint32_t{accept} << 16 : word & 0xFFFF0000u) | state;
+              const bool ends = by == kNoToken ? accept != 0 : t.modes[by].win.at(0, accept) != kWinNone;
+              const std::uint64_t last = ends ? std::uint64_t{accept} << 16 : word & 0xFFFF0000u;
+              if (by != kNoToken && !ends && !lex_continues(t.modes[by].onward, state)) state = 0;
+              if (state || last)
+                sides.push_back((word & ~std::uint64_t{0xFFFFFFFF}) | last | state);
             }
+            std::ranges::sort(sides);
+            sides.erase(std::unique(sides.begin(), sides.end()), sides.end());
             at->second = group(sides);
           }
           after = at->second | static_cast<std::uint32_t>(after);
@@ -877,6 +1083,10 @@ class Stand : private Machine::CaretTests {
   CstBuilder _builder;
   Machine _m;
   bool _capture = false;
+  // The ways down of the step under way on the shared stacks, and per test it
+  // left to the candidate, the ways noted before it and the tests from then on.
+  Routes* _sharing = nullptr;
+  std::vector<std::pair<std::size_t, std::uint32_t>> _turns;
   std::vector<PendingTest> _tests;
   std::string _spliced;
   std::size_t _wordAt = 0;
@@ -892,7 +1102,6 @@ class Stand : private Machine::CaretTests {
   std::array<std::optional<std::array<int, 256>>, 2> _samples;
   std::vector<std::size_t> _reached;
   std::vector<Spelling> _queue;
-  std::vector<Mode> _modes;
 };
 
 }  // namespace
@@ -943,18 +1152,15 @@ void next_features(const Language& language, const Cst& cst, TextOffset at, Text
   // before the caret does not tell the readings of apart.
   CutLexer atCut(language.tables, text.substr(0, cut), cancelToken);
   TextOffset open = held;
-  // Once every DFA state dies before the cut, no earlier token can reach it.
-  // Space the checks so short walks pay only for the leaves they cross.
-  std::uint64_t probe = 32;
-  for (NodeId node = id; node < cst.size(); node = before(node)) {
-    const CstNode& leaf = cst[node];
-    if (leaf.begin < cut && cut - leaf.begin >= probe) {
-      if (!atCut.crossed(leaf.begin)) break;
-      probe = 2 * std::uint64_t{cut - leaf.begin};
+  // Candidate starts and leaves both run backwards. Keep the first leaf ending past each start.
+  NodeId found = cst.size(), prior = id;
+  if (prior < cst.size()) atCut.reaching(held, [&](TextOffset place) {
+    while (prior != kNoNode && cst[prior].end > place) {
+      found = prior;
+      prior = prior ? before(prior) : kNoNode;
     }
-    if (leaf.begin < leaf.end && leaf.begin < open && atCut(leaf.begin)) open = leaf.begin;
-    if (node == 0) break;
-  }
+    if (found != cst.size() && cst[found].begin == place) open = place;
+  });
   TextOffset from = open;
   for (;;) {
     Stand stand(language, text, from, held, gap, cut, false, atCut, cancelToken);

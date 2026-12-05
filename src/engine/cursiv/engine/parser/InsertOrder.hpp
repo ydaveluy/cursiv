@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "cursiv/engine/grammar/Cfg.hpp"
+#include "cursiv/engine/grammar/Worklist.hpp"
 #include "cursiv/engine/parser/Bits.hpp"
 #include "cursiv/engine/parser/Closers.hpp"
 #include "cursiv/engine/parser/Lr1.hpp"
@@ -37,17 +38,6 @@ class InsertOrder {
     std::vector<std::uint32_t> returns{};
     bool filled = false;
   };
-  // Numbers met once a round.
-  struct Marks {
-    std::vector<std::uint32_t> round;
-    std::uint32_t now = 0;
-    void next() { ++now; }
-    bool first(std::size_t i) {
-      if (i >= round.size()) round.resize(i + 1, 0);
-      return std::exchange(round[i], now) != now;
-    }
-  };
-
   void rank_productions();
   std::uint32_t list_of(std::vector<std::uint32_t> states);
   const Listed& filled(std::uint32_t id);
@@ -68,7 +58,7 @@ class InsertOrder {
   Bits _read;
   std::map<std::vector<std::uint32_t>, std::uint32_t> _listIds;
   std::deque<Listed> _lists;
-  Marks _seen, _met, _walked, _placed, _under;
+  VisitMarks _seen, _met, _walked, _placed, _under;
   std::vector<std::uint32_t> _level, _next;
   std::vector<Item> _picked, _todo;
 };

@@ -1,9 +1,9 @@
 #include "cursiv/engine/ast/AstBuilder.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <functional>
 #include <iterator>
-#include <new>
 #include <utility>
 
 #include "cursiv/engine/parser/Language.hpp"
@@ -38,23 +38,19 @@ AstBuilder::AstBuilder(const AstTables& tables, ParseResult& result, const Cance
   _small[0] = {kNoNode, kNoAction, detail::kNoIndex, nullptr};
 }
 
-bool AstBuilder::invented(NodeId id) const {
-  const auto first = std::ranges::lower_bound(_invented, cst.subtreeBegin(id));
-  return first != _invented.end() && *first <= id;
-}
-
 AstBuilder::~AstBuilder() {
-  if (_base != _small) ::operator delete(_base);
+  if (_base != _small) delete[] _base;
 }
 
-void AstBuilder::grow() {
+void AstBuilder::grow(std::size_t extra) {
   const auto depth = static_cast<std::size_t>(_top - _base);
-  auto* const wider = static_cast<Pending*>(::operator new(2 * depth * sizeof(Pending)));
+  const auto capacity = std::bit_ceil(depth + extra);
+  auto* const wider = new Pending[capacity];
   std::copy_n(_base, depth, wider);
-  if (_base != _small) ::operator delete(_base);
+  if (_base != _small) delete[] _base;
   _base = wider;
   _top = wider + depth;
-  _limit = wider + 2 * depth;
+  _limit = wider + capacity;
 }
 
 void AstBuilder::broken(NodeId id) const { throw BrokenTape{id}; }
@@ -85,19 +81,18 @@ ParseResult AstBuilder::build(const AstTables& tables, Cst&& tree,
       // An extent that reaches past the tape's start wraps above the root.
       if (first > root) [[unlikely]] self.broken(root);
       const auto count = root - first + 1;
-      // Sample more of a large tree before projecting its node and reference counts.
+      // Project from the records actually read, including the end of a sampled list.
       const auto sample = std::min(count, std::clamp<NodeCount>(count / 32, 256, kStopRecords));
       self.out.reserve(sample / 4, sample / 16);
-      if (count > sample) {
-        self.run(first, first + sample - 1);
-        const auto project = [count, sample](std::uint64_t made) {
-          return (made + made / 8) * count / sample;
+      const NodeId next = self.run(first, first + sample - 1);
+      if (next <= root) {
+        const auto project = [count, read = next - first](std::uint64_t made) {
+          return (made + made / 8) * count / read;
         };
         self.out.reserve(project(result.nodes().size()),
                          result.references ? project(result.references->handles.size()) : 0);
-        first += sample;
+        self.run(next, root);
       }
-      self.run(first, root);
       // The entry's node is the one value left.
       for (const Pending* left = self._base + 1; left != self._top; ++left)
         if (left->action == kNoAction && left->node != nullptr) value = left->node;
@@ -130,18 +125,22 @@ std::size_t AstBuilder::waiting(const Pending& item) const {
   return static_cast<std::size_t>(at - &item);
 }
 
-bool AstBuilder::parts(NodeId id, std::span<const std::string_view>& out) {
+bool AstBuilder::parts(NodeId id, std::span<const std::string_view>& out, bool forConverter) {
   _parts.clear();
   _gathering.clear();
   const auto texts = tables.texts;
   // A rule read inside whose conversion takes no input has no parts.
-  const auto open = [&](NodeId record, bool reads, bool grouped) {
+  const auto open = [&](NodeId record, bool reads, bool grouped, bool needsMatch) {
     const CstNode& node = cst[record];
     _gathering.push_back({record, record - (node.subtreeSize - 1),
-                          reads ? node.subtreeSize - 1 : 0, grouped, _parts.size()});
-    if (reads && node.subtreeSize == 1 && node.begin != node.end) _parts.push_back(cst.text(node));
+                          reads ? node.subtreeSize - 1 : 0, grouped, needsMatch, _parts.size()});
+    if (reads && node.subtreeSize == 1 && node.begin != node.end) {
+      if (needsMatch && !node.hasMatchedText()) return false;
+      _parts.push_back(cst.text(node));
+    }
+    return true;
   };
-  open(id, true, true);
+  if (!open(id, true, true, forConverter)) return false;
   for (NodeCount steps = 0;; ++steps) {
     if (steps == kStopRecords) [[unlikely]] {
       throwIfCancelled(stop);
@@ -200,10 +199,13 @@ bool AstBuilder::parts(NodeId id, std::span<const std::string_view>& out) {
     const bool converts = text.convert != nullptr && !text.joined;
     if (converts || (at.grouped && call)) {
       at.left -= node.subtreeSize;
-      open(record, text.reads, converts);
+      if (!open(record, text.reads, converts, at.forConverter || converts)) return false;
       continue;
     }
-    if (node.subtreeSize == 1 && node.begin != node.end) _parts.push_back(cst.text(node));
+    if (node.subtreeSize == 1 && node.begin != node.end) {
+      if (at.forConverter && !node.hasMatchedText()) return false;
+      _parts.push_back(cst.text(node));
+    }
     --at.left;
   }
   out = _parts;
@@ -230,11 +232,11 @@ std::string_view AstBuilder::join(std::span<const std::string_view> parts) {
   return {first, static_cast<std::size_t>(tail.data() - first)};
 }
 
-bool AstBuilder::converted(NodeId id, std::string_view& out) {
+bool AstBuilder::converted(NodeId id, std::string_view& out, bool forConverter) {
   if (repaired && invented(id)) return false;
   const AstText convert = tables.texts[element(cst[id])];
   std::span<const std::string_view> all;
-  return (!convert.reads || parts(id, all)) && convert.convert(*this, id, all, out);
+  return (!convert.reads || parts(id, all, forConverter || !convert.joined)) && convert.convert(*this, id, all, out);
 }
 
 bool AstBuilder::value(NodeId id, const char* type, void* out) {
@@ -258,6 +260,7 @@ bool AstBuilder::folds(NodeId id) {
   const GrammarFacts& g = *tables.grammar;
   bool read = false;
   for (NodeId at = cst.subtreeBegin(id); at <= id; ++at) {
+    if ((at & (kStopRecords - 1)) == kStopRecords - 1) throwIfCancelled(stop);
     const CstNode& node = cst[at];
     if (node.subtreeSize != 1 || node.element() >= kSkippedElement || node.begin == node.end)
       continue;
@@ -287,7 +290,7 @@ bool AstBuilder::folds(NodeId id) {
   return read;
 }
 
-bool AstBuilder::joined(NodeId id, std::string_view& out) {
+bool AstBuilder::joined(NodeId id, std::string_view& out, bool forConverter) {
   const CstNode& top = cst[id];
   // Tokens that touch are one stretch of the source: the stretches are
   // gathered in one reading, and one alone is given as it stands.
@@ -295,8 +298,11 @@ bool AstBuilder::joined(NodeId id, std::string_view& out) {
   _parts.clear();
   TextOffset begin = 0;
   TextOffset end = 0;
-  for (const CstNode* node = &top - (top.subtreeSize - 1); node <= &top; ++node) {
+  const CstNode* const first = &top - (top.subtreeSize - 1);
+  for (const CstNode* node = first; node <= &top; ++node) {
+    if (((node - first) & 0xFFFF) == 0xFFFF) throwIfCancelled(stop);
     if (node->element() >= kSkippedElement || node->subtreeSize != 1) continue;
+    if (forConverter && !node->hasMatchedText()) return false;
     if (node->begin == node->end) {
       if (repaired && node->isRecovered()) return false;
       continue;
@@ -328,36 +334,22 @@ void AstBuilder::fail(std::string message, NodeId at) {
   out.report(std::move(d));
 }
 
-void AstBuilder::run(NodeId first, NodeId root) {
-  const DeferredWrite* const deferred = tables.deferred;
-  const AstRecord* const records = tables.records;
-  const std::uint32_t writes = tables.writeCount;
-  const std::uint32_t elements = tables.recordCount;
-  NodeId id = first;
-  const CstNode* node = &cst[id];
-  for (; id <= root; throwIfCancelled(stop)) {
-    const NodeId last = root - id < kStopRecords ? root : id + (kStopRecords - 1);
-    if (repaired) {
-      for (NodeId at = id; at <= last; ++at) {
-        const CstNode& n = cst[at];
-        if (n.isRecovered() && n.begin == n.end && n.subtreeSize == 1 &&
-            n.element() != kSkippedElement)
-          _invented.push_back(at);
-      }
-    }
-    for (; id <= last; ++id, ++node) {
-      // A record with no action names no element, and trivia stands past
-      // every element: one test leaves both out.
-      const std::uint32_t element = node->element();
-      if (element < writes) {
-        const auto [action, member] = deferred[element];
-        push({id, action, member, nullptr});
-      } else if (element < elements) {
-        const AstRecord& record = records[element - writes];
-        record.run(*this, id, *node, record.write);
-      }
-    }
+bool AstBuilder::invented(NodeId id) {
+  for (; _unchecked <= id; ++_unchecked) {
+    if ((_unchecked & (kStopRecords - 1)) == kStopRecords - 1) throwIfCancelled(stop);
+    const CstNode& n = cst[_unchecked];
+    if (n.isRecovered() && n.begin == n.end && n.subtreeSize == 1 &&
+        n.element() != kSkippedElement)
+      _invented.push_back(_unchecked);
   }
+  const auto first = std::ranges::lower_bound(_invented, cst.subtreeBegin(id));
+  return first != _invented.end() && *first <= id;
+}
+
+NodeId AstBuilder::run(NodeId first, NodeId last) {
+  if (tables.readDirect) return tables.readDirect(*this, first, last);
+  return read(first, last, std::span(tables.deferred, tables.writeCount),
+              std::span(tables.records, tables.recordCount - tables.writeCount), pending, pending);
 }
 
 AstNode* AstBuilder::adopt(const AstTypeTag* type, Pending* first, NodeId id) {

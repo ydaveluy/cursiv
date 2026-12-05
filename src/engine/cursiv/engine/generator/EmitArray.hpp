@@ -12,6 +12,7 @@ namespace cursiv::engine::gen {
 inline std::string cpp_literal(std::string_view text) {
   static constexpr char kDigits[] = "01234567";
   std::string out = "\"";
+  out.reserve(text.size() + 2);
   for (const char ch : text) {
     const auto c = static_cast<unsigned char>(ch);
     if (c == '"' || c == '\\') {
@@ -27,7 +28,8 @@ inline std::string cpp_literal(std::string_view text) {
       out += kDigits[c & 7];
     }
   }
-  return out + "\"";
+  out += '"';
+  return out;
 }
 
 // Appends `constexpr type name[] = {...};` to `out`, `perLine` values a

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare the benchmarks of two builds of Cursiv.
 
-    tools/bench_compare.py BASE HEAD [--rounds N] [--summary FILE]
+    tools/bench_compare.py BASE HEAD [--rounds N] [--summary FILE] [--wasi-runner FILE]
 
 BASE and HEAD are directories holding `language_bench` and, when built,
 `recover_bench`, compiled with the same configuration.
@@ -10,6 +10,9 @@ runs every benchmark once per build, alternating which build goes first. A
 delta is the median of the per-round head/base ratios with a distribution-free
 confidence interval. It counts as a change only when the interval excludes zero
 and the delta passes the metric's threshold.
+
+With --wasi-runner the binaries are WASI modules. Both sides use the given
+Node.js runner and report the time measured inside the benchmark.
 """
 
 import argparse
@@ -43,16 +46,18 @@ SUITES = {
 }
 LEGEND = {
     "build": "Time: fastest of the run's builds, on a pool of every CPU of "
-             "the run. Instructions and cycles: fewest-cycle counted build, "
-             "on one thread. Memory: peak resident bytes of one cold build "
-             "on the pool.",
+             "the run.",
     "multi": "Time: fastest of the run's builds of the whole workspace, on "
              "one thread and on every CPU of the run.",
     "lsp": "Time: mean of one request over the run's calls, on the largest "
            "document.",
     "recover_bench": "Per document: fastest repetition. Whole run: fastest "
-                     "repetition of all documents, and the process's peak "
-                     "resident bytes.",
+                     "repetition of all documents.",
+}
+NATIVE_LEGEND = {
+    "build": "Instructions and cycles: fewest-cycle counted build, on one "
+             "thread. Memory: peak resident bytes of one cold build on the pool.",
+    "recover_bench": "Memory: the process's peak resident bytes.",
 }
 RECOVERY_LINE = re.compile(
     r"^(\S+)\s+\d+ faults (\S+) ms/doc \S+ us/fault (\S+) notes/doc"
@@ -103,7 +108,7 @@ class Job:
 
 
 def language_jobs(corpus, sizes, multi_bytes, iterations, workers,
-                  languages):
+                  languages, *, measure_rss):
     def stages(bindir, out):
         return [bindir / "language_bench", "--corpus", corpus, "--sizes",
                 ",".join(sizes), "--no-multi", "--single-workers", workers,
@@ -165,13 +170,14 @@ def language_jobs(corpus, sizes, multi_bytes, iterations, workers,
 
     yield Job("build", "language_bench", stages, read_stages)
     yield Job("multi", "language_bench --multi", multi, read_multi)
-    for language in languages:
-        for size in sizes:
-            yield Job("build", f"language_bench --rss {language} {size}",
-                      resident(language, size), read_resident)
+    if measure_rss:
+        for language in languages:
+            for size in sizes:
+                yield Job("build", f"language_bench --rss {language} {size}",
+                          resident(language, size), read_resident)
 
 
-def recovery_jobs(binary, languages, args):
+def recovery_jobs(binary, languages, args, *, measure_rss):
     def argv_of(language):
         return lambda bindir, _out: [bindir / binary, language, *args]
 
@@ -187,7 +193,8 @@ def recovery_jobs(binary, languages, args):
                 elif m := RECOVERY_TOTAL.match(line):
                     key = (binary, f"{language} whole run")
                     yield key, "time", float(m[2]) * 1e3, m[1]
-                    yield key, "memory", usage.ru_maxrss * 1024, m[1]
+                    if measure_rss:
+                        yield key, "memory", usage.ru_maxrss * 1024, m[1]
         return read
 
     for language in languages:
@@ -271,7 +278,7 @@ def cell(c, metric):
     return f"{icon}**{text}**" if icon else text
 
 
-def report(results, work, failures, info, confidence):
+def report(results, work, failures, info, confidence, *, measure_rss):
     keys = sorted(results)
     changes = sorted(((key, metric, c) for key in keys
                       for metric, c in results[key].items()
@@ -281,7 +288,7 @@ def report(results, work, failures, info, confidence):
     worse = sum(c["verdict"] == "worse" for _, _, c in changes)
     better = len(changes) - worse
     level = f"{confidence * 100:g} %"
-    lines = [f"## Benchmarks: base {info['base']} → merge {info['head']}", ""]
+    lines = [f"## Benchmarks: base {info['base']} → head {info['head']}", ""]
     if changes:
         lines.append(f"**{worse} slower, {better} faster** out of {compared} "
                      "comparisons.")
@@ -291,7 +298,8 @@ def report(results, work, failures, info, confidence):
     lines += [f"| {k} | {v} |" for k, v in info["table"]]
     lines.append(
         "| Reported | a median delta beyond " +
-        ", ".join(f"±{THRESHOLDS[m] * 100:g} % ({m})" for m in METRICS) +
+        ", ".join(f"±{THRESHOLDS[m] * 100:g} % ({m})"
+                  for m in (METRICS if measure_rss else ("time",))) +
         f" whose {level} interval excludes zero; times under "
         f"{MIN_TIME_MS:g} ms are not judged |")
     if failures:
@@ -327,7 +335,10 @@ def report(results, work, failures, info, confidence):
                 f"| {mark(key, work)} | "
                 f"{amount(base_time['base'], 'time') if base_time else '—'} | " +
                 " | ".join(cell(results[key].get(m), m) for m in shown) + " |")
-        lines += ["", LEGEND[suite], "", "</details>"]
+        legend = LEGEND[suite]
+        if measure_rss and suite in NATIVE_LEGEND:
+            legend += " " + NATIVE_LEGEND[suite]
+        lines += ["", legend, "", "</details>"]
     if any(differs(key, work) for key in keys):
         lines += ["", "⚠ The two builds produced different output (diagnostics, "
                   "references, results or repairs): the delta compares "
@@ -390,6 +401,8 @@ def main():
     parser.add_argument("--confidence", type=float, default=0.99)
     parser.add_argument("--timeout", type=int, default=600,
                         help="seconds allowed to one run")
+    parser.add_argument("--wasi-runner", type=Path,
+                        help="run both builds with Node.js and this WASI runner")
     parser.add_argument("--base-label", default="")
     parser.add_argument("--head-label", default="")
     parser.add_argument("--summary", type=Path,
@@ -407,22 +420,30 @@ def main():
     corpus = work_dir / "corpus"
     sizes = args.sizes.split(",")
     notes = []
+    measure_rss = args.wasi_runner is None
+    launcher = (["node", "--no-warnings", args.wasi_runner.resolve()]
+                if args.wasi_runner else [])
+
+    def run_benchmark(argv, log):
+        return run([*launcher, *argv], log, args.timeout)
 
     def present(binary):
         return all((dirs[s] / binary).is_file() for s in SIDES)
 
     if not present("language_bench"):
         sys.exit("language_bench is missing from one of the builds")
-    run([dirs["base"] / "language_bench", "--dump-corpus", corpus,
-         "--sizes", args.sizes, "--multi-bytes", args.multi_bytes],
-        work_dir / "dump.log", args.timeout)
+    run_benchmark([dirs["base"] / "language_bench", "--dump-corpus", corpus,
+                   "--sizes", args.sizes, "--multi-bytes", args.multi_bytes],
+                  work_dir / "dump.log")
     manifest = json.loads((corpus / "manifest.json").read_text())
     languages = list(dict.fromkeys(p["language"] for p in manifest["payloads"]))
     jobs = list(language_jobs(corpus, sizes, args.multi_bytes,
-                              args.iterations, len(cpus) - 1, languages))
+                              args.iterations, len(cpus) - 1, languages,
+                              measure_rss=measure_rss))
     for binary, names in RECOVERY.items():
         if present(binary):
-            jobs += recovery_jobs(binary, names, args.recovery.split())
+            jobs += recovery_jobs(binary, names, args.recovery.split(),
+                                  measure_rss=measure_rss)
         else:
             notes.append(f"`{binary}` is missing from one build: skipped.")
 
@@ -439,7 +460,7 @@ def main():
                 out = work_dir / f"{side}-{i}.json"
                 log = work_dir / f"{side}-{i}.log"
                 try:
-                    usage = run(job.argv(dirs[side], out), log, args.timeout)
+                    usage = run_benchmark(job.argv(dirs[side], out), log)
                     rows = list(job.read(out, log, usage))
                 except (Failed, OSError, ValueError, KeyError) as error:
                     job.failure = True
@@ -489,7 +510,11 @@ def main():
             ("Duration", f"{(time.monotonic() - started) / 60:.1f} min"),
         ],
     }
-    text = report(results, work, failures, info, args.confidence)
+    text = report(results, work, failures, info, args.confidence,
+                  measure_rss=measure_rss)
+    if args.wasi_runner:
+        notes.append("WASI timing comes from inside the benchmarks. Host Node.js "
+                     "resident memory is excluded.")
     if notes:
         text += "\n" + "\n".join(notes) + "\n"
     print(text)

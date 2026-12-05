@@ -4,6 +4,7 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "cursiv/Check.hpp"
@@ -11,6 +12,7 @@
 #include "cursiv/engine/parser/Parse.hpp"
 #include "cursiv/engine/parser/Repairer.hpp"
 #include "cursiv/engine/parser/Split.hpp"
+#include "cursiv/engine/recovery/Unclosed.hpp"
 #include "cursiv/syntax-tree/CstBuilder.hpp"
 
 namespace {
@@ -21,7 +23,8 @@ using namespace cursiv::engine;
 std::uint64_t scanned = 0;
 
 const char* scan(const std::uint8_t* in, const char* p, const char* end) {
-  while (p != end) {
+  CHECK(p <= end);
+  while (p < end) {
     ++scanned;
     if (in[byte_at(p)] == 0) break;
     ++p;
@@ -87,7 +90,7 @@ struct Matcher {
   std::array<std::uint8_t, 256> classes{};
   std::vector<std::uint16_t> next;
   std::vector<std::uint32_t> rows;
-  std::vector<MatchState> states{{kNoRow, 0, 0}};
+  std::vector<MatchState> states{{kNoRow, 0, 0, 0}};
   std::vector<MatchEnd> ends;
   std::vector<MatchExit> exits;
   std::uint16_t entry = 1;
@@ -100,15 +103,15 @@ struct Matcher {
     classes['!'] = 2;
     for (const State& state : of) {
       const bool leaves = state.onA != 0 || state.onBang != 0;
+      const auto first = static_cast<std::uint32_t>(ends.size());
+      ends.insert(ends.end(), state.ends.begin(), state.ends.end());
       states.push_back({leaves ? static_cast<std::uint32_t>(rows.size()) : kNoRow,
-                        static_cast<std::uint32_t>(ends.size()), 0});
+                        0, first, static_cast<std::uint32_t>(ends.size())});
       if (leaves) {
         rows.push_back(static_cast<std::uint32_t>(next.size()));
         next.insert(next.end(), {0, state.onA, state.onBang});
       }
-      ends.insert(ends.end(), state.ends.begin(), state.ends.end());
     }
-    states.push_back({kNoRow, static_cast<std::uint32_t>(ends.size()), 0});
     tables = {classes.data(), {next.data(), rows.data()}, states.data(), ends.data(),
               exits.data(),   &entry,                     nullptr,       &scan};
   }
@@ -127,6 +130,27 @@ struct Reading {
         stop(token),
         machine(tables, tree.text(), builder.stream(), stop) {}
 };
+
+void a_resumed_token_keeps_its_longest_ending() {
+  Lexer lexer;
+  std::array<std::uint8_t, 256> openers{};
+  openers['a'] = 1;
+  const std::uint8_t bodies[] = {0, 0, 1, 0, 0};
+  const std::uint16_t initial = 0;
+  const LexResolution shorter{.token = 2, .back = 2};
+  lexer.states[2].accept = 0;
+  lexer.states[3].accept = 1;
+  lexer.win[2] = kWinResolved;
+  lexer.tables.lexOpeners = openers.data();
+  lexer.tables.lexBodies = bodies;
+  lexer.tables.followOf = lexer.tables.stateMode = &initial;
+  lexer.tables.resolutions = &shorter;
+  Reading input(lexer.tables, "a? !");
+  LexWork work{100};
+  LexVisits visits;
+  const auto token = unclosed(ModeLexer(input.machine, 0, {}), 0, work, visits);
+  CHECK(token.closed && token.terminal == 1 && token.open == 1 && token.end == 3);
+}
 
 void guards_report_when_the_window_cuts_their_input() {
   Lexer lexer;
@@ -169,6 +193,25 @@ void guards_report_when_the_window_cuts_their_input() {
       CHECK(result.value == (width == 4) && result.atCut == (width == 3));
     }
   }
+}
+
+void line_reads_report_when_the_window_ends_in_blanks() {
+  Lexer lexer;
+  lexer.tables.indentTerminal = 1;
+  Reading input(lexer.tables, "  \n");
+  Machine& m = input.machine;
+  for (const auto end : {lexer.tables.terminalCount, kEndOfInput}) {
+    m.read_to(m.src + 2, end);
+    for (unsigned read = 0; read < 2; ++read) {
+      const auto indent = m.on_text([&] { return m.indentation(m.src, m.indented).end != nullptr; });
+      CHECK(indent.atCut && indent.value == (end != kEndOfInput));
+      const auto line = m.on_text([&] { return m.walks_to_line(m.end, 0); });
+      CHECK(line.atCut && line.value == (end == kEndOfInput));
+    }
+  }
+  m.read_to(m.src + 3, kEndOfInput);
+  const auto indent = m.on_text([&] { return m.indentation(m.src, m.indented).end != nullptr; });
+  CHECK(!indent.atCut && !indent.value);
 }
 
 void cached_suffixes_agree_with_complete_walks() {
@@ -274,6 +317,48 @@ void a_scanner_end_does_not_belong_to_a_checkpoint_it_jumped_over() {
   CHECK(m.match(0, m.src + kQuietSpan / 2) == nullptr);
 }
 
+void a_satisfied_condition_leaves_its_unfinished_calls_undecided() {
+  Lexer lexer;
+  const std::uint16_t entries[]{1, 2, 3, 4, 5};
+  const auto exit = [](std::uint16_t id) { return MatchEnd{id, 0, 0, LexTest::none}; };
+  // The first condition can return immediately or call entry 2.
+  // The second asks entry 2 at the same place before consuming one byte.
+  for (const auto test : {MatchAction::ahead, MatchAction::unless}) {
+    Matcher matcher({{.ends = {exit(0)}}, {.ends = {exit(1), exit(2)}}, {.onA = 6},
+                     {.ends = {exit(3)}}, {.onA = 6, .onBang = 6}, {.ends = {exit(2)}}},
+                    {{.action = MatchAction::ahead, .to = 3, .arg = 1},
+                     {.action = MatchAction::call, .to = 4, .arg = 2}, {},
+                     {.action = test, .to = 4, .arg = 2}});
+    matcher.tables.entries = entries;
+    lexer.tables.match = &matcher.tables;
+    for (const std::string_view text : {"a", "!"})
+      for (const bool exact : {false, true}) {
+        Reading reading(lexer.tables, text);
+        auto& m = reading.machine;
+        const auto expected = (text == "a") == (test == MatchAction::ahead) ? m.end : nullptr;
+        CHECK(m.match(0, m.src, exact ? m.end : nullptr) == expected);
+      }
+  }
+}
+
+void a_matcher_run_resumes_after_a_scanned_prefix() {
+  Lexer lexer;
+  Matcher matcher({{.ends = {{0, 0, 0, LexTest::none}}}, {.onA = 2, .onBang = 3},
+                   {.ends = {{1, 0, 0, LexTest::none}}}},
+                  {{.action = MatchAction::scan, .to = 1}, {}},
+                  [](std::string_view text) { return text.find(' '); });
+  const std::uint16_t entries[] = {1, 2};
+  matcher.classes[' '] = matcher.classes['a'];
+  matcher.states[2].run = 1;
+  matcher.tables.entries = entries;
+  lexer.tables.match = &matcher.tables;
+  const std::string text = std::string(2 * kQuietSpan, 'a') + " !";
+  CancellationTokenSource stop;
+  Reading reading(lexer.tables, text, stop.get_token());
+  auto& m = reading.machine;
+  CHECK(m.match(0, m.src) == m.end);
+}
+
 void context_dependent_tokens_keep_the_normal_matcher() {
   Lexer lexer;
   const std::string text = std::string(4096, 'a') + " aa!";
@@ -361,6 +446,35 @@ void a_forced_reread_stops_at_the_next_grammar_choice() {
   CHECK(arm(m) == 3 && m.plan.size() == 1);
 }
 
+void lookahead_tokens_follow_the_input_window() {
+  Lexer lexer;
+  static unsigned calls;
+  calls = 0;
+  lexer.modes[0].read = [](Machine& m, const char* p, std::uint32_t) {
+    ++calls;
+    m.observe_end(true);
+    return token(static_cast<TextOffset>(p - m.src), m.end, m.ended);
+  };
+  lexer.tables.explore = [](Explorer& x) {
+    return x.refused(x.text.lookahead_token(x.at, 0));
+  };
+  Reading input(lexer.tables, "aa");
+  Machine& m = input.machine;
+  m.split(token(0, m.end, 1), 2, 2);
+  (void)arm(m);
+  CHECK(calls == 1);
+  const auto cached = m.on_text([&] { return m.lookahead_token(m.src, 0).end == m.end; });
+  CHECK(cached.value && cached.atCut && calls == 1);
+  m.read_to(m.src + 1, 1);
+  CHECK(m.lookahead_token(m.src, 0).end == m.src + 1 && calls == 2);
+  m.read_to(m.end, 2);
+  CHECK(m.lookahead_token(m.src, 0).terminal() == 2 && calls == 3);
+  Machine empty(lexer.tables, {}, input.builder.stream(), input.stop);
+  empty.split(token(0, empty.end, 1), 2, 2);
+  (void)arm(empty);
+  CHECK(calls == 4);
+}
+
 void a_lexical_fallback_cannot_elect_its_own_cycle() {
   Lexer lexer;
   lexer.tables.explore = [](Explorer& x) {
@@ -424,8 +538,8 @@ void an_election_compares_each_ambiguous_child_before_the_last_decides() {
     for (unsigned i = 0; i < width; ++i) {
       const auto parent = x.node;
       const auto preferred = i + 1 == width && x.resume == 3 ? 2u : 1u;
-      x.stacks.push(x.resume, parent, i, 0, 0, {.production = preferred}, 0);
-      x.node = x.stacks.push(x.resume, parent, i, 0, 0, {.production = 3}, 0).node;
+      x.stacks.push(x.resume, parent, {i}, 0, 0, {.production = preferred}, 0);
+      x.node = x.stacks.push(x.resume, parent, {i}, 0, 0, {.production = 3}, 0).node;
     }
     x.push(1, x.pop(width, 0), x.tok);
     return Exit::accepted;
@@ -443,7 +557,7 @@ void lexical_probes_charge_their_actions_and_keep_all_fallbacks() {
     if (x.resume == 10) return x.refused(x.tok);
     CHECK(x.resume == 11);
     x.shift(1, 0, x.tok);
-    return Exit::shifted;
+    return x.shifted();
   };
   Reading input(lexer.tables, "a");
   auto& m = input.machine;
@@ -494,12 +608,49 @@ void prefix_predictions_require_a_unique_shift() {
   CHECK(predict_prefix(many, rivals).arm == 7);
 }
 
+void a_repeated_prefix_needs_one_surviving_arm() {
+  Lexer lexer;
+  std::array<LexMode, 5> modes{};
+  lexer.tables.modes = modes;
+  static constexpr std::uint8_t shifts[]{0, 3, 2, 0};
+  modes[0].read = [](Machine& m, const char* p, std::uint32_t) {
+    const auto at = static_cast<TextOffset>(p - m.src);
+    return p == m.end ? token(at, p, kEndOfInput)
+                      : token(at, p + 1, *p == ';' ? 1 : m.t.terminalCount);
+  };
+  modes[1].read = modes[2].read = [](Machine& m, const char* p, std::uint32_t mode) {
+    const auto at = static_cast<TextOffset>(p - m.src);
+    if (p == m.end) return token(at, p, kEndOfInput);
+    const bool word = *p == (mode == 1 ? 'e' : 'l');
+    return token(at, p + 1, *p == ';' ? 3 : word ? 2 : 1);
+  };
+  modes[3].read = modes[4].read = [](Machine& m, const char* p, std::uint32_t mode) {
+    return read_prefix(m, p, mode - 2, shifts, 0);
+  };
+  const PrefixArm arms[]{{3, shifts}, {4, shifts}};
+  const PrefixPath path{};
+  const auto arm = [&](std::string_view text) {
+    Reading input(lexer.tables, text);
+    auto& m = input.machine;
+    m.split(token(0, m.src + 1, 1), 2, 2);
+    const auto predicted = predict_prefix(m, arms, &path);
+    CHECK(predicted.soleEnd == 0);
+    return predicted.arm;
+  };
+  CHECK(arm("axxxe;") == 2);
+  CHECK(arm("axxxl;") == 3);
+  CHECK(arm("axxxel;") == 3);
+  CHECK(arm("axxxle;") == 2);
+  CHECK(arm("axxx;") == kNoStack);
+  CHECK(arm("axxx") == kNoStack);
+}
+
 void a_typed_reread_returns_the_longest_eligible_shift() {
   Lexer lexer;
   lexer.tables.explore = [](Explorer& x) {
     const auto length = x.resume % 2 + 1;
     x.shift(1, 0, token(0, x.text.src + length, 1));
-    return Exit::shifted;
+    return x.shifted();
   };
   Reading input(lexer.tables, "aa");
   auto& m = input.machine;
@@ -575,7 +726,7 @@ void lexical_refusals_expire_only_after_real_shifts() {
     if (p == x.text.end || x.resume == 8) return x.refused(token(i, p, 0));
     if (*p == '?' && x.resume == 10) return x.split(token(i, p + 1, 1), 6, 2);
     x.shift(x.resume == 2 || x.resume == 6 ? 4 : 5, 0, token(i, p + 1, 1));
-    return Exit::shifted;
+    return x.shifted();
   };
   std::string chain = "ab";
   for (unsigned i = 0; i < 4096; ++i) chain += "?b";
@@ -586,6 +737,29 @@ void lexical_refusals_expire_only_after_real_shifts() {
     CHECK(run(input.machine, &retry) == Exit::refused);
     CHECK(retry == (source.back() == 'c'));
     CHECK((input.machine.explored == 0) == !retry);
+  }
+}
+
+void the_reader_checks_its_stop_only_at_a_split() {
+  Lexer lexer;
+  lexer.tables.drive = [](Machine& m) {
+    ++m.explored;
+    if (m.at == m.end) return Exit::accepted;
+    if (*m.at == '?') return m.refused(m.tok);
+    return m.split(token(0, m.end, 1), 2, 2);
+  };
+  for (auto [text, expected] : {std::pair{"", Exit::accepted}, {"?", Exit::refused},
+                                {"a", Exit::split}}) {
+    Reading input(lexer.tables, text);
+    unsigned stops = 0;
+    bool retry = true;
+    CHECK(run(input.machine, &retry, [&] {
+      ++stops;
+      return true;
+    }) == expected);
+    CHECK(input.machine.explored == 1);
+    CHECK(stops == (expected == Exit::split));
+    CHECK(!retry);
   }
 }
 
@@ -638,6 +812,38 @@ void a_predicate_can_read_the_whole_suffix() {
   Reading reading(lexer.tables, text);
   auto& m = reading.machine;
   CHECK(m.reads(0, m.src, token(0, m.src + 1, 1), {}));
+}
+
+void nested_predicates_settle_each_request_before_retrying_the_step() {
+  Lexer lexer;
+  const std::uint16_t modes[]{kNoToken, kNoToken};
+  lexer.tables.stateMode = modes;
+  lexer.tables.explore = [](Explorer& x) {
+    if (x.under() == 1) return Exit::accepted;
+    if (x.text.observe_end(x.at == x.text.end))
+      return x.text.ended == kEndOfInput ? Exit::accepted : Exit::refused;
+    const char* next = x.at + 1;
+    const Token look = token(static_cast<TextOffset>(next - x.text.src),
+                             next == x.text.end ? next : next + 1,
+                             next == x.text.end ? x.text.ended : 1);
+    const bool rest = x.text.reads(0, next, look, {});
+    const bool sibling = x.text.reads(1, x.at, x.tok, {});
+    return rest && sibling ? Exit::accepted : Exit::refused;
+  };
+  const std::string text(4096, 'a');
+  Reading input(lexer.tables, text);
+  auto& m = input.machine;
+  const Token first = token(0, m.src + 1, 1);
+  for (const bool whole : {false, true}) {
+    m.read_to(m.src + (whole ? text.size() : text.size() / 2),
+              whole ? kEndOfInput : lexer.tables.terminalCount);
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+      const auto explored = m.explored;
+      const auto result = m.on_text([&] { return m.reads(0, m.src, first, {}); });
+      CHECK(result.value == whole && result.atCut);
+      if (attempt != 0) CHECK(m.explored == explored);
+    }
+  }
 }
 
 void a_predicate_leaves_a_cyclic_reread_and_tries_its_sibling() {
@@ -724,18 +930,23 @@ void long_token_and_trivia_scans_read_the_stop() {
 }  // namespace
 
 int main() {
+  a_resumed_token_keeps_its_longest_ending();
   guards_report_when_the_window_cuts_their_input();
+  line_reads_report_when_the_window_ends_in_blanks();
   cached_suffixes_agree_with_complete_walks();
   many_reads_share_a_long_successful_or_failed_suffix();
   matcher_suffixes_share_the_furthest_end_until_the_cut_changes();
   a_match_can_end_before_its_last_checkpoint();
   a_scanner_end_does_not_belong_to_a_checkpoint_it_jumped_over();
+  a_satisfied_condition_leaves_its_unfinished_calls_undecided();
+  a_matcher_run_resumes_after_a_scanned_prefix();
   a_short_read_keeps_no_point();
   context_dependent_tokens_keep_the_normal_matcher();
   sessions_never_reuse_another_parse();
   cached_runs_follow_shorter_and_longer_input_limits();
   cached_and_uncached_runs_read_the_stop();
   a_forced_reread_stops_at_the_next_grammar_choice();
+  lookahead_tokens_follow_the_input_window();
   a_lexical_fallback_cannot_elect_its_own_cycle();
   a_split_keeps_the_bytes_consumed_by_a_repair();
   refused_readings_keep_the_preferred_derivation();
@@ -743,11 +954,14 @@ int main() {
   an_election_compares_each_ambiguous_child_before_the_last_decides();
   lexical_probes_charge_their_actions_and_keep_all_fallbacks();
   prefix_predictions_require_a_unique_shift();
+  a_repeated_prefix_needs_one_surviving_arm();
   a_typed_reread_returns_the_longest_eligible_shift();
   lexical_refusals_expire_only_after_real_shifts();
+  the_reader_checks_its_stop_only_at_a_split();
   only_divergent_predictions_restart_before_repair();
   predictions_restore_the_stack_across_a_reduced_prefix();
   a_predicate_can_read_the_whole_suffix();
+  nested_predicates_settle_each_request_before_retrying_the_step();
   a_predicate_leaves_a_cyclic_reread_and_tries_its_sibling();
   readings_share_the_same_indentation_opening();
   long_token_and_trivia_scans_read_the_stop();

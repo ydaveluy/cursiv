@@ -446,10 +446,15 @@ Automatic enum conversion looks up names for values from −64 through 511 by
 default. For other values or spellings, map the keyword explicitly, as in
 `as<Status::Ready>(kw<"ready">)`.
 
-A converter returns a value or a `ConversionResult`. `::ok(v)` gives a value.
-`::err("message")` reports a diagnostic over the matched text; the member then
-keeps its initial value, or `append` adds nothing. Converters run only for the
-selected parse, never in conditions.
+A converter runs on the selected parse and returns a value or a
+`ConversionResult`. `::ok(v)` gives a value. `::err("message")` reports a
+diagnostic over the matched text and skips the assignment or append.
+
+After recovery, a converter can read a token only if its terminal accepts
+the original text. This also applies to the parts a data-rule converter
+reads. If a required part is missing or malformed, the member keeps its
+value and an append adds nothing. A string or string view that takes raw
+text can still hold the nonempty source spelling.
 
 `as` can also give a value to part of a rule, as in the `Visibility` rule
 [above](#rules-and-grammar-settings), without changing its tokens: `private` stays a keyword.
@@ -568,8 +573,10 @@ recursion needs a rule.
 A condition tests the input without consuming it or building anything: `&e`
 requires that `e` matches, and `!e` requires that it does not. A condition
 must hold where it appears; it does not choose between alternatives, `a | b`
-does. In a rule, a condition tests the text of the next tokens. In a terminal
-or a literal guard, it tests the bytes that follow. With an alphabetic `ID`:
+does. In a rule, a condition tests the text of the next tokens: it reads past
+trivia, and past a token whose text is also trivia, such as a directive shaped
+like a comment, unless it names that token. In a terminal or a literal guard,
+it tests the bytes that follow. With an alphabetic `ID`:
 
 | Condition | Holds on | Fails on |
 |---|---|---|
@@ -699,8 +706,10 @@ expression. `indent_close` closes the innermost bracket, whatever its kind.
 whose line endings end a statement too, as Scala reads a block comment: where
 `NEWLINE` may come, such a trivia holding a line ending reads as one before
 the next token, if `NEWLINE` reads a line ending there.
-Indentation is read only outside every bracket. A trivia terminal that reads
-a backslash followed by a line ending joins the two lines.
+Outside brackets, a line start is measured where the grammar allows trivia
+or expects `indent` or `dedent`. Inside a `tight` string, a line break in
+the string text leaves the enclosing block open. A backslash and line ending
+read together as trivia join the two lines.
 [Indentation-sensitive languages](../recipes/indentation.md) shows a complete
 grammar.
 

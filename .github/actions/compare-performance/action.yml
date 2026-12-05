@@ -1,0 +1,84 @@
+name: Compare performance
+description: Publish release benchmarks on pushes and compare with the first parent
+inputs:
+  preset:
+    description: Release preset used by the build
+    required: true
+  bench-dir:
+    description: Directory containing the two benchmark binaries
+    required: true
+  token:
+    description: Token with Actions read access
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Save benchmark binaries
+      if: github.event_name == 'push'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: perf-${{ inputs.preset }}-${{ github.sha }}
+        path: |
+          ${{ inputs.bench-dir }}/language_bench
+          ${{ inputs.bench-dir }}/recover_bench
+        if-no-files-found: error
+        overwrite: true
+
+    - name: Find the first parent's benchmark artifact
+      if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      id: baseline
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PRESET: ${{ inputs.preset }}
+      run: |
+        if ! base=$(git rev-parse --verify HEAD^1 2>/dev/null); then
+          printf 'Performance (%s) skipped: no first parent.\n' "$PRESET" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+
+        artifact="perf-$PRESET-$base"
+        # Only builds from push runs of this repository's main CI can supply the baseline.
+        runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$base&per_page=100" \
+          --jq '.workflow_runs[].id')
+        for run in $runs; do
+          found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" \
+            --jq ".artifacts[] | select(.name == \"$artifact\" and .expired == false) | .id")
+          if [ -n "$found" ]; then
+            printf 'run=%s\nartifact=%s\nbase=%s\n' "$run" "$artifact" "$base" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        done
+
+        printf 'Performance (%s) skipped: benchmark artifact for %s is unavailable.\n' \
+          "$PRESET" "$base" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Download baseline
+      if: steps.baseline.outputs.run != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ steps.baseline.outputs.artifact }}
+        github-token: ${{ inputs.token }}
+        run-id: ${{ steps.baseline.outputs.run }}
+        path: ${{ runner.temp }}/perf-base
+
+    - name: Benchmark the two builds
+      if: steps.baseline.outputs.run != ''
+      shell: bash
+      env:
+        PRESET: ${{ inputs.preset }}
+        BENCH_DIR: ${{ inputs.bench-dir }}
+        BASE_SHA: ${{ steps.baseline.outputs.base }}
+      run: |
+        base_dir="$RUNNER_TEMP/perf-base"
+        chmod +x "$base_dir/language_bench" "$base_dir/recover_bench"
+        printf '# Performance (%s)\n\n' "$PRESET" >> "$GITHUB_STEP_SUMMARY"
+
+        set --
+        if [ "$PRESET" = wasi-release ]; then
+          set -- --wasi-runner "$PWD/tools/wasi-run.mjs"
+        fi
+        python3 tools/bench_compare.py "$base_dir" "$BENCH_DIR" \
+          --base-label "$BASE_SHA" --head-label "$(git rev-parse --short HEAD)" \
+          --summary "$GITHUB_STEP_SUMMARY" "$@"

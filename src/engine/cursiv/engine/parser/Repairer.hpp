@@ -42,18 +42,26 @@ struct Repairer {
   CURSIV_ALWAYS_INLINE bool roomy(bool frame, bool record) const { return m.roomy(frame, record); }
   void make_room() { m.make_room(); }
   CURSIV_NOINLINE void forget(const char* from) { m.forget(from); }
-  // The token's leaf and its frame. A token with no text stands where the
-  // text was written up to.
+  // The token's leaf and its frame. An insertion follows what was written
+  // before it, the empty records anchored at a lookahead past it left out.
   CURSIV_NOINLINE void shift(std::uint32_t state, std::uint32_t entry, Token token) {
     TextOffset begin = token.begin(m);
     auto end = static_cast<TextOffset>(token.end - m.src);
     if (begin != end || settles) m.settle();
     const NodeCount open = m.tape.records();
-    if (begin == end && open != 0) begin = end = std::max(end, m.tape.at(open - 1).end);
-    if (repairs)
+    if (begin == end) {
+      NodeCount last = open;
+      while (last != 0 && m.tape.at(last - 1).begin == m.tape.at(last - 1).end &&
+             m.tape.at(last - 1).end > end) --last;
+      if (last != 0) begin = end = std::max(end, m.tape.at(last - 1).end);
+    }
+    m.before_leaf(begin);
+    if (repairs) {
       m.tape.repairedLeaf(begin, end, entry);
-    else
+      if (begin != end && m.spells(token)) m.tape.at(open).confirmSpelling();
+    } else {
       m.tape.leaf(begin, end, entry);
+    }
     m.push(state, open);
     m.at = m.src + end;
   }

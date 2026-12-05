@@ -117,6 +117,13 @@ struct Production {
   // else to do with the token that comes.
   bool implied = false;
   [[nodiscard]] bool tested() const { return !tests.empty() || opening != 0; }
+  // Whether it is reduced only on what tests of the token that comes name, or
+  // on tokens they read again: the parse reads none of them there.
+  [[nodiscard]] bool testedOnly() const {
+    return !tests.empty() && std::ranges::all_of(tests, [](const Test& test) {
+             return !test.unless && !test.ahead.empty();
+           });
+  }
   // Whether its test `test` reads the text of the token in hand, not only
   // its terminal: another test may hold instead, or a shadow may come.
   [[nodiscard]] bool readsText(const Test& test) const {
@@ -295,6 +302,14 @@ struct Cfg {
   std::vector<Production> productions;
   // Per nonterminal, its productions in order: written once lowering ends.
   std::vector<std::vector<std::uint32_t>> productionsOf;
+  // Per nonterminal, the productions that read it, once per occurrence.
+  std::vector<std::vector<std::uint32_t>> productionUsers() const {
+    std::vector<std::vector<std::uint32_t>> users(nonterminals);
+    for (std::uint32_t p = 0; p < productions.size(); ++p)
+      for (const Symbol s : productions[p].rhs)
+        if (!is_terminal(s)) users[index_of(s)].push_back(p);
+    return users;
+  }
   // The productions that read what a condition over several tokens tests.
   std::vector<std::uint32_t> conditions;
   // Per guarded reduction, its true markers and their depths below the left operand.
@@ -307,12 +322,20 @@ struct Cfg {
     std::vector<std::uint32_t> takes;
   };
   std::vector<RecordInputs> recordInputs;
-  void swapRecordInputs() {
-    for (auto& input : recordInputs) {
-      auto& p = productions[input.production];
-      p.rhs.swap(input.rhs);
-      p.takes.swap(input.takes);
-    }
+  auto withRecordInputs(auto read) {
+    struct Inputs {
+      Cfg& cfg;
+      void swap() noexcept {
+        for (auto& input : cfg.recordInputs) {
+          auto& p = cfg.productions[input.production];
+          p.rhs.swap(input.rhs);
+          p.takes.swap(input.takes);
+        }
+      }
+      ~Inputs() { swap(); }
+    } inputs{*this};
+    inputs.swap();
+    return read();
   }
   std::vector<Infix> infixes;
   // Frozen one-action conditions and infix origins of recursive omissions.
@@ -331,16 +354,22 @@ struct Cfg {
   std::uint32_t extended(std::uint32_t entry, std::uint16_t action) {
     const auto [it, fresh] = _entries.try_emplace(std::uint64_t{entry} << 16 | action,
                                                   static_cast<std::uint32_t>(entries.size()));
-    if (fresh) {
+    if (!fresh) return it->second;
+    try {
       if (entries.size() >= kEntryLimit)
         throw Refused("the grammar has too many records");
       entries.push_back({entry, action});
+    } catch (...) {
+      _entries.erase(it);
+      throw;
     }
     return it->second;
   }
   // `inner`'s actions, then `outer`'s: the record of a lone child taken over
   // by the record around it. Either may be none.
   std::uint32_t fuse(std::uint32_t inner, std::uint32_t outer) {
+    if (outer == kNone) return inner;
+    if (inner == kNone) return outer;
     _outer.clear();
     for (; outer != kNone; outer = entries[outer].before)
       _outer.push_back(entries[outer].action);

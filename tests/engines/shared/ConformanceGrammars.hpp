@@ -214,7 +214,12 @@ struct Elected : cursiv::GrammarSpec {
               create<ast::Tally>(many(append<&ast::Tally::turns>(lit<"if">)) +
                                  option(flag<&ast::Tally::tail>(kw<"if">)))) |
              (lit<"5"> + create<ast::Kept>(assign<&ast::Kept::value>(
-                             ref<BadLit> | ref<GoodKw>)))> {};
+                             ref<BadLit> | ref<GoodKw>))) |
+             (lit<"6"> + (create<ast::First>(kw<"left"> + lit<"1"> + lit<"2"> + lit<"3"> +
+                                              ref<NAME> + lit<"?">) |
+                          create<ast::Second>(kw<"right"> + lit<"1"> + lit<":"> + lit<"2"> +
+                                               lit<"3"> + ref<NAME> + lit<"!">) |
+                          create<ast::First>(kw<"stop">)))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -906,6 +911,22 @@ struct ConvergedArms : cursiv::GrammarSpec {
   using ignored = WS;
 };
 
+// A head read two ways, the first before forty links and a closing word, the
+// second before a chain whose links each read one of two ways up to its end
+// mark.
+struct ForkedChain : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct Short : rule<create<ast::First>(lit<"s">)> {};
+  struct Long : rule<create<ast::Second>(lit<"s">)> {};
+  struct Plain : rule<lit<"a">> {};
+  struct Marked : rule<lit<"a"> + option(lit<"b">)> {};
+  struct Links : rule<(ref<Plain> + ref<Links>) | (ref<Marked> + ref<Links>) | lit<"!">> {};
+  struct Root : rule<(ref<Short> + repeat<40>(lit<"a">) + lit<"z">) |
+                     (ref<Long> + ref<Links>)> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
 // Two lists read the same names, each name one of two ways, and are told
 // apart by their last word.
 struct AmbiguousList : cursiv::GrammarSpec {
@@ -1221,6 +1242,7 @@ struct Suite : cursiv::GrammarSpec {
                                      ref<Divided::Root> + eof)) |
              (lit<"convergedarms:"> + ref<ConvergedArms::Root>) |
              (lit<"ambiguouslist:"> + ref<AmbiguousList::Root>) |
+             (lit<"forkedchain:"> + ref<ForkedChain::Root>) |
              (lit<"levels:"> + ref<Levels::Root>) |
              (lit<"behind:"> + ref<Behind::Root>) |
              (lit<"blankprefix:"> + ref<Behind::Guarded>) |

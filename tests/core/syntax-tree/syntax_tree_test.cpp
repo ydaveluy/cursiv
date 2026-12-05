@@ -40,8 +40,12 @@
 #include "aball/generated/All/Table.hpp"
 #include "abbare/generated/G/Module.hpp"
 #include "conv/generated/G/Module.hpp"
+#include "conv/generated/G/Table.hpp"
 #include "core/syntax-tree/AstBuilderGrammars.hpp"
 #include "cursiv/engine/ast/Actions.hpp"
+#include "cursiv/engine/parser/Language.hpp"
+#include "cursiv/engine/parser/Parse.hpp"
+#include "cursiv/engine/parser/Repairer.hpp"
 #include "core/syntax-tree/ConvertGrammars.hpp"
 #include "core/syntax-tree/CstNodeGrammars.hpp"
 #include "core/syntax-tree/DualGrammar.hpp"
@@ -486,6 +490,11 @@ void a_large_reduction_stops_between_values() {
     std::span<const std::string_view> parts;
     (void)b.parts(id, parts);
   }, {}};
+  const AstRecord fold{[](AstBuilder& b, NodeId id, const CstNode&, DeferredWrite) {
+    visit();
+    (void)b.folds(id);
+    CHECK(false);
+  }, {}};
   const AstWrite write = [](AstBuilder&, AstNode*, const Pending&) { visit(); return true; };
   const AstText convert[] = {{[](AstBuilder&, NodeId, std::span<const std::string_view>, std::string_view& out) {
     visit();
@@ -494,14 +503,17 @@ void a_large_reduction_stops_between_values() {
   }}};
   const AstText* block = convert;
   const DeferredWrite deferred{0, 0};
+  const ElementFacts word{.fold = 1, .doc = {}};
+  const GrammarFacts grammar{.elements = &word, .elementCount = 1, .words = {}};
   AstTables tables{};
+  tables.grammar = &grammar;
   tables.meta = tab::generated::All::kAst.meta;
   tables.writeCount = 1;
   tables.elementCount = tables.recordCount = 2;
   tables.deferred = &deferred;
   tables.writes = &write;
   tables.texts.blocks = &block;
-  for (const auto root : {fill, gather}) {
+  for (const auto root : {fill, gather, fold}) {
     Cst tree;
     tree.reset(source);
     {
@@ -2611,6 +2623,90 @@ void a_leaf_converter_composes() {
   if (n != nullptr) CHECK(n->name == "a.b");
 }
 
+void repaired_text_reaches_only_the_values_that_can_read_it() {
+  for (const auto text : {"quoted 'abc", "a.'abc", "keyword ix"}) {
+    comp::unquoteCalls = 0;
+    const auto r = engine().parse(text);
+    const auto* node = r.valueAs<comp::N>();
+    CHECK(r.accepted && r.cst().recovered());
+    CHECK(node && node->name.empty());
+    CHECK(comp::unquoteCalls == 0);
+  }
+  const auto raw = engine().parse("raw ~abc");
+  const auto* view = raw.valueAs<comp::N>();
+  CHECK(raw.cst().recovered() && view && view->name == "~abc");
+  const auto joined = engine().parse("joined a . ~abc");
+  const auto* owned = joined.valueAs<materialized::Doc>();
+  CHECK(joined.cst().recovered() && owned && owned->copied == "a.~abc");
+  materialized::partCalls = 0;
+  const auto count = engine().parse("count a . ~abc");
+  const auto* counted = count.valueAs<chain::Doc>();
+  CHECK(count.cst().recovered() && counted && counted->wide == -1);
+  CHECK(materialized::partCalls == 0);
+  const auto sound = engine().parse("count a . ~abc~");
+  counted = sound.valueAs<chain::Doc>();
+  CHECK(sound.diagnostics.empty() && counted && counted->wide > 0);
+  CHECK(materialized::partCalls == 1);
+  comp::unquoteCalls = 0;
+  const auto valid = engine().parse("quoted 'abc'");
+  const auto* converted = valid.valueAs<comp::N>();
+  CHECK(valid.diagnostics.empty() && converted && converted->name == "abc");
+  CHECK(comp::unquoteCalls == 1);
+}
+
+void a_repaired_token_with_a_matching_spelling_converts() {
+  namespace g = tconv::generated::G;
+  using namespace cursiv::engine;
+  const auto terminal = [](std::string_view name) {
+    for (std::uint16_t t = 0; t < g::kTables.terminalCount; ++t)
+      if (engine().getGrammar().terminalName(t) == name) return t;
+    return kNoToken;
+  };
+  cursiv::Cst cst;
+  CHECK(parse(g::kTables, "a.'abc'", cst));
+  cursiv::CstBuilder tree(cst);
+  auto& run = tree.stream();
+  for (cursiv::NodeId i = 0; i < cst.size(); ++i) {
+    auto& leaf = run.at(i);
+    if (leaf.subtreeSize != 1 || cst.text(leaf) != "'abc'") continue;
+    cursiv::Cst scratch;
+    auto& tape = cursiv::CstBuilder(scratch).stream();
+    Machine m(g::kTables, cst.text(), tape, cursiv::kNoCancel);
+    const auto t = terminal("QUOTED");
+    CHECK(t != kNoToken);
+    if (t == kNoToken) return;
+    Repairer(m, true).shift(0, leaf.element(), token(leaf.begin, m.src + leaf.end, t));
+    leaf = tape.at(0);
+    CHECK(leaf.isRecovered());
+    tree.noteRepair(cursiv::DiagnosticKind::Replaced, t, leaf.begin, leaf.end);
+    break;
+  }
+  comp::unquoteCalls = 0;
+  const auto result = AstBuilder::build(g::kAst, std::move(cst), cursiv::kNoCancel);
+  const auto* node = result.valueAs<comp::N>();
+  CHECK(result.cst().recovered() && node && node->name == "a.abc");
+  CHECK(comp::unquoteCalls == 1);
+
+  const auto layer = terminal("LAYER");
+  CHECK(layer != kNoToken);
+  if (layer == kNoToken) return;
+  cursiv::CstRun tape;
+  Machine m(g::kTables, "[[]]..", tape, cursiv::kNoCancel);
+  for (unsigned end = 1; end <= 6; ++end)
+    CHECK(m.spells(token(0, m.src + end, layer)) == (end >= 4));
+
+  for (std::uint16_t t = 0; t < g::kTables.terminalCount; ++t) {
+    const auto words = engine().getGrammar().terminalSpellings(t);
+    if (std::ranges::find(words, "is") == words.end()) continue;
+    for (const std::string_view text : {"is", "is ", "isx"}) {
+      Machine word(g::kTables, text, tape, cursiv::kNoCancel);
+      CHECK(word.spells(token(0, word.src + 2, t)) == (text != "isx"));
+    }
+    return;
+  }
+  CHECK(false);
+}
+
 // A call that read nothing still gives its parent the text it converts to,
 // in a grammar where no converter takes parts.
 void an_empty_call_gives_its_text() {
@@ -2913,6 +3009,8 @@ void run() {
   an_enumerator_name_past_ascii_converts();
   parts_on_data_rule();
   a_leaf_converter_composes();
+  repaired_text_reaches_only_the_values_that_can_read_it();
+  a_repaired_token_with_a_matching_spelling_converts();
   an_empty_call_gives_its_text();
   a_converter_without_input_runs_no_call();
   a_repair_invents_no_value();

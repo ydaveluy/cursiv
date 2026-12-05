@@ -131,6 +131,10 @@ void run() {
   reads(p, "pair a b", true);
   reads(p, "pair ab", true);
   reads(p, "pair a c", false);
+  reads(p, "notpair !", true);
+  reads(p, "notpair ab", true);
+  reads(p, "notpair a c", true);
+  reads(p, "notpair a b", false);
   reads(p, "paren (", true);
   reads(p, "sepend x:1,end", false);
   reads(p, "sepend x:1 , end", false);
@@ -173,6 +177,27 @@ void run() {
   reads(p, "% REM\nx", true);
   reads(p, "tie:if", true);
   reads(p, "tie:if ;", true);
+  reads(p, "named:-", true);
+  reads(p, "named:- -", true);
+  reads(p, "named:- !", true);
+  reads(p, "named:- b", true);
+  reads(p, "named:-=", true);
+  reads(p, "named:- b !", true);
+  reads(p, "named:b", false);
+  reads(p, "led:- b", true);
+  reads(p, "led:- : - b", true);
+  reads(p, "led:-= : - b", true);
+  reads(p, "led:- : -= b", false);
+  reads(p, "led:- :", false);
+  reads(p, "held:k x y - b", true);
+  reads(p, "held:k x y - c", true);
+  reads(p, "held:k x y -= c", true);
+  reads(p, "held:k x y -= b", false);
+  reads(p, "held:k x y b", false);
+  reads(p, "wrapped:k x y - b", true);
+  reads(p, "wrapped:k x y q - b", true);
+  reads(p, "wrapped:k x y - c", true);
+  reads(p, "wrapped:k x y -= b", false);
 }
 
 }  // namespace condition_contract_cases

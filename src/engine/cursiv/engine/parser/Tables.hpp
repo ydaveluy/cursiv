@@ -35,6 +35,19 @@ inline constexpr std::uint32_t kSomeProduction = 0xFFFFFFFEu;
 // reads it from its first byte.
 enum class LexTest : std::uint8_t { none, match, word, eof, waits };
 
+// One terminal ending in a state.
+struct LexAccept {
+  std::uint16_t term = 0;
+  // Bytes the walk read past the token's end to know it ended.
+  std::uint8_t back = 0;
+  LexTest guard = LexTest::none;
+  // The pending conditions of a waits guard or the entry of a matcher branch.
+  std::uint16_t waits = 0;
+  // It ends a branch of its terminal that reads one literal.
+  bool literal = false;
+  friend auto operator<=>(const LexAccept&, const LexAccept&) = default;
+};
+
 // A `lexWin` word below `kWinNone` is the terminal read, with no test and
 // nothing read past its end; one above it is `kWinResolved | index of a
 // resolution`.
@@ -163,6 +176,8 @@ struct Token;
 enum class Exit : std::uint8_t { accepted, refused, shifted, split, joined };
 
 // The token a state of `mode` reads at `p`: the first past the trivia there.
+// A reader that reads none ends at a watched stop, or where the walk reads
+// on: over as many dropped bytes as the high half of the head counts.
 using Reader = Token (*)(Machine&, const char* p, std::uint32_t mode);
 inline constexpr std::uint16_t kLexStop = 0xFFFE;
 inline constexpr std::uint16_t kLexWalk = 0xFFFF;
@@ -211,6 +226,16 @@ struct LexMode {
   const std::uint8_t* onward;
 };
 
+inline bool lex_continues(const std::uint8_t* onward, std::uint32_t state) {
+  return ((onward[state >> 3] >> (state & 7)) & 1) != 0;
+}
+
+// The lexer and action row a state uses where a bracket mutes newlines.
+struct LineLayout {
+  std::uint32_t row;
+  std::uint16_t mutedMode;
+};
+
 // The end, at most `end`, of the bytes from `p` on that are flagged in `in`.
 using RunScanner = const char* (*)(const std::uint8_t* in, const char* p,
                                    const char* end);
@@ -240,14 +265,14 @@ struct MatchEnd {
   LexTest guard;
 };
 
-// A matcher state: its row of `MatchTables::next`, `kNoRow` where no byte
-// leaves it, the first of its ends, and one more than its set of `runSets`.
+// The transition offset fits in 24 bits for 65534 rows of at most 256 classes.
+// [first, last) selects the state's endings.
 struct MatchState {
-  std::uint32_t row;
-  std::uint32_t ends;
-  std::uint8_t run;
+  std::uint32_t row : 24;
+  std::uint32_t run : 8;
+  std::uint32_t first, last;
 };
-inline constexpr std::uint32_t kNoRow = 0xFFFFFFFFu;
+inline constexpr std::uint32_t kNoRow = 0xFFFFFFu;
 
 // The length a scanner reads at the head of a text, 0 for none.
 using MatchScan = std::size_t (*)(std::string_view);
@@ -291,6 +316,7 @@ struct ActionCells {
 // A language's first steps ask of the token in hand before cell `value`
 // acts: this many of them.
 inline constexpr std::uint16_t kAsks = 3;
+inline constexpr std::uint16_t kRefuse = kAsks, kAccepted = kRefuse + 1;
 
 // Where a nonterminal reduced over a state leads: the state, the step that
 // enters it with no token, which of the nonterminal's call sites it is, and
@@ -372,10 +398,9 @@ enum : unsigned {
   kSettlesEnd = 128
 };
 
-// An item of a state's kernel as the fewest tokens that complete a stack read
-// it: the nonterminal it completes (`kAccept` for a start), the nonterminal
-// after its dot (`kNone` for a terminal or none), the symbols before the dot
-// and the tokens it still reads; `kNever` where no tokens complete it.
+// A kernel item completes lhs after dot symbols. Its tail counts the tokens
+// left past symbol, or from the dot when no nonterminal follows it.
+// kNever marks a cost outside the stored range.
 struct KernelCost {
   static constexpr std::uint16_t kAccept = 0xFFFF;
   static constexpr std::uint16_t kNone = 0xFFFF;
@@ -383,14 +408,14 @@ struct KernelCost {
   std::uint16_t lhs;
   std::uint16_t symbol;
   std::uint16_t dot;
-  std::uint16_t rest;
+  std::uint16_t tail;
   [[nodiscard]] static constexpr KernelCost of(std::uint64_t v) {
     return {static_cast<std::uint16_t>(v), static_cast<std::uint16_t>(v >> 16),
             static_cast<std::uint16_t>(v >> 32), static_cast<std::uint16_t>(v >> 48)};
   }
   [[nodiscard]] constexpr std::uint64_t packed() const {
     return std::uint64_t{lhs} | std::uint64_t{symbol} << 16 | std::uint64_t{dot} << 32 |
-           std::uint64_t{rest} << 48;
+           std::uint64_t{tail} << 48;
   }
 };
 
@@ -451,6 +476,12 @@ struct Tables {
   const std::uint8_t* lexRun = nullptr;
   const std::uint8_t* runSets = nullptr;
   const LexResolution* resolutions = nullptr;
+  // All accepting branches in each DFA accept set, ordered by terminal.
+  const std::uint32_t* lexEndAt = nullptr;
+  const LexAccept* lexEnds = nullptr;
+  [[nodiscard]] std::span<const LexAccept> endings(std::uint16_t accept) const {
+    return {lexEnds + lexEndAt[accept], lexEndAt[accept + 1] - lexEndAt[accept]};
+  }
   // Per state, the offset of its counted list of successors in byte-class order.
   const std::uint32_t* lexLeadAt = nullptr;
   const std::uint16_t* lexLeads = nullptr;
@@ -534,6 +565,12 @@ struct Tables {
   // Per state, the mode it reads in, `kNoToken` where it reads no token; per
   // mode, how its states read a token, null where none reads in it.
   const std::uint16_t* stateMode = nullptr;
+  const LineLayout* lineLayout = nullptr;
+  std::uint16_t readMode(std::uint32_t state, bool muted) const {
+    if (muted && lineLayout && lineLayout[state].mutedMode != kNoToken)
+      return lineLayout[state].mutedMode;
+    return stateMode[state];
+  }
   std::span<const LexMode> modes;
   // The bytes dropped before a token without being read as one: 256 flags.
   const std::uint8_t* skipBytes = nullptr;
@@ -592,11 +629,12 @@ struct Tables {
   // the state does not tell.
   const std::uint32_t* turnOf = nullptr;
   const std::uint32_t* turnVia = nullptr;
+  // Per state, the one production that reduces the symbol read into it;
+  // `kNoProduction` where several may.
+  const std::uint32_t* soleOf = nullptr;
 
   // The arm a short prefix proves, kNoStack where none is proved.
   Prediction (*predict)(Machine&) = nullptr;
-  // Per DFA accept set, the terminals sharing that end. Null when no end is shared.
-  const std::uint16_t* lexTieEnds = nullptr;
   // Per terminal, how an arm of tied terminals reads the token as it; the
   // lists of terminals that ties and reads again name.
   const TiedTerminal* tied = nullptr;

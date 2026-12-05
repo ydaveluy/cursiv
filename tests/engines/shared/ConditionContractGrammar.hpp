@@ -115,6 +115,8 @@ struct Main : cursiv::GrammarSpec {
                  (kw<"nullableprefix"> + option(commit(many(lit<"~">) + lit<"{">, lit<"}">)) +
                   lit<"x">) |
                  (kw<"pair"> + &ref<Pair> + lit<"a"> + lit<"b">) |
+                 (kw<"notpair"> + !ref<Pair> +
+                  (lit<"!"> | lit<"ab"> | (lit<"a"> + (lit<"c"> | lit<"b">)))) |
                  (kw<"expand"> + many(lit<"<"> + lit<"x">) + !lit<"<"> +
                   lit<"<<">) |
                  (kw<"arrow"> + lit<"->">) |
@@ -183,6 +185,39 @@ struct Tie : cursiv::GrammarSpec {
   using ignored = WS;
 };
 
+// A spelling only a condition names, where a pattern reads the same text
+// and an empty list may come first.
+struct Named : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct RUN : terminal<some(cr<"-=">)> {};
+  struct Mark : rule<&lit<"-", !cr<"=">> + ref<RUN> + lit<"b">> {};
+  struct Unit : rule<ref<Mark> | ref<RUN>> {};
+  struct Root
+      : rule<create<Doc>((many(ref<Unit>) + lit<"!">) | some(ref<Unit>)) +
+             eof> {};
+  // The same condition behind an option that may read the pattern first.
+  struct Led
+      : rule<create<Doc>(option(ref<RUN> + lit<":">) + ref<Mark>) + eof> {};
+  // The same condition at the end of a rule, behind a rule of two words that
+  // another alternative reads before the pattern.
+  struct Pair : rule<create<Doc>(lit<"x"> + lit<"y">)> {};
+  struct Kept : rule<lit<"k"> + ref<Pair> + &lit<"-", !cr<"=">>> {};
+  struct Held
+      : rule<((ref<Kept> + ref<RUN> + lit<"b">) |
+              create<Doc>(lit<"k"> + lit<"x"> + lit<"y"> + ref<RUN> + lit<"c">)) +
+             eof> {};
+  // The two words behind a rule that may read one more: the state between
+  // reads no pattern.
+  struct Wrapped : rule<ref<Pair> + option(lit<"q">)> {};
+  struct KeptWrapped : rule<lit<"k"> + ref<Wrapped> + &lit<"-", !cr<"=">>> {};
+  struct HeldWrapped
+      : rule<((ref<KeptWrapped> + ref<RUN> + lit<"b">) |
+              create<Doc>(lit<"k"> + lit<"x"> + lit<"y"> + ref<RUN> + lit<"c">)) +
+             eof> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
 }  // namespace tcondcontract
 
 // A template tail opens on `}`, as a block's end does: it is lexed only
@@ -221,6 +256,10 @@ struct Suite : Main {
                      (lit<"spelled:"> + ref<Spelled::Root>) |
                      (lit<"classed:"> + ref<Classed::Root>) |
                      (lit<"tie:"> + ref<Tie::Root>) |
+                     (lit<"named:"> + ref<Named::Root>) |
+                     (lit<"led:"> + ref<Named::Led>) |
+                     (lit<"held:"> + ref<Named::Held>) |
+                     (lit<"wrapped:"> + ref<Named::HeldWrapped>) |
                      skip(ignore<Remark::WS>, hide<Remark::REMARK>,
                           ref<Remark::Root> + eof)> {};
   using entry = Root;

@@ -20,7 +20,7 @@ using NodeCount = std::uint32_t;
 
 // The element of text a repair skipped: a recovered leaf read as nothing of
 // the grammar.
-inline constexpr std::uint32_t kSkippedElement = 0x3FFFFFFFu;
+inline constexpr std::uint32_t kSkippedElement = 0x1FFFFFFFu;
 
 // Sixteen bytes. `begin`/`end` are offsets and not pointers, `subtreeSize` is
 // the only structural word, and the element shares a word with the flags.
@@ -31,7 +31,7 @@ struct CstNode {
   // one; the last child of any other record is `id - 1`.
   NodeCount subtreeSize;
 
-  // The whole word: the element and both flags.
+  // The element and its flags.
   [[nodiscard]] constexpr std::uint32_t engine() const noexcept { return _engine; }
   // The element of the grammar the record was read as, a number its
   // language's tables give a meaning to, with whether it is hidden: trivia
@@ -50,13 +50,19 @@ struct CstNode {
     return (_engine & kRecoveredFlag) != 0;
   }
 
+  // A repaired leaf can supply a conversion only when its terminal matched the source.
+  [[nodiscard]] constexpr bool hasMatchedText() const noexcept {
+    return (_engine & (kRecoveredFlag | kMatchedRepair)) != kRecoveredFlag;
+  }
+  constexpr void confirmSpelling() noexcept { _engine |= kMatchedRepair; }
+
   // On a new record `setEngine` comes first: the other setters read the
   // word.
   constexpr void setEngine(std::uint32_t value) noexcept { _engine = value; }
   // Replaces the element and whether the record is hidden; a repair's flag
   // stays.
   constexpr void setElement(std::uint32_t value) noexcept {
-    _engine = (_engine & kRecoveredFlag) | (value & kElementMask);
+    _engine = (_engine & ~kElementMask) | (value & kElementMask);
   }
   constexpr void setHidden(bool value) noexcept {
     _engine = (_engine & ~kHiddenFlag) | (value ? kHiddenFlag : 0u);
@@ -68,7 +74,8 @@ struct CstNode {
  private:
   static constexpr std::uint32_t kHiddenFlag = std::uint32_t{1} << 30;
   static constexpr std::uint32_t kRecoveredFlag = std::uint32_t{1} << 31;
-  static constexpr std::uint32_t kElementMask = ~kRecoveredFlag;
+  static constexpr std::uint32_t kMatchedRepair = std::uint32_t{1} << 29;
+  static constexpr std::uint32_t kElementMask = ~(kRecoveredFlag | kMatchedRepair);
 
   std::uint32_t _engine;
 };

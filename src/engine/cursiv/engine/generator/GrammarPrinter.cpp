@@ -27,8 +27,8 @@ void mark_places(std::string_view line, std::vector<Place>& out) {
   out.assign(line.size(), Place::plain);
   for (std::size_t i = 0; i < line.size();) {
     const char c = line[i];
-    std::size_t end = i + 1;
-    Place at = Place::plain;
+    std::size_t end;
+    Place at;
     if (const bool props = line.substr(i).starts_with("\\p{");
         props || c == '"' || c == '\'' || c == '[') {
       // A quote or a class reads to its close: a class of properties holds
@@ -106,16 +106,17 @@ void wrap_line(std::string& out, std::string_view line, std::size_t width, std::
   fill(body.size());
 }
 
-// Prose on one line: a raw newline would split the rule and break the source's
-// line index.
+// Keep the prose inside its comment and on the rule's source line.
 void one_line(std::string& out, std::string_view text) {
   for (const char ch : text) {
     if (ch == '\n')
       out += "\\n";
     else if (ch == '\r')
       out += "\\r";
-    else
+    else {
+      if (ch == '/' && out.back() == '*') out += '\\';
       out += ch;
+    }
   }
 }
 
@@ -160,7 +161,13 @@ void emit_class(std::string& out, const ImageClassDesc& cls) {
       first = false;
       out += unicode::detail::kNames[i];
     }
-  out += scalars;
+  for (std::size_t i = 0; i < scalars.size();) {
+    const char c = scalars[i];
+    if (c == '{' || c == '}' || c == '|') out += '\\';
+    const auto end = c == '\\' ? escape_end(scalars, i) : i + 1;
+    out += scalars.substr(i, end - i);
+    i = end;
+  }
   out += '}';
 }
 

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <memory>
 #include <source_location>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -215,12 +216,36 @@ int main() {
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Deleted &&
           r.diagnostics[0].end == source.size());
   }
-  // Two lists share their names up to their last word, each name read two
-  // ways alike: what a caret at their end is offered costs their length.
+  // A shared list suffix keeps the branch chosen by its last word and each
+  // item's derivation; completion over the prefix costs its length.
   {
     const Entry ambiguousList{"ambiguouslist:"};
-    tree<ast::Wons>(ambiguousList, "a b early", [](const ast::Wons& n) { return n.all.size() == 2; });
-    tree<ast::Wons>(ambiguousList, "a b ! late", [](const ast::Wons& n) { return n.all.size() == 2; });
+    for (const bool late : {false, true})
+      for (const bool marked : {false, true}) {
+        const std::string text = std::string("a b") + (marked ? " !" : "") +
+                                 (late ? " late" : " early");
+        tree<ast::Wons>(ambiguousList, text, [=](const ast::Wons& n) {
+          if (n.all.size() != 2 || n.all[0] == nullptr || n.all[1] == nullptr) return false;
+          const auto& first = *n.all[0];
+          const auto& second = *n.all[1];
+          return first.token == (late ? "" : "a") && first.name == (late ? "a" : "") &&
+                 second.token == (marked ? "" : "b") && second.name == (marked ? "b" : "");
+        });
+      }
+    for (const bool late : {false, true}) {
+      const auto source = ambiguousList.source(late ? "a ! ! late" : "a ! early");
+      const auto r = conformance_test::parser().parse(source);
+      const auto* list = exactly<ast::Wons>(r);
+      const auto missing = late ? 2u : 1u;
+      CHECK(r.accepted && list && list->all.size() == 1 + missing && list->all[0] &&
+            (late ? list->all[0]->name : list->all[0]->token) == "a");
+      CHECK(r.diagnostics.size() == missing);
+      for (std::size_t i = 0; i < r.diagnostics.size(); ++i) {
+        const auto& d = r.diagnostics[i];
+        CHECK(d.kind == cursiv::DiagnosticKind::Inserted &&
+              d.begin == ambiguousList.prefix.size() + 1 + 2 * i && d.end == d.begin);
+      }
+    }
     std::string names;
     for (int i = 0; i < 8192; ++i) names += "x ";
     const std::string source = ambiguousList.source(names);
@@ -229,6 +254,25 @@ int main() {
                                               static_cast<cursiv::TextOffset>(source.size()));
     CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(8 * kSlowdown));
     CHECK((offers == std::vector<std::string>{"!", "ID", "early", "late"}));
+  }
+  // The readings refused at the end of a chain share the choice of its head:
+  // finding it costs the chain's length.
+  {
+    const Entry forkedChain{"forkedchain:"};
+    std::string links = "s";
+    for (int i = 0; i < 40; ++i) links += " a";
+    tree<ast::First>(forkedChain, links + " z", [](const ast::First&) { return true; });
+    tree<ast::Second>(forkedChain, links + " b a !", [](const ast::Second&) { return true; });
+    for (int i = 40; i < 20000; ++i) links += " a";
+    const std::string source = forkedChain.source(links);
+    cursiv::Cst cst(source);
+    cursiv::CstBuilder builder(cst);
+    cursiv::engine::Machine machine(tconformance::generated::Suite::kTables, source,
+                                    builder.stream(), cursiv::kNoCancel);
+    cursiv::engine::reserve_for(builder.stream(), source.size());
+    const auto begin = std::chrono::steady_clock::now();
+    CHECK(cursiv::engine::run(machine) == cursiv::engine::Exit::refused);
+    CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(kSlowdown));
   }
   // In a chain whose readings part at the first suffix, a repair that takes
   // an action at each split before a name left out reads no text ahead at
@@ -303,6 +347,16 @@ int main() {
       at = at->body[2];
     }
     CHECK(at && at->name == "a");
+    const auto& parser = conformance_test::parser();
+    std::vector<cursiv::NextFeature> offers;
+    parser.nextFeaturesAt(result.cst(), static_cast<cursiv::TextOffset>(source.rfind('a') + 1),
+                          static_cast<cursiv::TextOffset>(source.size()), offers);
+    CHECK(std::ranges::any_of(offers, [&](const auto& f) {
+      const auto words = parser.getGrammar().terminalSpellings(f.feature);
+      return std::ranges::find(words, "d") != words.end();
+    }));
+    expect(guarded, "ad", true);
+    expect(guarded, "cadd", true);
     expect(guarded, "b", true);
     expect(guarded, "c a d", true);
     expect(guarded, "b d", false);
@@ -502,7 +556,43 @@ int main() {
             r.diagnostics[0].begin == source.find("/*"));
     }
   }
+  // A `/` is read by the byte behind it: an operator before a name, a comment
+  // before a `*`. The walk reads it where the text or a watched stretch ends.
+  {
+    const Entry divided{"divided:"};
+    const auto parsed = [&](std::string_view text,
+                            const cursiv::CancellationToken& stop = cursiv::kNoCancel) {
+      // The text ends where its buffer does.
+      const std::string source = divided.source(text);
+      const std::vector<char> exact(source.begin(), source.end());
+      return conformance_test::parser().parse({exact.data(), exact.size()}, stop);
+    };
+    CHECK(conformance_test::clean(
+        parsed("{ a/b ; a / b ; a/*c*/ ; a/ *b ; a/**//b ; a//**/b ; }")));
+    const auto ended = parsed("{ a/");
+    CHECK(ended.accepted && ended.diagnostics.size() == 1 &&
+          ended.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted &&
+          ended.diagnostics[0].begin == divided.source("{ a/").size());
+    constexpr std::size_t kStretch = std::size_t{1} << 20;
+    std::stop_source stop;
+    for (const std::string_view tail : {"/b ; }", "/*c*/ ; }", "/ *b ; }"})
+      for (const std::size_t at : {kStretch - 2, kStretch - 1, kStretch}) {
+        std::string text = "{ a";
+        text.append(at - divided.prefix.size() - text.size(), ' ');
+        CHECK(conformance_test::clean(parsed(text + std::string(tail), stop.get_token())));
+      }
+  }
   const Entry elected{"elected:"};
+  // Both repairs cost two edits. Only the second branch keeps the final '!'.
+  {
+    const std::string source = elected.source("6 1 2 3 stpo !");
+    const auto r = conformance_test::parser().parse(source);
+    CHECK(r.accepted && exactly<ast::Second>(r) != nullptr);
+    CHECK(r.diagnostics.size() == 2 &&
+          std::ranges::all_of(r.diagnostics, [](const auto& d) {
+            return d.kind == cursiv::DiagnosticKind::Inserted;
+          }));
+  }
   tree<ast::First>(elected, "1 if;", [](const ast::First&) { return true; });
   tree<ast::Second>(elected, "1 if:", [](const ast::Second&) { return true; });
   won(elected, "2 if", "if", "");
@@ -899,6 +989,7 @@ int main() {
   CHECK(conformance_test::parser().parse(thrice).diagnostics.size() == 3);
 
   condition_contract_cases::run();
+  CHECK(steps("notpair !") == 0);
   template_tail_cases::run();
   section_predicate_cases::run();
   conformance_section_close_cases::run();

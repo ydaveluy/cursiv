@@ -208,6 +208,7 @@ struct Label {};
 struct Equals {};
 struct Base : cursiv::GrammarSpec {
   struct Guarded : terminal<through(lit<"/*">, kw<"END">)> {};
+  struct EndBracket : terminal<lit<"["> + some(cr<"a-z">) + lit<"]", eof>> {};
   struct ManualComment
       : terminal<lit<"/*"> + many(!lit<"*/"> + any) + lit<"*/">> {};
   struct Folded : terminal<through(lit<"[">, ikw<"end">)> {};
@@ -219,6 +220,8 @@ struct Base : cursiv::GrammarSpec {
   struct EndOnly : terminal<through(lit<"[">, eof)> {};
   // Where a closer ends inside a longer one, the longest closes.
   struct Inside : terminal<through(lit<"[">, lit<"aab"> | lit<"a">)> {};
+  // A closer that begins a longer one closes where the longer one does not.
+  struct Begun : terminal<through(lit<"[">, lit<"a"> | lit<"abc">)> {};
 
   static constexpr auto Open =
       lit<"<<<"> + mark<Label>(some(cr<"A-Z">)) + &lit<"\n">;
@@ -281,7 +284,7 @@ struct Base : cursiv::GrammarSpec {
   struct Root
       : rule<create<Node>(
             (lit<"guarded:"> + Read<Guarded>) |
-            (lit<"manual:"> + Read<ManualComment>) |
+            (lit<"manual:"> + Read<ManualComment>) | (lit<"bracket:"> + Read<EndBracket>) |
             (lit<"folded:"> + Read<Folded>) | (lit<"choice:"> + Read<Choices>) |
             (lit<"endchoice:"> + Read<EndChoices>) |
             (lit<"nullable:"> + Read<Nullable>) |
@@ -302,7 +305,8 @@ struct Base : cursiv::GrammarSpec {
             (lit<"char-mark:"> + Read<ScalarMark>) |
             (lit<"char-split:"> + Read<ScalarSplit>) |
             (lit<"writing:"> + Read<Writing>) |
-            (lit<"first:"> + Read<Choices> + lit<"tail">))> {};
+            (lit<"first:"> + Read<Choices> + lit<"tail">) |
+            (lit<"begun:"> + Read<Begun> + option(lit<"bza">)))> {};
   using entry = Root;
 };
 }  // namespace tthrough
@@ -399,6 +403,8 @@ struct Scanners : cursiv::GrammarSpec {
       (lit<"prefix:"> + some(item<Prefixed<"D">> | item<Prefixed<"A">> |
                              item<Prefixed<"B">> | item<Prefixed<"C">>)) |
       (lit<"probe:"> + &ref<terminal<scan<read_counted<'Z'>>>> + item<ID>) |
+      (lit<"direct:"> + ((&scan<read_counted<'Z'>> + item<ID>) |
+                         (!scan<read_counted<'Z'>> + ref<ID>))) |
       (lit<"suffix:"> + item<Suffix>) |
       (lit<"retry:"> + some(append<&Document::items>(ref<Run> | ref<Data<'D'>>))) |
       (lit<"either:"> + some(item<terminal<ref<Run> | ref<Data<'D'>>>>)) |

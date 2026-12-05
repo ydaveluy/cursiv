@@ -657,12 +657,14 @@ void a_word_terminal_offers_its_property_if_any_spelling_fits() {
 }
 
 // A condition that reads the name with the token before it, or with the two
-// tokens before it, asks for more letters than the spellings the lexer tells
+// tokens before it, asks for a longer spelling than those the lexer tells
 // apart from the caret on.
 void a_condition_may_ask_for_a_longer_spelling() {
   const auto parser = twords::generated::Suite::createParser();
-  for (const std::string_view text : {"dotted:-.", "crossed:x-~"}) {
-    const std::string whole = std::string(text) + "abcdefgh";
+  using Case = std::pair<std::string_view, std::string_view>;
+  for (const auto& [text, name] : {Case{"dotted:-.", "abcdefgh"}, Case{"crossed:x-~", "abcdefgh"},
+                                   Case{"crossnum:x-~", "12345678"}}) {
+    const std::string whole = std::string(text) + std::string(name);
     const auto read = parser->parse(whole);
     CHECK(read.accepted && read.diagnostics.empty());
     const auto parsed = parser->parse(text);
@@ -846,6 +848,60 @@ const char* counted_scan(const std::uint8_t* in, const char* from,
   return next;
 }
 
+std::uint64_t exploredSteps = 0;
+
+cursiv::engine::Exit counted_explore(cursiv::engine::Explorer& x) {
+  ++exploredSteps;
+  return unguardedExplore(x);
+}
+
+// A token before the caret that only a terminal of another mode reads on is
+// not held: readings that split on each range and meet again go on as one.
+void readings_that_meet_again_share_their_steps() {
+  namespace g = twords::generated::Suite;
+  const auto parser = g::createParser();
+  auto tables = g::kTables;
+  unguardedExplore = tables.explore;
+  tables.explore = counted_explore;
+  const cursiv::engine::Language language{tables, g::kAst, g::kGrammar};
+  const auto steps = [&](unsigned ranges) {
+    std::string text = "ranges:";
+    for (unsigned i = 0; i < ranges; ++i) text += "a-f";
+    const auto parsed = parser->parse(text);
+    CHECK(parsed.accepted && parsed.diagnostics.empty());
+    std::vector<cursiv::NextFeature> features;
+    exploredSteps = 0;
+    const auto at = static_cast<cursiv::TextOffset>(text.size());
+    cursiv::engine::next_features(language, parsed.cst(), at, at, features, cursiv::kNoCancel);
+    CHECK(!features.empty());
+    return exploredSteps;
+  };
+  CHECK(steps(12) < 4 * steps(6));
+}
+
+// Readings that part in a group and meet again as it closes share the stacks
+// below them: each level of groups adds steps, it does not multiply them.
+void nested_readings_share_their_stacks() {
+  namespace g = twords::generated::Suite;
+  const auto parser = g::createParser();
+  auto tables = g::kTables;
+  unguardedExplore = tables.explore;
+  tables.explore = counted_explore;
+  const cursiv::engine::Language language{tables, g::kAst, g::kGrammar};
+  const auto steps = [&](unsigned depth) {
+    const std::string text = "nested:" + std::string(depth, '(') + "a" + std::string(depth, ')');
+    const auto parsed = parser->parse(text);
+    CHECK(parsed.accepted && parsed.diagnostics.empty());
+    std::vector<cursiv::NextFeature> features;
+    exploredSteps = 0;
+    const auto at = static_cast<cursiv::TextOffset>(text.size());
+    cursiv::engine::next_features(language, parsed.cst(), at, at, features, cursiv::kNoCancel);
+    CHECK(!features.empty());
+    return exploredSteps;
+  };
+  CHECK(steps(8) < 4 * steps(4));
+}
+
 void held_tokens_share_their_lexical_suffixes() {
   namespace g = twords::generated::Suite;
   const auto parser = g::createParser();
@@ -977,6 +1033,8 @@ void run() {
   an_eof_guard_reads_the_retained_suffix();
   eof_spellings_share_validation_without_losing_longer_candidates();
   held_tokens_share_their_lexical_suffixes();
+  readings_that_meet_again_share_their_steps();
+  nested_readings_share_their_stacks();
   a_guard_before_the_caret_is_read_again_with_the_candidate();
   a_member_hides_an_inherited_one_of_its_name();
   the_replaced_token_is_a_spelling_only_over_its_whole_span();

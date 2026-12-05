@@ -87,15 +87,18 @@ struct Overtake : cursiv::GrammarSpec {
 };
 
 // A token that starts with a blank behind an assertion: the blanks in front
-// of `!` are its own, not an ignored run crossed ahead of the token.
+// of `!` are its own, not an ignored run crossed ahead of the token. A tab is
+// dropped alone, and with the `!` behind it.
 struct BlankHead : cursiv::GrammarSpec {
   struct WS : terminal<some(cr<" ">)> {};
+  struct TAB : terminal<lit<"\t">> {};
+  struct TABBED : terminal<lit<"\t!">> {};
   struct NAME : terminal<some(cr<"a-z">)> {};
   struct BANG : terminal<&lit<" "> + some(cr<" ">) + lit<"!">> {};
   struct Root
       : rule<create<Doc>(many(append<&Doc::items>(ref<NAME> | ref<BANG>)))> {};
   using entry = Root;
-  using ignored = WS;
+  using ignored = list<WS, TAB, TABBED>;
 };
 
 }  // namespace tlexguards

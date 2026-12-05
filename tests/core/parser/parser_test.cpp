@@ -288,16 +288,6 @@ std::vector<cursiv::NextFeature> features(const cursiv::Parser& p,
   return out;
 }
 
-bool same(const std::vector<cursiv::NextFeature>& a,
-          const std::vector<cursiv::NextFeature>& b) {
-  if (a.size() != b.size()) return false;
-  for (std::size_t i = 0; i < a.size(); ++i)
-    if (a[i].feature != b[i].feature || a[i].property != b[i].property ||
-        a[i].narrow != b[i].narrow || a[i].type != b[i].type)
-      return false;
-  return true;
-}
-
 // The translated parse is the decoded parse at the document's offsets: same
 // records, repairs and AST, and completion answers the decoded text's except
 // strictly inside a replaced piece.
@@ -345,7 +335,7 @@ cursiv::ParseResult check_against_decoded(const Engine& e,
     if (!inText)
       CHECK(got.empty());
     else
-      CHECK(same(got, features(*e.plain, pc, *inText)));
+      CHECK(got == features(*e.plain, pc, *inText));
   }
   return r;
 }
@@ -400,6 +390,19 @@ void completion_refuses_a_caret_inside_an_escape(const Engine& e) {
   CHECK(features(*e.unicode, r.cst(), 3).empty());
   CHECK(!features(*e.unicode, r.cst(), 8).empty());
   CHECK(!features(*e.unicode, r.cst(), TextOffset(text.size())).empty());
+}
+
+void a_translated_completion_requires_a_document_range(const Engine& e) {
+  const auto joined = e.splices->parse("\\\n");
+  CHECK(!features(*e.splices, joined.cst(), 0).empty());
+  std::vector<cursiv::NextFeature> out;
+  e.splices->nextFeaturesAt(joined.cst(), 2, 0, out);
+  CHECK(out.empty());
+
+  const auto expanded = e.sigils->parse("$A;");
+  const auto past = static_cast<TextOffset>(cursiv::kMaxDocument);
+  CHECK(!expanded.cst().translation()->translated(past));
+  CHECK(features(*e.sigils, expanded.cst(), past).empty());
 }
 
 // A stopped completion throws wherever the caret stands, inside an escape too.
@@ -491,9 +494,14 @@ void a_piece_spelling_several_tokens_completes_as_decoded(const Engine& e) {
   const auto r = check_against_decoded(e, *e.sigils, class_sigils, text);
   CHECK(r && names(r) == std::vector<std::string>{"A", "B"});
   CHECK(leaf_at(r.cst(), 0).end == 1);
+  const auto keyword = cursiv::detail::word_at(r.cst(), 0);
+  CHECK(keyword && keyword.end == 1 && r.cst().spelling(keyword.id) == "class");
+  const auto name = cursiv::detail::word_at(r.cst(), 1);
+  CHECK(name && name.begin == 1 && r.cst().spelling(name.id) == "A");
   CHECK(!features(*e.sigils, r.cst(), TextOffset(text.size())).empty());
   const auto repaired =
       check_against_decoded(e, *e.sigils, class_sigils, "% $B; ");
+  CHECK(!cursiv::detail::word_at(repaired.cst(), 1));
   CHECK(repaired.diagnostics.size() == 1);
   if (repaired.diagnostics.size() == 1)
     CHECK(repaired.diagnostics[0].begin == 0 &&
@@ -507,6 +515,7 @@ void an_inserted_keyword_keeps_the_spans_around_it(const Engine& e) {
   const auto r = check_against_decoded(e, *e.implied, implied_keywords, text);
   CHECK(names(r) == std::vector<std::string>{"A", "B", "C"});
   CHECK(leaf_at(r.cst(), 7).end == 8);
+  CHECK(!cursiv::detail::word_at(r.cst(), 8));
   CHECK(!features(*e.implied, r.cst(), TextOffset(text.size())).empty());
 }
 
@@ -527,8 +536,7 @@ void untouched_text_is_parsed_as_it_is(const Engine& e) {
        ++i)
     CHECK(same(r.diagnostics[i], p.diagnostics[i]));
   for (TextOffset at = 0; at <= text.size(); ++at)
-    CHECK(same(features(*e.unicode, r.cst(), at),
-               features(*e.plain, p.cst(), at)));
+    CHECK(features(*e.unicode, r.cst(), at) == features(*e.plain, p.cst(), at));
 }
 
 template <class F>
@@ -568,6 +576,7 @@ void run_engine(const Engine& e) {
   a_repair_after_an_escape_is_reported_in_the_document(e);
   completion_refuses_a_caret_inside_an_escape(e);
   a_stopped_completion_throws(e);
+  a_translated_completion_requires_a_document_range(e);
   a_name_span_maps_back_to_the_document(e);
   a_keyword_anchor_reads_the_parsed_spelling(e);
   a_word_is_read_in_the_parsed_spelling(e);

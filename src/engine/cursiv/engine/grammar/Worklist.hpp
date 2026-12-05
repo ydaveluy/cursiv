@@ -1,0 +1,83 @@
+// Iterative traversals for grammar graphs.
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <numeric>
+#include <utility>
+#include <vector>
+
+namespace cursiv::engine::gen {
+
+// Dense indices visited once per traversal.
+class VisitMarks {
+ public:
+  void next() {
+    if (++_round == 0) {
+      _marks.clear();
+      ++_round;
+    }
+  }
+  bool first(std::size_t i) {
+    if (i >= _marks.size()) _marks.resize(i + 1);
+    return std::exchange(_marks[i], _round) != _round;
+  }
+
+ private:
+  std::vector<std::uint32_t> _marks;
+  std::uint32_t _round = 1;
+};
+
+// A dense index can be scheduled again once taken.
+class Worklist {
+ public:
+  explicit Worklist(std::size_t count) : _queued(count) {}
+
+  void all() {
+    _work.resize(_queued.size());
+    std::iota(_work.begin(), _work.end(), 0u);
+    std::fill(_queued.begin(), _queued.end(), true);
+  }
+
+  void add(std::uint32_t item) {
+    if (_queued[item]) return;
+    _work.push_back(item);
+    _queued[item] = true;
+  }
+
+  [[nodiscard]] bool empty() const { return _work.empty(); }
+
+  std::uint32_t take() {
+    const auto item = _work.back();
+    _work.pop_back();
+    _queued[item] = false;
+    return item;
+  }
+
+ private:
+  std::vector<std::uint32_t> _work;
+  std::vector<bool> _queued;
+};
+
+// Evaluate a DAG from its leaves, reusing the result of each shared child.
+template <class Key, class Results, class Children, class Make>
+auto postorder(Key root, Results& results, Children children, Make make) {
+  if (const auto it = results.find(root); it != results.end()) return it->second;
+  std::vector<std::pair<Key, std::size_t>> stack{{root, 0}};
+  for (;;) {
+    auto& [id, next] = stack.back();
+    const auto parts = children(id);
+    if (next != parts.size()) {
+      const auto child = parts[next++];
+      if (!results.contains(child)) stack.emplace_back(child, 0);
+      continue;
+    }
+    const auto result = make(id, parts);
+    results.emplace(id, result);
+    stack.pop_back();
+    if (stack.empty()) return result;
+  }
+}
+
+}  // namespace cursiv::engine::gen

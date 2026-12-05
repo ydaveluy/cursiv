@@ -124,6 +124,8 @@ struct Gaps : cursiv::GrammarSpec {
              ((lit<"lines"> + lit<"a"> + gap::has(eol + eol) + lit<"b">) |
               (lit<"unless"> + lit<"a"> + gap::has(lit<"0", !lit<"1">>) + lit<"b">) |
               (lit<"ahead"> + lit<"a"> + gap::is(lit<"0", &lit<"1">> + lit<"1">) + lit<"b">) |
+              (lit<"hasword"> + lit<"a"> + gap::has(kw<"0">) + lit<"b">) |
+              (lit<"isword"> + lit<"a"> + gap::is(kw<"0">) + lit<"b">) |
               (lit<"hn"> + lit<"a"> + gap::has(cr<"^é">) + lit<"b">) |
               (lit<"isn"> + lit<"a"> + gap::is(cr<"^é">) + lit<"b">) |
               (lit<"hbyte"> + lit<"a"> + gap::has(byte) + lit<"b">) |

@@ -1,6 +1,5 @@
 // Every choice the generation makes: which alternative, how many rounds,
-// which byte. A seed and a fuzzer's bytes drive it the same; `DecisionCodec`
-// encodes them.
+// which byte. A seed and a fuzzer's bytes drive it the same.
 #pragma once
 
 #include <cstdint>

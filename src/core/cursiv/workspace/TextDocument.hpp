@@ -47,8 +47,8 @@ class TextDocument {
         _version(o._version),
         _text(std::move(o._text)),
         _lineStarts(std::move(o._lineStarts)),
-        _asciiLines(std::move(o._asciiLines)),
-        _wellFormedLines(std::move(o._wellFormedLines)),
+        _nonAsciiLines(std::move(o._nonAsciiLines)),
+        _malformedLines(std::move(o._malformedLines)),
         _marks(std::move(o._marks)),
         _lineIndexReady(o._lineIndexReady.load(std::memory_order_relaxed)) {
     o.setText({});
@@ -163,13 +163,12 @@ class TextDocument {
   // Built on the first question, then patched by ranged changes. Read actions
   // run on many threads, hence the mutex.
   void ensureLineIndex() const;
-  // Scans the lines of `[from, to)`: `from` opens a line, `to` opens one or,
-  // when `last`, ends the text. Appends the later starts to `starts`, and each
-  // line's flags to `ascii` and `wellFormed` from bit 0.
+  // Scan from a line start to the next unchanged line or, when last, EOF.
+  // Append subsequent starts and record non-ASCII and malformed lines from bit 0.
   void scanLines(TextOffset from, TextOffset to, bool last,
                  std::vector<TextOffset>& starts,
-                 std::vector<std::uint64_t>& ascii,
-                 std::vector<std::uint64_t>& wellFormed) const;
+                 std::vector<std::uint64_t>& nonAscii,
+                 std::vector<std::uint64_t>& malformed) const;
 
   // The offset the line's content ends at, its terminator excluded -- both
   // bytes of it when the line ends `\r\n`.
@@ -189,8 +188,8 @@ class TextDocument {
   std::string _text;
   mutable std::vector<TextOffset> _lineStarts;
   // One bit per line each, in line order, built with the starts.
-  mutable std::vector<std::uint64_t> _asciiLines;
-  mutable std::vector<std::uint64_t> _wellFormedLines;
+  mutable std::vector<std::uint64_t> _nonAsciiLines;
+  mutable std::vector<std::uint64_t> _malformedLines;
   // By line, under the index's lock, and dropped with any change.
   mutable std::unordered_map<std::uint32_t, std::vector<Mark>> _marks;
   mutable std::mutex _lineIndexMutex;

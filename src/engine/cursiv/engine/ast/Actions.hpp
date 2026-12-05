@@ -178,11 +178,8 @@ CURSIV_ALWAYS_INLINE inline auto default_value(AstBuilder& b, NodeId at, std::st
   }
 }
 
-// The value record `at` denotes for a write that reads `Src` into `H`, none
-// for text a repair invented. A token's text goes through its terminal's
-// converter here. What a data rule read goes through the conversions of its
-// record, which the tables hold: those of the rules read inside it, then its
-// own.
+// Read the value of a terminal or a data rule for a write. Only raw text
+// can use a repaired spelling that its terminal did not match.
 template <class Src, class H, class Sink>
 CURSIV_ALWAYS_INLINE inline void read_value(AstBuilder& b, NodeId at, Sink&& sink) {
   using R = typename Src::rule;
@@ -195,10 +192,15 @@ CURSIV_ALWAYS_INLINE inline void read_value(AstBuilder& b, NodeId at, Sink&& sin
   }();
   // A member of views takes text as it stands: the source's, or what the tree keeps.
   constexpr bool view = std::is_same_v<typename detail::strip_storage<H>::bare, std::string_view>;
+  constexpr bool raw = std::is_void_v<Cv> && (view ||
+      (std::is_same_v<H, std::string> && !detail::written_converter<H>()));
   if constexpr (!data) {
-    const std::string_view text = b.cst.text(at);
-    // A token a repair invented gives no value.
-    if (text.empty() && b.cst[at].isRecovered()) [[unlikely]] return;
+    constexpr bool reads = std::is_void_v<Cv> ? !raw : detail::ConvertsText<Cv> || detail::ConvertsParts<Cv>;
+    const CstNode& leaf = b.cst[at];
+    const std::string_view text = b.cst.text(leaf);
+    if constexpr (reads) {
+      if (!leaf.hasMatchedText()) [[unlikely]] return;
+    } else if (text.empty() && leaf.isRecovered()) [[unlikely]] return;
     if constexpr (std::is_void_v<Cv>) {
       if constexpr (view)
         sink(text);
@@ -213,7 +215,7 @@ CURSIV_ALWAYS_INLINE inline void read_value(AstBuilder& b, NodeId at, Sink&& sin
     if (b.value(at, &value_tag<V>, &value)) sink(std::move(*value));
   } else {
     std::string_view text;
-    if (!b.denoted(at, text)) return;
+    if (!b.denoted(at, text, !raw)) return;
     // Converted text is a value of the rule's type.
     if constexpr (view)
       sink(text);
@@ -435,6 +437,12 @@ struct Steps {
   }();
 };
 
+template <class Does, std::uint16_t W, class T>
+CURSIV_ALWAYS_INLINE inline void write_text(AstBuilder& b, T* made, NodeId at) {
+  using Row = detail::tl_at_t<W, typename Does::rows>;
+  if (!RowWrite<Row>::put(b, made, {at, W, Does::member[W], nullptr})) b.broken(at);
+}
+
 // The value step `J` of a record reads, written into the node `made` that
 // its step `P` builds.
 template <class Does, std::size_t J, std::size_t P, class T, std::uint16_t... Is>
@@ -445,7 +453,7 @@ CURSIV_ALWAYS_INLINE inline void write_own(AstBuilder& b, NodeId id, T* made) {
     constexpr std::uint16_t I = S::action[J];
     using W = RowWrite<detail::tl_at_t<I, Rows>>;
     if constexpr (std::is_base_of_v<typename W::F::owner, T>) {
-      if (!W::put(b, made, Pending{id, I, Does::member[I], nullptr})) b.broken(id);
+      write_text<Does, I>(b, made, id);
     } else {
       b.broken(id);
     }
@@ -529,6 +537,70 @@ void record(AstBuilder& b, NodeId id, const CstNode& node, DeferredWrite write) 
   }(std::make_index_sequence<sizeof...(Is)>{});
   if (held != nullptr && (write.action != kNoAction || !written))
     b.push({id, write.action, write.member, held});
+}
+
+// Two text writes separated by one inactive record, both owned by the creation.
+template <class Does, std::uint16_t C, std::uint16_t X, std::uint16_t Y>
+NodeId direct_pair(AstBuilder& b, NodeId first, const CstNode* node, NodeId last) {
+  if (last - first < 3 || node[1].element() < Does::end ||
+      !Does::template matches<Y>(node[2].element()) ||
+      !Does::template matches<C>(node[3].element())) return kNoNode;
+  const NodeId id = first + 3;
+  const NodeId begin = id - (node[3].subtreeSize - 1);
+  if (begin > first || b.top()[-1].record + 1 > begin) return kNoNode;
+  auto* made = b.out.createNode<typename detail::tl_at_t<C, typename Does::rows>::type>(id);
+  write_text<Does, X>(b, made, first);
+  write_text<Does, Y>(b, made, first + 2);
+  const auto write = Does::record(node[3].element()).write;
+  b.push({id, write.action, write.member, made});
+  return id;
+}
+
+// Build a long list at its owner's record, or return the stack growth its writes need.
+template <class Does, std::uint16_t C, std::uint16_t L>
+CURSIV_NOINLINE NodeId direct_list(AstBuilder& b, NodeId first, const CstNode* node, NodeId last,
+                                   std::size_t& growth) {
+  const CstNode* const limit = node + (last - first + 1);
+  const auto scan = [&](const CstNode* end, auto visit) {
+    for (const CstNode* at = node; at != end; throwIfCancelled(b.stop)) {
+      const auto* stop = at + std::min<std::ptrdiff_t>(end - at, AstBuilder::kStopRecords);
+      for (; at != stop; ++at) {
+        const auto element = at->element();
+        if (element < Does::end && !visit(at, element)) return at;
+      }
+    }
+    return end;
+  };
+  std::size_t count = 0;
+  const CstNode* close = scan(limit, [&](const CstNode*, auto element) {
+    if (!Does::template matches<L>(element)) return false;
+    ++count;
+    return true;
+  });
+  if (count <= growth) return kNoNode;
+  const NodeId id = first + static_cast<NodeId>(close - node);
+  if (close == limit || !Does::template matches<C>(close->element()) ||
+      id - (close->subtreeSize - 1) > first) {
+    growth = count;
+    return kNoNode;
+  }
+  auto* made = b.out.createNode<typename detail::tl_at_t<C, typename Does::rows>::type>(id);
+  NodeCount scanned = 0;
+  Pending* const prior = b.inside(id, *close, [&](const Pending& item) {
+    count += item.member == Does::member[L];
+    if (++scanned % AstBuilder::kStopRecords == 0) throwIfCancelled(b.stop);
+  });
+  using Field = typename detail::tl_at_t<L, typename Does::rows>::field;
+  auto& list = made->*Field::ptr;
+  list.reserve(list.size() + count);
+  if (prior != b.top()) Does::template fill<C>(b, made, prior);
+  scan(close, [&](const CstNode* at, auto) {
+    write_text<Does, L>(b, made, first + static_cast<NodeId>(at - node));
+    return true;
+  });
+  const auto write = Does::record(close->element()).write;
+  b.push({id, write.action, write.member, made});
+  return id;
 }
 
 template <class Rows>

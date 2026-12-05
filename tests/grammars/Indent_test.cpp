@@ -218,6 +218,25 @@ void an_insertion_with_no_token_before_stands_at_the_next() {
 }
 
 int main() {
+  {
+    const auto engine = tindent::folded::generated::Cases::createParser();
+    CHECK(parse_with(*engine, "quoted\n    \"a\n{b}\"\n    next\nlast") == "b next last");
+    CHECK(parse_with(*engine, "quoted\n    \"{a}\n  # {b}\n#\n\"\n    next\nlast") ==
+          "a b next last");
+    CHECK(parse_with(*engine, "quoted\n    \"a\n{b}}\n    next\nlast") == "b next last");
+    const auto bad = engine->parse("quoted\n    \"a\n{b}\"\n  next\nlast");
+    CHECK(!bad.diagnostics.empty());
+    // The extra brace is deleted before a newline the bracket mutes.
+    const std::string source = "quoted\n    (\"{a{\n}\")\n    next\nlast";
+    const auto repaired = engine->parse(source);
+    CHECK(repaired.accepted && repaired.diagnostics.size() == 1);
+    if (repaired.diagnostics.size() == 1) {
+      const auto& d = repaired.diagnostics.front();
+      CHECK(d.kind == cursiv::DiagnosticKind::Deleted);
+      CHECK(d.begin == source.find("{\n") && d.end == d.begin + 1);
+      CHECK(engine->getGrammar().terminalName(d.element) == "NEWLINE");
+    }
+  }
   a_condition_tests_the_indent_the_parse_makes();
   an_indent_keeps_an_earlier_repair_reading_alive();
   an_insertion_with_no_token_before_stands_at_the_next();

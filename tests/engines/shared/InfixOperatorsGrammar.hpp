@@ -35,6 +35,7 @@ struct Coded : cursiv::Extends<Expr> {
 struct Recoded : cursiv::Extends<Coded> {};
 struct Listed : cursiv::Extends<Expr> {
   vector<Expr*> items;
+  string_view op;
 };
 struct Doc : cursiv::Extends<cursiv::AstNode> {
   Expr* value = nullptr;
@@ -81,6 +82,14 @@ struct Joined : Base {
   struct E;
   struct Primary : NameOrParen<E> {};
   struct E : infix<Primary, ast::Text, (left(kw<"NOT">.doc<"Infix negation.">() + kw<"EQUAL">))> {};
+  struct Root : Document<E> {};
+};
+
+struct Collected : Base {
+  struct E;
+  struct Primary : NameOrParen<E> {};
+  struct E : infix<Primary, ast::Listed, left(lit<"+">),
+                   &ast::Listed::items, &ast::Listed::op, &ast::Listed::items> {};
   struct Root : Document<E> {};
 };
 
@@ -356,6 +365,7 @@ struct Tables : Base {
 
 struct Suite : Base {
   struct Root : rule<(lit<"joined:"> + ref<Joined::Root>) |
+                     (lit<"collected:"> + ref<Collected::Root>) |
                      (lit<"enumerated:"> + ref<Enumerated::Root>) |
                      (lit<"terminal:"> + ref<Terminal::Root>) |
                      (lit<"guarded:"> + ref<Guarded::Root>) |

@@ -2274,6 +2274,62 @@ void a_closed_file_outside_the_folders_keeps_its_saved_content() {
   CHECK(closed != nullptr && closed->textDocument().version() == 0);
 }
 
+// A tab closed with nothing left unsaved keeps the document as it is built.
+void a_closed_tab_with_nothing_unsaved_keeps_its_build() {
+  const World world(true);
+  world.disk->addFile(std::string(kUri), "datatype Saved\n");
+  (void)world.handshake(world.folderParams());
+  world.open("datatype Saved\n");
+  const std::shared_ptr<cursiv::Document> document =
+      world.shared.documents->getDocument(kUri);
+  CHECK(document != nullptr && document->isOpen);
+  const auto* const tree = document != nullptr ? document->parseResult.value : nullptr;
+
+  world.close();
+  const std::shared_ptr<cursiv::Document> closed =
+      world.shared.documents->getDocument(kUri);
+  CHECK(closed == document && closed != nullptr && !closed->isOpen);
+  CHECK(closed != nullptr && tree != nullptr && closed->parseResult.value == tree);
+  CHECK(symbol_names(world, "Saved").size() == 1);
+}
+
+// A tab closed over a file that cannot be read, or that the file system
+// cannot tell of, keeps the document with its buffer: only a file known to
+// be gone takes its document with it.
+void a_closed_tab_whose_file_cannot_be_read_stays() {
+  struct Failing final : cursiv::MemoryFileSystemProvider {
+    bool unreadable = false;
+    bool untold = false;
+    [[nodiscard]] bool exists(std::string_view uri) const override {
+      if (untold) throw cursiv::FileSystemError("cannot tell");
+      return MemoryFileSystemProvider::exists(uri);
+    }
+    [[nodiscard]] std::string readFile(std::string_view uri) const override {
+      if (unreadable) throw cursiv::FileSystemError("cannot read");
+      return MemoryFileSystemProvider::readFile(uri);
+    }
+  };
+  for (const bool untold : {false, true}) {
+    World world;
+    auto disk = std::make_unique<Failing>();
+    Failing* const files = disk.get();
+    files->addFile(std::string(kUri), "datatype Saved\n");
+    world.shared.fileSystemProvider = std::move(disk);
+    (void)world.handshake(world.folderParams());
+    world.open("datatype Buffered\n");
+    CHECK(symbol_names(world, "Buffered").size() == 1);
+
+    (untold ? files->untold : files->unreadable) = true;
+    world.close();
+    const std::shared_ptr<cursiv::Document> closed =
+        world.shared.documents->getDocument(kUri);
+    CHECK(closed != nullptr && !closed->isOpen);
+    CHECK(closed != nullptr &&
+          closed->textDocument().getText() == "datatype Buffered\n");
+    CHECK(symbol_names(world, "Buffered").size() == 1);
+  }
+}
+
 // A buffer the file system cannot name (`untitled:` with the local provider)
 // still closes, and with no saved file it leaves the workspace: its symbols
 // go, and references to it break.
@@ -2544,6 +2600,8 @@ void run() {
   a_watched_file_joins_the_workspace();
   a_watched_file_in_an_excluded_folder_stays_out();
   a_closed_file_outside_the_folders_keeps_its_saved_content();
+  a_closed_tab_with_nothing_unsaved_keeps_its_build();
+  a_closed_tab_whose_file_cannot_be_read_stays();
   a_closed_untitled_buffer_leaves_the_workspace();
   the_on_type_triggers_are_a_union_over_the_languages();
   only_the_scan_is_a_protected_write();

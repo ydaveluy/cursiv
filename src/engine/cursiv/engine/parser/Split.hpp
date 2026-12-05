@@ -4,6 +4,7 @@
 // order, elect among what they derived.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <set>
 #include <span>
@@ -63,7 +64,7 @@ struct Walk {
   std::set<std::pair<SplitSite, std::uint64_t>> _seen;
 };
 
-// Reductions whose continuation is already being explored.
+// The empty reductions a reading with no forest took.
 struct Explorer::Closure {
   struct Step {
     std::uint32_t node, fresh, production, guards;
@@ -85,16 +86,44 @@ struct Explorer::Closure {
   std::uint64_t context = 0;
 };
 
+// Slot n holds one plus the latest offset needing n + 1 more real tokens, or zero.
+using Owed = std::array<TextOffset, kValidateShifts>;
+
 // Reads ahead from a state that has the `count` actions from `first` on for
 // `tok`, on top of `stack` and the states `above` it, the text read up to
 // `at` at indentation `indented`. The last `rereads` actions are lexical
 // fallbacks. `plan` gains the action of each split the elected reading met,
 // in the order it met them: the first is this split's. Where the text refuses
 // every reading, they stop at the split where the furthest parts from one a
-// repair may still take.
+// repair may still take. With `owed`, the last reading can be elected early
+// and its outstanding tokens are recorded there.
 void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::uint32_t> above,
              const char* at, Token tok, Indented indented, std::uint32_t first,
-             std::uint32_t count, std::uint32_t rereads, std::vector<std::uint32_t>& plan);
+             std::uint32_t count, std::uint32_t rereads, std::vector<std::uint32_t>& plan,
+             Owed* owed = nullptr);
+
+// A proved repetition reads through its loop to the token that can leave it.
+inline Token read_prefix(Machine& m, const char* at, std::uint32_t mode,
+                         const std::uint8_t* shifts, std::uint32_t exitMode) {
+  const auto read = m.t.modes[mode].read;
+  for (;;) {
+    const Token next = read(m, at, mode);
+    if (next.hasGroup() || next.end <= m.src + next.begin(m)) return next;
+    if (next.end <= at) return token(static_cast<TextOffset>(at - m.src), at, next.terminal());
+    switch (shifts[next.terminal()]) {
+      case 3:
+        throwIfCancelled(m.stop);
+        at = next.end;
+        continue;
+      case 2: {
+        const Token after = m.t.modes[exitMode].read(m, next.end, exitMode);
+        if (!after.hasGroup() && after.terminal() == m.t.terminalCount) return after;
+        break;
+      }
+    }
+    return next;
+  }
+}
 
 // After any shared prefix, the arm whose stack alone shifts the token it reads.
 Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms, const PrefixPath* path = nullptr);
@@ -117,12 +146,14 @@ inline Followed followed(Machine& text, Cactus& stacks, const Reading& from, std
 
 // The action the machine goes on from where a split stopped it: the next of
 // its plan, the text read ahead where it has none for this split; none where
-// the text refuses every reading. A caller requesting a prediction receives its evidence.
-std::uint32_t arm(Machine& m, Prediction* prediction = nullptr);
+// the text refuses every reading. A caller requesting a prediction receives
+// its evidence; `owed` is `resolve`'s.
+std::uint32_t arm(Machine& m, Prediction* prediction = nullptr, Owed* owed = nullptr);
 
 // Runs to the next stop, a split where `stops` holds included. With `retry`,
-// permits predictions and reports whether recovery must restart from the full
-// elections.
+// predicts where it can and tells a split as soon as one reading is left;
+// `retry` then reports a text it refuses that must be read again with the
+// full elections before it is repaired.
 Exit run(Machine& m, bool* retry = nullptr, FunctionRef<bool()> stops = [] { return false; });
 
 }  // namespace cursiv::engine

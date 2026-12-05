@@ -91,10 +91,13 @@ FileSystemNode LocalFileSystemProvider::stat(std::string_view uri) const {
           pathToFileUri(path.string())};
 }
 
-// False for what is absent; it throws only when it cannot tell.
+// False for what is absent, a URI that names no local path included; it
+// throws only when it cannot tell.
 bool LocalFileSystemProvider::exists(std::string_view uri) const {
+  const auto path = fileUriToPath(uri);
+  if (!path.has_value()) return false;
   std::error_code ec;
-  const bool there = std::filesystem::exists(local_path(uri), ec);
+  const bool there = std::filesystem::exists(std::filesystem::path(*path), ec);
   if (ec)
     throw FileSystemError("cursiv: cannot tell whether '" + std::string(uri) +
                           "' exists: " + ec.message());

@@ -477,12 +477,22 @@ namespace folded {
 struct Cases : G {
   struct CRLF : terminal<lit<"\r\n">> {};
   struct NOTE : terminal<lit<"/*"> + many(cr<"^*">) + lit<"*/">> {};
+  struct Chunk : terminal<some(cr<R"(^"{})">)> {};
+  struct Quote : rule<lit<"\"">> {};
   struct Word : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>))> {};
+  static constexpr auto text = many(ref<Chunk> | (lit<"{"> + append<&ast::Node::body>(ref<Word>) + lit<"}">));
+  // Both readings of the opening quote survive until the closing delimiter.
+  static constexpr auto quoted = tight((assign<&ast::Node::name>(ref<Quote>) + text + lit<"\"">) |
+                                       (lit<"\""> + text + lit<"}">));
   // After a tilde the mark may belong to the loop or to its guarded caller.
   struct Empty : rule<create<ast::Node>(option(assign<&ast::Node::name>(lit<"~">) +
                                                many(lit<"!"> | lit<"?"> | lit<";">)))> {};
   struct Case : rule<ref<G::Root> |
                      (kw<"validation"> + ref<validation::G::Root>) |
+                     (kw<"quoted"> + create<ast::Node>(
+                         ref<NEWLINE> + indent + (quoted | (lit<"("> + quoted + lit<")">)) +
+                         ref<NEWLINE> + append<&ast::Node::body>(ref<Word>) +
+                         ref<NEWLINE> + dedent + append<&ast::Node::body>(ref<Word>))) |
                      (kw<"crlf"> + skip(ignore<WS, CRLF>, hide<>,
                                         create<ast::Node>(lit<"("> +
                                                           append<&ast::Node::body>(ref<Word>) +

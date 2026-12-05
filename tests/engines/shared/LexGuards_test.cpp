@@ -1,6 +1,9 @@
 // Guards that decide where a token ends, whatever order the grammar names its
 // tokens in.
 
+#include <chrono>
+#include <cstdio>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,8 +20,9 @@ namespace {
 using Items = std::vector<std::string>;
 
 // The items a parser reads, or one mark where it refuses the text.
-Items items(const cursiv::Parser& parser, std::string_view text) {
-  const auto r = parser.parse(text);
+Items items(const cursiv::Parser& parser, std::string_view text,
+            const cursiv::CancellationToken& stop = cursiv::kNoCancel) {
+  const auto r = parser.parse(text, stop);
   const auto* doc = r.valueAs<tlexguards::Doc>();
   if (!r.accepted || !r.diagnostics.empty() || doc == nullptr)
     return {"refused"};
@@ -108,6 +112,21 @@ void an_asserted_token_keeps_its_leading_blanks(const cursiv::Parser& p) {
   CHECK(items(p, "a  b") == (Items{"a", "b"}));
 }
 
+// A byte that goes on what dropped bytes began is read with them where the
+// watch for a stop stands between, and each dropped byte is read once.
+void dropped_bytes_keep_what_goes_on_them(const cursiv::Parser& p) {
+  CHECK(items(p, "a\t\t!b") == (Items{"a", "b"}));
+  const std::string tabs((std::size_t{1} << 20) - 1, '\t');
+  std::stop_source stop;
+  for (const std::string_view before : {"", "a", "ab"})
+    CHECK(items(p, std::string(before) + tabs + "!b", stop.get_token()) ==
+          (before.empty() ? Items{"b"} : Items{std::string(before), "b"}));
+  const auto begin = std::chrono::steady_clock::now();
+  CHECK(items(p, "a" + tabs + "!b") == (Items{"a", "b"}));
+  std::printf("  1 MiB of dropped tabs before the byte that goes on the last: %.3fs\n",
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
+}
+
 }  // namespace
 
 int main() {
@@ -121,5 +140,6 @@ int main() {
   an_assertion_decides_no_unexpected_token(*overtake);
   const auto blank = tlexguards::generated::BlankHead::createParser();
   an_asserted_token_keeps_its_leading_blanks(*blank);
+  dropped_bytes_keep_what_goes_on_them(*blank);
   return cursiv::test::report("LexGuards_test");
 }

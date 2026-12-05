@@ -18,8 +18,12 @@ env:
 
 jobs:
   gcc:
+    name: Linux (GCC, ${{ matrix.config }})
     runs-on: ubuntu-26.04
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     container: gcc:16
     env:
       CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
@@ -28,17 +32,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [gcc-debug, gcc-release]
         include:
           # Limit debug information for large generated parsers.
-          - preset: gcc-debug
-            debug-info: -g1
+          - {preset: gcc-debug, config: Debug, debug-info: -g1}
+          - {preset: gcc-release, config: Release}
     steps:
+      - name: tools
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends ccache cmake gh git ninja-build python3
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - name: tools
-        run: apt-get update && apt-get install -y --no-install-recommends ccache cmake git ninja-build
       - name: cache compilation
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -56,15 +62,29 @@ jobs:
           df -h .
           ccache --zero-stats
           cmake --build --preset ${{ matrix.preset }}
+      - name: build recovery benchmark
+        if: matrix.preset == 'gcc-release' && github.event_name != 'workflow_dispatch'
+        run: cmake --build --preset gcc-release --target recover_bench
       - name: test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
+      - name: compare performance
+        if: matrix.preset == 'gcc-release' && github.event_name != 'workflow_dispatch'
+        uses: ./.github/actions/compare-performance
+        with:
+          preset: gcc-release
+          bench-dir: build/bench
+          token: ${{ github.token }}
       - name: compilation cache statistics
         if: always()
         run: ccache --show-stats
 
   clang:
+    name: Linux (Clang, ${{ matrix.config }})
     runs-on: ubuntu-26.04
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     env:
       CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
       CCACHE_MAXSIZE: 1G
@@ -72,10 +92,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [clang-debug, clang-release]
+        include:
+          - {preset: clang-debug, config: Debug}
+          - {preset: clang-release, config: Release}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ccache
@@ -96,8 +119,18 @@ jobs:
           df -h .
           ccache --zero-stats
           cmake --build --preset ${{ matrix.preset }}
+      - name: build recovery benchmark
+        if: matrix.preset == 'clang-release' && github.event_name != 'workflow_dispatch'
+        run: cmake --build --preset clang-release --target recover_bench
       - name: test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
+      - name: compare performance
+        if: matrix.preset == 'clang-release' && github.event_name != 'workflow_dispatch'
+        uses: ./.github/actions/compare-performance
+        with:
+          preset: clang-release
+          bench-dir: build-clang/bench
+          token: ${{ github.token }}
       - name: compilation cache statistics
         if: always()
         run: ccache --show-stats
@@ -106,6 +139,7 @@ jobs:
   # the thread sanitizer. Their presets leave out the null check, which GCC
   # miscompiles on thread-locals, and errors on warnings, which GCC raises falsely.
   sanitizers:
+    name: Linux (GCC, ${{ matrix.config }})
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     # The thread sanitizer turns address randomisation off, which the
@@ -120,7 +154,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [gcc-asan, gcc-tsan]
+        include:
+          - {preset: gcc-asan, config: ASan + UBSan}
+          - {preset: gcc-tsan, config: TSan}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -151,11 +187,14 @@ jobs:
   # each: a whole session on the module the Linux job built, whose workspace scan
   # reads the disk through file URIs.
   wasi-hosts:
+    name: WASI runtime (${{ matrix.host }})
     needs: wasi
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-26]
+        include:
+          - {os: windows-2025, host: Windows}
+          - {os: macos-26, host: MacOS}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -177,8 +216,9 @@ jobs:
           examples/domainmodel/example/blog.dmodel
           --folder examples/domainmodel/example
 
-  # MinGW-w64 GCC supports the guaranteed tail calls used by generated parsers.
+  # MSYS2 CLANG64 supports the guaranteed tail calls used by generated parsers.
   windows:
+    name: Windows (Clang, ${{ matrix.config }})
     runs-on: windows-2025
     timeout-minutes: 240
     defaults:
@@ -191,27 +231,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [gcc-debug, gcc-release]
+        include:
+          - {preset: clang-debug, config: Debug}
+          - {preset: clang-release, config: Release}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
-          msystem: UCRT64
+          msystem: CLANG64
           update: true
           install: >-
             git
-            mingw-w64-ucrt-x86_64-ccache
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-clang-x86_64-ccache
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-ninja
       - name: cache compilation
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-v1-windows2025-ucrt64-gcc16-${{ matrix.preset }}-${{ github.sha }}
-          restore-keys: ccache-v1-windows2025-ucrt64-gcc16-${{ matrix.preset }}-
+          key: ccache-v1-windows2025-clang64-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: ccache-v1-windows2025-clang64-${{ matrix.preset }}-
       - name: configure
         # Debug runs for its assertions: debug info would fill the runner's disk.
         run: >-
@@ -221,7 +263,13 @@ jobs:
         run: |
           df -h .
           ccache --zero-stats
-          cmake --build --preset ${{ matrix.preset }}
+          set -o pipefail
+          if ! cmake --build --preset ${{ matrix.preset }} 2>&1 | tee windows-build.log; then
+            awk '/(^FAILED:| (fatal )?error:|^CMake Error|^ninja: error:|^LLVM ERROR:)/ {
+              if (count++ < 10) print "::error::" $0
+            }' windows-build.log
+            exit 1
+          fi
       - name: test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: compilation cache statistics
@@ -229,12 +277,13 @@ jobs:
         run: ccache --show-stats
       # The host is detected and its archive unpacks, whatever the build did.
       - name: fetch wasi-sdk
-        if: ${{ !cancelled() && matrix.preset == 'gcc-release' }}
+        if: ${{ !cancelled() && matrix.preset == 'clang-release' }}
         run: cmake -P tools/fetch-wasi-sdk.cmake
 
   # Apple Clang from the runner's default Xcode: std::jthread needs the libc++
   # of Xcode 26.4 or later.
   macos:
+    name: MacOS (Apple Clang, ${{ matrix.config }})
     runs-on: macos-26
     timeout-minutes: 240
     env:
@@ -247,7 +296,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [clang-debug, clang-release]
+        include:
+          - {preset: clang-debug, config: Debug}
+          - {preset: clang-release, config: Release}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -283,8 +334,12 @@ jobs:
         run: cmake -P tools/fetch-wasi-sdk.cmake
 
   wasi:
+    name: Linux (WASI, ${{ matrix.config }})
     runs-on: ubuntu-26.04
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     # CMake's native generator sub-builds use the supported host compiler.
     env:
       CC: clang-22
@@ -295,10 +350,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [wasi-debug, wasi-release]
+        include:
+          - {preset: wasi-debug, config: Debug}
+          - {preset: wasi-release, config: Release}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -334,8 +392,18 @@ jobs:
           df -h .
           ccache --zero-stats
           cmake --build --preset ${{ matrix.preset }}
+      - name: build recovery benchmark
+        if: matrix.preset == 'wasi-release' && github.event_name != 'workflow_dispatch'
+        run: cmake --build --preset wasi-release --target recover_bench
       - name: test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
+      - name: compare performance
+        if: matrix.preset == 'wasi-release' && github.event_name != 'workflow_dispatch'
+        uses: ./.github/actions/compare-performance
+        with:
+          preset: wasi-release
+          bench-dir: build-wasi/bench
+          token: ${{ github.token }}
       - name: compilation cache statistics
         if: always()
         run: ccache --show-stats
@@ -414,11 +482,11 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
-  # A main commit whose builds pass is then checked against the language
-  # library: cursiv-grammar runs its CI on this exact commit.
+  # After all platform builds pass, check that exact main commit against
+  # the language library.
   notify-grammars:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [gcc, clang, wasi]
+    needs: [gcc, clang, windows, macos, wasi]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

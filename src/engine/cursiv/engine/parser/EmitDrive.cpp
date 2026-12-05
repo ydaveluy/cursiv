@@ -95,19 +95,8 @@ class Interned {
 
 class Emitter {
  public:
-  Emitter(const Cfg& cfg, const Packed& packed) : _cfg(cfg), _p(packed) {
-    for (const Trivia trivia : packed.terminalTrivia)
-      _hides = _hides || trivia == Trivia::hidden;
-    _preds.resize(packed.states.size());
-    for (std::uint32_t s = 0; s < packed.states.size(); ++s)
-      for (const PackedAction& action : packed.states[s].actions)
-        if (action.kind == PackedAction::Kind::shift) _preds[action.value].push_back(s);
-    for (const std::vector<PackedGoto>& gotos : packed.gotos)
-      for (const PackedGoto& site : gotos) _preds[site.target].push_back(site.from);
-    for (std::vector<std::uint32_t>& from : _preds) {
-      std::ranges::sort(from);
-      from.erase(std::ranges::unique(from).begin(), from.end());
-    }
+  Emitter(const Cfg& cfg, const Packed& packed) : _cfg(cfg), _p(packed), _prefixes(packed) {
+    _hides = std::ranges::find(cfg.terminals, Trivia::hidden, &Terminal::trivia) != cfg.terminals.end();
     for (const std::vector<PackedGoto>& gotos : packed.gotos)
       _single.push_back(std::ranges::all_of(gotos, [&](const PackedGoto& site) {
         return site.target == gotos.front().target && site.entry == gotos.front().entry;
@@ -176,10 +165,11 @@ class Emitter {
     pack();
     // The step that enters each state that reads a token.
     for (std::uint32_t s = 0; s < _p.states.size(); ++s)
-      if (_p.states[s].reduce == kNone) _enters[s] = step_of(entered(s), std::string(kRead));
+      if (_p.states[s].reduce == kNone) _enters[s] = entered(s);
     // The modes some text is read again in: the gaps of shifts, the alphabets
     // of tests, the fallbacks of cells.
     for (const PackedState& state : _p.states) {
+      if (state.mutedMode != kNoMode) _read[state.mutedMode] = true;
       for (const PackedAction& action : state.actions) {
         if (action.gap < kNoGap) _read[action.gap] = true;
         if (action.kind == PackedAction::Kind::reduce) {
@@ -192,9 +182,9 @@ class Emitter {
       }
       if (state.again != kNoMode) _read[state.again] = true;
     }
-    lexer();
+    const auto [noToken, inlineLexer] = lexer();
     const std::string lexers = take();
-    transitions();
+    const auto gotoColumns = transitions();
     matcher();
     prefixes();
     tables();
@@ -228,13 +218,7 @@ class Emitter {
     line("#endif");
     line("");
     line("namespace ", ns, " {");
-    line("#if defined(__ELF__) || defined(__APPLE__)");
-    line("#pragma GCC visibility push(hidden)");
-    line("#endif");
-    _out += _declared;
-    line("#if defined(__ELF__) || defined(__APPLE__)");
-    line("#pragma GCC visibility pop");
-    line("#endif");
+    declarations();
     line("namespace {");
     line("");
     line("using namespace ::cursiv::engine;");
@@ -248,6 +232,7 @@ class Emitter {
     openings();
     _out += lexers;
     _out += guards;
+    if (!_p.conditions.empty()) line("struct L;");
     // The tests of the productions that have some.
     for (const auto& [production, holds] : _holds) {
       if (holds.empty()) continue;
@@ -263,7 +248,7 @@ class Emitter {
     line("  static constexpr ::std::uint32_t arms = ", _armsAt, ";");
     line("  static constexpr bool splits = ", _arms.empty() ? "false" : "true", ";");
     line("  static constexpr ::std::uint16_t dedent = ", _cfg.dedent, ";");
-    line("  static constexpr bool indents = ", _cfg.indent != 0 || _cfg.dedent != 0 ? "true" : "false", ";");
+    line("  static constexpr bool mutedModes = ", _muted ? "true" : "false", ";");
     line("  static constexpr bool mutedLines = ",
          _cfg.newline && !_cfg.opens.empty() ? "true" : "false", ";");
     line("  static constexpr bool linesIn = ", _cfg.newlineIn.empty() ? "false" : "true", ";");
@@ -279,13 +264,31 @@ class Emitter {
     line("  static constexpr ::std::uint32_t followWords = ", (_p.terminalElement.size() + 63) / 64, ";");
     line("  static constexpr const ::std::uint32_t* gotoBase = kLrGotoBase;");
     line("  static constexpr GotoCells gotos{kLrGotos};");
+    for (const auto& [nt, column] : gotoColumns) {
+      line("  template <::std::uint32_t Lhs> requires (Lhs == ", nt, ")");
+      line("  [[maybe_unused]] static CURSIV_ALWAYS_INLINE ::std::uint32_t gotoWord(::std::uint32_t state) {");
+      line("    return kLrGoto", column, "[state];");
+      line("  }");
+    }
     line("  static constexpr const TieCheck* ties = kLrTieChecks;");
     line("  static constexpr const ReadAgain* agains = kLrAgains;");
     line("  static constexpr ::std::uint32_t againCount = ", _agains.size(), ";");
     line("  static constexpr const Reduction* reductions = kLrReductions;");
     line("  static constexpr const ::std::uint64_t* records = kLrRecords;");
     line("  static constexpr const ::std::uint32_t* fuseMap = kFuseMap;");
+    line("  static constexpr ::std::size_t fuseSlots = sizeof kFuseMap / sizeof *kFuseMap;");
     line("  static constexpr Reader keep = full<true>;");
+    if (!_p.conditions.empty()) {
+      if (noToken == kNoToken) line("  static bool starts(unsigned, unsigned) { return true; }");
+      else line("  static bool starts(unsigned mode, unsigned byte) { return kLexArms[kLexRow[mode] + byte] != ",
+                noToken, "; }");
+    }
+    if (inlineLexer) {
+      line("  template <::std::uint32_t Mode = kNoStack>");
+      line("  static constexpr Reader lexMode = lex<Mode == kNoStack ? kNoStack : kLexRow[Mode]>;");
+      line("  template <::std::uint32_t Mode>");
+      line("  static constexpr Reader keepMode = full<true, kLexRow[Mode]>;");
+    }
     line("  template <class M>");
     line("  static constexpr State<M>* const steps[] = {");
     for (const auto& expression : _stepping) line("      ", expression, ",");
@@ -350,13 +353,7 @@ class Emitter {
     line("#include \"cursiv/engine/parser/Tables.hpp\"");
     line("");
     line("namespace ", ns, " {");
-    line("#if defined(__ELF__) || defined(__APPLE__)");
-    line("#pragma GCC visibility push(hidden)");
-    line("#endif");
-    _out += _declared;
-    line("#if defined(__ELF__) || defined(__APPLE__)");
-    line("#pragma GCC visibility pop");
-    line("#endif");
+    declarations();
     const std::string head = take();
     line("}  // namespace ", ns);
     // The tables, most of this unit, are written where they are.
@@ -405,7 +402,7 @@ class Emitter {
 
   // Lexical ties this state distinguishes in the active mode.
   struct Ties {
-    std::vector<std::uint32_t> dfa;
+    std::vector<std::pair<std::uint32_t, bool>> dfa;
     std::map<std::uint8_t, std::vector<std::uint16_t>> matched;
     bool operator==(const Ties&) const = default;
   };
@@ -427,7 +424,7 @@ class Emitter {
             return reads(state, t) && !(later && alike(state, terminals.front(), t));
           }) &&
           !std::ranges::all_of(terminals, accepts))
-        out.dfa.push_back(id);
+        out.dfa.emplace_back(id, later);
     }
     if (_p.matcher.entries.empty()) return out;
     // The terminals it reads as its own, ascending. The end of the text has
@@ -467,10 +464,6 @@ class Emitter {
     return !on(state, terminal).empty() || std::ranges::binary_search(state.follow, terminal);
   }
 
-  // Whether two actions treat the stack, tree and token alike.
-  bool same(const PackedAction& a, const PackedAction& b) const {
-    return a.kind != PackedAction::Kind::reread && a.hops == b.hops && a.key(_cfg) == b.key(_cfg);
-  }
   // Whether a later state can tell a token of tie `tie` the state keeps: its
   // terminals are copies of one, which only the parse tells apart, and no
   // cell reads the text again.
@@ -486,13 +479,11 @@ class Emitter {
              (cell.empty() || cell.back().kind != PackedAction::Kind::reread);
     });
   }
-  // Whether a state takes the same actions, at least one, on `a` and `b`.
+  // Whether a state that can defer the tie takes the same nonempty sequence on both terminals.
   bool alike(const PackedState& state, std::uint16_t a, std::uint16_t b) const {
-    const auto cell = [&](std::uint16_t t) {
-      return std::ranges::equal_range(state.actions, t, {}, &PackedAction::terminal);
-    };
-    const auto x = cell(a);
-    return !x.empty() && std::ranges::equal(x, cell(b), [&](const auto& u, const auto& v) { return same(u, v); });
+    const auto key = [&](const PackedAction& action) { return action.key(_cfg); };
+    const auto x = on(state, a);
+    return !x.empty() && std::ranges::equal(x, on(state, b), {}, key, key);
   }
 
   // A reduction of `production` is reached, a token in hand or not.
@@ -512,6 +503,15 @@ class Emitter {
     static constexpr std::string_view kTests[] = {"none", "match", "word", "eof", "waits"};
     return engine("LexTest::") + std::string(kTests[static_cast<unsigned>(test)]);
   }
+  void declarations() {
+    line("#if defined(__ELF__) || defined(__APPLE__)");
+    line("#pragma GCC visibility push(hidden)");
+    line("#endif");
+    _out += _declared;
+    line("#if defined(__ELF__) || defined(__APPLE__)");
+    line("#pragma GCC visibility pop");
+    line("#endif");
+  }
   // An array of plain values: the unit of the tables defines it, the code
   // reads its declaration.
   template <class Values>
@@ -527,7 +527,7 @@ class Emitter {
     // The scanners as the lexer's walk calls them: by their number.
     std::string scanners = "constexpr RunScanner kRunScanners[] = {";
     for (std::size_t r = 0; r < _p.runBytes.size(); ++r)
-      scanners += "run" + std::to_string(r) + "<false>, ";
+      scanners += "run" + std::to_string(r) + ", ";
     line(scanners, "nullptr};");
     line("");
     std::string bindings;
@@ -552,12 +552,24 @@ class Emitter {
     table("::std::uint16_t", "kLexWin", _p.lexWin);
     table("::std::uint32_t", "kWinBlocks", _p.winBlocks);
     table("::std::uint8_t", "kLexOnward", _p.lexOnward);
+    std::vector<std::uint32_t> endAt;
+    values.clear();
+    for (const auto& set : _p.acceptSets) {
+      endAt.push_back(static_cast<std::uint32_t>(values.size()));
+      for (const auto& a : set)
+        values.push_back("{" + std::to_string(a.term) + "," + std::to_string(a.back) +
+                         "," + lex_test(a.guard) + "," + std::to_string(a.waits) +
+                         (a.guard == LexTest::match && a.literal ? ",true}" : "}"));
+    }
+    endAt.push_back(static_cast<std::uint32_t>(values.size()));
+    field("lexEndAt", endAt);
+    table(engine("LexAccept"), "kLexEnds", values, 8, "{}");
+    bindings += "  t.lexEnds = kLexEnds;\n";
     field("lexLeadAt", _p.paths.offsets);
     field("lexLeads", _p.paths.targets);
     field("lexBodies", _p.paths.bodies);
     field("lexOpeners", _p.paths.openers);
     field("terminalSets", _p.terminalSets);
-    if (!_p.lexTieEnds.empty()) field("lexTieEnds", _p.lexTieEnds);
     field("followOf", _p.followOf);
     field("kernelOf", _p.kernelOf);
     field("kernelAt", _p.kernelAt);
@@ -631,9 +643,9 @@ class Emitter {
          text.empty() ? "{}" : text, "};");
     static constexpr std::string_view kTrivia[] = {"none", "hidden", "ignored"};
     text.clear();
-    for (const Trivia trivia : _p.terminalTrivia)
-      text += " Trivia::" + std::string(kTrivia[static_cast<unsigned>(trivia)]) + ",";
-    line("constexpr Trivia kTerminalTrivia[] = {", text, "};");
+    for (const Terminal& term : _cfg.terminals)
+      text += " Trivia::" + std::string(kTrivia[static_cast<unsigned>(term.trivia)]) + ",";
+    line("constexpr Trivia kTerminalTrivia[] = {", text, " Trivia::none,};");
     line("");
     std::vector<std::uint16_t> stateMode;
     for (std::uint32_t s = 0; s < _p.states.size(); ++s)
@@ -641,6 +653,16 @@ class Emitter {
                               ? _p.states[s].mode
                               : kNoToken);
     field("stateMode", stateMode);
+    if (_muted) {
+      values.clear();
+      for (std::size_t s = 0; s < _p.states.size(); ++s) {
+        const auto& state = _p.states[s];
+        values.push_back("{" + std::to_string(_rows[s].mutedRow) + "," +
+                         std::to_string(state.mutedMode) + "}");
+      }
+      table(engine("LineLayout"), "kLineLayout", values, 6);
+      bindings += "  t.lineLayout = kLineLayout;\n";
+    }
     field("modeFault", _p.modeFault);
     if (closes()) field("modeClose", _p.modeClose);
     if (!_p.monitors.empty()) {
@@ -700,11 +722,30 @@ class Emitter {
       }
       field("turnOf", turnOf);
       field("turnVia", turnVia);
+      std::vector<std::uint32_t> soleOf(_p.states.size(), kNoProduction);
+      std::vector<bool> several(_p.states.size(), false);
+      for (std::size_t nt = 0; nt < _p.gotos.size(); ++nt) {
+        const auto& ways = _cfg.productionsOf[nt];
+        for (const PackedGoto& site : _p.gotos[nt]) {
+          if (site.target >= soleOf.size()) continue;
+          std::uint32_t& sole = soleOf[site.target];
+          if (ways.size() != 1 || (sole != kNoProduction && sole != ways.front())) several[site.target] = true;
+          else sole = ways.front();
+        }
+      }
+      for (std::size_t s = 0; s < soleOf.size(); ++s)
+        if (several[s]) soleOf[s] = kNoProduction;
+      field("soleOf", soleOf);
     }
+    std::vector<std::array<std::uint32_t, 3>> readers(_prefixes.readers.size());
+    for (const auto& [reader, id] : _prefixes.readers) readers[id] = reader;
     line("constexpr LexMode kModes[] = {");
     for (std::uint16_t mode = 0; mode < _p.modeCount; ++mode)
       line("  {", _read[mode] ? (_hides ? "full<false>" : "full<true>") : "nullptr",
            ", {kLexWin, kWinBlocks + ", _p.winOf[mode], "}, kLexOnward + ", _p.onwardOf[mode], "},");
+    for (const auto& [mode, row, exit] : readers)
+      line("  {[](Machine& m, const char* at, ::std::uint32_t) { return read_prefix(m, at, ", mode,
+           ", kPrefixShifts + ", prefix_row(row), ", ", exit, "); }, {}, nullptr},");
     line("};");
     line("");
     line("constexpr Tables make_tables() {");
@@ -755,23 +796,38 @@ class Emitter {
     // Whether the lanes say all of the set: its flags then only end the text.
     bool whole = true;
     for (unsigned b = 0x80; b < 256; ++b) whole = whole && !set.has(b);
-    // The lanes of a word that are out of the set, as an expression.
+    // Lanes matching the chosen ranges, as an expression.
     std::string in;
     if (swar) {
-      in = held ? "~(" : "(";
+      in = "(";
       for (std::size_t i = 0; i < lanes.size(); ++i)
         in += (i == 0 ? "lanes_in(w, " : " | lanes_in(w, ") + std::to_string(lanes[i].lo) +
               ", " + std::to_string(lanes[i].hi) +
               (lanes[i].mask != 0x7f ? ", " + std::to_string(lanes[i].mask) : "") + ")";
       in += lanes.empty() ? "LaneWord{})" : ")";
     }
-    line("template <bool Watched>");
     line("CURSIV_ALWAYS_INLINE inline const char* run", r,
-         "([[maybe_unused]] const ::std::uint8_t* in, const char* p, const char* end) {");
+         "(const ::std::uint8_t* in, const char* p, const char* end) {");
     if (swar) {
       line("  while (end - p >= static_cast<::std::ptrdiff_t>(sizeof(LaneWord))) {");
       line("    const LaneWord w = load_lanes(p);");
-      line("    const unsigned n = first_lane(", in, " | w);");
+      const bool shuffle = held && whole && lanes.size() >= 3;
+      if (shuffle) {
+        line("#if defined(__SSSE3__)");
+        append("    const unsigned n = leading_ascii(w, LaneWord{");
+        for (unsigned lo = 0; lo < 16; ++lo) {
+          unsigned mask = 0;
+          for (unsigned hi = 0; hi < 8; ++hi)
+            if (set.has(hi * 16 + lo)) mask |= 1u << hi;
+          if (lo != 0) append(", ");
+          append(mask);
+        }
+        line("});");
+        line("#else");
+      }
+      if (held) line("    const unsigned n = leading_members(", in, ", w);");
+      else line("    const unsigned n = first_lane(", in, " | w);");
+      if (shuffle) line("#endif");
       line("    p += n;");
       line("    if (n == sizeof(LaneWord)) continue;");
       if (whole) {
@@ -781,10 +837,9 @@ class Emitter {
         line("    ++p;");
       }
       line("  }");
-      line("  if constexpr (Watched) return nullptr;");
     }
     line("  while (p < end && in[byte_at(p)] != 0) ++p;");
-    line("  return Watched && p >= end ? nullptr : p;");
+    line("  return p;");
     line("}");
     line("");
   }
@@ -793,15 +848,13 @@ class Emitter {
   void matcher() {
     const LexMatcher& m = _p.matcher;
     if (m.entries.empty()) return;
-    const auto row = [&](std::size_t state) {
-      return std::span(m.next).subspan(state * m.nclasses, m.nclasses);
-    };
+    const LexBlocks next{_p.matchNext.data(), _p.matchBlocks.data()};
     const auto dead = [&](std::size_t state) {
-      return std::ranges::all_of(row(state), [](std::uint16_t to) { return to == 0; });
+      return _p.matchOf[state] == _p.matchOf[0];
     };
     // Whether a thread at `state` ends, and whether it does nothing else.
     const auto returns = [&](std::size_t state) {
-      const auto& ends = m.accepts[state];
+      const auto& ends = m.endings(state);
       return ends.size() == 1 && ends.front().back == 0 && ends.front().guard == LexTest::none &&
              m.exits[ends.front().term].action == MatchAction::end;
     };
@@ -817,7 +870,7 @@ class Emitter {
     const auto leaving = [&](std::size_t state) {
       ByteSet bytes;
       for (unsigned b = 0; b < 256; ++b)
-        if (row(state)[m.classOf[b]] != 0) bytes.add(b);
+        if (next.at(_p.matchOf[state], m.classOf[b]) != 0) bytes.add(b);
       return bytes;
     };
     // The bytes the thread an exit makes can begin with, where it reads a
@@ -837,7 +890,7 @@ class Emitter {
         default:
           return 0;
       }
-      if (from == 0 || !m.accepts[from].empty()) return 0;
+      if (from == 0 || m.acceptSet[from] != 0) return 0;
       const ByteSet bytes = leaving(from);
       unsigned ranges = 0;
       for (unsigned b = 0; b < 256; ++b) ranges += bytes.has(b) && (b == 0 || !bytes.has(b - 1));
@@ -849,8 +902,10 @@ class Emitter {
       if (e.action != MatchAction::call) return 0;
       const auto state = m.entries[e.to];
       if (!returns(state)) return 0;
-      for (const auto to : row(state))
+      for (unsigned c = 0; c < m.nclasses; ++c) {
+        const auto to = next.at(_p.matchOf[state], c);
         if (to != 0 && !just_returns(to)) return 0;
+      }
       const ByteSet bytes = leaving(state);
       return bytes.any() ? set_of(bytes) : 0;
     };
@@ -880,19 +935,23 @@ class Emitter {
     }
     table(engine("MatchExit"), "kMatchExits", values, 4, "{}");
     values.clear();
-    std::vector<std::string> states;
-    for (std::size_t state = 0; state <= m.accepts.size(); ++state) {
-      const bool last = state == m.accepts.size();
-      states.push_back("{" + (last || dead(state) ? engine("kNoRow") : std::to_string(_p.matchOf[state])) +
-                       ", " + std::to_string(values.size()) + ", " +
-                       std::to_string(last ? 0 : _p.matchRun[state]) + "}");
-      if (last) break;
-      for (const LexAccept& a : m.accepts[state])
+    std::vector<std::uint32_t> endAt;
+    for (const auto& set : m.acceptSets) {
+      endAt.push_back(static_cast<std::uint32_t>(values.size()));
+      for (const LexAccept& a : set)
         values.push_back("{" + std::to_string(a.term) + ", " + std::to_string(a.waits) + ", " +
                          std::to_string(a.back) + ", " + lex_test(a.guard) + "}");
     }
+    endAt.push_back(static_cast<std::uint32_t>(values.size()));
     table(engine("MatchEnd"), "kMatchEnds", values, 4, "{}");
-    table(engine("MatchState"), "kMatchStates", states, 6, "{}");
+    values.clear();
+    for (std::size_t state = 0; state < m.nstates(); ++state) {
+      const auto set = m.acceptSet[state];
+      values.push_back("{" + (dead(state) ? engine("kNoRow") : std::to_string(_p.matchOf[state])) +
+                       ", " + std::to_string(_p.matchRun[state]) + ", " + std::to_string(endAt[set]) +
+                       ", " + std::to_string(endAt[set + 1]) + "}");
+    }
+    table(engine("MatchState"), "kMatchStates", values, 6, "{}");
     table("::std::uint8_t", "kMatchClass", m.classOf);
     table("::std::uint16_t", "kMatchNext", _p.matchNext);
     table("::std::uint32_t", "kMatchBlocks", _p.matchBlocks);
@@ -908,9 +967,13 @@ class Emitter {
     return _fuses.try_emplace(entry, static_cast<std::uint16_t>(_fuses.size() + 1)).first->second;
   }
 
+  Trivia trivia_of(std::uint16_t terminal) const {
+    return terminal < _cfg.terminals.size() ? _cfg.terminals[terminal].trivia : Trivia::none;
+  }
+
   // Ignored tokens continue the reader. The full read records hidden trivia.
   void give(std::uint16_t terminal, std::string_view end, std::string_view indent) {
-    const Trivia trivia = _p.terminalTrivia[terminal];
+    const Trivia trivia = trivia_of(terminal);
     if (_p.matcher.matched[terminal] || trivia == Trivia::hidden) line(indent, "return Token{p, kLexWalk};");
     else if (trivia != Trivia::ignored) line(indent, "return token(begin, ", end, ", ", terminal, ");");
     // A dropped token: the lexer reads on, from a word of its own by a tail call.
@@ -919,11 +982,16 @@ class Emitter {
   }
 
   // The tests that the text at `p` spells `text` past its first byte, which
-  // the case read.
+  // the case read: pieces of a power of two bytes, one load each, the last
+  // one over the end of the one before.
   static void spells(std::string_view text, bool folded, std::vector<std::string>& tests) {
     if (!folded && text.size() > 2) {
-      tests.push_back("::std::memcmp(p + 1, " + cpp_literal(text.substr(1)) + ", " +
-                      std::to_string(text.size() - 1) + ") == 0");
+      const auto piece = std::min<std::size_t>(std::bit_floor(text.size() - 1), 8);
+      for (std::size_t at = 1; at < text.size(); at += piece) {
+        at = std::min(at, text.size() - piece);
+        tests.push_back("::std::memcmp(p + " + std::to_string(at) + ", " +
+                        cpp_literal(text.substr(at, piece)) + ", " + std::to_string(piece) + ") == 0");
+      }
       return;
     }
     for (std::size_t i = 1; i < text.size(); ++i) {
@@ -967,6 +1035,12 @@ class Emitter {
     return state == end ? &term : nullptr;
   }
 
+  // Scan past the first byte, continuing from the watched boundary when reached.
+  void opening_run(std::size_t run, std::string_view indent) {
+    line(indent, "const char* e = run", run, "(m.t.runSets + ", run * 256, ", p + 1, m.mark);");
+    line(indent, "if (e == m.mark) [[unlikely]] e = m.run_on(", run, ", e);");
+  }
+
   // A first byte then a run: what a text of `spelled` reads where the run
   // spells it, the pattern otherwise.
   void word(const WordPath& path) {
@@ -975,9 +1049,7 @@ class Emitter {
     bool guarded = false;
     for (unsigned b = 0; b < (path.wide ? 0x80u : 256u); ++b)
       guarded = guarded || (_p.wordBytes[b] != 0 && !_p.runBytes[path.run].has(b));
-    line("        const char* const e = run", path.run, "<true>(t.runSets + ",
-         std::size_t{path.run} * 256, ", p + 1, stop);");
-    line("        if (e == nullptr) return Token{p, kLexWalk};");
+    opening_run(path.run, "        ");
     if (path.wide) line("        if (e != end && byte_at(e) >= 0x80) return Token{p, kLexWalk};");
     if (const auto* term = lone_literal(path)) {
       std::vector<std::string> tests{"e - p == " + std::to_string(term->text.size())};
@@ -1056,29 +1128,6 @@ class Emitter {
   [[nodiscard]] bool alone(std::uint16_t mode, std::uint32_t state) const {
     return win(mode, state) < kWinNone && !onward(mode, state);
   }
-  // A mode's first bytes, as its lexer reads them: by the code of a word or
-  // literal, and by the state the byte leads to.
-  struct Firsts {
-    std::map<std::uint32_t, std::vector<unsigned>> byCode;
-    std::map<std::uint32_t, std::vector<unsigned>> byState;
-  };
-  [[nodiscard]] Firsts firsts(std::uint16_t mode) const {
-    const std::uint32_t* const first = _p.lexFirst.data() + std::size_t{mode} * 256;
-    // A mode that does not pass all the grammar drops reads them as tokens.
-    const bool skips = _p.modeSkips[mode];
-    Firsts out;
-    for (unsigned b = 0; b < 256; ++b) {
-      if (skips && _p.skipped.has(b)) {
-        continue;
-      } else if (first[b] != 0) {
-        out.byCode[first[b]].push_back(b);
-      } else if (const std::uint32_t to = _p.transition(1, b);
-                 b < 0x80 && lives(mode, to)) {
-        out.byState[to].push_back(b);
-      }
-    }
-    return out;
-  }
   [[nodiscard]] bool lives(std::uint16_t mode, std::uint32_t state) const {
     return state != 0 && (win(mode, state) != kWinNone || onward(mode, state));
   }
@@ -1101,28 +1150,40 @@ class Emitter {
   }
 
   // Scan the opening run and recognize a final successor before entering the DFA walk.
+  // From a state a trivia may be read from, what goes on and the watched stop
+  // are left to the reader that drops trivia.
   void step(std::uint16_t mode, std::uint32_t state) {
     const auto ends = win(mode, state);
+    const bool trivia = _p.lexTrivia[state];
+    const std::string walk = trivia ? "return Token{p, kLexWalk};"
+                                    : "return m.walk(p, mode, " + std::to_string(state) + ", e);";
     const auto run = onward(mode, state) ? _p.lexRun[state] : 0;
-    if (run) {
-      line("  if (const char* r = run", run - 1, "<true>(m.t.runSets + ", (run - 1) * 256,
-           ", e, m.mark)) e = r;");
-      line("  else e = m.run_on(", run - 1, ", e);");
-    }
+    if (run) opening_run(run - 1, "  ");
+    else line("  const char* const e = p + 1;");
     std::map<std::uint16_t, std::vector<unsigned>> next;
     if (ends <= kWinNone && onward(mode, state))
       for (unsigned b = 0; b < 256; ++b) {
         const auto to = _p.transition(state, b);
-        if (run && to == state) continue;
-        if (alone(mode, to)) next[win(mode, to)].push_back(b);
-        else if (ends < kWinNone && lives(mode, to)) next[kNoToken].push_back(b);
+        auto action = kWinNone;
+        if (!run || to != state) {
+          if (alone(mode, to) && (!trivia || trivia_of(win(mode, to)) == Trivia::none))
+            action = win(mode, to);
+          else if (ends < kWinNone && lives(mode, to)) action = kNoToken;
+        }
+        next[action].push_back(b);
       }
-    if (!next.empty()) {
-      line("  if (e != m.end) switch (byte_at(e)) {");
-      for (const auto& [term, bytes] : next)
-        if (term == kNoToken) line(cases(bytes, "    "), " return m.walk(p, mode, ", state, ", e);");
-        else line(cases(bytes, "    "), " return token(begin, e + 1, ", term, ");");
-      line("    default: break;");
+    if (trivia) line("  if (e >= m.mark) ", walk);
+    if (!next.empty() && (next.size() > 1 || !next.contains(kWinNone))) {
+      auto largest = next.find(kWinNone);
+      for (auto it = next.begin(); it != next.end(); ++it)
+        if (largest == next.end() || it->second.size() > largest->second.size()) largest = it;
+      line(trivia ? "  switch (byte_at(e)) {" : "  if (e != m.end) switch (byte_at(e)) {");
+      for (const auto& [term, bytes] : next) {
+        const auto label = term == largest->first ? "    default:" : cases(bytes, "    ");
+        if (term == kWinNone) line(label, " break;");
+        else if (term == kNoToken) line(label, " ", walk);
+        else line(label, " return token(begin, e + 1, ", term, ");");
+      }
       line("  }");
     }
     if (ends < kWinNone) line("  return token(begin, e, ", ends, ");");
@@ -1154,24 +1215,30 @@ class Emitter {
       line("CURSIV_NOINLINE inline Token open", id,
            "(Machine& m, const char* p, [[maybe_unused]] ::std::uint32_t mode) {");
       line("  [[maybe_unused]] const auto begin = static_cast<TextOffset>(p - m.src);");
-      line("  const char* e = p + 1;");
       _out += *_openingBodies[id];
       line("}");
       line("");
     }
   }
 
-  // The lexer of every mode: one switch over the arm of the first byte, read
-  // in the mode's row of `kLexArms`. Arm 0 leaves the token to the walk, arm
-  // 1 drops the byte.
-  void lexer() {
+  // What a reader names of its machine: the tables, the end of the text and
+  // the start of its token.
+  void locals(std::string_view indent) {
+    line(indent, "[[maybe_unused]] const Tables& t = m.t;");
+    line(indent, "[[maybe_unused]] const char* const end = m.end;");
+    line(indent, "[[maybe_unused]] const auto begin = static_cast<TextOffset>(p - m.src);");
+  }
+
+  // Emit the first-byte dispatch and return its empty arm and whether the reader is inline.
+  std::pair<std::uint16_t, bool> lexer() {
     static constexpr std::string_view kWalk = "        return Token{p, kLexWalk};\n";
     // What an arm reads: its code, or the function it goes on in.
     struct Arm {
       std::string callee, code;
+      std::uint32_t word = kNone;
     };
     // Each arm once, by what it reads: a first-byte code, a token of one
-    // byte, or an opening. One that walks is arm 0.
+    // byte, an opening, or nothing. One that walks is arm 0.
     std::map<std::uint64_t, std::uint16_t> armOf;
     std::vector<Arm> bodies;
     const auto arm = [&](std::uint64_t key, auto write) -> std::uint16_t {
@@ -1186,7 +1253,7 @@ class Emitter {
       }
       return it->second;
     };
-    std::vector<std::uint32_t> wordOf;
+    // The arm that reads nothing is numbered once the others are: the last.
     std::map<std::vector<std::uint16_t>, std::uint32_t> rowOf;
     std::vector<std::uint16_t> arms;
     std::vector<std::uint32_t> rowAt(_p.modeCount);
@@ -1194,23 +1261,32 @@ class Emitter {
     for (std::uint16_t mode = 0; mode < _p.modeCount; ++mode) {
       if (!_read[mode]) continue;
       std::vector<std::uint16_t> row(256);
-      if (_p.modeSkips[mode])
-        for (unsigned b = 0; b < 256; ++b) row[b] = _p.skipped.has(b);
-      skips = skips || std::ranges::find(row, 1) != row.end();
-      const auto [byCode, byState] = firsts(mode);
+      std::map<std::uint32_t, std::vector<unsigned>> byCode, byState;
+      const auto* first = _p.lexFirst.data() + std::size_t{mode} * 256;
+      for (unsigned b = 0; b < 256; ++b) {
+        if (_p.modeSkips[mode] && _p.skipped.has(b)) {
+          row[b] = 1;
+          skips = true;
+        } else if (first[b]) {
+          byCode[first[b]].push_back(b);
+        } else if (b < 0x80) {
+          // A byte no terminal of the mode begins with reads as none of them.
+          const auto to = _p.transition(1, b);
+          if (lives(mode, to)) byState[to].push_back(b);
+          else if (win(mode, 1) == kWinNone) row[b] = kNoToken;
+        }
+      }
       for (const auto& [code, bytes] : byCode) {
         const auto at = code & kFirstIndex;
         const auto id = arm(code, [&] {
           if (code < kFirstWord) literals(_p.literalPaths[at]);
           return std::string();
         });
-        if (code >= kFirstWord) {
-          wordOf.resize(bodies.size(), kNone);
-          wordOf[id - 2] = at;
-        }
+        if (code >= kFirstWord) bodies[id - 2].word = at;
         for (const unsigned b : bytes) row[b] = id;
       }
-      // A byte that is a token alone; the others are read by `full`.
+      // A byte that is a token alone gives it and one that begins a token
+      // opens it; `full` reads a byte that may begin a trivia and is no token.
       for (const auto& [to, bytes] : byState) {
         std::uint16_t id = 0;
         if (alone(mode, to)) {
@@ -1219,7 +1295,8 @@ class Emitter {
             give(terminal, "p + 1", "        ");
             return std::string();
           });
-        } else if (!_p.lexTrivia[to]) {
+        } else if (!_p.lexTrivia[to] ||
+                   (win(mode, to) < kWinNone && trivia_of(win(mode, to)) == Trivia::none)) {
           const auto at = opening(mode, to);
           id = arm(std::uint64_t{2} << 32 | at, [&] { return "open" + std::to_string(at); });
         }
@@ -1228,6 +1305,14 @@ class Emitter {
       const auto [it, fresh] = rowOf.try_emplace(std::move(row), static_cast<std::uint32_t>(arms.size()));
       if (fresh) arms.insert(arms.end(), it->first.begin(), it->first.end());
       rowAt[mode] = it->second;
+    }
+    auto nothing = kNoToken;
+    if (std::ranges::find(arms, kNoToken) != arms.end()) {
+      nothing = arm(std::uint64_t{3} << 32, [&] {
+        line("        return token(begin, p, t.terminalCount);");
+        return std::string();
+      });
+      std::ranges::replace(arms, kNoToken, nothing);
     }
     if (skips && _p.resumed.any()) {
       std::array<std::uint8_t, 256> resumed;
@@ -1247,50 +1332,69 @@ class Emitter {
     const bool inlined = readers != 0 && (bodies.size() + 2) * readers <= kInlineArms;
     // A word is read out of the switch; where the switch stands in the
     // steps, one that spells nothing or drops its token stays in it.
-    wordOf.resize(bodies.size(), kNone);
-    const auto ignored = [&](auto t) { return t != kNoToken && _p.terminalTrivia[t] == Trivia::ignored; };
+    const auto ignored = [&](auto t) { return trivia_of(t) == Trivia::ignored; };
     if (!inlined) line("Token lex(Machine& m, const char* p, ::std::uint32_t mode);");
     _ownWord = !inlined;
-    for (std::size_t id = 0; id < bodies.size(); ++id) {
-      if (wordOf[id] == kNone) continue;
-      const WordPath& path = _p.wordPaths[wordOf[id]];
+    for (Arm& body : bodies) {
+      if (body.word == kNone) continue;
+      const WordPath& path = _p.wordPaths[body.word];
       if (inlined && (path.spelled.empty() || ignored(path.terminal) ||
                       std::ranges::any_of(path.spelled, [&](const auto& x) { return ignored(x.terminal); }))) {
         std::string outer = std::exchange(_out, {});
         word(path);
-        bodies[id].code = std::exchange(_out, std::move(outer));
+        body.code = std::exchange(_out, std::move(outer));
         continue;
       }
-      bodies[id].callee = "word" + std::to_string(wordOf[id]);
-      line("CURSIV_NOINLINE inline Token word", wordOf[id],
+      body.callee = "word" + std::to_string(body.word);
+      line("CURSIV_NOINLINE inline Token ", body.callee,
            "(Machine& m, const char* p, [[maybe_unused]] ::std::uint32_t mode) {");
-      line("  const Tables& t = m.t;");
-      line("  [[maybe_unused]] const char* const end = m.end;");
-      line("  const char* const stop = m.mark;");
-      line("  [[maybe_unused]] const auto begin = static_cast<TextOffset>(p - m.src);");
+      locals("  ");
       word(path);
       line("}");
     }
     _ownWord = false;
+    // A fixed row can enter only the arms named by one of its first bytes.
+    std::vector<std::vector<std::uint32_t>> rows;
+    if (inlined) {
+      rows.resize(bodies.size() + 2);
+      for (std::size_t row = 0; row < arms.size(); row += 256) {
+        for (const auto id : std::span(arms).subspan(row, 256))
+          if (rows[id].empty() || rows[id].back() != row) rows[id].push_back(static_cast<std::uint32_t>(row));
+      }
+      line("template <::std::uint32_t Row = kNoStack>");
+    }
     line(inlined ? "CURSIV_ALWAYS_INLINE" : "CURSIV_NOINLINE",
          " inline Token lex(Machine& m, const char* p, ::std::uint32_t mode) {");
-    line("  [[maybe_unused]] const Tables& t = m.t;");
-    line("  [[maybe_unused]] const char* const end = m.end;");
-    line("  const auto* const arms = kLexArms + kLexRow[mode];");
+    line("  const auto* const arms = kLexArms + ",
+         inlined ? "(Row == kNoStack ? kLexRow[mode] : Row);" : "kLexRow[mode];");
     line("  for (;;) {");
     line("    [[maybe_unused]] const char* const first = p;");
     line("    const char* const stop = m.mark;");
     if (skips) line("    while (p < stop && arms[byte_at(p)] == 1) ++p;");
-    line("    if (p >= stop) return Token{p, kLexStop};");
-    if (skips && _p.resumed.any())
-      line("    if (p != first && kResumed[byte_at(p)]) return Token{first, kLexWalk};");
-    line("    [[maybe_unused]] const auto begin = static_cast<TextOffset>(p - m.src);");
+    // The walk reads the bytes dropped where a byte may go on what they
+    // began: one that is flagged, or the one behind the watched stop.
+    const bool resumes = skips && _p.resumed.any();
+    const char* const dropped =
+        "return Token{first, kLexWalk | static_cast<::std::uint64_t>(p - first) << 32};";
+    line("    if (p >= stop) {");
+    if (resumes) line("      if (p != first && p != m.end) ", dropped);
+    line("      return Token{p, kLexStop};");
+    line("    }");
+    if (resumes) line("    if (p != first && kResumed[byte_at(p)]) ", dropped);
     line("    switch (arms[byte_at(p)]) {");
     for (std::size_t id = 0; id < bodies.size(); ++id) {
       line("      case ", id + 2, ": {");
-      // A called lexer goes on by a tail call: it keeps nothing across it.
-      if (bodies[id].callee.empty()) _out += bodies[id].code;
-      else if (inlined) line("        return ", bodies[id].callee, "(m, p, mode);");
+      if (inlined && rows[id + 2].size() != rowOf.size()) {
+        append("        if constexpr (Row != kNoStack");
+        for (const auto row : rows[id + 2]) _out += " && Row != " + std::to_string(row);
+        line(") __builtin_unreachable();");
+      }
+      // An arm that reads here loads what it names of the machine itself. A
+      // called lexer goes on by a tail call: it keeps nothing across it.
+      if (bodies[id].callee.empty()) {
+        locals("        ");
+        _out += bodies[id].code;
+      } else if (inlined) line("        return ", bodies[id].callee, "(m, p, mode);");
       else line("        CURSIV_READ_WORD(", bodies[id].callee, ");");
       line("      }");
     }
@@ -1301,13 +1405,15 @@ class Emitter {
     line("  }");
     line("}");
     line("");
-    line("template <bool Keep>");
+    line(inlined ? "template <bool Keep, ::std::uint32_t Row = kNoStack>" : "template <bool Keep>");
     line("CURSIV_ALWAYS_INLINE inline Token full(Machine& m, const char* p, ::std::uint32_t mode) {");
-    line("  const Token x = lex(m, p, mode);");
-    line("  if (x.terminal() >= kLexStop) [[unlikely]] return m.read_slow(x, mode, Keep, lex);");
+    line("  const Token x = ", inlined ? "lex<Row>" : "lex", "(m, p, mode);");
+    line("  if (x.terminal() >= kLexStop) [[unlikely]] return m.read_slow(x, mode, Keep, ",
+         inlined ? "lex<>);" : "lex);");
     line("  return x;");
     line("}");
     line("");
+    return {nothing, inlined};
   }
 
   // The step an expression names, a function over machine `M`; `stepping`
@@ -1331,8 +1437,8 @@ class Emitter {
     return at->second;
   }
   // The steps every language has, in the order `run` names them.
-  static constexpr std::uint16_t kNewline = 0, kDedentAtEnd = 1, kTie = 2, kRefuse = 3,
-                                 kAccepted = 4, kSplit = 5, kPass = 6, kReread = 7,
+  static constexpr std::uint16_t kNewline = 0, kDedentAtEnd = 1, kTie = 2,
+                                 kSplit = 5, kPass = 6, kReread = 7,
                                  kRetryTie = 8, kTiedArm = 9, kRivalArm = 10;
 
   // The steps that reduce a production: over the machine, one written for its
@@ -1387,15 +1493,7 @@ class Emitter {
     if (!fresh) return known->second;
     constexpr std::size_t kFewStates = 16;
     const std::uint32_t drops = _tails[tail] - 1;
-    std::vector<std::uint32_t> under{from}, below;
-    for (std::uint32_t k = 0; k < drops && under.size() <= kFewStates; ++k) {
-      below.clear();
-      for (const std::uint32_t s : under)
-        below.insert(below.end(), _preds[s].begin(), _preds[s].end());
-      std::ranges::sort(below);
-      below.erase(std::ranges::unique(below).begin(), below.end());
-      under.swap(below);
-    }
+    const auto under = _prefixes.ancestors(from, drops, kFewStates);
     if (under.size() == 1 && _p.states[under.front()].reduce == kNone)
       known->second = {under.front(), drops};
     return known->second;
@@ -1433,11 +1531,12 @@ class Emitter {
   // The step that enters state `s` with no token: over the machine, a read
   // written for its mode, per state for its row, and for the cells of a row
   // of few.
-  static constexpr std::string_view kRead = "&Drive<L>::template read<M>";
-  std::string entered(std::uint32_t s) {
+  std::uint16_t entered(std::uint32_t s) {
     constexpr std::size_t kFewCells = 3;
     _read[_p.states[s].mode] = true;
-    std::string read = "&Drive<L>::template read<M, " + std::to_string(_p.states[s].mode);
+    const std::string step = _p.states[s].indents ? "&Drive<L>::template read<M, true"
+                                                 : "&Drive<L>::template read<M, false";
+    std::string read = step + ", " + std::to_string(_p.states[s].mode);
     if (_perState) {
       const Row& row = _rows[s];
       read += ", " + std::to_string(_bases[s]);
@@ -1447,7 +1546,7 @@ class Emitter {
           read += ", " + std::to_string(cell.terminal) + ", " + std::to_string(cell.step);
       }
     }
-    return read + ">";
+    return step_of(read + ">", step + ">");
   }
 
   // A cell no row holds, written once: its place among the cells.
@@ -1468,7 +1567,7 @@ class Emitter {
     std::string machine = shift + ", ";
     if (const Turn turn = turn_at(s, action.value); turn.list != kNone) {
       machine += (_perState ? "$" + std::to_string(turn.list) + ";"
-                            : std::to_string(step_of(entered(turn.list), std::string(kRead)))) +
+                            : std::to_string(entered(turn.list))) +
                  ", " + engine("kInPlace") + ", " +
                  (_perState ? std::to_string(_p.element(action.entry)) : engine("kNoStack")) +
                  ", " + std::to_string(turn.drops);
@@ -1477,7 +1576,7 @@ class Emitter {
                  std::to_string(_p.element(action.entry));
     } else {
       const std::uint32_t lone = _p.states[action.value].reduce;
-      machine += std::to_string(lone == kNone ? step_of(entered(action.value), std::string(kRead))
+      machine += std::to_string(lone == kNone ? entered(action.value)
                                               : reduce_step(lone, false));
     }
     return {.value = action.value,
@@ -1556,6 +1655,10 @@ class Emitter {
       }
       rowOf.emplace(mode, known->second);
     });
+    if (state.mutedMode != kNoMode) {
+      _muted = true;
+      _rows[s].mutedRow = rowOf.at(state.mutedMode);
+    }
     // The cells of the tokens it acts on. A cell of several actions stops
     // the run on arms: its actions, those of the terminals its fallback
     // lexer left out, then its fallback.
@@ -1610,39 +1713,58 @@ class Emitter {
     }
     for (const std::uint16_t terminal : state.passes)
       plain[terminal] = {.value = otherwise, .terminal = terminal, .step = kPass};
-    // The arms of a token several terminals read, any of their actions; the
-    // last keeps the token as read where a cell of theirs reads it again.
-    // Where a later state can tell the token, an action all of them take
-    // keeps it as read too.
+    // Tied terminals try their ordinary actions before a matching terminal's
+    // lexical fallback. A shared action can leave the terminal for a later state.
     std::map<std::pair<std::vector<std::uint16_t>, bool>, TieCheck> branches;
     const auto branch = [&](const std::vector<std::uint16_t>& terminals, bool later) {
       const auto [it, fresh] = branches.try_emplace({terminals, later});
       if (fresh) {
         const std::size_t first = _arms.size();
+        // Per action of the first terminal, how many consecutive terminals have it.
+        std::map<PackedAction::Key, std::size_t> shared;
+        if (later) {
+          for (const auto& a : on(state, terminals.front())) shared.emplace(a.key(_cfg), 1);
+          for (std::size_t i = 1; i < terminals.size() && !shared.empty(); ++i)
+            for (const auto& a : on(state, terminals[i])) {
+              const auto hit = shared.find(a.key(_cfg));
+              if (hit != shared.end() && hit->second == i) ++hit->second;
+            }
+        }
         const auto common = [&](const PackedAction& a) {
-          return later && std::ranges::all_of(terminals, [&](auto t) {
-            return std::ranges::any_of(on(state, t), [&](const PackedAction& b) { return same(a, b); });
-          });
+          if (shared.empty()) return false;
+          const auto hit = shared.find(a.key(_cfg));
+          return hit != shared.end() && hit->second == terminals.size();
         };
         std::vector<PackedAction> taken;
-        for (const PackedAction& a : on(state, terminals.front()))
-          if (common(a)) {
-            arm(ArmToken::held, action_cell(s, a, rowOf));
-            taken.push_back(a);
-          }
+        if (!shared.empty())
+          for (const PackedAction& a : on(state, terminals.front()))
+            if (common(a)) {
+              arm(ArmToken::held, action_cell(s, a, rowOf));
+              taken.push_back(a);
+            }
         for (const auto t : terminals)
           for (const PackedAction& a : on(state, t))
             if (!common(a)) {
               arm(ArmToken::tied, action_cell(s, a, rowOf));
               taken.push_back(a);
             }
-        const bool retry = std::ranges::any_of(terminals, [&](auto term) {
-          const auto cell = std::ranges::equal_range(actions, term, {}, &PackedAction::terminal);
-          return !cell.empty() && cell.back().kind == PackedAction::Kind::reread;
-        });
-        if (retry) arm(ArmToken::held, {.value = s, .step = kRetryTie});
-        const Cell split = split_cell(0, first, retry ? 1 : 0);
-        if (!retry) prefix_predictions(_prefixes, _cfg, _p, s, split.value, taken, true);
+        std::vector<std::uint16_t> retries;
+        for (const auto t : terminals)
+          if (const auto c = plain.find(t); c != plain.end() && c->second.step == kSplit &&
+              c->second.extra != 0)
+            retries.push_back(t);
+        if (retries.size() == terminals.size()) {
+          arm(ArmToken::held, {.value = s, .step = kRetryTie});
+        } else if (!retries.empty()) {
+          const auto list = _lists.at(retries);
+          arm(ArmToken::held, {.value = s,
+                               .terminal = static_cast<std::uint16_t>(retries.size()),
+                               .step = step_of("&Drive<L>::template select_tied<M>"),
+                               .element = static_cast<std::uint16_t>(list),
+                               .extra = static_cast<std::uint16_t>(list >> 16)});
+        }
+        const Cell split = split_cell(0, first, retries.empty() ? 0 : 1);
+        if (retries.empty()) prefix_predictions(_prefixes, _cfg, _p, s, split.value, taken, true);
         it->second = {split.value, split.element, split.extra, 0, TieCheck::row, 0};
       }
       return it->second;
@@ -1681,9 +1803,9 @@ class Emitter {
           ask(terminal, kTie, at);
         }
       }
-      for (auto tie = ties.dfa.rbegin(); tie != ties.dfa.rend(); ++tie) {
-        const Packed::Tie& tied = _p.ties[*tie];
-        TieCheck made = branch(tied.terminals, tells_later(state, tied));
+      for (const auto& [id, later] : ties.dfa | std::views::reverse) {
+        const Packed::Tie& tied = _p.ties[id];
+        TieCheck made = branch(tied.terminals, later);
         made.test = tied.row;
         if (tied.row == kNone) {
           made.kind = TieCheck::alike;
@@ -1855,8 +1977,57 @@ class Emitter {
     return low | std::uint64_t{mid} << 32 | std::uint64_t{high} << 48;
   }
 
-  // The tables of the steps.
-  void transitions() {
+  using GotoColumns = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+
+  // The direct column for each selected nonterminal. Identical columns share
+  // storage, up to the size of the packed gotos or 32 KiB, whichever is smaller.
+  GotoColumns goto_columns(std::span<const std::uint64_t> words,
+                           std::span<const std::uint32_t> bases) {
+    constexpr std::size_t kMaxWords = 8192;
+    const std::size_t budget = std::min(words.size_bytes() / sizeof(std::uint32_t), kMaxWords);
+    if (bases.empty() || bases.size() > budget) return {};
+    const std::size_t limit = budget / bases.size();
+    std::vector<std::uint32_t> candidates;
+    for (std::uint32_t nt = 0; nt < _p.gotos.size(); ++nt)
+      if (!_single[nt]) candidates.push_back(nt);
+    std::stable_sort(candidates.begin(), candidates.end(), [&](auto a, auto b) {
+      return _p.gotos[a].size() > _p.gotos[b].size();
+    });
+    const GotoCells packed{words.data()};
+    using Sites = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+    std::map<Sites, std::uint32_t> known;
+    GotoColumns selected;
+    for (const auto nt : candidates) {
+      const auto cell = [&](const PackedGoto& site) { return packed[bases[site.from] + nt]; };
+      if (!std::ranges::all_of(_p.gotos[nt], [](const GotoCell& c) {
+            return c.target <= 0xFF && c.enter <= 0xFF && c.row <= 0xFFFF &&
+                   c.site == 0 && c.tail == 0 && c.back == 0;
+          }, cell)) continue;
+      Sites sites;
+      bool usesEnter = false;
+      for (const PackedGoto& site : _p.gotos[nt]) {
+        const GotoCell c = cell(site);
+        usesEnter = usesEnter || c.enter != kRefuse;
+        const auto word = c.target | std::uint32_t{c.enter} << 8 | c.row << 16;
+        if (word != 0) sites.emplace_back(site.from, word);
+      }
+      // A column used only with a held token keeps its packed gotos.
+      if (!usesEnter) continue;
+      auto it = known.find(sites);
+      if (it == known.end()) {
+        if (known.size() == limit) continue;
+        it = known.emplace(std::move(sites), nt).first;
+        std::vector<std::uint32_t> column(bases.size());
+        for (const auto& [state, word] : it->first) column[state] = word;
+        table("::std::uint32_t", "kLrGoto" + std::to_string(nt), column);
+      }
+      selected.emplace_back(nt, it->second);
+    }
+    return selected;
+  }
+
+  // The tables of the steps, with the nonterminals that have a direct goto column.
+  GotoColumns transitions() {
     const std::size_t nterms = _cfg.terminals.size();
     std::vector<std::uint64_t> words;
     std::vector<std::uint32_t> operands;
@@ -1873,6 +2044,7 @@ class Emitter {
     // Per state, where each nonterminal reduced over it leads.
     std::vector<std::vector<std::pair<std::uint32_t, std::array<std::uint64_t, 2>>>> leads(_p.states.size());
     for (std::uint32_t nt = 0; nt < _p.gotos.size(); ++nt) {
+      if (_single[nt]) continue;
       const std::vector<std::uint32_t>& sites = sites_of(nt);
       for (const PackedGoto& site : _p.gotos[nt]) {
         const auto id = static_cast<std::uint16_t>(std::ranges::lower_bound(sites, site.entry) - sites.begin());
@@ -1891,7 +2063,6 @@ class Emitter {
     std::vector<std::vector<std::uint32_t>> columns(leads.size());
     std::size_t width = 0;
     for (std::uint32_t s = 0; s < leads.size(); ++s) {
-      std::ranges::sort(leads[s]);
       like[s] = led.try_emplace(leads[s], s).first->second;
       if (like[s] == s)
         for (const auto& [nt, cell] : leads[s]) columns[s].push_back(nt);
@@ -1906,6 +2077,7 @@ class Emitter {
     std::vector<std::uint32_t> gotoBase;
     for (std::uint32_t s = 0; s < leads.size(); ++s) gotoBase.push_back(gotoBases[like[s]]);
     table("::std::uint32_t", "kLrGotoBase", gotoBase);
+    const auto gotoColumns = goto_columns(words, gotoBase);
 
     values.clear();
     for (const TieCheck& check : _ties) values.push_back(tie_check(check));
@@ -2037,6 +2209,7 @@ class Emitter {
     table("::std::uint64_t", "kLrRecords", records);
     _reductions = std::move(values);
     table("::std::uint32_t", "kFuseMap", map);
+    return gotoColumns;
   }
 
   // Whether `p` holds before tokens it names: the token read among those
@@ -2065,30 +2238,31 @@ class Emitter {
         // The token is one the test names, or reads as one over its whole
         // text: where a token that may comes, the text is read again with
         // the test's alphabet, which skips the test's trivia.
-        std::string in, shadow, read;
+        std::string in, read;
         for (const std::uint16_t t : test.ahead) {
           const bool localEnd = t == kEndOfInput && !test.shadows.empty() && test.shadows.front() == t;
           if (!in.empty()) in += " || ";
           const auto matches = "tok.terminal() == " + std::to_string(t);
           in += localEnd ? "(" + matches + " && ((tok.head & kTold) || p == " + from + "))" : matches;
         }
-        for (const std::uint16_t t : test.shadows) {
-          const Region& scope = _cfg.regions[prod.region];
-          if (t == kEndOfInput && scope.ignored.empty() && scope.hidden.empty()) continue;
-          shadow += (shadow.empty() ? "tok.terminal() == " : " || tok.terminal() == ") + std::to_string(t);
-        }
-        if (!shadow.empty()) {
+        auto shadows = std::span(test.shadows);
+        const Region& scope = _cfg.regions[prod.region];
+        if (!shadows.empty() && shadows.front() == kEndOfInput && scope.ignored.empty() && scope.hidden.empty())
+          shadows = shadows.subspan(1);
+        if (!shadows.empty()) {
           for (const std::uint16_t t : test.ahead)
             read += (read.empty() ? "a.terminal() == " : " || a.terminal() == ") + std::to_string(t);
           const std::string alphabet = std::to_string(test.alphabet);
-          in += " || ((" + shadow + ") && [&] { const Token a = m.observed(" + m + ".t.modes[" +
-                alphabet + "].read(" + m + ", p, " + alphabet + ")); return (" + read +
+          in += " || ([](std::uint16_t t) { switch (t) {\n" + cases(shadows, "    ") +
+                " return true;\n    default: return false; } }(tok.terminal()) && [&] { "
+                "const Token a = m.observed(" + m + ".t.modes[" + alphabet + "].read(" +
+                m + ", p, " + alphabet + ")); return (" + read +
                 ") && (a.begin(m.lexing()) != tok.begin(m.lexing()) || a.end == tok.end); }())";
         }
         parts.push_back(std::string(test.unless ? "!(" : "(") + in + ")");
       }
       if (test.condition != 0)
-        parts.push_back(std::string(test.unless ? "!" : "") + m + ".reads(" +
+        parts.push_back(std::string(test.unless ? "!" : "") + "Drive<L>::condition(m, " +
                         std::to_string(_p.conditions[test.condition - 1]) + ", p, tok, indent)");
       if (test.gap != Test::Gap::any) {
         // The gap begins past the reading's last token: a predicate is handed it.
@@ -2135,18 +2309,20 @@ class Emitter {
     return !at->second.empty();
   }
 
-  // Where some arms of a cell reduce productions with tests, those whose
-  // tests fail are left out: the one arm left is taken.
+  // Emit the tests of a split only if they can leave a single arm.
   void guard(std::uint32_t cell, std::span<const PackedAction> arms) {
     if (arms.size() > 32) return;
     std::string tests;
     std::uint32_t implied = 0;
+    unsigned unconditional = 0;
     for (std::size_t a = 0; a < arms.size(); ++a) {
-      if (arms[a].kind != PackedAction::Kind::reduce) continue;
-      if (tested(arms[a].value))
+      const bool reduce = arms[a].kind == PackedAction::Kind::reduce;
+      const bool fallback = reduce && _cfg.productions[arms[a].value].implied;
+      if (fallback) implied |= 1u << a;
+      if (reduce && tested(arms[a].value))
         tests += "      if (!holds" + std::to_string(arms[a].value) + "(m, p, tok)) alive &= ~(1u << " +
                  std::to_string(a) + ");\n";
-      if (_cfg.productions[arms[a].value].implied) implied |= 1u << a;
+      else if (!fallback && ++unconditional == 2) return;
     }
     if (tests.empty()) return;
     // An implied token is taken only where no other arm holds.
@@ -2172,6 +2348,8 @@ class Emitter {
   // Whether the drive predicts any cell's arm.
   bool predicts() const { return !_prefixes.cells.empty() || !_guards.empty(); }
 
+  std::size_t prefix_row(std::uint32_t id) const { return id * (_cfg.terminals.size() + 1); }
+
   // The proved prefixes as tables, and the guards of the cells as code.
   void prefixes() {
     if (!predicts()) return;
@@ -2181,12 +2359,8 @@ class Emitter {
     // The rows of shifts one after another, and the arms of the plans.
     std::vector<const std::vector<std::uint8_t>*> rows(_prefixes.shifts.size());
     for (const auto& [row, number] : _prefixes.shifts) rows[number] = &row;
-    std::vector<std::size_t> rowAt;
     std::vector<std::uint8_t> shifts;
-    for (const auto* row : rows) {
-      rowAt.push_back(shifts.size());
-      shifts.insert(shifts.end(), row->begin(), row->end());
-    }
+    for (const auto* row : rows) shifts.insert(shifts.end(), row->begin(), row->end());
     table("::std::uint8_t", "kPrefixShifts", shifts);
     std::vector<const std::vector<std::array<std::uint32_t, 3>>*> plans(_prefixes.plans.size());
     for (const auto& [arms, number] : _prefixes.plans) plans[number] = &arms;
@@ -2195,7 +2369,7 @@ class Emitter {
     for (const auto* arms : plans) {
       for (const auto& arm : *arms)
         values.push_back("{" + std::to_string(arm[0]) + ", kPrefixShifts + " +
-                         std::to_string(rowAt[arm[1]]) + ", " + std::to_string(arm[2]) + "}");
+                         std::to_string(prefix_row(arm[1])) + ", " + std::to_string(arm[2]) + "}");
       planAt.push_back(static_cast<std::uint32_t>(values.size()));
     }
     table(engine("PrefixArm"), "kPrefixArms", values, 4, "{}");
@@ -2204,12 +2378,16 @@ class Emitter {
       array("::std::uint32_t", "kStack" + std::to_string(number), stack);
     std::vector<std::string> routes(_prefixes.paths.size());
     for (const auto& [path, number] : _prefixes.paths) {
-      values.clear();
-      for (const auto& [mode, terminal] : path.tokens)
-        values.push_back("{" + std::to_string(mode) + ", " + std::to_string(terminal) + "}");
       const auto name = std::to_string(number);
-      array("::std::array<::std::uint16_t, 2>", "kThrough" + name, values);
-      line("constexpr PrefixPath kPath", name, "{kStack", path.stack, ", kThrough", name, "};");
+      if (path.stack == kNone) {
+        line("constexpr PrefixPath kPath", name, "{};");
+      } else {
+        values.clear();
+        for (const auto& [mode, terminal] : path.tokens)
+          values.push_back("{" + std::to_string(mode) + ", " + std::to_string(terminal) + "}");
+        array("::std::array<::std::uint16_t, 2>", "kThrough" + name, values);
+        line("constexpr PrefixPath kPath", name, "{kStack", path.stack, ", kThrough", name, "};");
+      }
       routes[number] = "{" + std::to_string(path.plan) + ", &kPath" + name + "}";
     }
     array("PrefixRoute", "kPrefixRoutes", routes, 8, "{}");
@@ -2289,6 +2467,7 @@ class Emitter {
   struct Row {
     std::vector<Cell> cells;
     std::uint32_t otherwise = 0;
+    std::uint32_t mutedRow = 0;
   };
   std::vector<Row> _rows;
   std::vector<Cell> _loose;
@@ -2303,6 +2482,7 @@ class Emitter {
   // reads and shifts are written per state.
   std::vector<std::uint16_t> _enters;
   bool _perState = false;
+  bool _muted = false;
   std::vector<TieCheck> _ties;
   std::vector<std::uint16_t> _words;
   Interned<std::vector<std::uint16_t>> _lists{_words};
@@ -2315,10 +2495,7 @@ class Emitter {
   // Per nonterminal, whether every site of it leads to one state and adds
   // one entry.
   std::vector<bool> _single;
-  // Per state, the states a shift or a goto leads to it from, and the frames
-  // it drops plus one where it only ends a turn of a list; the turns told so
-  // far; per nonterminal, the turns its sites end: one for all, or for some.
-  std::vector<std::vector<std::uint32_t>> _preds;
+  // Per state, the frames it drops plus one where it ends a list turn.
   std::vector<std::uint32_t> _tails;
   std::map<std::pair<std::uint32_t, std::uint32_t>, Turn> _turns;
   struct Ends {

@@ -28,14 +28,17 @@ namespace cursiv::engine::gen {
 
 namespace {
 
-bool has_letter(std::string_view text) {
+std::size_t keyword_length(std::string_view text) {
+  std::size_t length = 0;
+  bool letter = false;
   while (!text.empty()) {
     std::size_t width = 0;
     const char32_t cp = scalarAt(text.data(), text.size(), width);
-    if (unicode::within(unicode::kL, std::size(unicode::kL), cp)) return true;
+    letter = letter || unicode::within(unicode::kL, std::size(unicode::kL), cp);
+    ++length;
     text.remove_prefix(width ? width : 1);
   }
-  return false;
+  return letter ? length : 0;
 }
 
 // One Oniguruma character class for the grammar's word continuations.
@@ -122,18 +125,19 @@ std::vector<GrammarWord> textmate_keywords(const Cfg& cfg, const Packed& packed)
 }
 
 std::string textmate_keyword_match(std::vector<GrammarWord> words, const ImageClassDesc& bound) {
-  std::erase_if(words, [](const GrammarWord& k) { return !has_letter(k.text); });
-  std::ranges::sort(words, [](const GrammarWord& a, const GrammarWord& b) {
-    return a.text.size() != b.text.size() ? a.text.size() > b.text.size()
-                                          : dictionary_before(a.text, b.text);
+  std::vector<std::pair<std::size_t, GrammarWord>> ranked;
+  ranked.reserve(words.size());
+  for (const auto& word : words)
+    if (auto length = keyword_length(word.text)) ranked.emplace_back(length, word);
+  std::ranges::sort(ranked, [](const auto& a, const auto& b) {
+    return a.first != b.first ? a.first > b.first : dictionary_before(a.second.text, b.second.text);
   });
   // Equal spellings share the broadest case setting.
-  auto end = words.begin();
-  for (const GrammarWord& word : words) {
-    if (end != words.begin() && end[-1].text == word.text) end[-1].folded |= word.folded;
-    else *end++ = word;
+  words.clear();
+  for (const auto& [length, word] : ranked) {
+    if (!words.empty() && words.back().text == word.text) words.back().folded |= word.folded;
+    else words.push_back(word);
   }
-  words.erase(end, words.end());
   // An empty pattern would stop the colouring of every line.
   if (words.empty()) return "(?!)";
   const std::string chars = word_class(bound);

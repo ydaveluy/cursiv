@@ -2,6 +2,7 @@
 // they closed, each record running the code of its element.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -113,6 +114,8 @@ struct AstTables {
   const std::uint32_t* caretAt = nullptr;
   const std::uint32_t* caretWord = nullptr;
   const std::uint64_t* caretSets = nullptr;
+  // Reads paired writes and long lists when the records match their shape.
+  NodeId (*readDirect)(AstBuilder&, NodeId first, NodeId last) = nullptr;
 };
 
 class AstBuilder {
@@ -132,20 +135,58 @@ class AstBuilder {
   static constexpr NodeCount kStopRecords = 64 * 1024;
   // Whether a repair invented the text of record `id`: the token itself, or
   // one of those a data rule read.
-  [[nodiscard]] bool invented(NodeId id) const;
+  [[nodiscard]] bool invented(NodeId id);
+
+  static constexpr auto pending = [](auto...) { return kNoNode; };
+
+  template <class Pair, class List>
+  NodeId read(NodeId first, NodeId last, std::span<const DeferredWrite> writes,
+              std::span<const AstRecord> records, Pair pair, List list) {
+    const auto writeCount = static_cast<std::uint32_t>(writes.size());
+    const auto elementCount = writeCount + static_cast<std::uint32_t>(records.size());
+    const CstNode* node = &cst[first];
+    NodeId id = first;
+    for (; id <= last; throwIfCancelled(stop)) {
+      const auto end = id + std::min(last - id, kStopRecords - 1);
+      for (; id <= end; ++node, ++id) {
+        const auto element = node->element();
+        if (element < writeCount) {
+          NodeId close = pair(element, id, node);
+          if (close == kNoNode && _top == _limit) [[unlikely]] {
+            auto growth = static_cast<std::size_t>(_limit - _base);
+            close = list(element, id, node, growth);
+            if (close == kNoNode) grow(growth);
+          }
+          if (close == kNoNode) {
+            const auto [action, member] = writes[element];
+            *_top++ = {id, action, member, nullptr};
+          } else {
+            node += close - id;
+            id = close;
+          }
+        } else if (element < elementCount) {
+          const AstRecord& record = records[element - writeCount];
+          record.run(*this, id, *node, record.write);
+        }
+      }
+    }
+    return id;
+  }
 
   CURSIV_ALWAYS_INLINE void push(const Pending& item) {
-    if (_top == _limit) [[unlikely]]
-      grow();
+    if (_top == _limit) [[unlikely]] grow();
     *_top++ = item;
   }
-  // Where the values read inside record `id` begin: records close in order,
-  // so they are on top.
-  [[nodiscard]] CURSIV_ALWAYS_INLINE Pending* inside(NodeId id, const CstNode& node) const {
+  // Visits the pending values inside the record from the top down and returns the first.
+  template <class Visit>
+  [[nodiscard]] CURSIV_ALWAYS_INLINE Pending* inside(NodeId id, const CstNode& node, Visit visit) const {
     Pending* first = _top;
     const NodeId begin = id - (node.subtreeSize - 1);
-    while (first[-1].record + 1 > begin) --first;
+    while (first[-1].record + 1 > begin) visit(*--first);
     return first;
+  }
+  [[nodiscard]] Pending* inside(NodeId id, const CstNode& node) const {
+    return inside(id, node, [](const Pending&) {});
   }
   [[nodiscard]] Pending* inside(NodeId id) const { return inside(id, cst[id]); }
   [[nodiscard]] const Pending* top() const { return _top; }
@@ -173,21 +214,20 @@ class AstBuilder {
   // The texts of the parts of record `id`, in order, trivia left out: its
   // tokens, and each rule read inside it whose text is converted as one part,
   // converted. Valid until the next call; false where a conversion failed.
-  [[nodiscard]] bool parts(NodeId id, std::span<const std::string_view>& out);
+  [[nodiscard]] bool parts(NodeId id, std::span<const std::string_view>& out, bool forConverter = true);
   // Texts as one: a view of the source where they all touch, else text the
   // tree keeps.
   [[nodiscard]] std::string_view join(std::span<const std::string_view> parts);
   // The text record `id` denotes: its parts joined, through its own
   // conversions. A language that converts no text on the way reads a token
   // here.
-  [[nodiscard]] CURSIV_ALWAYS_INLINE bool denoted(NodeId id, std::string_view& out) {
+  [[nodiscard]] CURSIV_ALWAYS_INLINE bool denoted(NodeId id, std::string_view& out, bool forConverter = false) {
     const CstNode& top = cst[id];
     if (tables.texts && tables.texts[element(top)].convert != nullptr) [[unlikely]]
-      return converted(id, out);
-    if (top.subtreeSize != 1) return joined(id, out);
+      return converted(id, out, forConverter);
+    if (top.subtreeSize != 1) return joined(id, out, forConverter);
     out = cst.text(top);
-    // A token with no text is a repair's.
-    return !(out.empty() && top.isRecovered());
+    return forConverter ? top.hasMatchedText() : !(out.empty() && top.isRecovered());
   }
   // The value of type `type` that record `id` gives, or the one record under
   // it that does, written to the `optional` at `out`.
@@ -207,8 +247,8 @@ class AstBuilder {
   AstBuilder(const AstBuilder&) = delete;
   AstBuilder& operator=(const AstBuilder&) = delete;
 
-  void run(NodeId first, NodeId root);
-  void grow();
+  NodeId run(NodeId first, NodeId last);
+  void grow(std::size_t extra = 1);
   [[nodiscard]] NodeId payload_below(NodeId id) const;
 
   // The element of a record that has one, else the one past the last, which
@@ -220,8 +260,8 @@ class AstBuilder {
   }
   // The tokens of record `id`, a view of the source where they all touch;
   // false where a repair invented one.
-  [[nodiscard]] bool joined(NodeId id, std::string_view& out);
-  [[nodiscard]] bool converted(NodeId id, std::string_view& out);
+  [[nodiscard]] bool joined(NodeId id, std::string_view& out, bool forConverter);
+  [[nodiscard]] bool converted(NodeId id, std::string_view& out, bool forConverter);
 
   // A record whose parts are being gathered: how many records under it are
   // still to read, the last first, where its parts begin, and the largest
@@ -230,7 +270,7 @@ class AstBuilder {
     NodeId record;
     NodeId begin;
     NodeCount left;
-    bool grouped;
+    bool grouped, forConverter;
     std::size_t base;
     ParseResultBuilder::Joined kept{};
   };
@@ -239,7 +279,9 @@ class AstBuilder {
   std::unique_ptr<Reading> _reading;
   std::vector<std::string_view> _parts;
   std::vector<Gathering> _gathering;
+  // Invented leaves in [cst.entryBegin(), _unchecked), in record order.
   std::vector<NodeId> _invented;
+  NodeId _unchecked = cst.entryBegin();
   // The waiting values, the last read on top: in `_small` until a tree needs
   // more.
   static constexpr std::size_t kSmallStack = 64;

@@ -23,19 +23,6 @@
 
 namespace cursiv::engine::gen {
 
-// One terminal ending in a state.
-struct LexAccept {
-  std::uint16_t term = 0;
-  // Bytes the walk read past the token's end to know it ended.
-  std::uint8_t back = 0;
-  LexTest guard = LexTest::none;
-  // The pending conditions of a waits guard or the entry of a matcher branch.
-  std::uint16_t waits = 0;
-  // It ends a branch of its terminal that reads one literal.
-  bool literal = false;
-  friend auto operator<=>(const LexAccept&, const LexAccept&) = default;
-};
-
 // Whether literal `n` reads only where no word goes on past it: a keyword
 // whose spelling ends in the grammar's word class.
 inline bool word_guarded(const GrammarImage& image, const ImageNode& n) {
@@ -45,14 +32,20 @@ inline bool word_guarded(const GrammarImage& image, const ImageNode& n) {
                                (n.flags & kLitFolded) != 0);
 }
 
-// The matcher of the terminals the lexer's automaton reads the first bytes
-// of only: an automaton of its own, whose accepts are exits, and per entry
-// its start state. A matched terminal has at least one matcher branch.
-struct LexMatcher {
+// A DFA over byte classes with shared sets of endings. State 0 is dead
+// and acceptance set 0 is empty.
+struct LexAutomaton {
   std::array<std::uint8_t, 256> classOf{};
   unsigned nclasses = 0;
   std::vector<std::uint16_t> next;
-  std::vector<std::vector<LexAccept>> accepts;
+  std::vector<std::uint16_t> acceptSet;
+  std::vector<std::vector<LexAccept>> acceptSets;
+  [[nodiscard]] unsigned nstates() const { return static_cast<unsigned>(acceptSet.size()); }
+  [[nodiscard]] const auto& endings(std::size_t state) const { return acceptSets[acceptSet[state]]; }
+};
+
+// Each matcher entry starts in its own state. Accepting branches name exits.
+struct LexMatcher : LexAutomaton {
   std::vector<MatchExit> exits;
   std::vector<std::uint16_t> entries;
   std::vector<bool> matched;
@@ -82,14 +75,7 @@ struct LexPaths {
   std::array<std::uint8_t, 256> openers{};
 };
 
-struct LexDfa {
-  std::array<std::uint8_t, 256> classOf{};
-  unsigned nclasses = 0;
-  // `next[state * nclasses + class]`; state 0 is dead, state 1 the start.
-  std::vector<std::uint16_t> next;
-  // Per state, its entry of `acceptSets`; entry 0 is empty.
-  std::vector<std::uint16_t> acceptSet;
-  std::vector<std::vector<LexAccept>> acceptSets;
+struct LexDfa : LexAutomaton {
   // Per state, the terminals that end in it or past it.
   std::vector<Bits> reach;
   LexPaths paths;
@@ -101,10 +87,6 @@ struct LexDfa {
   // lists of (monitor, whether it must not match, the monitor's state).
   std::vector<LexMonitor> monitors;
   std::vector<std::vector<std::array<std::uint32_t, 3>>> waits;
-
-  [[nodiscard]] unsigned nstates() const {
-    return static_cast<unsigned>(acceptSet.size());
-  }
 };
 
 struct Terminal;
@@ -178,7 +160,7 @@ class LexAutomatonBuilder {
   // `waits` with a test begun, or moved on by a byte, or at the end of
   // input: false where a test fails.
   [[nodiscard]] bool begun(Waits& waits, const Test& test) const;
-  [[nodiscard]] bool moved(Waits& waits, unsigned byte) const;
+  [[nodiscard]] bool moved(const Waits& waits, unsigned byte, Waits& left) const;
   [[nodiscard]] bool ended(const Waits& waits) const;
   // A state where what is read ends as `accept` once no test waits.
   using End = std::pair<std::uint32_t, LexAccept>;
@@ -195,7 +177,7 @@ class LexAutomatonBuilder {
 
   // The automaton read from each NFA state of `starts`, made its own start:
   // dead state 0, the first start 1.
-  [[nodiscard]] LexDfa automaton(std::vector<std::uint32_t>& starts) const;
+  void automaton(std::vector<std::uint32_t>& starts, LexAutomaton& dfa) const;
 
   // Adds the first bytes of `body` as `_term`, each end of them accepted
   // with `guard`.

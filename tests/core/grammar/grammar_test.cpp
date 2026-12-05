@@ -2324,6 +2324,12 @@ void run() {
   expect(support::dump_expr<decltype(!GrammarSpec::byte)>(), "!\\C", "no byte");
   expect(support::dump_expr<decltype(~GrammarSpec::cr<"a">)>(), "\\p{^a}",
          "complemented scalars");
+  const auto braced = support::dump_expr<decltype(~GrammarSpec::cr<"}😀">)>();
+  expect(braced, R"(\p{^\}\u{1f600}})", "literal and escape closing braces");
+  expect(cursiv::engine::gen::dump_wrapped("Item: " + braced + " | 'a';", 12),
+         "Item: " + braced + "\n    | 'a';\n", "alternative after a closing brace");
+  expect(support::dump_expr<decltype(GrammarSpec::uc::L | GrammarSpec::cr<"|">)>(),
+         R"(\p{L\|})", "literal property separator");
   expect(
       support::dump_expr<decltype(GrammarSpec::uc::L | GrammarSpec::uc::Nd)>(),
       "\\p{L|Nd}", "properties");
@@ -2569,6 +2575,8 @@ void run() {
          "      doc here\n"
          "      */ x;\n",
          "wrap fills a doc's prose");
+  expect(support::dump_expr<decltype(GrammarSpec::kw<"close">.doc<"Ends */ here.">())>(),
+         R"(/** Ends *\/ here. */ "close")", "a delimiter in the prose stays inside the comment");
 }
 
 }  // namespace dump
@@ -2673,6 +2681,8 @@ void documented_words(const cursiv::Parser& parser) {
              R"((?<![a-z])(end!|end(?![a-z])))", "only a word ending in the word class checks its right boundary");
   expect(cursiv::engine::gen::textmate_keyword_match({{"ss", true}, {"Σ", true}}, {}) ==
              "([sS][sS]|[Σσς])", "TextMate captures a folded word using the lexer's scalar cases");
+  expect(cursiv::engine::gen::textmate_keyword_match({{"K", true}, {"k!"}}, {}).starts_with("(k!|"),
+         "TextMate matches k! before the folded Kelvin sign");
   expect(cursiv::engine::gen::with_keyword_match(
              R"({"repositor\u0079":{"keywords":{"\u006datch":"old","name":"keep"}}})", "new") ==
              R"({"repositor\u0079":{"keywords":{"\u006datch":"new","name":"keep"}}})",

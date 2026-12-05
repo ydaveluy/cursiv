@@ -83,15 +83,18 @@ struct PackedAction {
   std::uint32_t rivals = 0;
 
   // Actions share code when they treat the stack, tree, gap and indentation alike.
-  using Key = std::tuple<Kind, std::uint32_t, std::uint32_t, std::uint16_t, Nesting>;
+  using Key = std::tuple<Kind, std::uint32_t, std::uint32_t, std::uint32_t, std::uint16_t, Nesting>;
   Key key(const Cfg& cfg) const {
-    return {kind, value, entry, gap, cfg.nesting(terminal)};
+    return {kind, value, entry, hops, gap, cfg.nesting(terminal)};
   }
 };
 
 struct PackedState {
   // Its row among the modes.
   std::uint16_t mode = 0;
+  // A bracket may admit a line ending that the state's own scope excludes.
+  std::uint16_t mutedMode = kNoMode;
+  bool indents = false;
   // The production it reduces without reading a token, if any.
   std::uint32_t reduce = kNone;
   // Ascending terminals.
@@ -121,12 +124,14 @@ struct PackedState {
   template <class Each>
   void eachMode(Each each) const {
     each(mode);
+    if (mutedMode != kNoMode) each(mutedMode);
     if (again != kNoMode) each(again);
     for (const auto& a : actions)
       if (a.kind == PackedAction::Kind::reread) each(static_cast<std::uint16_t>(a.value));
   }
-  // As `LrState::doubted`.
+  // As `LrState::doubted` and `LrState::through`.
   std::vector<std::uint16_t> doubted;
+  std::vector<std::uint16_t> through;
   // The trivia scopes its tokens are read under, a bit a scope.
   std::uint64_t scopes = 1;
   // What a symbol read into it over the left operand of a left recursion
@@ -154,6 +159,7 @@ struct Packed {
     return LexBlocks{lexNext.data(), nextBlocks.data()}.at(nextOf[state], byteClass[byte]);
   }
   std::vector<std::uint16_t> lexAccept;
+  std::vector<std::vector<LexAccept>> acceptSets;
   std::vector<std::uint8_t> lexRun;
   std::vector<std::uint8_t> runSets;
   std::vector<std::uint16_t> lexWin;
@@ -171,7 +177,6 @@ struct Packed {
   // it has an action for, and those whose insertion there may be required.
   std::vector<std::uint64_t> terminalSets;
   std::vector<std::uint16_t> lexReachOf;
-  std::vector<std::uint16_t> lexTieEnds;
   std::vector<std::uint16_t> followOf;
   // The sets of the line's terminal and its copies, and of the trivia whose
   // line ends end a line.
@@ -192,9 +197,7 @@ struct Packed {
   // them.
   std::vector<LexMonitor> monitors;
   std::vector<std::vector<std::array<std::uint32_t, 3>>> waits;
-  std::vector<Trivia> terminalTrivia;
   std::vector<std::uint8_t> terminalRank;
-  std::vector<std::uint32_t> terminalEntry;
   std::vector<std::uint16_t> terminalElement;
 
   // The automaton, unit steps taken out: states numbered from the start, and
@@ -278,19 +281,17 @@ struct Packed {
   // Per production, what it can find written when it closes its record:
   // `kRecordEmpty`, `kRecordLone`, `kRecordSeveral`.
   std::vector<std::uint8_t> shapes;
-  // `(own, site)`: the entry of a record closed with `own` once its call
-  // site adds `site`.
-  std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> composed;
-  // `(outer, inner)`: the entry of a lone child's record, `inner`, taken over
-  // by the record closed with `outer` around it.
-  std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> fused;
+  // Both tables map (outer, inner) to their combined entry.
+  using Fusions = std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t>;
+  Fusions composed;  // A call site around a production's own record.
+  Fusions fused;     // A record around its lone child.
 
   // The entry a production closing `own` leaves at a call site that adds
   // `site`; either may be none.
   [[nodiscard]] std::uint32_t closed(std::uint32_t own, std::uint32_t site) const {
     if (own == kNone) return site;
     if (site == kNone) return own;
-    return composed.at({own, site});
+    return composed.at({site, own});
   }
 
   // What the generator says of the grammar without refusing it.
@@ -300,6 +301,10 @@ struct Packed {
 // Interned prefix proofs and their decisions by cell, frame depth and state,
 // with the walks they are made of, each read once.
 struct PrefixPredictions {
+  explicit PrefixPredictions(const Packed& packed);
+  std::vector<std::uint32_t> ancestors(std::uint32_t state, std::uint32_t depth,
+                                       std::size_t limit) const;
+  std::vector<std::vector<std::uint32_t>> predecessors;
   static constexpr std::uint8_t kUnread = 0xFF;
   // From a goto site with a token held: shifted after `steps`, or gone
   // `missing` frames under the site's state to go on `lhs`, or stopped.
@@ -328,13 +333,15 @@ struct PrefixPredictions {
       return text(a) < text(b);
     }
   };
-  // By next token, whether a reader shifts it: 0 it reads it not, 1 it
-  // reads it without a known shift, 2 it shifts it. Its walks that go under
-  // it apart, by nonterminal, and the depth the first in reading order goes to.
+  // Shifts by terminal: 0 refuses, 1 is unknown, 2 shifts. In loops, 3 shifts
+  // back to the same stack. Walks below the stack are grouped by nonterminal,
+  // with the first depth in reading order in deeper.
   struct Row {
     const std::vector<std::uint8_t>* shifts = nullptr;
     const std::vector<Under>* under = nullptr;
     std::uint32_t deeper = 0;
+    const std::vector<std::uint8_t>* loops = nullptr;
+    std::uint16_t exitMode = kNoMode;
   };
   // A goto site's climbs. Where its target reads a token, `columns` places a
   // token's climb by the target's one action on it; where the target reduces
@@ -347,11 +354,11 @@ struct PrefixPredictions {
   // The walks every cell's prediction shares, dropped once the cells are
   // predicted.
   struct Cache {
-    std::vector<std::vector<std::uint32_t>> predecessors;
     std::unordered_map<std::uint64_t, Site> sites;
     std::vector<Bits> tied;
     std::vector<std::uint32_t> readerOf;
-    std::vector<std::uint32_t> visited;
+    struct Visit { std::uint32_t generation = 0; bool plain = false; };
+    std::vector<Visit> visited;
     std::uint32_t generation = 0;
     std::vector<std::vector<std::uint32_t>> actions;
     // By reader's stack, the frames under it last; the parts of rows, each once.
@@ -361,6 +368,8 @@ struct PrefixPredictions {
   };
   Cache cache;
   std::map<std::vector<std::uint8_t>, std::uint32_t, BytesLess> shifts;
+  // Repetition readers follow the lexical modes: entry mode, shift row and exit mode.
+  std::map<std::array<std::uint32_t, 3>, std::uint32_t> readers;
   std::map<std::vector<std::array<std::uint32_t, 3>>, std::uint32_t> plans;
   std::map<std::vector<std::uint32_t>, std::uint32_t> stacks;
   struct Path {

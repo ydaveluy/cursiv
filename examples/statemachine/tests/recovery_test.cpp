@@ -17,6 +17,21 @@ void run(Lane& lane) {
   lane.lang = "statemachine";
   const std::unique_ptr<cursiv::Parser> engine =
       sm::generated::SM::createParser();
+  for (const std::string_view suffix : {"", "\n"}) {
+    std::string text = "statemachine Lamp\ninitialState Off\nstate Off\nen";
+    const auto end = text.size();
+    text += suffix;
+    const auto result = engine->parse(text);
+    const auto* model = result.valueAs<sm::ast::Statemachine>();
+    CHECK(model && model->states.size() == 1 && model->states.front()->transitions.empty());
+    CHECK(result.accepted && result.diagnostics.size() == 1);
+    if (result.diagnostics.size() == 1) {
+      const auto& d = result.diagnostics.front();
+      CHECK(d.kind == cursiv::DiagnosticKind::Replaced && d.begin == end - 2 && d.end == end);
+      const auto spellings = engine->getGrammar().terminalSpellings(d.element);
+      CHECK(!spellings.empty() && spellings.front() == "end");
+    }
+  }
   {
     const auto seed = document("valid.statemachine");
     const auto before = engine->parse(seed);

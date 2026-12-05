@@ -87,6 +87,7 @@ class TranslatingParser final : public Parser {
     if (translation == nullptr)
       return _parser->nextFeaturesAt(cst, at, resume, out, cancelToken);
     throwIfCancelled(cancelToken);
+    if (resume < at) return;
     // A caret strictly inside a replaced piece would split its spelling.
     const auto from = translation->translated(at);
     const auto to = translation->translated(resume);

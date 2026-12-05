@@ -147,6 +147,7 @@ TextRange SourceTranslation::original(TextRange range) const noexcept {
 
 std::optional<TextOffset> SourceTranslation::translated(
     TextOffset offset) const noexcept {
+  if (offset > _source.size()) return std::nullopt;
   const Piece* const next = after<kSource>(_pieces, offset);
   if (next != _pieces.data() + _pieces.size() && next->source.begin < offset)
     return std::nullopt;

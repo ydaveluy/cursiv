@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <queue>
 #include <utility>
+
+#include "cursiv/engine/grammar/Worklist.hpp"
 
 namespace cursiv::engine::gen {
 
@@ -24,6 +27,7 @@ Closers closers(const Cfg& cfg, const LrAutomaton& automaton) {
   const std::size_t nterms = cfg.terminals.size();
   const std::size_t nnts = cfg.nonterminals;
   const std::size_t nprods = prods.size();
+  if (nnts > KernelCost::kNone) throw Refused("the grammar has too many nonterminals");
 
   // The fewest tokens each nonterminal reads. The cheapest one not priced yet
   // gets no cheaper, so a production is read once, when the last nonterminal
@@ -60,9 +64,12 @@ Closers closers(const Cfg& cfg, const LrAutomaton& automaton) {
   }
 
   // What each item still reads at least.
-  std::vector<std::uint32_t> itemAt(nprods + 1, 0);
-  for (std::uint32_t p = 0; p < nprods; ++p)
-    itemAt[p + 1] = itemAt[p] + static_cast<std::uint32_t>(prods[p].rhs.size()) + 1;
+  std::vector<std::size_t> itemAt(nprods + 1, 0);
+  for (std::size_t p = 0; p < nprods; ++p) {
+    if (prods[p].rhs.size() > std::numeric_limits<decltype(KernelCost::dot)>::max())
+      throw Refused("a production has too many symbols");
+    itemAt[p + 1] = itemAt[p] + prods[p].rhs.size() + 1;
+  }
   std::vector<std::uint64_t> rest(itemAt[nprods], 0);
   for (std::uint32_t p = 0; p < nprods; ++p)
     for (std::size_t i = prods[p].rhs.size(); i-- > 0;)
@@ -84,24 +91,18 @@ Closers closers(const Cfg& cfg, const LrAutomaton& automaton) {
     return false;
   };
   {
-    std::vector<std::uint32_t> work;
-    std::vector<bool> queued(nprods, false);
+    Worklist work(nprods);
+    std::vector<bool> shortest(nprods, false);
     for (std::uint32_t p = 0; p < nprods; ++p)
       if (yield[prods[p].lhs] != kInf && rest_of(p, 0) == yield[prods[p].lhs]) {
-        work.push_back(p);
-        queued[p] = true;
+        work.add(p);
+        shortest[p] = true;
       }
-    std::vector<bool> shortest = queued;
     while (!work.empty()) {
-      const std::uint32_t p = work.back();
-      work.pop_back();
-      queued[p] = false;
+      const std::uint32_t p = work.take();
       if (!first_from(p, 0, first[prods[p].lhs])) continue;
       for (const std::uint32_t reader : readers[prods[p].lhs])
-        if (shortest[reader] && !queued[reader]) {
-          queued[reader] = true;
-          work.push_back(reader);
-        }
+        if (shortest[reader]) work.add(reader);
     }
   }
 
@@ -127,63 +128,58 @@ Closers closers(const Cfg& cfg, const LrAutomaton& automaton) {
       if (is_terminal(s) || !out.nullable[index_of(s)] || list[index_of(s)]) break;
       ++skippable[p];
     }
-  struct Item {
-    std::uint32_t prod;
-    std::uint32_t dot;
+  const auto needed = [&](std::uint32_t prod, std::uint32_t dot) {
+    if (prod != 0 && dot <= skippable[prod]) return kInf;
+    if (dot == 1 && turns[prod]) return kInf;
+    return rest_of(prod, dot);
   };
-  const auto needed = [&](Item it) {
-    if (it.prod != 0 && it.dot <= skippable[it.prod]) return kInf;
-    if (it.dot == 1 && turns[it.prod]) return kInf;
-    return rest_of(it.prod, it.dot);
-  };
-  const std::vector<std::vector<std::uint32_t>>& of = cfg.productionsOf;
-  std::vector<bool> opened(nnts, false);
+  VisitMarks opened;
   std::vector<std::uint32_t> open;
-  std::vector<Item> items;
+  std::vector<Symbol> shortest;
   out.rows.assign(automaton.states.size(), Bits(nterms));
   for (std::size_t s = 0; s < automaton.states.size(); ++s) {
-    // The kernel and what its closure adds.
-    items.clear();
-    for (const auto& [prod, dot] : automaton.states[s].kernel) items.push_back({prod, dot});
-    for (std::size_t at = 0; at < items.size(); ++at) {
-      const std::vector<Symbol>& rhs = prods[items[at].prod].rhs;
-      if (items[at].dot >= rhs.size() || is_terminal(rhs[items[at].dot])) continue;
-      const std::uint32_t nt = index_of(rhs[items[at].dot]);
-      if (opened[nt]) continue;
-      opened[nt] = true;
-      open.push_back(nt);
-      for (const std::uint32_t p : of[nt]) items.push_back({p, 0});
-    }
-    for (const std::uint32_t nt : open) opened[nt] = false;
-    open.clear();
-
+    const auto& kernel = automaton.states[s].kernel;
     std::uint64_t need = kInf;
-    for (const Item it : items) need = std::min(need, needed(it));
+    for (const auto& [prod, dot] : kernel) need = std::min(need, needed(prod, dot));
+    if (need == 0 || need == kInf) continue;
     Bits& row = out.rows[s];
-    if (need != 0 && need != kInf)
-      for (const Item it : items)
-        if (needed(it) == need) first_from(it.prod, it.dot, row);
-    // An item set aside counts where it shifts one of them.
-    const Bits due = row;
-    const auto counted = [&](Item it) {
-      const std::uint64_t own = needed(it);
-      const std::vector<Symbol>& rhs = prods[it.prod].rhs;
-      if (own != kInf || it.dot >= rhs.size()) return own;
-      const Symbol t = rhs[it.dot];
-      return is_terminal(t) && due.test(t) ? rest_of(it.prod, it.dot) : kInf;
-    };
+    for (const auto& [prod, dot] : kernel)
+      if (needed(prod, dot) == need) first_from(prod, dot, row);
+    if (need == 1) continue;
+    // Only a shorter direct shift in the closure can narrow this row.
+    opened.next();
+    shortest.clear();
     std::uint64_t least = need;
-    for (const Item it : items) least = std::min(least, counted(it));
-    if (least < need) {
+    const auto visit = [&](std::uint32_t prod, std::uint32_t dot) {
+      if (dot == prods[prod].rhs.size()) return;
+      const Symbol symbol = prods[prod].rhs[dot];
+      if (!is_terminal(symbol)) {
+        if (opened.first(index_of(symbol))) open.push_back(index_of(symbol));
+        return;
+      }
+      const auto cost = rest_of(prod, dot);
+      if (cost >= need || cost > least || !row.test(symbol)) return;
+      if (cost < least) shortest.clear();
+      least = cost;
+      shortest.push_back(symbol);
+    };
+    for (const auto& [prod, dot] : kernel) visit(prod, dot);
+    while (!open.empty()) {
+      const auto nt = open.back();
+      open.pop_back();
+      for (const auto prod : cfg.productionsOf[nt]) visit(prod, 0);
+    }
+    if (!shortest.empty()) {
       row.clear();
-      for (const Item it : items)
-        if (counted(it) == least) row.set(prods[it.prod].rhs[it.dot]);
+      for (const Symbol t : shortest) row.set(t);
     }
   }
 
   // Each state's kernel, and the nonterminals each production begins with.
+  out.kernels.reserve(automaton.states.size());
   for (const auto& state : automaton.states) {
     std::vector<std::uint64_t>& kernel = out.kernels.emplace_back();
+    kernel.reserve(state.kernel.size());
     for (const auto& [prod, dot] : state.kernel) {
       const std::vector<Symbol>& rhs = prods[prod].rhs;
       const bool reads = dot < rhs.size() && !is_terminal(rhs[dot]);
@@ -191,7 +187,7 @@ Closers closers(const Cfg& cfg, const LrAutomaton& automaton) {
           KernelCost{.lhs = dot == 0 ? KernelCost::kAccept : static_cast<std::uint16_t>(prods[prod].lhs),
                      .symbol = reads ? static_cast<std::uint16_t>(index_of(rhs[dot])) : KernelCost::kNone,
                      .dot = static_cast<std::uint16_t>(dot),
-                     .rest = capped(rest_of(prod, dot))}
+                     .tail = capped(rest_of(prod, dot + reads))}
               .packed());
     }
   }

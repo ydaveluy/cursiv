@@ -77,6 +77,14 @@ struct Suite : cursiv::GrammarSpec {
   // A dash, a tilde and eight letters or more as one token, which only a
   // condition that begins a token earlier reads.
   struct DASHED : terminal<lit<"-~"> + repeat<8, 8>(cr<"a-v">) + many(cr<"a-v">)> {};
+  // The same with digits, which no keyword spells.
+  struct NUMBERED : terminal<lit<"-~"> + repeat<8, 8>(cr<"0-9">) + many(cr<"0-9">)> {};
+  struct DIGITS : terminal<some(cr<"0-9">)> {};
+  // A letter of a to f, a dash as a token of its own, and either with the
+  // text up to a semicolon, read only after `runon:`.
+  struct LETTER : terminal<cr<"a-f">> {};
+  struct DASH : terminal<lit<"-">> {};
+  struct RUNON : terminal<(cr<"a-f"> | lit<"-">) + many(cr<"^;">)> {};
   // Counts of `w` read only at the end of the text, a long one and a short one.
   struct LAST : terminal<repeat<1, 32>(repeat<1, 32>(lit<"w">)) + eof> {};
   struct FEW : terminal<repeat<1, 8>(repeat<1, 8>(lit<"w">)) + eof> {};
@@ -87,6 +95,14 @@ struct Suite : cursiv::GrammarSpec {
   struct END_UTF8 : terminal<some(lit<"é">) + &(lit<"→"> + eof)> {};
   struct END_OTHER : terminal<some(lit<"wx">) + &(lit<";;"> + eof)> {};
   struct LONG : terminal<some(lit<"a">) + lit<"b">> {};
+  // A group whose body reads two ways until it closes, in a list that reads
+  // two ways to its end.
+  struct Nested;
+  struct NestedItem : rule<ref<Nested> | lit<"a">> {};
+  struct NestedTwinItem : rule<ref<Nested> | lit<"a">> {};
+  struct NestedBody : rule<many(ref<NestedItem>)> {};
+  struct NestedTwin : rule<many(ref<NestedTwinItem>)> {};
+  struct Nested : rule<lit<"("> + (ref<NestedBody> | ref<NestedTwin>) + lit<")">> {};
   struct Root
       : rule<create<ast::Items>(
             (lit<"path:"> + many(append<&ast::Items::items>(ref<PathItem>))) |
@@ -102,6 +118,17 @@ struct Suite : cursiv::GrammarSpec {
                 (&(lit<"x"> + ref<DASHED>) + lit<"x"> + lit<"-"> + lit<"~"> +
                  assign<&ast::Item::name>(ref<ID>)) |
                 (lit<"x"> + lit<"-"> + lit<"~"> + lit<";">)))) |
+            (lit<"crossnum:"> + append<&ast::Items::items>(create<ast::Item>(
+                (&(lit<"x"> + ref<NUMBERED>) + lit<"x"> + lit<"-"> + lit<"~"> +
+                 assign<&ast::Item::name>(ref<DIGITS>)) |
+                (lit<"x"> + lit<"-"> + lit<"~"> + lit<";">)))) |
+            // A range of two letters or dashes, or three items of one.
+            (lit<"ranges:"> + many(append<&ast::Items::items>(create<ast::Item>(
+                assign<&ast::Item::name>(ref<LETTER> | ref<DASH>) +
+                option(lit<"-"> + assign<&ast::Item::size>(ref<LETTER> | ref<DASH>)))))) |
+            (lit<"runon:"> + append<&ast::Items::items>(create<ast::Item>(
+                assign<&ast::Item::name>(ref<RUNON>) + lit<";">))) |
+            (lit<"nested:"> + (ref<NestedBody> | ref<NestedTwin>)) |
              (lit<"last:"> + (ref<LAST> | lit<";">)) |
              (lit<"few:"> + (ref<FEW> | lit<";">)) |
              (lit<"mixedlast:"> + (ref<LAST_MIXED> | lit<";">)) |

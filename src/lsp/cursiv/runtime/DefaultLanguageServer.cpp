@@ -80,26 +80,18 @@ namespace cursiv {
 
 namespace {
 
-// Whether a closed document has saved content to fall back to: a URI the
-// content provider serves, or one the file system provider can answer for.
-[[nodiscard]] bool has_saved_content(const FileSystemProvider& files,
-                                     const TextDocumentContentProvider* content,
-                                     std::string_view uri) {
-  if (content != nullptr) {
-    const std::size_t colon = uri.find(':');
-    const std::string_view scheme =
-        uri.substr(0, colon == std::string_view::npos ? 0 : colon);
-    if (!scheme.empty() &&
-        std::ranges::any_of(content->schemes(), [&](const std::string& own) {
-          return foldedEqual(own, scheme);
-        }))
-      return true;
-  }
-  try {
-    return files.exists(uri);
-  } catch (const FileSystemError&) {
-    return false;
-  }
+// Whether the content provider serves a URI: such a document lives in the
+// server, with no file behind it.
+[[nodiscard]] bool served(const TextDocumentContentProvider* content,
+                          std::string_view uri) {
+  if (content == nullptr) return false;
+  const std::size_t colon = uri.find(':');
+  const std::string_view scheme =
+      uri.substr(0, colon == std::string_view::npos ? 0 : colon);
+  return !scheme.empty() &&
+         std::ranges::any_of(content->schemes(), [&](const std::string& own) {
+           return foldedEqual(own, scheme);
+         });
 }
 
 [[nodiscard]] bool names_trigger(
@@ -666,18 +658,24 @@ void DefaultLanguageServer::updateVersion(Document& document,
     announceDocument(document);
 }
 
-// Closing a tab is not deleting a file: the saved content replaces the buffer
-// and the document stays. Only a URI with nothing saved behind it, such as an
-// `untitled:` buffer or a notebook cell, leaves.
+// A closed tab returns its document to the file system. It leaves the store
+// where no file stands behind it, and is rebuilt where the saved text differs
+// from the buffer. It stays as it is where the content provider serves it,
+// where nothing was left unsaved, and where the file cannot be read.
 void DefaultLanguageServer::closeText(std::string_view uri,
                                       TextChanges& changes) const {
   const std::shared_ptr<Document> closing = _shared.documents->getDocument(uri);
   if (closing == nullptr) return;
-  const bool saved = has_saved_content(
-      *_shared.fileSystemProvider, _shared.textDocumentContentProvider.get(),
-      closing->uri);
-  changes.insert_or_assign(std::string(uri), !saved);
   closing->isOpen = false;
+  if (served(_shared.textDocumentContentProvider.get(), closing->uri)) return;
+  const FileSystemProvider& files = *_shared.fileSystemProvider;
+  try {
+    if (!files.exists(closing->uri))
+      changes.insert_or_assign(std::string(uri), true);
+    else if (files.readFile(closing->uri) != closing->textDocument().getText())
+      changes.insert_or_assign(std::string(uri), false);
+  } catch (const FileSystemError&) {  // NOLINT(bugprone-empty-catch)
+  }
 }
 
 // The handler is told with no lock held, as for the file operations: one that

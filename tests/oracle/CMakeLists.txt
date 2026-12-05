@@ -39,7 +39,7 @@ function(cursiv_rgram seed)
   # The generated code and checker share one unit, empty of parser code when
   # the grammar was refused. Recompile it after every generator run.
   set(source "")
-  foreach(unit Parser Explorer Repairer Transitions Ast Grammar Module)
+  foreach(unit Ast Parser Explorer Repairer Transitions Grammar Module)
     set(inc "${id}/generated/G/${unit}.cpp")
     string(APPEND source
         "#if __has_include(\"${inc}\")\n#include \"${inc}\"\n#endif\n")
@@ -59,8 +59,10 @@ function(cursiv_rgram seed)
   target_link_libraries(${id}_check PRIVATE rgramOracle cursiv::engine)
 endfunction()
 
-# One accepted seed per family and seeds that exposed disagreements with the oracle or CST invariants.
-set(_rgram_fixed 107 169 189 242 296 164 126 223 6946 9176 27043192 27044714 28110057)
+# One seed per family and regressions for parser verdicts, trees and exploration.
+set(_rgram_fixed 107 169 189 242 296 164 126 223 6946 9176 27043192 27044714
+                 28110057 28110000 28110065 28110077 28110498 28111269 28111445
+                 572345 584517 612581 660289)
 foreach(seed IN LISTS _rgram_fixed)
   cursiv_rgram(${seed})
   add_test(NAME rgram_${seed} COMMAND rgram${seed}_check)

@@ -47,7 +47,9 @@ Start with the first two guides, in order. Read the others when you need them.
 ## Before you start
 
 You need Git, CMake 3.30 or newer and a C++20 compiler with `std::format` and
-guaranteed tail calls (`musttail`). GCC 16 and Clang 22 are tested.
+guaranteed tail calls (`musttail`). CI uses GCC 16 and Clang 22 on Linux,
+Clang from MSYS2 CLANG64 on Windows, and Apple Clang from Xcode 26.4 or later
+on macOS.
 
 The VS Code extension needs [a few more tools](editor-integration.md). For
 WebAssembly, follow the [WASI setup](../recipes/wasm.md).

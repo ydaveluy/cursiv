@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -18,9 +19,9 @@
 #include "cursiv/GrammarActions.hpp"
 #include "cursiv/GrammarCost.hpp"
 #include "cursiv/GrammarDerivation.hpp"
-#include "cursiv/GrammarGuide.hpp"
 #include "cursiv/GrammarLexicon.hpp"
 #include "cursiv/GrammarModel.hpp"
+#include "cursiv/GrammarReading.hpp"
 
 namespace cursiv::fuzzer::detail {
 
@@ -29,6 +30,7 @@ inline constexpr unsigned kGrammarRepCap =
     4;                                        // extra rounds a repetition takes
 inline constexpr unsigned kGrammarOpCap = 3;  // operators a climb may chain
 inline constexpr unsigned kSpellTries = 8;  // spellings tried before giving up
+inline constexpr std::size_t kReadingDecisions = 1u << 22;
 
 struct GrammarGenerator {
   const GrammarModel& g;
@@ -36,7 +38,6 @@ struct GrammarGenerator {
   const GrammarActions& act;
   const GrammarCost& cost;
   unsigned tokenBudget = 24;
-  const GrammarGuide* guide = nullptr;
 
   // `ar` owns the tree and the bytes its value members view: a member borrowing
   // the derivation's own text would dangle the moment it moves.
@@ -47,6 +48,29 @@ struct GrammarGenerator {
     w.d.tree = rule_node(g.entryRule(), w, built);
     w.d.complete = w.ok && build_text(w.d);
     return std::move(w.d);
+  }
+
+  // The reading of `written`'s tokens the grammar prefers, and its tree in `ar`.
+  // Empty where the search finds none: past its limit, or on a left recursion,
+  // which the parser orders otherwise.
+  [[nodiscard]] GrammarDerivation reread(const GrammarDerivation& written,
+                                         WalkTree& ar) const {
+    GrammarReading reading{g, lex, act, written.tokens};
+    do {
+      WalkTree attempt;
+      Walk w{&reading, &attempt, {}, 0};
+      w.reading = &reading;
+      bool built = false;
+      w.d.tree = rule_node(g.entryRule(), w, built);
+      if (w.leftRecursion) break;
+      if (w.ok && w.d.tokens.size() == written.tokens.size()) {
+        w.d.complete = true;
+        w.d.text = written.text;
+        ar = std::move(attempt);
+        return std::move(w.d);
+      }
+    } while (reading.decisions < kReadingDecisions && reading.advance());
+    return {};
   }
 
  private:
@@ -68,6 +92,11 @@ struct GrammarGenerator {
     // is the payload's, and a token of its own names another element.
     ElementId valueRule = kNoElement;
     std::vector<LineRole> brackets{};
+    // Set to follow the tokens of a document instead of writing one: `src` is
+    // then the search, and `open` the rules entered with the tokens before each.
+    GrammarReading* reading = nullptr;
+    std::vector<std::pair<ElementId, std::size_t>> open{};
+    bool leftRecursion = false;
   };
 
   [[nodiscard]] bool cheap(const Walk& w) const {
@@ -81,9 +110,24 @@ struct GrammarGenerator {
   // What one rule builds: a climb's operator chain, the node its directives
   // created, the node its single child handed up, or nothing at all.
   [[nodiscard]] AstNode* rule_node(ElementId rule, Walk& w, bool& built) const {
-    if (g.kindOf(rule) == ElementKind::infix_rule)
-      return infix_chain(rule, w, built);
     built = false;
+    if (w.reading != nullptr) {
+      const std::pair entered{rule, w.d.tokens.size()};
+      if (std::ranges::find(w.open, entered) != w.open.end()) {
+        w.leftRecursion = true;
+        w.ok = false;
+        return nullptr;
+      }
+      w.open.push_back(entered);
+    }
+    AstNode* const node = g.kindOf(rule) == ElementKind::infix_rule
+                              ? infix_chain(rule, w, built)
+                              : body_node(rule, w, built);
+    if (w.reading != nullptr) w.open.pop_back();
+    return node;
+  }
+
+  [[nodiscard]] AstNode* body_node(ElementId rule, Walk& w, bool& built) const {
     if (++w.depth > kGrammarDepthCap) {
       ++w.d.capHits;
       w.ok = false;
@@ -110,7 +154,9 @@ struct GrammarGenerator {
       case ElementKind::through: {
         Veto after;
         std::string text =
-            g.kindOf(e) == ElementKind::literal || g.kindOf(e) == ElementKind::through
+            w.reading != nullptr ? w.reading->offered(e, w.d.tokens.size())
+            : g.kindOf(e) == ElementKind::literal ||
+                    g.kindOf(e) == ElementKind::through
                 ? lex.spell(e, SpellStyle::shortest, *w.src, after)
                 : terminal_value(e, after, w);
         emit(e, std::move(text), after, w);
@@ -217,14 +263,21 @@ struct GrammarGenerator {
     operands.push_back(rule_node(prim, w, whole));
 
     unsigned n = 0;
-    if (w.ok && !cheap(w) && !ops.empty())
+    if (w.reading != nullptr)
+      n = std::numeric_limits<unsigned>::max();
+    else if (w.ok && !cheap(w) && !ops.empty())
       n = w.src->choose(DecisionKind::byte, kGrammarOpCap + 1);
     std::vector<const InfixOp*> next;
     for (unsigned i = 0; i < n && w.ok; ++i) {
       next.clear();
       for (const InfixOp& o : ops)
-        if (may_follow(chain, o)) next.push_back(&o);
-      if (next.empty()) break;
+        if (may_follow(chain, o) &&
+            (w.reading == nullptr ||
+             w.reading->opens(o.element, w.d.tokens.size())))
+          next.push_back(&o);
+      if (next.empty() ||
+          (w.reading != nullptr && w.src->choose(DecisionKind::byte, 2) != 0))
+        break;
       const InfixOp& o = *next[w.src->choose(
           DecisionKind::entry, static_cast<unsigned>(next.size()))];
       const std::size_t before = w.d.tokens.size();
@@ -353,9 +406,14 @@ struct GrammarGenerator {
   // a nullable alternative can terminate a recursive rule.
   [[nodiscard]] unsigned pick(std::span<const ElementId> children,
                               Walk& w) const {
-    if (guide != nullptr) {
-      const int k = guide->prefer(children, w.d.tokens.size());
-      if (k >= 0) return static_cast<unsigned>(k);
+    if (w.reading != nullptr) {
+      std::vector<unsigned> open;
+      for (unsigned i = 0; i < children.size(); ++i)
+        if (w.reading->opens(children[i], w.d.tokens.size())) open.push_back(i);
+      w.ok = !open.empty();
+      return w.ok ? open[w.src->choose(DecisionKind::entry,
+                                      static_cast<unsigned>(open.size()))]
+                  : 0u;
     }
     unsigned spelling = 0;
     const bool closing = cheap(w);
@@ -391,17 +449,24 @@ struct GrammarGenerator {
     const unsigned lo = g.minOf(e);
     const unsigned hi = g.maxOf(e);
     const unsigned extra = hi > lo ? std::min(hi - lo, kGrammarRepCap) : 0u;
-    // A later round begins on the separator a bracketed repetition carries.
-    const ElementId head = children.size() > 1 ? children[1] : children[0];
-    const bool steered =
-        guide != nullptr && guide->another(head, w.d.tokens.size()) >= 0;
+    if (w.reading != nullptr) {
+      // Another round is preferred; past the minimum, one that reads nothing
+      // only fills an option.
+      for (unsigned i = 0; i < hi && w.ok; ++i) {
+        const std::size_t before = w.d.tokens.size();
+        const bool more = i >= lo;
+        if (more && (!w.reading->opens(children, i, before, hi > 1) ||
+                     w.src->choose(DecisionKind::byte, 2) != 0))
+          break;
+        round(children, i, assign, current, w);
+        if (more && hi > 1 && w.d.tokens.size() == before) w.ok = false;
+      }
+      return;
+    }
     unsigned n = lo;
-    if (!steered && !cheap(w) && extra != 0)
+    if (!cheap(w) && extra != 0)
       n = lo + w.src->choose(DecisionKind::byte, extra + 1);
     for (unsigned i = 0; i < n && w.ok; ++i) round(children, i, assign, current, w);
-    while (steered && w.ok && n < lo + extra &&
-           guide->another(head, w.d.tokens.size()) > 0)
-      round(children, n++, assign, current, w);
   }
 
   void round(std::span<const ElementId> children, unsigned i, ElementId assign,
@@ -430,6 +495,10 @@ struct GrammarGenerator {
     }
     if (role == LineRole::open || role == LineRole::block) w.brackets.push_back(role);
     else if (role == LineRole::close && !w.brackets.empty()) w.brackets.pop_back();
+    if (w.reading != nullptr && sep != w.reading->tokens[w.d.tokens.size()].sep) {
+      w.ok = false;
+      return;
+    }
     w.gap = w.region;
     w.d.tokens.push_back(
         GrammarToken{e, std::move(text), std::string(sep), 0, 0, after});

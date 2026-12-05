@@ -282,11 +282,17 @@ CstLeaf findLeafBeforeOffset(const Cst& cst, TextOffset offset) {
 }
 
 CstLeaf detail::word_at(const Cst& cst, TextOffset offset) {
-  // A spelling ending in anything but a whole word scalar is complete, and a
-  // caret behind it asks what follows.
-  const auto word = [&](const CstLeaf& leaf) {
-    return !leaf.hidden &&
-           word_scalar(last_scalar(read_text(cst, leaf.begin, leaf.end)));
+  // Several translated leaves can share a document span. Use the parsed
+  // spelling to place a caret at either edge of that span.
+  const char* caret = nullptr;
+  if (const auto* translation = cst.translation())
+    if (const auto at = translation->translated(offset)) caret = translation->text().data() + *at;
+  const auto word = [&](const CstLeaf& leaf, bool before) {
+    if (leaf.hidden || leaf.begin == leaf.end) return false;
+    const auto spelling = cst.spelling(leaf.id);
+    const char* end = spelling.data() + spelling.size();
+    return (!caret || (before ? caret == end : spelling.data() <= caret && caret < end)) &&
+           word_scalar(last_scalar(spelling));
   };
   const NodeId after = cst.leafAfter(offset);
   // Every leaf ending at the caret comes just before the first one ending past
@@ -295,13 +301,13 @@ CstLeaf detail::word_at(const Cst& cst, TextOffset offset) {
   for (NodeId r = after; r > 0;) {
     const CstLeaf before = cst.asLeaf(r = cst.leafBefore(r));
     if (before.end != offset) break;
-    if (word(before)) return before;
+    if (word(before, true)) return before;
   }
   // `<=`: a caret at a word's own start writes in that word's place. Asked at
   // the caret alone it would answer nothing but punctuation -- every spelling
   // ending in a letter lexes into the word behind it.
   if (after < cst.size())
-    if (const CstLeaf at = cst.asLeaf(after); at.begin <= offset && word(at))
+    if (const CstLeaf at = cst.asLeaf(after); at.begin <= offset && word(at, false))
       return at;
   return {};
 }

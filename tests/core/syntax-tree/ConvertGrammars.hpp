@@ -48,7 +48,9 @@ namespace comp {
 struct N : cursiv::Extends<cursiv::AstNode> {
   string_view name;
 };
-constexpr std::string_view unquote(std::string_view t) {
+inline unsigned unquoteCalls = 0;
+inline std::string_view unquote(std::string_view t) {
+  ++unquoteCalls;
   return t.size() >= 2 ? t.substr(1, t.size() - 2) : t;
 }
 }  // namespace comp
@@ -63,6 +65,11 @@ inline std::string copy_unquoted(std::string_view text) {
 }
 inline std::string write_unquoted(std::string_view text) {
   return std::string(text.substr(1, text.size() - 2));
+}
+inline unsigned partCalls = 0;
+inline std::int64_t count_parts(std::span<const std::string_view> parts) {
+  ++partCalls;
+  return static_cast<std::int64_t>(parts.size());
 }
 }  // namespace materialized
 
@@ -361,6 +368,16 @@ struct G : cursiv::GrammarSpec {
   struct CompName : rule<ref<ID> + lit<"."> + ref<QUOTED>> {};
   struct CompRoot : rule<cursiv::GrammarSpec::create<comp::N> +
                          assign<&comp::N::name>(ref<CompName>)> {};
+  struct RAW : terminal<lit<"~"> + some(cr<"a-z">) + lit<"~">> {};
+  struct RawParts : rule<ref<ID> + lit<"."> + ref<RAW>> {};
+  struct CountParts : rule<as<materialized::count_parts>(ref<RawParts>)> {};
+  struct LAYER : terminal<lit<"["> + option(ref<LAYER>) + lit<"]"> + many(lit<".">)> {};
+  struct RepairText : rule<
+      (kw<"quoted"> + assign<&comp::N::name>(ref<QUOTED>)) |
+      (kw<"raw"> + assign<&comp::N::name>(ref<RAW>)) |
+      (kw<"layer"> + assign<&comp::N::name>(ref<LAYER>)) |
+      (kw<"count"> + assign<&chain::Doc::wide>(ref<CountParts>)) |
+      (kw<"joined"> + assign<&materialized::Doc::copied>(ref<RawParts>))> {};
   struct COPIED : terminal<as<materialized::copy_unquoted>(
                       lit<"\""> + many(cr<"a-z">) + lit<"\"">)> {};
   struct WRITTEN : terminal<as<materialized::write_unquoted>(
@@ -495,7 +512,7 @@ struct G : cursiv::GrammarSpec {
   struct Entry
       : rule<ref<DvRoot> | ref<CompRoot> | ref<inv::G::Root> |
              ref<MaterializedRoot> | ref<KeywordRoot> | ref<EmptyCallRoot> |
-             ref<FixedRoot> | ref<BlankRoot> | ref<ValuesRoot> |
+             ref<FixedRoot> | ref<BlankRoot> | ref<ValuesRoot> | ref<RepairText> |
              ref<DiamondRoot> | ref<ChainRoot> | ref<DeepBox>> {};
   using entry = Entry;
   using ignored = WS;

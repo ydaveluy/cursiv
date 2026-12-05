@@ -4,16 +4,15 @@
 #include <array>
 #include <bit>
 #include <limits>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "cursiv/engine/grammar/Refused.hpp"
-#include "cursiv/utils/Descent.hpp"
+#include "cursiv/engine/grammar/Worklist.hpp"
 
 namespace cursiv::engine::gen {
-
-using detail::Descent;
 
 namespace {
 
@@ -23,7 +22,8 @@ class Check {
  public:
   Check(GrammarImage& image, const LowerDesc& desc) : _image(image) {
     for (const RowDesc* row : desc.rows)
-      if (row->member && _number.try_emplace(row->member, _names.size()).second)
+      if (row->member && row->member->storage != detail::FieldStorage::vector &&
+          _number.try_emplace(row->member, _names.size()).second)
         _names.push_back(row->member->name);
     _single.resize(_names.size());
     for (std::size_t i = 0; i < std::min<std::size_t>(64, _single.size()); ++i)
@@ -36,7 +36,7 @@ class Check {
       }
       ++_depth;
     }
-    schedule(_image.entry_rule(_image.rule(*desc.entry)));
+    if (!_names.empty()) schedule(_image.entry_rule(_image.rule(*desc.entry)));
   }
 
   // A rule waits under the rules it meets first, and is read again when one it
@@ -49,8 +49,7 @@ class Check {
       Members wrote = 0;
       switch (stage.kind) {
         case ImageRuleKind::node:
-          wrote = detail::descend(
-              written(_image.node(*stage.body, _image.folds(_rule)))).members;
+          wrote = written(_image.node(*stage.body, _image.folds(_rule))).members;
           break;
         case ImageRuleKind::infix: {
           // Its node is its primary's, or one of its levels' with their
@@ -131,7 +130,8 @@ class Check {
   static constexpr unsigned none = ~0u;
   unsigned member(const void* row) const {
     const auto* r = static_cast<const RowDesc*>(row);
-    return r && r->member ? _number.at(r->member) : none;
+    const auto it = _number.find(r ? r->member : nullptr);
+    return it != _number.end() ? it->second : none;
   }
 
   [[noreturn]] void refuse(unsigned m, std::string_view how) const {
@@ -211,89 +211,95 @@ class Check {
     if (const auto m = overlap(a, b); m != none) refuse(m, how);
   }
 
-  Descent<Wrote> written(ImageId id) {
-    const ImageNode n = _image.nodes[id];
-    Wrote out;
-    switch (n.kind) {
-      case ImageKind::notOf:
-      case ImageKind::andOf:
-        // A condition reads without writing.
-        co_return out;
-      case ImageKind::ref:
-        out.members = made(n.a);
-        out.first = out.members;
-        co_return out;
-      case ImageKind::choice:
-        // A new node from there on where every alternative opens one.
-        out.renewed = n.count != 0;
-        for (std::uint32_t i = 0; i < n.count; ++i) {
-          Wrote alternative = co_await written(_image.children[n.first + i]);
-          merge(out.members, alternative.members);
-          merge(out.first, alternative.first);
-          out.renewed = out.renewed && alternative.renewed;
+  Wrote written(ImageId root) {
+    const auto children = [&](ImageId id) {
+      const auto& n = _image.nodes[id];
+      // Conditions read without writing into the node.
+      const auto count = n.kind == ImageKind::andOf || n.kind == ImageKind::notOf ? 0u : n.count;
+      return std::span(_image.children).subspan(n.first, count);
+    };
+    _writes.clear();
+    return postorder(root, _writes, children, [&](ImageId id, auto parts) {
+      const auto& n = _image.nodes[id];
+      const auto child = [&](std::uint32_t i) { return _writes.at(parts[i]); };
+      Wrote out;
+      switch (n.kind) {
+        case ImageKind::ref:
+          out.members = made(n.a);
+          out.first = out.members;
+          return out;
+        case ImageKind::choice:
+          // A new node from there on where every alternative opens one.
+          out.renewed = n.count != 0;
+          for (std::uint32_t i = 0; i < n.count; ++i) {
+            Wrote alternative = child(i);
+            merge(out.members, alternative.members);
+            merge(out.first, alternative.first);
+            out.renewed = out.renewed && alternative.renewed;
+          }
+          return out;
+        case ImageKind::unordered:
+          // Any two items can be neighbours in either order. Any item can
+          // write first or last, and a required renewal separates the nodes.
+          for (std::uint32_t i = 0; i < n.count; ++i) {
+            Wrote part = child(i);
+            check_overlap(out.members, part.first, "twice");
+            check_overlap(out.first, part.members, "twice");
+            merge(out.members, part.members);
+            merge(out.first, part.first);
+            out.renewed |= part.renewed;
+          }
+          return out;
+        case ImageKind::repeat: {
+          out = child(0);
+          if (n.n > 1) check_overlap(out.members, out.first, "at every turn of a repetition");
+          out.renewed &= n.m != 0;
+          return out;
         }
-        co_return out;
-      case ImageKind::unordered:
-        // Any two items can be neighbours in either order. Any item can
-        // write first or last, and a required renewal separates the nodes.
-        for (std::uint32_t i = 0; i < n.count; ++i) {
-          Wrote part = co_await written(_image.children[n.first + i]);
-          check_overlap(out.members, part.first, "twice");
-          check_overlap(out.first, part.members, "twice");
-          merge(out.members, part.members);
-          merge(out.first, part.first);
-          out.renewed |= part.renewed;
+        case ImageKind::assign:
+        case ImageKind::append:
+        case ImageKind::flag: {
+          // What the value is made of writes into its own node.
+          if (n.kind == ImageKind::flag) out = child(0);
+          if (const auto m = member(n.row); m != none) {
+            if (!merge(out.members, _single[m])) refuse(m, "twice");
+            if (!out.renewed) merge(out.first, _single[m]);
+          }
+          return out;
         }
-        co_return out;
-      case ImageKind::repeat: {
-        out = co_await written(_image.children[n.first]);
-        if (n.n > 1) check_overlap(out.members, out.first, "at every turn of a repetition");
-        out.renewed &= n.m != 0;
-        co_return out;
-      }
-      case ImageKind::assign:
-      case ImageKind::append:
-      case ImageKind::flag: {
-        // What the value is made of writes into its own node.
-        Wrote inside = co_await written(_image.children[n.first]);
-        if (n.kind == ImageKind::flag) out = std::move(inside);
-        if (const auto m = member(n.row); m != none && n.kind != ImageKind::append) {
-          if (!merge(out.members, _single[m])) refuse(m, "twice");
-          if (!out.renewed) merge(out.first, _single[m]);
+        case ImageKind::nest: {
+          // The node so far goes into a member of a new one, which is written
+          // from there on, until a nest in what it reads makes another.
+          out = child(0);
+          if (const auto m = member(n.row); m != none) {
+            if (overlap(out.first, _single[m]) != none) refuse(m, "twice");
+            if (!out.renewed) merge(out.members, _single[m]);
+          }
+          out.renewed = true;
+          out.first = {};
+          return out;
         }
-        co_return out;
+        default:
+          break;
       }
-      case ImageKind::nest: {
-        // The node so far goes into a member of a new one, which is written
-        // from there on, until a nest in what it reads makes another.
-        out = co_await written(_image.children[n.first]);
-        if (const auto m = member(n.row); m != none) {
-          if (overlap(out.first, _single[m]) != none) refuse(m, "twice");
-          if (!out.renewed) merge(out.members, _single[m]);
+      // Anything else reads its parts one after the other.
+      for (std::uint32_t i = 0; i < parts.size(); ++i) {
+        Wrote part = child(i);
+        check_overlap(part.first, out.members, "twice");
+        if (!out.renewed) merge(out.first, part.first);
+        if (part.renewed) {
+          out.members = part.members;
+          out.renewed = true;
+          continue;
         }
-        out.renewed = true;
-        out.first = {};
-        co_return out;
+        merge(out.members, part.members);
       }
-      default:
-        break;
-    }
-    // Anything else reads its parts one after the other.
-    for (std::uint32_t i = 0; i < n.count; ++i) {
-      Wrote part = co_await written(_image.children[n.first + i]);
-      check_overlap(part.first, out.members, "twice");
-      if (!out.renewed) merge(out.first, part.first);
-      if (part.renewed) {
-        out.members = part.members;
-        out.renewed = true;
-        continue;
-      }
-      merge(out.members, part.members);
-    }
-    co_return out;
+      return out;
+    });
   }
 
   GrammarImage& _image;
+  std::unordered_map<ImageId, Wrote> _writes;
   std::unordered_map<const MemberDesc*, unsigned> _number;
   std::vector<std::string_view> _names;
   unsigned _depth = 0;

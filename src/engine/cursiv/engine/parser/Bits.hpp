@@ -58,8 +58,11 @@ class Bits {
       return (_words[entry.first] & entry.second) != 0;
     });
   }
+  // Keeps the numbers `o` holds too. `o` may hold fewer numbers.
   Bits& operator&=(const Bits& o) {
-    for (std::size_t i = 0; i < _words.size(); ++i) _words[i] &= o._words[i];
+    const auto count = std::min(_words.size(), o._words.size());
+    for (std::size_t i = 0; i < count; ++i) _words[i] &= o._words[i];
+    std::fill(_words.begin() + static_cast<std::ptrdiff_t>(count), _words.end(), 0);
     return *this;
   }
   Bits& remove(const Bits& o) {
