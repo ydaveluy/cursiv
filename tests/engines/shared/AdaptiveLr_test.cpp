@@ -493,6 +493,35 @@ void a_shared_shift_requires_one_trivia_setting() {
   }
 }
 
+// `Name` ends with a condition. Its callers are followed by the word `is`
+// or, with `Rivals`, one by `is` and one by an `ID` that may spell it.
+template <bool Condition, bool Rivals>
+struct TrailingCondition : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  static constexpr auto close = [] {
+    if constexpr (Condition) return lit<">"> + !(lit<"("> + ref<ID>);
+    else return lit<">">;
+  }();
+  struct Name : rule<lit<"<"> + ref<ID> + lit<","> + ref<ID> + close> {};
+  static constexpr auto second = [] {
+    if constexpr (Rivals) return ref<ID>;
+    else return kw<"is">;
+  }();
+  struct Root : rule<many((lit<"a:"> + ref<Name> + kw<"is">) | (lit<"b:"> + ref<Name> + second))> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
+// A rule that ends with a condition has one state per place whatever follows it.
+void a_trailing_condition_keeps_one_state_per_place() {
+  const auto added = []<bool Rivals>() {
+    return plain_tables<TrailingCondition<true, Rivals>>().states.size() -
+           plain_tables<TrailingCondition<false, Rivals>>().states.size();
+  };
+  CHECK(added.template operator()<true>() == added.template operator()<false>());
+}
+
 struct WordPrefixes : cursiv::GrammarSpec {
   struct Blank : terminal<some(cr<"a-z">)> {};
   using ignored = Blank;
@@ -949,6 +978,7 @@ int main() {
   shared_bracket_choices_keep_each_terminal_once();
   kernel_costs_fit_their_packed_fields();
   a_shared_shift_requires_one_trivia_setting();
+  a_trailing_condition_keeps_one_state_per_place();
   const auto small = prefix_lexer_size(64), medium = prefix_lexer_size(128);
   // Doubling the prefixes adds twice the code, allowing for wider state numbers.
   CHECK(prefix_lexer_size(256) <= medium + 5 * (medium - small) / 2);

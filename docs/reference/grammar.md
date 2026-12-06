@@ -576,7 +576,13 @@ must hold where it appears; it does not choose between alternatives, `a | b`
 does. In a rule, a condition tests the text of the next tokens: it reads past
 trivia, and past a token whose text is also trivia, such as a directive shaped
 like a comment, unless it names that token. In a terminal or a literal guard,
-it tests the bytes that follow. With an alphabetic `ID`:
+it tests the bytes that follow. A token that error recovery inserts has no
+text: a condition before it holds where it tests the [gap](#gap-conditions),
+the tokens that start with it, such as `&(lit<"<"> + lit<"/">)` before an
+inserted `<`, or a word its terminal could spell, such as `&lit<"record">`
+before an inserted `ID`. An [implied token](#implied-tokens)'s condition reads
+the text instead, and sees the inserted token only where it tests that one
+token, such as `&lit<"}">` before an inserted `}`. With an alphabetic `ID`:
 
 | Condition | Holds on | Fails on |
 |---|---|---|

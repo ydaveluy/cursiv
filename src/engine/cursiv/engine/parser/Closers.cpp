@@ -31,9 +31,13 @@ Closers closers(const Cfg& cfg, const LrAutomaton& automaton) {
 
   // The fewest tokens each nonterminal reads. The cheapest one not priced yet
   // gets no cheaper, so a production is read once, when the last nonterminal
-  // it names is priced. An implied token costs the token it stands for: its
-  // condition is the text's to meet, not a repair's.
+  // it names is priced. A condition is the text's to meet, not a repair's: an
+  // implied token costs the token it stands for, a test of the token that
+  // comes costs that token, and a test the end of input or of a section
+  // meets costs none.
   std::vector<std::uint64_t> yield(nnts, kInf);
+  std::vector<bool> ending(nterms, false);
+  for (const Region& region : cfg.regions) ending[region.end] = true;
   std::vector<std::vector<std::uint32_t>> readers(nnts);
   std::vector<std::uint32_t> unpriced(nprods, 0);
   for (std::uint32_t p = 0; p < nprods; ++p)
@@ -48,7 +52,10 @@ Closers closers(const Cfg& cfg, const LrAutomaton& automaton) {
   Cheapest cheapest;
   const auto price = [&](std::uint32_t p) {
     if (prods[p].implied) return;
-    std::uint64_t cost = 0;
+    const bool ends = std::ranges::any_of(prods[p].tests, [&](const Test& test) {
+      return std::ranges::any_of(test.ahead, [&](std::uint16_t t) { return ending[t]; });
+    });
+    std::uint64_t cost = prods[p].testedOnly() && !ends ? 1 : 0;
     for (const Symbol s : prods[p].rhs) cost = add(cost, yield_of(s));
     if (cost != kInf) cheapest.emplace(cost, prods[p].lhs);
   };

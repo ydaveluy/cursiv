@@ -177,6 +177,7 @@ inline constexpr std::uint8_t kValidateShifts = 3;
 // A stretch's mode, state and start: see `Machine::stretches`.
 inline constexpr std::uint32_t kUnmatched = kNoToken - 1;
 inline constexpr std::uint32_t kMatchState = kNoToken - 2;
+inline constexpr std::uint32_t kMatched = kNoToken - 3;
 constexpr std::uint64_t stretch_place(std::uint32_t mode, std::uint32_t state, TextOffset at) {
   return std::uint64_t{mode} << 48 | std::uint64_t{state} << 32 | at;
 }
@@ -385,13 +386,6 @@ struct Machine {
   // with `kSkippedElement` for entry, text a repair skipped.
   CURSIV_ALWAYS_INLINE void hide(TextOffset begin, const char* until, std::uint32_t entry) {
     const Hidden value{begin, static_cast<TextOffset>(until - src), entry};
-    if (entry != kSkippedElement && !tape.empty() && value.end <= tape.at(tape.records() - 1).end) [[unlikely]] {
-      // A reread can meet trivia already written.
-      const auto records = std::span(tape.data(), tape.records());
-      const auto first = std::ranges::lower_bound(records, value.end, {}, &CstNode::end);
-      if (first->isHidden() && first->begin == begin && first->end == value.end &&
-          static_cast<ElementId>(first->element()) == entry) return;
-    }
     if (pending.size() != pending.capacity()) [[likely]]
       pending.push_back(value);
     else
@@ -622,6 +616,7 @@ struct Machine {
     NodeCount records = 0;
     std::size_t captures = 0, recalls = 0;
     TextOffset at = 0;
+    TextOffset triviaEnd = 0;
     Token tok{nullptr, 0};
     std::uint32_t resume = 0;
     Indented indented{};
@@ -655,9 +650,10 @@ struct Machine {
   Frame* limit = small + kSmallStack;
   // Hidden trivia read and not yet written.
   std::vector<Hidden> pending;
+  TextOffset triviaEnd = 0;
   std::unique_ptr<Frame[]> wide;
-  // Known ends by mode, state and start. Reserved modes hold failed matcher
-  // calls, matcher suffixes (start means failure), and byte runs.
+  // Known ends by mode, state and start. Reserved modes hold the matcher's
+  // tokens and failed calls, its suffixes (start means failure), and byte runs.
   struct Stretch { TextOffset end; bool atCut = false; };
   std::map<std::uint64_t, Stretch> stretches;
   bool unmatched(std::uint64_t key) {

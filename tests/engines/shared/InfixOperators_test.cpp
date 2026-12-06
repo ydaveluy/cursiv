@@ -616,6 +616,7 @@ std::string expression(const Expression* node) {
   if (const auto* n = cursiv::ast_cast<Rc>(node)) return n->extra ? "xy" : "x";
   if (const auto* n = cursiv::ast_cast<Ns>(node))
     return "ns(" + expression(n->child) + ")";
+  if (const auto* n = cursiv::ast_cast<Wild>(node)) return n->star ? "b*" : "b";
   CHECK(false);
   return "?";
 }
@@ -706,6 +707,22 @@ void run() {
                    {"a*include a+a", "(a*include((a+a)))"},
                    {"cast a*a+a", "cast(((a*a)+a))"},
                    {"a*cast a+a", "(a*cast((a+a)))"}});
+  agree("operand:", {{"a+(a)", "(a+a)"},
+                    {"a + (a) + a", "((a+a)+a)"},
+                    {"a+(a+(a))", "(a+(a+a))"},
+                    {"a+(a)*a", "(a+(a*a))"},
+                    {"a+(a)!", "(a+include(a))"},
+                    {"a*(a)", "(a*a)"},
+                    {"a(a)", "fn(a)"},
+                    {"b*", "b*"},
+                    {"b*a", "(b*a)"},
+                    {"b*+a", "(b*+a)"},
+                    {"b* + a!", "(b*+include(a))"},
+                    {"+a", "cast(a)"}});
+  agree("fold:", {{"a,(a)", "(a,a)"},
+                  {"a,(a),(a)", "((a,a),a)"},
+                  {"a,(a)!", "include(fn(a))"},
+                  {"a,(a,(a))", "(a,fn(a))"}});
   agree("statement:",
         {{"if c then if c then x else x", "[if(if(x,x),_)]"},
          {"if c then if c then x else x else x", "[if(if(x,x),x)]"}});
@@ -1183,6 +1200,34 @@ void a_block_brings_line_ends_back(const cursiv::Parser& p) {
   }
 }
 
+// Blocks the text leaves open are closed by their `}` alone: a statement ends
+// before a `}` without a `;`.
+void blocks_left_open_close_without_a_semicolon(const cursiv::Parser& p) {
+  const cursiv::ParseResult r = p.parse("gapped:{a\n{b");
+  const auto* const lines = r.valueAs<ast::Lines>();
+  std::string got;
+  if (lines != nullptr)
+    for (const ast::Expr* const item : lines->items) spell(*item, got);
+  CHECK(r.accepted && got == "{a ; {b}}" && r.diagnostics.size() == 1);
+  if (r.diagnostics.size() == 1) {
+    const auto spellings = p.getGrammar().terminalSpellings(
+        static_cast<std::uint16_t>(r.diagnostics.front().element));
+    CHECK(r.diagnostics.front().kind == cursiv::DiagnosticKind::Inserted &&
+          !spellings.empty() && spellings.front() == "}");
+  }
+}
+
+// A test of the end of text costs no token: a few bytes repair well within
+// the bound.
+void an_end_test_costs_no_token(const cursiv::Parser& p) {
+  for (const std::string_view text : {"", "x", "postonly:xx"}) {
+    const cursiv::ParseResult r = p.parse(text);
+    CHECK(std::ranges::none_of(r.diagnostics, [](const cursiv::ParseDiagnostic& d) {
+      return d.kind == cursiv::DiagnosticKind::Bounded;
+    }));
+  }
+}
+
 // Blocks nested as deep as a program nests its own cost what they read: sixteen
 // levels at twice the readings per level would last minutes.
 void a_nested_choice_costs_its_depth(const cursiv::Parser& p) {
@@ -1237,6 +1282,8 @@ void exercise(const cursiv::Parser& p) {
   a_line_ends_what_its_operators_leave(p);
   an_operator_guarded_twice_ends_where_one_fails(p);
   a_block_brings_line_ends_back(p);
+  blocks_left_open_close_without_a_semicolon(p);
+  an_end_test_costs_no_token(p);
   a_nested_choice_costs_its_depth(p);
   a_chain_of_bodies_costs_its_depth(p);
 }

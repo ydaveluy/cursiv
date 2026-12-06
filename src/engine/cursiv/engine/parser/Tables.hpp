@@ -387,7 +387,7 @@ enum : unsigned {
   // Every call site leads to one state; that state only reduces.
   kOneSite = 2,
   kThenReduces = 4,
-  // A token the production's tests name goes back to the text.
+  // The token read for the production's tests goes back to the text.
   kGivesBack = 8,
   // Its goto ends a turn of a list: at every site, at some.
   kStays = 16,

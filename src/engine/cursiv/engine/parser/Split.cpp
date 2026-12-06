@@ -307,29 +307,25 @@ Cactus::Pushed Cactus::push_group(std::uint32_t state, std::uint32_t parent, Pla
                                   std::uint64_t heldHead, TextOffset heldEnd, Derivation made,
                                   std::size_t count, Routes& routes) {
   if (_group.empty()) return push(state, parent, place, heldHead, heldEnd, made, count);
-  // Each way down keeps the children above where they part, then its own.
-  const std::size_t above = count - _groupRest - 1;
-  _groupKids.clear();
-  for (Member& member : _group) {
-    if (this->state(member.under) != this->state(parent)) {
-      routes.forks.push_back(member.pin);
-      member.node = kNoStack;
+  // The first push may discard its children. Keep only the prefix shared by the group.
+  const auto prefix = kids(made, count - _groupRest - 1);
+  _groupKids.assign(prefix.begin(), prefix.end());
+  const auto under = this->state(parent);
+  const Pushed all = push(state, parent, place, heldHead, heldEnd, made, count);
+  for (const Member& member : _group) {
+    if (this->state(member.under) != under) {
+      routes.forks.push_back(routes.pin(member.node, first_of(member.node), kNoStack));
       continue;
     }
-    for (std::size_t i = 0; i < above; ++i) _groupKids.push_back(_kids[made.kids + i]);
-    std::uint32_t node = member.node;
-    for (std::size_t i = above; i < count; ++i, node = this->parent(node)) _groupKids.push_back(node);
-  }
-  const Pushed all = push(state, parent, place, heldHead, heldEnd, made, count);
-  std::size_t kids = 0;
-  for (const Member& member : _group) {
-    if (member.node == kNoStack) continue;
-    std::uint32_t node = _nodes[member.node - _base].parent;
-    for (std::size_t i = above + 1; i < count; ++i, node = this->parent(node))
-      if (node >= _base) _nodes[node - _base].tag |= kPassed;
     made.kids = static_cast<std::uint32_t>(_kids.size());
-    _kids.insert(_kids.end(), _groupKids.begin() + kids, _groupKids.begin() + kids + count);
-    kids += count;
+    _kids.insert(_kids.end(), _groupKids.begin(), _groupKids.end());
+    auto node = member.node;
+    _kids.push_back(node);
+    for (auto left = _groupRest; left != 0; --left) {
+      node = this->parent(node);
+      if (node >= _base) _nodes[node - _base].tag |= kPassed;
+      _kids.push_back(node);
+    }
     push(state, member.under, place, heldHead, heldEnd, made, count);
   }
   _group.clear();
@@ -347,18 +343,40 @@ void Cactus::append_reverse(std::vector<std::uint32_t>& out, std::uint32_t choic
 void Cactus::noted(std::uint32_t top, std::uint32_t node, std::uint32_t depth, bool own) {
   if (node - _fresh >= _seenOf.size()) _seenOf.resize(_nodes.size() + _base - _fresh, 0u);
   auto& last = _seenOf[node - _fresh];
-  // The actions of one split come down the same way one after the other.
+  const auto links = own ? std::span<const std::uint32_t>{} : std::span<const std::uint32_t>(_kids).last(depth);
+  const auto path = [&](const Seen& seen) {
+    return seen.links == kNoStack ? std::span<const std::uint32_t>{}
+                                  : std::span<const std::uint32_t>(_seenLinks).subspan(seen.links, seen.depth);
+  };
+  auto indexed = _walkIndex.end();
   if (last != 0) {
+    const auto same = [&](const Seen& seen) {
+      return seen.top == top && seen.depth == depth && std::ranges::equal(links, path(seen));
+    };
     const Seen& before = _seen[last - 1];
-    if (before.top == top && before.depth == depth &&
-        (own ? before.links == kNoStack
-             : before.links != kNoStack && std::equal(_kids.end() - depth, _kids.end(),
-                                                      _seenLinks.begin() + before.links)))
-      return;
+    if (same(before)) return;
+    // The latest walk is checked directly. Only its predecessors need the index.
+    const auto key = [node](std::uint32_t top, std::span<const std::uint32_t> path) {
+      for (auto child : path) top = (top ^ child) * 16777619u;
+      return (std::uint64_t{node} << 32) | top;
+    };
+    if (before.next != 0) {
+      const auto [first, end] = _walkIndex.equal_range(key(top, links));
+      for (auto it = first; it != end; ++it)
+        if (same(_seen[it->second])) return;
+    }
+    indexed = _walkIndex.emplace(key(before.top, path(before)), last - 1);
   }
-  _seen.push_back({top, own ? kNoStack : static_cast<std::uint32_t>(_seenLinks.size()), depth, last});
+  const auto start = _seenLinks.size();
+  try {
+    _seenLinks.insert(_seenLinks.end(), links.begin(), links.end());
+    _seen.push_back({top, own ? kNoStack : static_cast<std::uint32_t>(start), depth, last});
+  } catch (...) {
+    _seenLinks.resize(start);
+    if (last != 0) _walkIndex.erase(indexed);
+    throw;
+  }
   last = static_cast<std::uint32_t>(_seen.size());
-  if (!own) _seenLinks.insert(_seenLinks.end(), _kids.end() - depth, _kids.end());
 }
 
 std::uint32_t Cactus::descend(std::uint32_t top, std::uint32_t node, std::uint32_t count,
@@ -387,20 +405,20 @@ std::uint32_t Cactus::descend(std::uint32_t top, std::uint32_t node, std::uint32
         taken = routes.pins[routes.path[used++]].node;
       } else if ((n.tag & kStands) != 0 && used == routes.path.size()) {
         // A reduction takes along the other ways down of one node only.
-        for (const Member& member : _group) routes.forks.push_back(member.pin);
+        for (const Member& member : _group)
+          routes.forks.push_back(routes.pin(member.node, first_of(member.node), kNoStack));
         _group.clear();
         const std::uint32_t rest = count - 1;
         const bool takes = keep && routes.path.empty() && !routes.inspected;
         for (std::uint32_t at = n.next; at != kNoStack; at = _nodes[at - _base].next) {
-          const std::uint32_t pin = routes.pin(at, node, routes.last());
           std::uint32_t under = _nodes[at - _base].parent;
           bool plain = takes;
           for (std::uint32_t left = rest; plain && left != 0; --left) {
             plain = under < _fresh && (under < _base || (_nodes[under - _base].tag & kStands) == 0);
             under = parent(under);
           }
-          if (plain) _group.push_back({pin, at, under});
-          else routes.forks.push_back(pin);
+          if (plain) _group.push_back({at, under});
+          else routes.forks.push_back(routes.pin(at, node, routes.last()));
         }
         _groupRest = rest;
         routes.path.push_back(routes.pin(node, node, routes.last()));
@@ -582,6 +600,7 @@ class Election {
     _need = kNoStack;
     _open.clear();
     _folds.clear();
+    if (!_verdicts.empty()) _verdicts = decltype(_verdicts){};
     _apart.clear();
   }
 
@@ -935,28 +954,35 @@ class Election {
     if (c.unit(t)) return c.inner();
     return cursor(stacks.kids(stacks.way(c.way), t.productionSize[p]).back());
   }
-  // How many productions the fold of a node's one way holds, 0 while it is
-  // not counted.
-  std::uint32_t& fold(std::uint32_t node) {
+  // The fold of a node's one way: how many productions it holds, 0 while it
+  // is not counted, and the node and level of its base.
+  struct Fold {
+    std::uint32_t revision = 0;
+    std::uint32_t count = 0;
+    std::uint32_t base = kNoStack;
+    std::uint32_t level = 0;
+  };
+  Fold& fold(std::uint32_t node) {
     const std::size_t at = node - stacks.base();
     if (at >= _folds.size()) _folds.resize(at + 1);
-    auto& [revision, count] = _folds[at];
-    if (revision != stacks.revision()) {
-      revision = stacks.revision();
-      count = 0;
-    }
-    return count;
+    Fold& known = _folds[at];
+    if (known.revision != stacks.revision()) known = {stacks.revision(), 0, kNoStack, 0};
+    return known;
   }
-  // How many productions the fold of `c` holds, its base counted. A list is
-  // counted from the list it goes on, which was counted before.
-  std::size_t turns(Cursor c) {
+  // How many productions the fold of `c` holds, its base counted, and its
+  // base. A list is counted from the list it goes on, which was counted before.
+  std::pair<std::size_t, Cursor> turns(Cursor c) {
     std::size_t count = 0;
+    Cursor base{};
     _counted.clear();
     for (; c.node != kNoStack && _need == kNoStack; c = lead(c)) {
+      base = c;
       if (c.level == 0 && c.node >= stacks.base() && stacks.way(c.way).next == kNoStack &&
           stacks.ways(c.node) == c.way) {
-        if (const std::uint32_t known = fold(c.node); known != 0) {
-          count += known;
+        if (const Fold known = fold(c.node); known.count != 0) {
+          count += known.count;
+          base = cursor(known.base);
+          base.level = known.level;
           break;
         }
         _counted.emplace_back(c.node, count);
@@ -966,9 +992,9 @@ class Election {
     if (_need == kNoStack)
       for (const auto& [node, before] : _counted) {
         throwIfCancelled(stop);
-        fold(node) = static_cast<std::uint32_t>(count - before);
+        fold(node) = {stacks.revision(), static_cast<std::uint32_t>(count - before), base.node, base.level};
       }
-    return count;
+    return {count, base};
   }
 
   // Where a fold stops and another goes on with the turn `past`, each to its
@@ -995,20 +1021,32 @@ class Election {
   // first unresolved child after its own ballot elects a way.
   int order(std::size_t base) {
     _need = kNoStack;
+    if (_verdictsOf != stacks.revision()) {
+      // A new table: clearing one rezeroes every bucket it ever had.
+      if (!_verdicts.empty()) _verdicts = decltype(_verdicts){};
+      _verdictsOf = stacks.revision();
+    }
     while (_remaining.size() > base) {
       throwIfCancelled(stop);
       const auto item = _remaining.back();
       _remaining.pop_back();
       const auto pending = _remaining.size();
-      const auto x = item.left.way == kNoStack ? cursor(item.left.node) : item.left;
-      const auto y = item.right.way == kNoStack ? cursor(item.right.node) : item.right;
-      const int rank = _need == kNoStack ? compare(x, y, item.over, item.turn) : 0;
-      if (_need != kNoStack) {
-        _remaining.resize(pending);
-        _remaining.push_back(item);
-        return 0;
+      int rank = item.rank;
+      if (rank == 0) {
+        const auto x = item.left.way == kNoStack ? cursor(item.left.node) : item.left;
+        const auto y = item.right.way == kNoStack ? cursor(item.right.node) : item.right;
+        rank = _need == kNoStack ? compare(x, y, item.over, item.turn) : 0;
+        if (_need != kNoStack) {
+          while (!_judging.empty() && _judging.back().at >= pending) _judging.pop_back();
+          _remaining.resize(pending);
+          _remaining.push_back(item);
+          return 0;
+        }
       }
       if (rank != 0) {
+        // The rank is that of every pair of folds whose bases were being compared.
+        for (; !_judging.empty() && _judging.back().at >= base; _judging.pop_back())
+          _verdicts.try_emplace(_judging.back().folds, rank);
         _remaining.resize(base);
         return rank;
       }
@@ -1025,14 +1063,31 @@ class Election {
                          (y.way == kNoStack && py == kNoProduction);
       if (!folded && (frame || (px != kNoProduction && (t.productionOrder[px] & 3) != 0))) {
         // A left recursion reads as its fold, told apart from the base on:
-        // one that goes on where the other stops is preferred. Two folds of
-        // one text end together, else the one that ends further goes on.
+        // one that goes on where the other stops is preferred. Of two folds
+        // that end apart, the bases compare first; where they tie, the one
+        // that ends further goes on.
         if (over == kNoStack && !frame && (t.productionOrder[px] & 2) != 0) {
           const TextOffset endX = end_of(x.node);
           const TextOffset endY = end_of(y.node);
-          if (endX != endY) return endX > endY ? -1 : 1;
+          if (endX != endY) {
+            if (!_verdicts.empty())
+              if (const auto known = _verdicts.find({x, y}); known != _verdicts.end())
+                return known->second;
+            const Cursor baseX = turns(x).second;
+            const Cursor baseY = turns(y).second;
+            if (_need != kNoStack) return 0;
+            const int further = endX > endY ? -1 : 1;
+            if (baseX == baseY) return further;
+            _judging.push_back({_remaining.size(), {x, y}});
+            _remaining.push_back({{}, {}, false, kNoStack, further});
+            x = baseX;
+            y = baseY;
+            folded = true;
+            continue;
+          }
         }
-        const std::size_t countX = turns(x), countY = turns(y);
+        const std::size_t countX = turns(x).first;
+        const std::size_t countY = turns(y).first;
         if (_need != kNoStack) return 0;
         Cursor past{};
         for (std::size_t i = countY; i < countX; ++i) past = std::exchange(x, lead(x));
@@ -1100,11 +1155,39 @@ class Election {
   std::vector<Ballot> _waiting;
   // Unread siblings in the elected forest. Its child storage is fixed during a plan.
   std::vector<std::span<const std::uint32_t>> _open;
-  // Later siblings or outer turns, in reverse reading order.
-  struct Comparison { Cursor left, right; bool turn = false; std::uint32_t over = kNoStack; };
+  // Later siblings or outer turns, in reverse reading order. One with a
+  // `rank` gives it without comparing, once those above it tie.
+  struct Comparison {
+    Cursor left, right;
+    bool turn = false;
+    std::uint32_t over = kNoStack;
+    int rank = 0;
+  };
   std::vector<Comparison> _remaining;
-  // Per node, the count of its fold; and the nodes a count walked.
-  std::vector<std::pair<std::uint32_t, std::uint32_t>> _folds;
+  // The rank of two folds that end apart, as their bases gave it, while the
+  // forest keeps its revision; and the pairs whose bases are being compared,
+  // each with where its rank waits in `_remaining`.
+  struct Folds {
+    Cursor x, y;
+    bool operator==(const Folds&) const = default;
+    struct Hash {
+      std::size_t operator()(const Folds& f) const {
+        std::uint64_t h = 0;
+        for (const std::uint32_t v : {f.x.node, f.x.way, f.x.level, f.y.node, f.y.way, f.y.level})
+          h = (h ^ v) * 0x100000001B3ull;
+        return h;
+      }
+    };
+  };
+  std::unordered_map<Folds, int, Folds::Hash> _verdicts;
+  std::uint32_t _verdictsOf = 0;
+  struct Judged {
+    std::size_t at;
+    Folds folds;
+  };
+  std::vector<Judged> _judging;
+  // Per node, its fold; and the nodes a count walked.
+  std::vector<Fold> _folds;
   std::vector<std::pair<std::uint32_t, std::size_t>> _counted;
 };
 
@@ -1146,6 +1229,18 @@ struct Machine::Lookahead {
   std::vector<std::uint32_t> stood;
   std::vector<std::uint32_t> walked;
   std::uint32_t walk = 0;
+  // Where every reading of a window on the machine's own stack fell: the plan
+  // of the one that read furthest, where the window opened, the real tokens
+  // read before it fell, and whether the window read on in full rather than
+  // tell its choice early.
+  struct Furthest {
+    std::vector<std::uint32_t> plan;
+    const char* at = nullptr;
+    Token tok{nullptr, 0};
+    std::size_t depth = 0;
+    std::size_t shifts = 0;
+    bool full = false;
+  } furthest;
 };
 
 Token Machine::lookahead_token(const char* p, std::uint16_t mode) {
@@ -1168,7 +1263,7 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
   const Tables& t = text.t;
   if (text.lookahead == nullptr) text.lookahead = new Machine::Lookahead(text);
   auto& [stacks, election, readings, live, next, spare, forks, routes, tokens, took, falls, fellPlan,
-         stood, walked, walk] = *text.lookahead;
+         stood, walked, walk, furthest] = *text.lookahead;
   stacks.clear(stack, above);
   const std::uint32_t top = stacks.base() - 1;
   if (rereads) {
@@ -1190,6 +1285,8 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
   // due counts the shifts left for the newest refusal.
   std::size_t round = 0;
   std::uint8_t due = 0;
+  // The places real tokens were first taken from.
+  std::size_t shifts = 0;
   readings.clear();
   live.clear();
   spare.clear();
@@ -1298,9 +1395,12 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
             r.stepped = taken.terminal() != t.indentTerminal;
             const auto place = std::ranges::find_if(
                 took, [&](Token u) { return u.begin(text) == taken.begin(text); });
-            if (place == took.end()) took.push_back(taken);
-            else if (place->head != taken.head || place->end != taken.end)
+            if (place == took.end()) {
+              took.push_back(taken);
+              shifts += r.stepped;
+            } else if (place->head != taken.head || place->end != taken.end) {
               election.readApart(taken.begin(text) + r.invented);
+            }
           }
           next.push_back(taking);
         }
@@ -1352,6 +1452,14 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
     if (text.ended != kEndOfInput && elected.tok.terminal() == text.ended) {
       text.forked = std::min(text.forked, tok.begin(text));
     } else {
+      if (above.empty() && stack.data() == text.frames) {
+        furthest.plan.assign(plan.begin(), plan.end());
+        furthest.at = at;
+        furthest.tok = tok;
+        furthest.depth = stack.size();
+        furthest.shifts = shifts;
+        furthest.full = owed == nullptr;
+      }
       // Leave recovery at the last choice shared by the recently refused
       // readings, and by the readings each stood for.
       if (++walk == 0) {
@@ -1434,7 +1542,10 @@ void Machine::read_to(const char* to, std::uint16_t ending) {
   end = to;
   ended = ending;
   blankLine = nullptr;
-  if (lookahead) lookahead->tokens = {};
+  if (lookahead) {
+    lookahead->tokens = {};
+    lookahead->furthest.plan.clear();
+  }
   stretches.erase(stretches.begin(), stretches.lower_bound(std::uint64_t{kNoToken} << 48));
   settled.clear();
   if (conditions != nullptr) {
@@ -1636,6 +1747,28 @@ std::uint32_t arm(Machine& m, Prediction* prediction, Owed* owed) {
     if (m.plan.empty()) return kNoStack;
   }
   return m.plan[m.planned++];
+}
+
+bool follow_furthest(Machine& m) {
+  if (m.lookahead == nullptr) return false;
+  auto& f = m.lookahead->furthest;
+  const auto here = [&] {
+    return !f.plan.empty() && f.at == m.at && f.tok.end == m.tok.end && f.tok.head == m.tok.head &&
+           f.depth == static_cast<std::size_t>(m.top - m.frames) && f.plan.front() >= m.arms &&
+           f.plan.front() < m.arms + m.armCount;
+  };
+  if (!here()) return false;
+  // A window that told its choice early is read again in full.
+  if (!f.full) {
+    std::vector<std::uint32_t> cut;
+    resolve(m, {m.frames, m.top}, {}, m.at, m.tok, m.indented, m.arms, m.armCount, m.rereads, cut);
+    if (!f.full || !here()) return false;
+  }
+  if (f.shifts < kValidateShifts) return false;
+  m.plan.swap(f.plan);
+  m.planned = 0;
+  f.plan.clear();
+  return true;
 }
 
 bool takes(Machine& text, Cactus& stacks, const Reading& from,

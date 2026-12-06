@@ -403,6 +403,12 @@ const char* Machine::match(std::uint32_t entry, const char* begin, const char* e
   const auto from = static_cast<TextOffset>(begin - src);
   const std::uint64_t place = stretch_place(kUnmatched, entry, from);
   if (unmatched(place)) return nullptr;
+  if (!exact) {
+    if (const auto known = stretches.find(stretch_place(kMatched, entry, from)); known != stretches.end()) {
+      observe_end(known->second.atCut);
+      return src + known->second.end;
+    }
+  }
   if (!matchings) matchings = {new Matchings, [](Matchings* gone) { delete gone; }};
   matchings->echoes.clear();
   matchings->known.clear();
@@ -462,8 +468,11 @@ const char* Machine::match(std::uint32_t entry, const char* begin, const char* e
     s->asked.pop_back();
     if (holds != asked.unless) s->go(asked.then);
   }
-  if (!exact) s->remember(*this);
-  return s->found() ? src + s->furthest() : nullptr;
+  if (exact) return s->found() ? src + s->furthest() : nullptr;
+  s->remember(*this);
+  if (!s->found()) return nullptr;
+  stretches.try_emplace(stretch_place(kMatched, entry, from), s->furthest(), endReads != reads);
+  return src + s->furthest();
 } catch (const Overspent&) {
   if (exact) return nullptr;
   // Read no further, the terminal is not read at this place again.

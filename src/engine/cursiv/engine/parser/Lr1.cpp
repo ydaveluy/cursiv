@@ -128,16 +128,37 @@ struct Items {
         work.add(user);
     }
     // Past the symbol at each dot: what may come first, and whether nothing
-    // may.
+    // may. Past its last symbol, a production whose tests name the tokens
+    // that may come lets only those follow, as a test written there would.
     after.assign(prod.size(), Bits(nterms));
     afterNullable.assign(prod.size(), true);
     gateOf.assign(prod.size(), 0);
     std::map<Bits, std::uint32_t> gateAt;
+    const auto gate_of = [&](Bits gate) -> std::uint32_t {
+      if (!gate.any()) return 0;
+      const auto [known, fresh] = gateAt.try_emplace(gate, 0);
+      if (fresh) {
+        gates.push_back(std::move(gate));
+        known->second = static_cast<std::uint32_t>(gates.size());
+      }
+      return known->second;
+    };
     for (std::uint32_t p = 0; p < cfg.productions.size(); ++p) {
-      const std::vector<Symbol>& rhs = cfg.productions[p].rhs;
+      const Production& q = cfg.productions[p];
+      const std::vector<Symbol>& rhs = q.rhs;
       for (std::size_t dot = rhs.size(); dot-- > 0;) {
         const std::uint32_t item = base[p] + static_cast<std::uint32_t>(dot);
-        if (dot + 1 == rhs.size()) continue;
+        if (dot + 1 == rhs.size()) {
+          if (!q.testedOnly()) continue;
+          Bits gate(nterms);
+          for (const Test& test : q.tests) {
+            for (const std::uint16_t t : test.ahead) after[item].set(t);
+            for (const std::uint16_t t : test.shadows) gate.set(t);
+          }
+          afterNullable[item] = false;
+          gateOf[item] = gate_of(std::move(gate));
+          continue;
+        }
         const Symbol next = rhs[dot + 1];
         if (is_terminal(next)) {
           after[item].set(next);
@@ -158,13 +179,7 @@ struct Items {
               if (gateOf[item + 1] == 0) continue;
               gate &= gates[gateOf[item + 1] - 1];
             }
-            if (!gate.any()) continue;
-            const auto [known, fresh] = gateAt.try_emplace(gate, 0);
-            if (fresh) {
-              gates.push_back(std::move(gate));
-              known->second = static_cast<std::uint32_t>(gates.size());
-            }
-            gateOf[item] = known->second;
+            gateOf[item] = gate_of(std::move(gate));
           }
         }
       }
@@ -810,7 +825,7 @@ std::vector<Bits> lookaheads(const Items& it, const std::vector<Core>& cores, co
   return la;
 }
 
-// Per core that reads a token, not `alone`: in `cells`, the terminals whose
+// Per core the token in hand decides, not `alone`: in `cells`, the terminals whose
 // presence in a state's lookahead changes what it does; in `rivalled`, those
 // it reduces on only as rivals of a terminal it reads. Returns per kernel
 // item node the terminals of its core's cells its lookahead reduces on.
@@ -1753,7 +1768,7 @@ std::uint32_t reduced_alone(const Cfg& cfg, const LrState& state) {
   const Production& q = cfg.productions[lone];
   const bool emptyNode = q.rhs.empty() && q.entry != kNone &&
                          cfg.rows[cfg.entries[q.entry].action]->kind == WriteKind::create;
-  return lone != 0 && !q.tested() && !q.start && !emptyNode ? lone : kNone;
+  return lone != 0 && (!q.tested() || q.conditionedOnly()) && !q.start && !emptyNode ? lone : kNone;
 }
 
 // Adds to the reductions of `states` the tokens gates let through, where one
@@ -1848,8 +1863,8 @@ static LrAutomaton automaton_of(const Cfg& cfg,
   auto la = lookaheads(it, cores, g, nodes, starts, startCores);
   std::vector<std::uint32_t> startStates = startCores;
   std::vector<Bits> selected;
-  // The cores whose states reduce without reading a token: no terminal
-  // leaves them, and they reduce one production alone.
+  // The cores whose states reduce whatever token comes: no terminal leaves
+  // them, and they reduce one production alone.
   std::vector<bool> alone(cores.size());
   {
     Closure closure(it);

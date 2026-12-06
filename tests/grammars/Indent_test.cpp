@@ -370,6 +370,18 @@ int main() {
   CHECK(!offers_over(*engine, "a:\n  b #x||", ":"));
   CHECK(!offers_over(*engine, "a:\n  b #x||", "["));
   const auto bare = tindent::repaired::generated::G::createParser();
+  for (const std::string_view separator : {"| ", ""}) {
+    const std::string source = "%rules\r\ncolors:\n  | blue\n  " + std::string(separator) +
+                               "green\nshapes:\n  | circle\n";
+    const auto r = bare->parse(source);
+    CHECK(r.accepted && r.diagnostics.empty() == !separator.empty());
+    CHECK(cursiv::fuzzer::detail::CstInvariants{}.run(r.cst(), source).ok);
+    const auto* doc = r.valueAs<tindent::ast::Node>();
+    CHECK(doc && doc->body.size() == 2 && doc->body.back()->name == "shapes");
+    const auto at = static_cast<cursiv::TextOffset>(source.find("shapes"));
+    const auto leaf = r.cst().leafAfter(at);
+    CHECK(leaf < r.cst().size() && r.cst().text(leaf) == "shapes");
+  }
   CHECK(parse_with(*bare, "a:\n  b:\n    c\n  d\ne\n") == "a(b(c) d) e");
   CHECK(parse_with(*bare, "a:\n  b\n").empty() == false);
   // Indentation tokens convert what they read, though a dedent reads nothing.

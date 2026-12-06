@@ -1115,6 +1115,47 @@ struct LongRun : cursiv::GrammarSpec {
   using ignored = WS;
 };
 
+// Stars read as globs or as products in many ways, up to a fault at the end:
+// every reading read ahead falls there. A line ends at `;` or at the end of
+// the text, which cannot come before the `!` that follows it.
+struct Stars : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct Expr;
+  struct Glob : rule<(lit<"*"> + option(ref<Expr>) + option(lit<"*">)) | (lit<"a"> + lit<"*">)> {};
+  struct Primary : rule<lit<"a"> | ref<Glob>> {};
+  struct Expr : rule<(ref<Expr> + lit<"*"> + ref<Primary>) | ref<Primary>> {};
+  struct Root : rule<create<ast::Doc>(ref<Expr> + lit<";">)> {};
+  struct End : rule<lit<";"> | eof> {};
+  struct Line : rule<ref<Expr> + ref<End>> {};
+  struct Lines : rule<create<ast::Doc>(ref<Line> + lit<"!"> + ref<Expr> + lit<";">)> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
+// Stars read many ways up to a keyword misspelt as a name.
+struct MisspeltStars : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct Expr;
+  struct Glob : rule<(lit<"*"> + option(ref<Expr>) + option(lit<"*">)) | (ref<ID> + lit<"*">)> {};
+  struct Primary : rule<ref<ID> | ref<Glob>> {};
+  struct Expr : rule<(ref<Expr> + lit<"*"> + ref<Primary>) | ref<Primary>> {};
+  struct Root : rule<create<ast::Doc>(ref<Expr> + kw<"done">)> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
+// Words kept apart: blanks before the first name, a gap of any kind before
+// the second.
+struct Apart : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct NAME : terminal<some(cr<"a-z">)> {};
+  struct Root : rule<create<ast::Doc>(kw<"go"> + gap::has(cr<" \t">) + ref<NAME> + !gap::none +
+                                      ref<NAME>)> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
 // A comment left open reads, where the lexer falls back, as a `/` and a `*`
 // that an expression after an invented name could take. Each keyword waits
 // for its own mark: readings in many modes reach the comment.
@@ -1167,12 +1208,25 @@ struct Slots : cursiv::GrammarSpec {
   using ignored = WS;
 };
 
+struct Declarations : cursiv::GrammarSpec {
+  struct Name : terminal<some(cr<"a-z">)> {};
+  struct Decl : rule<kw<"data"> + ref<Name> + option(lit<":"> + ref<Name>) + lit<";">> {};
+  struct Root : rule<create<ast::Doc>(some(ref<Decl>))> {};
+  // Cayenne constructors take names or nested data expressions and end with a bar.
+  struct Data;
+  struct Ctor : rule<assign<&ast::Stated::name>(ref<Name>) +
+                     many(ref<Name> | append<&ast::Stated::body>(ref<Data>)) + lit<"|">> {};
+  struct Data : rule<create<ast::Stated>(kw<"data"> + many(append<&ast::Stated::body>(ref<Ctor>)))> {};
+};
+
 // One document selects a conformance scenario before its original rule.
 // Hidden-terminal policies are scoped to their own tagged cases.
 struct Suite : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct Root
       : rule<(lit<"keyword:"> + ref<Keyword::Root>) |
+             (lit<"decls:"> + ref<Declarations::Root>) |
+             (lit<"constructors:"> + ref<Declarations::Data>) |
              (lit<"keywordtie:"> + ref<KeywordTie::Root>) |
              (lit<"keywordtieboundary:"> + ref<KeywordTieBoundary::Root>) |
              (lit<"firstarm:"> + ref<FirstArm::Root>) |
@@ -1240,6 +1294,10 @@ struct Suite : cursiv::GrammarSpec {
              (lit<"longrun:"> + ref<LongRun::Root>) |
              (lit<"divided:"> + skip(ignore<Divided::WS>, hide<Divided::COMMENT>,
                                      ref<Divided::Root> + eof)) |
+             (lit<"stars:"> + ref<Stars::Root>) |
+             (lit<"starlines:"> + ref<Stars::Lines>) |
+             (lit<"misspeltstars:"> + ref<MisspeltStars::Root>) |
+             (lit<"apart:"> + ref<Apart::Root>) |
              (lit<"convergedarms:"> + ref<ConvergedArms::Root>) |
              (lit<"ambiguouslist:"> + ref<AmbiguousList::Root>) |
              (lit<"forkedchain:"> + ref<ForkedChain::Root>) |

@@ -69,9 +69,10 @@ void shadow_tests(Cfg& cfg, const std::vector<RivalRow>& reads);
 // a scope.
 Bits trivia_shadows(const Cfg& cfg, std::uint64_t scopes);
 
-// The production a state reduces without reading a token, kNone where it
-// reads one: its one action, no bar in it, and no token the production waits
-// for. A node that reads nothing waits for the token, to stand where it begins.
+// The production a state reduces whatever token comes, kNone where the token
+// decides: its one action, no bar in it, no test but conditions, which read
+// the text in their own mode, and no token the production waits for. A node
+// that reads nothing waits for the token, to stand where it begins.
 std::uint32_t reduced_alone(const Cfg& cfg, const LrState& state);
 
 // Normalizes guarded prefixes, recursive omissions and token bars before building.

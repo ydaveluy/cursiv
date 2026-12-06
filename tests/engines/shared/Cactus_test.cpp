@@ -7,6 +7,7 @@
 
 #include "cursiv/Check.hpp"
 #include "cursiv/engine/parser/Explorer.hpp"
+#include "cursiv/engine/parser/Routes.hpp"
 
 namespace {
 
@@ -63,6 +64,24 @@ void a_state_over_many_parents_makes_a_node_each() {
   CHECK(graph.size() == 2 * parents.size());
 }
 
+void a_group_only_replays_members_with_a_different_goto_state() {
+  std::array<Frame, 32> frames{};
+  frames.back().state = 1;
+  Cactus graph;
+  graph.clear(frames);
+  for (std::uint32_t i = 0; i < frames.size(); ++i)
+    graph.push(2, i, {1}, 0, Cactus::kNoHeldEnd, {}, 0);
+  Routes routes;
+  const auto first = graph.base();
+  const auto under = graph.down<false>(first, 1, &routes);
+  graph.push_group(3, under, {1}, 0, Cactus::kNoHeldEnd, {.production = 0}, 1, routes);
+  CHECK(routes.forks.size() == 1 && routes.pins.size() == 2);
+  if (routes.forks.size() == 1) {
+    const auto& pin = routes.pins[routes.forks.front()];
+    CHECK(pin.first == first && pin.node == first + frames.size() - 1 && pin.parent == kNoStack);
+  }
+}
+
 void adjacent_children_and_their_siblings_keep_their_ids() {
   const std::array<Frame, 2> frames{};
   Cactus graph;
@@ -85,6 +104,24 @@ void adjacent_children_and_their_siblings_keep_their_ids() {
     }
     CHECK(graph.size() == 512);
   }
+}
+
+void repeated_reductions_register_each_stack_path_once() {
+  const std::array<Frame, 1> frames{};
+  Cactus graph;
+  graph.clear(frames);
+  const auto shared = graph.push(1, 0, {1}, 0, Cactus::kNoHeldEnd, {}, 0).node;
+  const auto a = graph.push(2, shared, {2}, 0, Cactus::kNoHeldEnd, {}, 0).node;
+  const auto b = graph.push(3, shared, {2}, 0, Cactus::kNoHeldEnd, {}, 0).node;
+  Routes routes;
+  for (const auto top : {a, b, a, b})
+    CHECK(graph.down(top, 2, &routes) == 0);
+  std::vector<std::uint32_t> starts;
+  graph.walks(shared, [&](auto top, auto path) {
+    CHECK(path.size() == 1 && path.front() == top);
+    starts.push_back(top);
+  });
+  CHECK(starts == (std::vector<std::uint32_t>{b, a}));
 }
 
 void a_node_keeps_each_distinct_way_once() {
@@ -248,7 +285,9 @@ int main() {
   the_first_shift_has_a_derivation_before_clear();
   a_node_stands_for_its_state_parent_place_and_token();
   a_state_over_many_parents_makes_a_node_each();
+  a_group_only_replays_members_with_a_different_goto_state();
   adjacent_children_and_their_siblings_keep_their_ids();
+  repeated_reductions_register_each_stack_path_once();
   a_node_keeps_each_distinct_way_once();
   settling_one_node_preserves_the_other_nodes_ways();
   unit_productions_are_read_from_each_nodes_parent();

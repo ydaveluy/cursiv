@@ -1124,6 +1124,34 @@ void a_refused_forest_derivation_can_be_retried() {
   }
 }
 
+void a_refused_walk_registration_keeps_its_previous_paths() {
+  using namespace cursiv::engine;
+  const std::array<Frame, 1> frames{};
+  Cactus graph;
+  Routes routes;
+  for (int step = -1;; ++step) {
+    graph.clear(frames);
+    const auto middle = graph.push(1, 0, {1}, 0, Cactus::kNoHeldEnd, {}, 0).node;
+    const auto a = graph.push(2, middle, {2}, 0, Cactus::kNoHeldEnd, {}, 0).node;
+    const auto b = graph.push(3, middle, {2}, 0, Cactus::kNoHeldEnd, {}, 0).node;
+    (void)graph.down(a, 2, &routes);
+    const auto before = allocations.load();
+    fail_allocation(step);
+    try {
+      (void)graph.down(b, 2, &routes);
+    } catch (const std::bad_alloc&) {
+      failAfter.store(-1);
+      CHECK(allocations.load() == before);
+      unsigned visits = 0;
+      graph.walks(middle, [&](auto top, auto) { ++visits; CHECK(top == a); });
+      CHECK(visits == 1);
+      continue;
+    }
+    failAfter.store(-1);
+    if (step >= 0) break;
+  }
+}
+
 void a_full_cactus_only_grows_for_a_new_node() {
   using namespace cursiv::engine;
   for (int fail : {0, 1}) {
@@ -1209,6 +1237,7 @@ int main() {
   a_refused_lexical_tie_can_be_retried();
   a_refused_forest_derivation_can_be_retried();
   indentation_openings_survive_a_refused_allocation();
+  a_refused_walk_registration_keeps_its_previous_paths();
   a_full_cactus_only_grows_for_a_new_node();
   reservation_sizes_do_not_wrap();
   a_join_writes_its_parts_where_they_stay();

@@ -124,6 +124,13 @@ struct Production {
              return !test.unless && !test.ahead.empty();
            });
   }
+  // Whether conditions alone test it: they read the text in their own mode,
+  // not as the state reads the token in hand.
+  [[nodiscard]] bool conditionedOnly() const {
+    return opening == 0 && !tests.empty() && std::ranges::all_of(tests, [](const Test& test) {
+             return test.condition != 0 && test.ahead.empty() && test.gap == Test::Gap::any;
+           });
+  }
   // Whether its test `test` reads the text of the token in hand, not only
   // its terminal: another test may hold instead, or a shadow may come.
   [[nodiscard]] bool readsText(const Test& test) const {

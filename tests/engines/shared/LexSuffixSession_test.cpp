@@ -195,6 +195,33 @@ void guards_report_when_the_window_cuts_their_input() {
   }
 }
 
+void repeated_lexical_leads_match_a_token_once() {
+  Lexer lexer;
+  const Matcher matcher({{.ends = {{0, 0, 0, LexTest::none}}}},
+                        {{.action = MatchAction::scan, .ends = true}},
+                        [](std::string_view text) { ++scanned; return text.size(); });
+  lexer.tables.match = &matcher.tables;
+  std::array<std::uint8_t, 256> openers{};
+  openers['a'] = 1;
+  const std::uint8_t bodies[5]{};
+  const std::uint16_t initial = 0;
+  const LexResolution resolution{.token = 1, .otherwise = kWinNone, .test = LexTest::match};
+  lexer.tables.lexOpeners = openers.data();
+  lexer.tables.lexBodies = bodies;
+  lexer.tables.followOf = lexer.tables.stateMode = &initial;
+  lexer.tables.resolutions = &resolution;
+  lexer.states[3].accept = lexer.states[2].accept;
+  lexer.win[1] = kWinResolved;
+  const std::string source(32, 'a');
+  Reading input(lexer.tables, source);
+  LexWork work{3 * source.size()};
+  LexVisits visits;
+  scanned = 0;
+  const auto token = unclosed(ModeLexer(input.machine, 0, {}), 0, work, visits);
+  CHECK(token.terminal == kNoToken && !work.cut);
+  CHECK(scanned == 1);
+}
+
 void line_reads_report_when_the_window_ends_in_blanks() {
   Lexer lexer;
   lexer.tables.indentTerminal = 1;
@@ -301,6 +328,25 @@ void a_match_can_end_before_its_last_checkpoint() {
   auto& m = reading.machine;
   for (int i = 0; i < 2; ++i)
     CHECK(m.match(0, m.src) == m.src + kQuietSpan - 3);
+}
+
+// A token the matcher read at a place by its full search is not read again there.
+void a_matched_token_is_read_once_per_place() {
+  Lexer lexer;
+  // Entry 0 opens a mark, which its lone read cannot take; entry 1 reads `a`s.
+  Matcher matcher({{.ends = {{0, 0, 0, LexTest::none}}}, {.onA = 2, .ends = {{1, 0, 0, LexTest::none}}}},
+                  {{.action = MatchAction::open, .to = 1, .arg = 0}, {}});
+  const std::uint16_t entries[]{1, 2};
+  matcher.tables.entries = entries;
+  lexer.tables.match = &matcher.tables;
+  const std::string text = std::string(64, 'a') + '!';
+  Reading reading(lexer.tables, text);
+  auto& m = reading.machine;
+  CHECK(m.match(0, m.src) == m.src + 64);
+  char& later = const_cast<char&>(m.src[10]);
+  later = '!';
+  CHECK(m.match(0, m.src) == m.src + 64);
+  later = 'a';
 }
 
 void a_scanner_end_does_not_belong_to_a_checkpoint_it_jumped_over() {
@@ -931,6 +977,7 @@ void long_token_and_trivia_scans_read_the_stop() {
 
 int main() {
   a_resumed_token_keeps_its_longest_ending();
+  repeated_lexical_leads_match_a_token_once();
   guards_report_when_the_window_cuts_their_input();
   line_reads_report_when_the_window_ends_in_blanks();
   cached_suffixes_agree_with_complete_walks();
@@ -938,6 +985,7 @@ int main() {
   matcher_suffixes_share_the_furthest_end_until_the_cut_changes();
   a_match_can_end_before_its_last_checkpoint();
   a_scanner_end_does_not_belong_to_a_checkpoint_it_jumped_over();
+  a_matched_token_is_read_once_per_place();
   a_satisfied_condition_leaves_its_unfinished_calls_undecided();
   a_matcher_run_resumes_after_a_scanned_prefix();
   a_short_read_keeps_no_point();

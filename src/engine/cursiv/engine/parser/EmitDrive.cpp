@@ -159,6 +159,23 @@ class Emitter {
     for (const PackedState& state : _p.states)
       if (state.reduce == kNone) cells += state.actions.size() + 1;
     _perState = cells <= kStateCells;
+    // A state that only reduces a production conditions alone test serves all
+    // the contexts of its rule. Where the state reached reads no token, they
+    // may read the next one otherwise: the token goes back to the text.
+    _givesBack.resize(_cfg.productions.size());
+    for (const PackedState& state : _p.states) {
+      std::uint32_t only = kNone;
+      const bool alone = std::ranges::all_of(state.actions, [&](const PackedAction& a) {
+        if (a.kind == PackedAction::Kind::reread) return true;
+        if (a.kind != PackedAction::Kind::reduce || (only != kNone && a.value != only)) return false;
+        only = a.value;
+        return true;
+      });
+      if (alone && only != kNone && !_givesBack[only] && _cfg.productions[only].conditionedOnly() &&
+          std::ranges::any_of(_p.gotos[_cfg.productions[only].lhs],
+                              [&](const PackedGoto& site) { return _p.states[site.target].reduce != kNone; }))
+        _givesBack[only] = true;
+    }
     for (std::uint32_t s = 0; s < _p.states.size(); ++s) rows_of(s);
     _prefixes.cache = {};
     lone_states();
@@ -1453,7 +1470,7 @@ class Emitter {
       form |= kOneSite;
       if (held && _p.states[gotos.front().target].reduce != kNone) form |= kThenReduces;
     }
-    if (held && names(prod)) form |= kGivesBack;
+    if (held && gives_back(production)) form |= kGivesBack;
     if (held && _cfg.regions.size() > 1 && !prod.tests.empty() &&
         std::ranges::all_of(prod.tests, [](const Test& t) {
           return !t.unless && t.ahead.size() == 1 && t.ahead.front() == kEndOfInput;
@@ -1845,7 +1862,7 @@ class Emitter {
     for (std::size_t r = 0; r < _reduces.size(); ++r) {
       const auto [production, held] = _reduces[r];
       const Production& prod = _cfg.productions[production];
-      const bool gives = !held || names(prod);
+      const bool gives = !held || gives_back(production);
       for (const PackedGoto& site : _p.gotos[prod.lhs]) {
         if (gives || _p.states[site.target].rereads()) enter(site.target, false);
         if (held) enter(site.target, true);
@@ -2212,13 +2229,14 @@ class Emitter {
     return gotoColumns;
   }
 
-  // Whether `p` holds before tokens it names: the token read among those
-  // names is let go once it holds, and the state reached reads it again.
-  static bool names(const Production& p) {
-    return std::ranges::any_of(p.tests, [](const Test& test) {
-      return !test.unless &&
-             std::ranges::any_of(test.ahead, [](std::uint16_t t) { return t != kEndOfInput; });
-    });
+  // Whether the token read for the tests of `production` is let go once they
+  // hold, for the state reached to read again: they name it, or `_givesBack`.
+  bool gives_back(std::uint32_t production) const {
+    return _givesBack[production] ||
+           std::ranges::any_of(_cfg.productions[production].tests, [](const Test& test) {
+             return !test.unless &&
+                    std::ranges::any_of(test.ahead, [](std::uint16_t t) { return t != kEndOfInput; });
+           });
   }
 
   // Whether one of the tests of `prod` holds for the token `tok` in hand, the
@@ -2234,11 +2252,18 @@ class Emitter {
     for (const Test& test : prod.tests) {
       std::vector<std::string> parts;
       const std::string from = m + ".src + tok.begin(m.lexing())";
+      // A token a repair invents has no text: it holds a test of the gap
+      // before it, of the tokens read from it, or of a word it may spell. An
+      // implied token is left out only where the text says so.
+      const std::string invented = "(tok.head & kReplaced) != 0 && tok.end == " + from;
+      const auto heldBefore = [&](const std::string& held) {
+        return prod.implied ? held : "((" + invented + ") || " + held + ")";
+      };
       if (prod.readsText(test)) {
         // The token is one the test names, or reads as one over its whole
-        // text: where a token that may comes, the text is read again with
-        // the test's alphabet, which skips the test's trivia.
-        std::string in, read;
+        // text: where a token that may comes, the text is read again with the
+        // test's alphabet, which skips its trivia.
+        std::string in, read, word;
         for (const std::uint16_t t : test.ahead) {
           const bool localEnd = t == kEndOfInput && !test.shadows.empty() && test.shadows.front() == t;
           if (!in.empty()) in += " || ";
@@ -2253,17 +2278,23 @@ class Emitter {
           for (const std::uint16_t t : test.ahead)
             read += (read.empty() ? "a.terminal() == " : " || a.terminal() == ") + std::to_string(t);
           const std::string alphabet = std::to_string(test.alphabet);
-          in += " || ([](std::uint16_t t) { switch (t) {\n" + cases(shadows, "    ") +
-                " return true;\n    default: return false; } }(tok.terminal()) && [&] { "
+          const std::string may = "[](std::uint16_t t) { switch (t) {\n" + cases(shadows, "    ") +
+                                  " return true;\n    default: return false; } }(tok.terminal())";
+          in += " || (" + may + " && [&] { "
                 "const Token a = m.observed(" + m + ".t.modes[" + alphabet + "].read(" +
                 m + ", p, " + alphabet + ")); return (" + read +
                 ") && (a.begin(m.lexing()) != tok.begin(m.lexing()) || a.end == tok.end); }())";
+          if (!prod.implied &&
+              std::ranges::any_of(test.ahead, [](std::uint16_t t) { return t != kEndOfInput; }))
+            word = "(" + invented + " && " + may + ") || ";
         }
-        parts.push_back(std::string(test.unless ? "!(" : "(") + in + ")");
+        const std::string written = std::string(test.unless ? "!(" : "(") + in + ")";
+        parts.push_back(word.empty() ? written : "(" + word + written + ")");
       }
       if (test.condition != 0)
-        parts.push_back(std::string(test.unless ? "!" : "") + "Drive<L>::condition(m, " +
-                        std::to_string(_p.conditions[test.condition - 1]) + ", p, tok, indent)");
+        parts.push_back(heldBefore(std::string(test.unless ? "!" : "") + "Drive<L>::condition(m, " +
+                                   std::to_string(_p.conditions[test.condition - 1]) +
+                                   ", p, tok, indent)"));
       if (test.gap != Test::Gap::any) {
         // The gap begins past the reading's last token: a predicate is handed it.
         const std::string origin = ahead ? "gap" : gapFrom;
@@ -2275,7 +2306,7 @@ class Emitter {
                                                 std::to_string(test.gapMonitor) + ", " + origin +
                                                 ", " + from + ", " +
                                                 (test.gap == Test::Gap::is ? "true" : "false") + ")";
-        parts.push_back(std::string(test.gapUnless ? "!(" : "(") + gap + ")");
+        parts.push_back(heldBefore(std::string(test.gapUnless ? "!(" : "(") + gap + ")"));
       }
       if (parts.empty()) {
         // It asks nothing more than the state's actions already do.
@@ -2510,6 +2541,8 @@ class Emitter {
   bool _ownWord = false;
   // The modes a lexer is written for.
   std::vector<bool> _read;
+  // Per production, whether the token read for its tests goes back to the text.
+  std::vector<bool> _givesBack;
   // The functions that read a token by the automaton's first steps: each
   // body once, numbered in the order met.
   std::map<std::string, std::size_t> _openings;

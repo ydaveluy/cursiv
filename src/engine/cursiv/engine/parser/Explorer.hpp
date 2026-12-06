@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <span>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -70,6 +71,7 @@ class Cactus {
     _forks.clear();
     _late.clear();
     _seen.clear();
+    _walkIndex.clear();
     _seenLinks.clear();
     _seenOf.clear();
     _group.clear();
@@ -177,6 +179,7 @@ class Cactus {
     _waited.clear();
     _fresh = _base + static_cast<std::uint32_t>(_nodes.size());
     _seen.clear();
+    _walkIndex.clear();
     _seenLinks.clear();
     _seenOf.clear();
   }
@@ -375,11 +378,10 @@ class Cactus {
   std::uint32_t _fresh = 0;
   struct Seen { std::uint32_t top, links, depth, next; };
   std::vector<Seen> _seen;
+  std::unordered_multimap<std::uint64_t, std::uint32_t> _walkIndex;
   std::vector<std::uint32_t> _seenLinks, _seenOf, _trail;
-  // The other ways down of the reduction under way: the pin that reads each
-  // by itself, the node it takes where the ways part and the node it comes
-  // down to. They part `_groupRest` nodes above where they come down.
-  struct Member { std::uint32_t pin, node, under; };
+  // Each member follows its own stack below the first fork, for _groupRest more nodes.
+  struct Member { std::uint32_t node, under; };
   std::vector<Member> _group;
   std::vector<std::uint32_t> _groupKids;
   std::uint32_t _groupRest = 0;

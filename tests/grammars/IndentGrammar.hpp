@@ -101,7 +101,13 @@ struct G : cursiv::GrammarSpec {
   struct Converted
       : rule<create<ast::Counted>(lit<"$"> + ref<NEWLINE> + assign<&ast::Node::name>(ref<Head>) +
                                   ref<NEWLINE> + assign<&ast::Counted::dedents>(ref<CLOSE>))> {};
-  struct Case : rule<ref<Root> | ref<Converted>> {};
+  struct Alternative
+      : rule<lit<"|"> + assign<&ast::Node::name>(ref<ID>) + ref<NEWLINE>> {};
+  struct Definition : rule<assign<&ast::Node::name>(ref<ID>) + lit<":"> + ref<NEWLINE> +
+                           indent + some(append<&ast::Node::body>(ref<Alternative>)) + dedent> {};
+  struct Case : rule<ref<Root> | ref<Converted> |
+                     create<ast::Node>(lit<"%rules"> + ref<NEWLINE> +
+                                       some(append<&ast::Node::body>(ref<Definition>)) + eof)> {};
   using entry = Case;
   using ignored = list<WS, NL>;
   static constexpr auto indent_open = lit<"[[[">;

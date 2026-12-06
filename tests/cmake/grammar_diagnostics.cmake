@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.30)
+
 function(report generator)
   set(dir "${CMAKE_CURRENT_BINARY_DIR}/grammar_diagnostics/${generator}")
   file(MAKE_DIRECTORY "${dir}")

@@ -198,6 +198,39 @@ void run() {
   reads(p, "wrapped:k x y q - b", true);
   reads(p, "wrapped:k x y - c", true);
   reads(p, "wrapped:k x y -= b", false);
+  reads(p, "quote:a';", true);
+  reads(p, "quote:a'';", true);
+  reads(p, "quote:a''", true);
+  reads(p, "quote:a;a'';", true);
+  reads(p, "quote:'b'' ;", true);
+  reads(p, "quote:a'' b", false);
+  reads(p, "doing:{do a; while (b)}", true);
+  reads(p, "doing:do a while (b);", false);
+  {
+    // Each `do` the text leaves open needs a `;` before its `while`.
+    std::string text = "doing:";
+    for (int level = 0; level < 12; ++level) text += "do ";
+    text += "a";
+    const auto r = p.parse(text);
+    CHECK(r.accepted && r.value != nullptr && !r.diagnostics.empty());
+  }
+  reads(p, "worded:local n = record {}", true);
+  reads(p, "worded:local n = other {}", false);
+  {
+    // The word a test reads in a name is inserted at the end of the text.
+    const auto r = p.parse("worded:local n =");
+    CHECK(r.accepted && r.value != nullptr && !r.diagnostics.empty());
+  }
+  reads(p, "listed:<a> * b * c </a>", true);
+  reads(p, "listed:<a> * b <c> </a>", false);
+  {
+    // The `<` `/` an item's end looks for is inserted at the end of the text.
+    const auto r = p.parse("listed:<a> * b");
+    CHECK(r.accepted && r.value != nullptr && !r.diagnostics.empty());
+  }
+  reads(p, "trailing:a:<x> is b:<y> is c:<z> ( )", true);
+  reads(p, "trailing:b:<y> is a:<x> is", true);
+  reads(p, "trailing:c:<z> (w)", false);
 }
 
 }  // namespace condition_contract_cases

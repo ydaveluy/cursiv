@@ -15,16 +15,23 @@ namespace cursiv::engine {
 NodeCount Machine::flush() {
   const NodeCount before = tape.records();
   for (const Hidden& x : pending) {
-    before_leaf(x.begin);
+    auto begin = x.begin;
+    // A replay can read trivia already written, including a prefix of a longer token.
+    if (begin != x.end) {
+      if (x.end <= triviaEnd) continue;
+      begin = std::max(begin, triviaEnd);
+      triviaEnd = x.end;
+    }
+    before_leaf(begin);
     if (x.entry == kSkippedElement) [[unlikely]]
-      tape.repairedLeaf(x.begin, x.end, x.entry);
+      tape.repairedLeaf(begin, x.end, x.entry);
     else
-      tape.hidden(x.begin, x.end, x.entry);
+      tape.hidden(begin, x.end, x.entry);
   }
   pending.clear();
   const NodeCount after = tape.records();
-  for (Frame* f = top; f != frames && f[-1].open == before; --f)
-    f[-1].open = after;
+  if (after != before)
+    for (Frame* f = top; f != frames && f[-1].open == before; --f) f[-1].open = after;
   return after;
 }
 
@@ -77,20 +84,12 @@ void Machine::place_records() {
     for (const auto& moved : prefixes->recalls) {
       append(moved.from);
       const auto last = tail;
-      const auto following = moved.open < at ? tape.at(first[moved.open]).begin
-                                             : static_cast<TextOffset>(end - src);
       if (moved.open < at) tail = prev[first[moved.open]];
-      const auto preceding = tail == kNoNode ? TextOffset{0} : std::min(tape.at(tail).end, following);
       for (NodeCount i = 0; i < moved.count; ++i) {
         auto& node = tape.at(at + i);
         const auto& original = prefixes->records[moved.source + i];
-        if (original.begin == original.end) {
-          // Lookahead can place an empty prefix beyond its operand's first empty child.
-          node.begin = node.end = std::clamp(original.begin, preceding, following);
-        } else {
-          node.begin = original.begin;
-          node.end = original.end;
-        }
+        node.begin = original.begin;
+        node.end = original.end;
       }
       append(at + moved.count);
       if (moved.open < moved.from) {
@@ -115,24 +114,26 @@ void Machine::place_records() {
       tape.at(at) = saved;
     }
   }
-  if (disordered) {
-    // Resolve empty lookahead anchors against the text actually written next.
-    auto next = static_cast<TextOffset>(end - src);
-    for (NodeCount i = n; i-- > 0;) {
-      watch();
-      auto& node = tape.at(i);
-      if (node.subtreeSize != 1) continue;
-      if (node.begin == node.end) node.begin = node.end = std::min(node.begin, next);
-      next = node.begin;
-    }
+  // Empty leaves stand between the preceding and following source bytes.
+  auto next = static_cast<TextOffset>(end - src);
+  for (NodeCount i = n; i-- > 0;) {
+    watch();
+    auto& node = tape.at(i);
+    if (node.subtreeSize != 1) continue;
+    if (node.begin == node.end) node.begin = node.end = std::min(node.begin, next);
+    next = node.begin;
   }
+  TextOffset previous = 0;
   for (NodeCount i = 0; i < n; ++i) {
     watch();
     auto& node = tape.at(i);
     if (node.subtreeSize > 1) {
       node.begin = tape.at(i + 1 - node.subtreeSize).begin;
       node.end = tape.at(i - 1).end;
+    } else if (node.begin == node.end && node.begin < previous) {
+      node.begin = node.end = previous;
     }
+    previous = node.end;
   }
 }
 
@@ -221,6 +222,7 @@ void Machine::checkpoint(Checkpoint& made) const {
     made.recalls = prefixes->recalls.size();
   }
   made.at = static_cast<TextOffset>(at - src);
+  made.triviaEnd = triviaEnd;
   made.tok = tok;
   made.resume = resume;
   made.indented = indented;
@@ -250,6 +252,7 @@ void Machine::rewind(const Checkpoint& to) {
   plan = to.plan;
   planned = to.planned;
   at = src + to.at;
+  triviaEnd = to.triviaEnd;
   tok = to.tok;
   resume = to.resume;
   indented = to.indented;

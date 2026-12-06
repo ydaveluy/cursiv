@@ -667,7 +667,10 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton, Packed&
           }
       }
       state.actions.erase(kept, state.actions.end());
-      if (const std::uint32_t lone = reduced_alone(cfg, from); lone != kNone) {
+      // A state that reduces alone reads no token, unless its production is
+      // tested: the tests start from the token in hand.
+      if (const std::uint32_t lone = reduced_alone(cfg, from);
+          lone != kNone && !cfg.productions[lone].tested()) {
         state.reduce = lone;
         state.actions.clear();
       }

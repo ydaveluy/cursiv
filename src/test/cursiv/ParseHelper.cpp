@@ -1,5 +1,6 @@
 #include "cursiv/ParseHelper.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <span>
@@ -8,9 +9,12 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/CstInvariants.hpp"
 #include "cursiv/Disposable.hpp"
 #include "cursiv/DocumentDisposable.hpp"
+#include "cursiv/ExpectFunction.hpp"
 #include "cursiv/ExpectationError.hpp"
+#include "cursiv/parser/Parser.hpp"
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/LanguageMetaData.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
@@ -79,6 +83,23 @@ std::shared_ptr<Document> parseDocument(const CoreServices& services,
     throw ExpectationError("cursiv: could not parse document");
   }
   return document;
+}
+
+void expectValidTree(const Parser& parser, std::string_view text,
+                     std::string_view message) {
+  const ParseResult result = parser.parse(text);
+  const auto tree = fuzzer::detail::CstInvariants{}.run(result.cst(), text);
+  constexpr std::string_view valid = "a tree over the text";
+  std::string found(valid);
+  if (!result.cst().hasEntry())
+    found = "no tree";
+  else if (!tree.ok)
+    found = tree.why + " at record " + std::to_string(tree.at);
+  else if (std::ranges::any_of(result.diagnostics, [&](const auto& d) {
+             return d.begin > d.end || d.end > text.size();
+           }))
+    found = "a diagnostic outside the text";
+  expectedFunction(found, valid, message);
 }
 
 void clearDocuments(const SharedCoreServices& shared,

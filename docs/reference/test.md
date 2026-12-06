@@ -226,3 +226,12 @@ the reference.
 `cursiv/FuzzRun.hpp` generates documents, checks their trees against the
 grammar and reports grammar coverage. Each example language has both tests in
 its `tests/` directory.
+
+`expectValidTree(parser, text)`, from `cursiv/ParseHelper.hpp`, parses any
+text and fails unless it gets a syntax tree, and that tree and every diagnostic
+lie within the text.
+Use it to keep an input found by fuzzing as a test:
+
+```cpp
+cursiv::test::expectValidTree(*language.language.parser, text);
+```

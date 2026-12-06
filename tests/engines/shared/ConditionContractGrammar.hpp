@@ -218,6 +218,76 @@ struct Named : cursiv::GrammarSpec {
   using ignored = WS;
 };
 
+// A statement ends at `;` or at the end of the text: a string is lexed only
+// where one may come, not where the end of the text must.
+struct Quote : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct STR : terminal<lit<"'"> + many(cr<R"(^'\r\n)">) + lit<"'">> {};
+  struct Expr : rule<(ref<ID> | ref<STR>) + many(lit<"'">)> {};
+  struct Stmt : rule<(ref<Expr> + lit<";">) | (ref<Expr> + eof)> {};
+  struct Root : rule<create<Doc>(many(ref<Stmt>))> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
+// A statement ends at `;`, or before the `}` that closes its block: before
+// the `while` of a `do`, only a `;` ends it.
+struct Doing : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct Expr;
+  static constexpr auto ends = some(lit<";">);
+  static constexpr auto sep = ends | &lit<"}">;
+  struct NUM : terminal<some(d)> {};
+  struct Primary : rule<ref<ID> | ref<NUM> | (lit<"("> + ref<Expr> + lit<")">)> {};
+  struct Expr : rule<ref<Primary> + many((lit<"+"> | lit<"-"> | lit<"*"> | lit<"/"> | lit<"<"> |
+                                          lit<">"> | lit<"=">) + ref<Primary>)> {};
+  struct Stmt : rule<(lit<"{"> + many(ref<Stmt>) + lit<"}">) |
+                     (kw<"do"> + ref<Stmt> + option(ends) + kw<"while"> + lit<"("> +
+                      ref<Expr> + lit<")"> + sep) |
+                     (ref<Expr> + sep)> {};
+  struct Root : rule<create<Doc>(many(ref<Stmt>))> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
+// A name the text spells `record` stands for that word where a test names it.
+struct Worded : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct Word : rule<&lit<"record"> + ref<ID>> {};
+  struct Decl : rule<kw<"local"> + ref<ID> + lit<"="> + ref<Word> + lit<"{"> + lit<"}">> {};
+  struct Root : rule<create<Doc>(many(ref<Decl>))> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
+// An item ends before the next one or before the `<` `/` that closes its list.
+struct Listed : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  static constexpr auto close = lit<"<"> + lit<"/">;
+  struct Item : rule<lit<"*"> + many(ref<ID>) + &(lit<"*"> | close)> {};
+  struct List : rule<lit<"<"> + ref<ID> + lit<">"> + many(ref<Item>) + close + ref<ID> + lit<">">> {};
+  struct Root : rule<create<Doc>(many(ref<List>))> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
+// A name ends where no `(` and a word follow it. After `a:` the keyword `is`
+// follows it, after `b:` a word that may spell `is`, after `c:` `(` `)`.
+struct Trailing : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct Name : rule<lit<"<"> + ref<ID> + lit<">"> + !(lit<"("> + ref<ID>)> {};
+  struct Root : rule<create<Doc>(many((lit<"a:"> + ref<Name> + kw<"is">) |
+                                      (lit<"b:"> + ref<Name> + ref<ID>) |
+                                      (lit<"c:"> + ref<Name> + lit<"("> + lit<")">)))> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
 }  // namespace tcondcontract
 
 // A template tail opens on `}`, as a block's end does: it is lexed only
@@ -260,6 +330,11 @@ struct Suite : Main {
                      (lit<"led:"> + ref<Named::Led>) |
                      (lit<"held:"> + ref<Named::Held>) |
                      (lit<"wrapped:"> + ref<Named::HeldWrapped>) |
+                     (lit<"quote:"> + ref<Quote::Root>) |
+                     (lit<"doing:"> + ref<Doing::Root>) |
+                     (lit<"worded:"> + ref<Worded::Root>) |
+                     (lit<"listed:"> + ref<Listed::Root>) |
+                     (lit<"trailing:"> + ref<Trailing::Root>) |
                      skip(ignore<Remark::WS>, hide<Remark::REMARK>,
                           ref<Remark::Root> + eof)> {};
   using entry = Root;

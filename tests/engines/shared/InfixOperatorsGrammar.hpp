@@ -505,6 +505,9 @@ struct Rc : cursiv::Extends<Expression> {
 struct Ns : cursiv::Extends<Expression> {
   Rc* child{};
 };
+struct Wild : cursiv::Extends<Expression> {
+  boolean star{};
+};
 struct ExpressionDocument : cursiv::Extends<cursiv::AstNode> {
   Expression* value{};
 };
@@ -571,6 +574,52 @@ struct Multi : Common {
   using entry = Root;
 };
 
+// A token that may go on inside a primary or begin a binary operator: the
+// primary's alternatives decide first, in written order, then its options.
+struct Operand : Common {
+  struct E;
+  struct Closure : rule<lit<"*"> | lit<"+">> {};
+  struct VarName : rule<lit<"a">> {};
+  struct CallName : rule<lit<"a">> {};
+  struct Base
+      : rule<(lit<"("> + ref<E> + lit<")">) | create<Atom>(ref<VarName>) |
+             create<Wild>(lit<"b"> + option(flag<&Wild::star>(lit<"*">))) |
+             create<Function>(ref<CallName> + option(ref<Closure>) + lit<"("> +
+                              assign<&Function::body>(ref<E>) + lit<")">)> {};
+  struct Primary
+      : rule<ref<Base> +
+             many(nest<Include, &Include::body>(lit<"!">))> {};
+  struct Unary
+      : rule<create<Cast>(lit<"+"> + assign<&Cast::body>(ref<Unary>)) |
+             ref<Primary>> {};
+  struct E : infix<Unary, Binary, levels(left(lit<"*">), left(lit<"+">))> {};
+  struct Root : rule<create<ExpressionDocument>(
+                         assign<&ExpressionDocument::value>(ref<E>)) +
+                     eof> {};
+  using entry = Root;
+};
+
+// Two folds of one text that part where their bases end: the bases compare
+// first, in written order, whatever text each one reads.
+struct Fold : Common {
+  struct Item;
+  struct Base
+      : rule<create<Atom>(lit<"a">) |
+             create<Function>(lit<"a"> + lit<","> + lit<"("> +
+                              assign<&Function::body>(ref<Item>) + lit<")">)> {};
+  struct Item
+      : rule<ref<Base> + many(nest<Include, &Include::body>(lit<"!">))> {};
+  struct List
+      : rule<ref<Item> +
+             many(nest<Binary, &Binary::left>(
+                 assign<&Binary::op>(lit<",">) + lit<"("> +
+                 assign<&Binary::right>(ref<Item>) + lit<")">))> {};
+  struct Root : rule<create<ExpressionDocument>(
+                         assign<&ExpressionDocument::value>(ref<List>)) +
+                     eof> {};
+  using entry = Root;
+};
+
 struct Statements : Common {
   struct S;
   struct IfRule
@@ -594,6 +643,8 @@ struct Suite : Common {
   struct Root : rule<ref<Choice::Root> |
                      (lit<"direct:"> + ref<Direct::Root>) |
                      (lit<"multi:"> + ref<Multi::Root>) |
+                     (lit<"operand:"> + ref<Operand::Root>) |
+                     (lit<"fold:"> + ref<Fold::Root>) |
                      (lit<"statement:"> + ref<Statements::Root>) |
                      (lit<"loop:"> + ref<StatementLoop::Root>)> {};
   using entry = Root;

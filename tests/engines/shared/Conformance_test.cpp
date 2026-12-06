@@ -17,6 +17,7 @@
 #include "conformancelr/generated/Suite/Table.hpp"
 #include "cursiv/engine/parser/Machine.hpp"
 #include "cursiv/engine/parser/Parse.hpp"
+#include "cursiv/engine/parser/Repairer.hpp"
 #include "cursiv/engine/parser/Split.hpp"
 #include "cursiv/engine/recovery/Repair.hpp"
 #include "cursiv/grammar/NextFeature.hpp"
@@ -120,6 +121,64 @@ std::string chain_without(int count, int left) {
 int main() {
   namespace ast = tconformance::ast;
   cursiv::test::countExpectations();
+
+  const Entry declarations{"decls:"};
+  expect(declarations, "data red; data blue: green;", true);
+  const Entry constructors{"constructors:"};
+  expect(constructors, "data red | blue green |", true);
+  expect(constructors, "data box data item | |", true);
+  {
+    const auto text = constructors.source("data red | blue green");
+    const auto parsed = conformance_test::parser().parse(text);
+    CHECK(parsed.accepted && parsed.diagnostics.size() == 1 &&
+          parsed.diagnostics.front().kind == cursiv::DiagnosticKind::Inserted &&
+          parsed.diagnostics.front().begin == text.size() &&
+          parsed.diagnostics.front().end == text.size());
+  }
+  {
+    const auto text = declarations.source("data red; data blue: green");
+    const auto parsed = conformance_test::parser().parse(text);
+    CHECK(parsed.accepted && parsed.diagnostics.size() == 1 &&
+          parsed.diagnostics.front().kind == cursiv::DiagnosticKind::Inserted);
+    for (cursiv::NodeId i = 0; i < parsed.cst().size(); ++i) {
+      const auto& node = parsed.cst()[i];
+      if (node.subtreeSize == 1 && node.begin < node.end)
+        CHECK(parsed.cst().leafAfter(node.begin) == i);
+    }
+  }
+  // An insertion stands past the leading trivia written before it, and the text
+  // is read on from there: trivia read again is written once.
+  {
+    const std::string source = "  beta";
+    cursiv::Cst cst(source);
+    cursiv::CstBuilder builder(cst);
+    auto& records = builder.stream();
+    cursiv::engine::Machine m(tconformance::generated::Suite::kTables, source,
+                              records, cursiv::kNoCancel);
+    m.hide(0, m.src + 2, cursiv::kNoElement);
+    const auto inserted = cursiv::engine::token(0, m.src, 0);
+    cursiv::engine::Repairer(m, true).shift(0, cursiv::kNoElement, inserted);
+    CHECK(m.at == m.src + 2);
+    m.hide(0, m.src + 2, cursiv::kNoElement);
+    CHECK(m.settle() == 2);
+    records.leaf(2, 6, cursiv::kNoElement);
+    m.place_records();
+    CHECK(records.at(0).isHidden() && records.at(0).end == 2);
+    CHECK(records.at(1).isRecovered() && records.at(1).begin == 2 && records.at(1).end == 2);
+    m.rewind({});
+    m.hide(0, m.src + 1, cursiv::kNoElement);
+    m.settle();
+    m.hide(0, m.src + 2, cursiv::kNoElement);
+    CHECK(m.settle() == 2);
+    CHECK(records.at(0).begin == 0 && records.at(0).end == 1);
+    CHECK(records.at(1).begin == 1 && records.at(1).end == 2);
+    m.rewind({});
+    m.hide(0, m.src + 2, cursiv::kSkippedElement);
+    const auto layout = cursiv::engine::token(2, m.src + 2, 0);
+    cursiv::engine::Repairer(m, false).shift(0, cursiv::kNoElement, layout);
+    CHECK(m.pending.empty() && records.records() == 2);
+    CHECK(records.at(0).element() == cursiv::kSkippedElement);
+  }
 
   const Entry keyword{"keyword:"};
   expect(keyword, "if", true);
@@ -505,6 +564,20 @@ int main() {
     CHECK(r.accepted && r.diagnostics.size() == 1 && inserted(r.diagnostics[0]) == "}" &&
           r.diagnostics[0].begin == source.size());
   }
+  // An implied token is left out only where the text says so: a token invented
+  // after a statement costs as much as the semicolon, and twenty open blocks
+  // repair well within the bound, every statement kept.
+  {
+    std::string text;
+    for (int i = 0; i < 20; ++i) text += "{a ";
+    for (int i = 0; i < 20; ++i) text += "~ ";
+    const std::string source = braced.source(text);
+    const auto r = conformance_test::parser().parse(source);
+    CHECK(r.accepted && std::ranges::none_of(r.diagnostics, [](const auto& d) {
+            return d.kind == cursiv::DiagnosticKind::Bounded ||
+                   d.kind == cursiv::DiagnosticKind::Deleted;
+          }));
+  }
   // A value past a field's last part is dropped: a field invented before it
   // completes nothing of the text, so its tokens are not free, and the search
   // does not wander through every field it could invent.
@@ -581,6 +654,58 @@ int main() {
         text.append(at - divided.prefix.size() - text.size(), ' ');
         CHECK(conformance_test::clean(parsed(text + std::string(tail), stop.get_token())));
       }
+  }
+  // Stars read many ways up to a fault at the end: a repair out of work
+  // follows the reading that read furthest and deletes at the fault.
+  {
+    const Entry stars{"stars:"};
+    for (const std::size_t n : {40, 80}) {
+      const std::string source = stars.source("a" + std::string(n, '*') + " a ~ ;");
+      const auto r = conformance_test::parser().parse(source);
+      const auto fault = source.find('~');
+      CHECK(r.accepted && std::ranges::any_of(r.diagnostics, [&](const auto& d) {
+              return d.kind == cursiv::DiagnosticKind::Deleted && d.begin == fault;
+            }));
+      for (const auto& d : r.diagnostics)
+        CHECK(d.kind != cursiv::DiagnosticKind::Deleted || d.begin >= fault);
+    }
+    // Out of work at the end of the text, the repair still finds what closes
+    // the lines.
+    const Entry lines{"starlines:"};
+    for (const std::size_t n : {40, 80}) {
+      const std::string source = lines.source("a" + std::string(n, '*') + " a ~");
+      CHECK(conformance_test::parser().parse(source).accepted);
+    }
+    // Up to a keyword misspelt as a name, out of work at the split the stars
+    // part at: the repair follows the reading that read furthest, and a way
+    // back to the word follows it too.
+    const Entry misspelt{"misspeltstars:"};
+    for (const std::size_t n : {20, 40}) {
+      const std::string text = "a" + std::string(n, '*') + " dnoe";
+      for (const std::string_view tail : {"", " *", " * a"}) {
+        const std::string source = misspelt.source(text + std::string(tail));
+        const auto r = conformance_test::parser().parse(source);
+        CHECK(r.accepted && exactly<ast::Doc>(r) != nullptr);
+      }
+      const std::string source = misspelt.source(text);
+      const auto word = source.find("dnoe");
+      CHECK(std::ranges::any_of(conformance_test::parser().parse(source).diagnostics,
+                                [&](const auto& d) {
+                                  return d.kind == cursiv::DiagnosticKind::Replaced &&
+                                         d.begin == word;
+                                }));
+    }
+  }
+  // A gap beside a token a repair invents holds: the names `go` takes are
+  // inserted at the end of the text.
+  {
+    const Entry apart{"apart:"};
+    expect(apart, "go a b", true);
+    for (const std::string_view text : {"go a", "go"}) {
+      const std::string source = apart.source(text);
+      CHECK(conformance_test::parser().parse(source).accepted);
+      conformance_test::one_tree(apart, text);
+    }
   }
   const Entry elected{"elected:"};
   // Both repairs cost two edits. Only the second branch keeps the final '!'.

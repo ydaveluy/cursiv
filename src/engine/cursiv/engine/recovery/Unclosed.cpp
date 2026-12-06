@@ -1,6 +1,7 @@
 #include "cursiv/engine/recovery/Unclosed.hpp"
 
 #include <algorithm>
+#include <map>
 
 namespace cursiv::engine {
 
@@ -29,7 +30,11 @@ Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work, LexVisits&
   // `p`: where the furthest ends, and the first the text ends inside.
   TextOffset matched = p;
   Unclosed lead;
+  std::map<std::uint16_t, bool> matches;
   const auto match = [&](const LexResolution& r, TextOffset i) {
+    // Every lead of this entry asks about the same token starting at p.
+    const auto [it, fresh] = matches.try_emplace(r.waits, false);
+    if (!fresh) return it->second;
     const char* found = nullptr;
     const auto read = mode.m.on_text([&] {
       found = mode.m.match(r.waits, src + p);
@@ -42,7 +47,7 @@ Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work, LexVisits&
       lead = {.terminal = r.token, .open = i, .end = len};
       work.spend(len - p);
     }
-    return found != nullptr;
+    return it->second = found != nullptr;
   };
   std::uint16_t body = 0;
   const auto walk = [&](std::uint16_t s, TextOffset i, bool resets) {

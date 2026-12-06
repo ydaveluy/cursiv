@@ -6,11 +6,13 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include "cursiv/ParseHelperOptions.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 
 namespace cursiv {
+class Parser;
 struct CoreServices;
 struct Document;
 struct SharedCoreServices;
@@ -26,6 +28,11 @@ namespace cursiv::test {
 [[nodiscard]] std::shared_ptr<Document> parseDocument(
     const CoreServices& services, std::string text,
     const ParseHelperOptions& options = {});
+
+// Parses any text, valid or not, and expects a syntax tree, with that tree and
+// every diagnostic within the text.
+void expectValidTree(const Parser& parser, std::string_view text,
+                     std::string_view message = {});
 
 // The named documents, or -- empty -- every one the workspace holds.
 void clearDocuments(const SharedCoreServices& shared,

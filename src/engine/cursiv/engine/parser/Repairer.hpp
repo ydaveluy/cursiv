@@ -12,16 +12,13 @@
 namespace cursiv::engine {
 
 struct Repairer {
-  // `settles`: what waits to be written goes before the token even where
-  // it holds no text. `repairs`: the token is one a repair wrote, not one the
-  // text holds as read.
-  Repairer(Machine& machine, bool settles, bool repairs = true)
+  // A repaired token was inserted or respelled. A source token keeps its spelling.
+  Repairer(Machine& machine, bool repairs)
       : m(machine),
         resume(machine.resume),
         at(machine.at),
         tok(machine.tok),
         indented(machine.indented),
-        settles(settles),
         repairs(repairs) {}
 
   static constexpr bool kSteps = true;
@@ -42,19 +39,13 @@ struct Repairer {
   CURSIV_ALWAYS_INLINE bool roomy(bool frame, bool record) const { return m.roomy(frame, record); }
   void make_room() { m.make_room(); }
   CURSIV_NOINLINE void forget(const char* from) { m.forget(from); }
-  // The token's leaf and its frame. An insertion follows what was written
-  // before it, the empty records anchored at a lookahead past it left out.
+  // Reading resumes at the token's end. An empty token stands past the trivia
+  // written before it; the CST places empty leaves when the tree closes.
   CURSIV_NOINLINE void shift(std::uint32_t state, std::uint32_t entry, Token token) {
     TextOffset begin = token.begin(m);
     auto end = static_cast<TextOffset>(token.end - m.src);
-    if (begin != end || settles) m.settle();
-    const NodeCount open = m.tape.records();
-    if (begin == end) {
-      NodeCount last = open;
-      while (last != 0 && m.tape.at(last - 1).begin == m.tape.at(last - 1).end &&
-             m.tape.at(last - 1).end > end) --last;
-      if (last != 0) begin = end = std::max(end, m.tape.at(last - 1).end);
-    }
+    const NodeCount open = m.settle();
+    if (begin == end) begin = end = std::max(end, m.triviaEnd);
     m.before_leaf(begin);
     if (repairs) {
       m.tape.repairedLeaf(begin, end, entry);
@@ -89,7 +80,6 @@ struct Repairer {
   const char*& at;
   Token& tok;
   Indented& indented;
-  bool settles;
   bool repairs;
 };
 

@@ -150,6 +150,10 @@ inline Followed followed(Machine& text, Cactus& stacks, const Reading& from, std
 // its evidence; `owed` is `resolve`'s.
 std::uint32_t arm(Machine& m, Prediction* prediction = nullptr, Owed* owed = nullptr);
 
+// Where every reading of the machine's last window at its place fell, and the
+// one that read furthest took enough real tokens to hold, the machine takes its plan.
+bool follow_furthest(Machine& m);
+
 // Runs to the next stop, a split where `stops` holds included. With `retry`,
 // predicts where it can and tells a split as soon as one reading is left;
 // `retry` then reports a text it refuses that must be read again with the
