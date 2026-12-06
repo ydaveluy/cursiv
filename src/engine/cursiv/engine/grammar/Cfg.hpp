@@ -153,9 +153,11 @@ struct Production {
   // Its place among the productions of its nonterminal where two of them
   // read one text: the lowest is preferred.
   std::uint32_t rank = 0;
-  // An unordered item built over the prefix to its left is elected from
-  // that prefix onwards, like a turn of a left recursion.
-  bool prefixTurn = false;
+  // An unordered item or a nest repeated up to a bound, built over the prefix
+  // to its left, is elected from that prefix onwards like a turn of a left
+  // recursion: `reads` where it reads that prefix, the base of the fold.
+  enum class PrefixTurn : std::uint8_t { none, led, reads };
+  PrefixTurn prefixTurn = PrefixTurn::none;
   // Per symbol, the entry its one record takes over, none where the record
   // keeps its own; may be empty where no symbol's does.
   std::vector<std::uint32_t> takes;

@@ -544,7 +544,7 @@ void a_split_keeps_the_bytes_consumed_by_a_repair() {
 
 void refused_readings_keep_the_preferred_derivation() {
   Lexer lexer;
-  constexpr std::uint32_t empty[]{0, 0}, order[]{0, 4};
+  constexpr std::uint32_t empty[]{0, 0}, order[]{0, 8};
   lexer.tables.productionSize = empty;
   lexer.tables.productionOrder = order;
   lexer.tables.explore = [](Explorer& x) {
@@ -559,7 +559,7 @@ void refused_readings_keep_the_preferred_derivation() {
 
 void consecutive_splits_survive_a_forest_election() {
   Lexer lexer;
-  constexpr std::uint32_t empty[]{0, 0, 0}, order[]{0, 4, 8};
+  constexpr std::uint32_t empty[]{0, 0, 0}, order[]{0, 8, 16};
   lexer.tables.productionSize = empty;
   lexer.tables.productionOrder = order;
   lexer.tables.explore = [](Explorer& x) {
@@ -577,7 +577,7 @@ void consecutive_splits_survive_a_forest_election() {
 void an_election_compares_each_ambiguous_child_before_the_last_decides() {
   Lexer lexer;
   constexpr unsigned width = 256;
-  constexpr std::uint32_t sizes[]{width, 0, 0, 0}, order[]{0, 4, 8, 12};
+  constexpr std::uint32_t sizes[]{width, 0, 0, 0}, order[]{0, 8, 16, 24};
   lexer.tables.productionSize = sizes;
   lexer.tables.productionOrder = order;
   lexer.tables.explore = [](Explorer& x) {

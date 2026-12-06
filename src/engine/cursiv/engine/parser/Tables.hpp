@@ -593,8 +593,9 @@ struct Tables {
   // is `tieWords` words.
   const std::uint64_t* lexTies = nullptr;
   std::uint32_t tieWords = 0;
-  // For elections, each production's size and rank << 2. Bit 1 marks left
-  // recursion, bit 0 a turn over a left-recursive or unordered prefix.
+  // For elections, each production's size and rank << 3. Bit 1 marks left
+  // recursion, bit 0 a turn over a left-recursive or folded prefix, and bit 2
+  // with it the turn that reads that prefix, the base of its fold.
   const std::uint32_t* productionSize = nullptr;
   const std::uint32_t* productionOrder = nullptr;
   // Lists begin with their length. Each block holds up to 16 productions

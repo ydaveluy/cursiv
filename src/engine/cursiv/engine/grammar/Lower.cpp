@@ -525,6 +525,8 @@ class Lowering {
     std::vector<Symbol> symbols;
     std::vector<std::uint16_t> scopes;
     std::uint16_t opening = kNoToken;
+    // The fold whose prefix is its first symbol, if any.
+    std::uint32_t prefix = kNone;
     Alternative() = default;
     Alternative(std::initializer_list<Symbol> list) : symbols(list) {}
     [[nodiscard]] std::size_t size() const { return symbols.size(); }
@@ -652,20 +654,26 @@ class Lowering {
     return region_of(trivia, end, grammar);
   }
 
+  // How `alt` stands in the fold under way: `led` where its first symbol
+  // carries the fold, `reads` where that symbol is the fold's prefix.
+  [[nodiscard]] Production::PrefixTurn turn_of(const Alternative& alt) const {
+    if (_fold == kNone || alt.symbols.empty()) return Production::PrefixTurn::none;
+    const Symbol lead = alt.symbols.front();
+    if (!is_terminal(lead) && index_of(lead) < _prefixes.size() &&
+        _prefixes[index_of(lead)] == _fold)
+      return Production::PrefixTurn::led;
+    return alt.prefix == _fold ? Production::PrefixTurn::reads : Production::PrefixTurn::none;
+  }
+
   void produce(std::uint32_t lhs, Alternative&& rhs, std::uint32_t entry = kNone,
                std::uint32_t rank = 0) {
     Production& made = _cfg.productions.emplace_back();
     made.lhs = lhs;
     made.rule = _rule;
     made.alternative = _alternative;
+    made.prefixTurn = turn_of(rhs);
+    if (made.prefixTurn != Production::PrefixTurn::none) slot(_prefixes, lhs) = _fold;
     made.rhs = std::move(rhs.symbols);
-    if (_unordered != kNone && !made.rhs.empty() && !is_terminal(made.rhs.front())) {
-      const auto lead = index_of(made.rhs.front());
-      if (lead < _prefixes.size() && _prefixes[lead] == _unordered) {
-        made.prefixTurn = true;
-        slot(_prefixes, lhs) = _unordered;
-      }
-    }
     if (!rhs.scopes.empty()) {
       rhs.scopes.resize(made.rhs.size(), _region);
       if (std::ranges::any_of(rhs.scopes, [&](std::uint16_t s) { return s != _region; }))
@@ -1363,12 +1371,12 @@ class Lowering {
       if (item.kind == ImageKind::repeat && item.m == 0) optional |= 1u << i;
     }
     const auto end = start + all;
-    const auto outer = _unordered;
+    const auto outer = _fold;
     bool carriesOuter = false;
     if (prefix) {
       produce(start, std::move(out));
-      carriesOuter = _cfg.productions.back().prefixTurn;
-      slot(_prefixes, start) = _unordered = start;
+      carriesOuter = _cfg.productions.back().prefixTurn != Production::PrefixTurn::none;
+      slot(_prefixes, start) = _fold = start;
       out = {nonterminal(end)};
     }
     for (std::uint32_t done = 0; done < all; ++done) {
@@ -1404,7 +1412,7 @@ class Lowering {
       }
     }
     if (carriesOuter) _prefixes[end] = outer;
-    _unordered = outer;
+    _fold = outer;
   }
 
   // Expand each shared expression once, visiting the leaves in stack order.
@@ -1526,7 +1534,18 @@ class Lowering {
       out = {nonterminal(list)};
       co_return;
     }
-    // `x` up to k times after `a` is `a` or (`a x`, then `x` up to k - 1).
+    // `x` up to k times after `a` is `a` or (`a x`, then `x` up to k - 1): a
+    // fold over `a` read as one symbol, unless `a` goes on the fold under way.
+    const auto outer = _fold;
+    if (n.n > n.m && out.size() > 1) {
+      const auto opening = out.opening;
+      const std::uint32_t base = _cfg.nonterminals++;
+      produce(base, std::move(out));
+      out = {nonterminal(base)};
+      out.opening = opening;
+    }
+    if (n.n > n.m && out.size() != 0 && turn_of(out) == Production::PrefixTurn::none)
+      out.prefix = _fold = _cfg.nonterminals;
     std::vector<std::uint32_t> options;
     for (std::uint64_t left = n.n > n.m ? n.n - n.m : 0; left != 0; --left) {
       const std::uint32_t option = _cfg.nonterminals++;
@@ -1538,6 +1557,7 @@ class Lowering {
       produce(options[i], std::move(out));
       out = {nonterminal(options[i])};
     }
+    _fold = outer;
   }
 
   // A directive stands over what it wraps: a nonterminal of its own reads
@@ -1645,9 +1665,10 @@ class Lowering {
   // Per image node in postorder, whether it holds a nest of its own context.
   std::vector<std::uint8_t> _wraps;
   VisitMarks _expanded;
-  // The unordered group whose prefix each marked nonterminal carries.
+  // The fold under way, an unordered group's or a bounded nest's, and per
+  // marked nonterminal the fold whose prefix it carries.
   std::vector<std::uint32_t> _prefixes;
-  std::uint32_t _unordered = kNone;
+  std::uint32_t _fold = kNone;
   // Per rule, 1 while a condition's reading of it is being followed, 2 once
   // it is known to call itself through none.
   std::vector<std::uint8_t> _reads;

@@ -1367,7 +1367,10 @@ void split_leads(Cfg& cfg) {
         pair.alternative = p.alternative;
         pair.rhs = {before, after};
         pair.region = p.region;
-        pair.prefixTurn = p.prefixTurn;
+        // Past the first pair, a pair reads the one before it, not the prefix.
+        pair.prefixTurn = i > 1 && p.prefixTurn == Production::PrefixTurn::reads
+                              ? Production::PrefixTurn::led
+                              : p.prefixTurn;
         if (!p.scopes.empty()) pair.scopes = {p.scope_at(0), p.scope_at(i)};
         if (!p.takes.empty()) pair.takes = {i == 1 ? p.takes[0] : kNone, p.takes[i]};
         return lhs;
@@ -1394,11 +1397,13 @@ void split_leads(Cfg& cfg) {
       if (blank) finish(skipped, copy(rhs[i], false));
     }
   };
-  // The symbols folded into the pair go and the pair itself takes nothing;
-  // the rest keep their scopes and takes.
+  // A pair stands for the symbols folded into it: it takes nothing, a turn
+  // that read the prefix leads with it, and the rest keep their scopes and takes.
   const auto replace = [](Production& p, std::vector<Symbol> rhs, std::size_t folded) {
     p.erase(1, folded);
     if (folded != 0 && !p.takes.empty()) p.takes[0] = kNone;
+    if (folded != 0 && p.prefixTurn == Production::PrefixTurn::reads)
+      p.prefixTurn = Production::PrefixTurn::led;
     p.rhs = std::move(rhs);
   };
   // A production that tests its scope's end reads that end after its symbols.
@@ -1736,6 +1741,8 @@ static std::vector<std::uint32_t> bar_tests(Cfg& cfg) {
       if (test && std::ranges::none_of(test->ahead, [&](std::uint16_t t) {
             return it.after[it.base[p] + at].test(t);
           })) {
+        // Without its first symbol, a production stands on no prefix.
+        if (at == 0) q.prefixTurn = Production::PrefixTurn::none;
         if (q.bars.empty() || q.bars.back().first != keep)
           q.bars.emplace_back(keep, std::vector<std::uint16_t>{});
         q.bars.back().second.insert(q.bars.back().second.end(), test->ahead.begin(),
@@ -2330,8 +2337,8 @@ TurnContexts::TurnContexts(Cfg& cfg, const LrAutomaton& lr,
     q.rule = from.rule;
     q.alternative = from.alternative;
     q.region = from.region;
-    q.prefixTurn = from.prefixTurn;
     if (whole) {
+      q.prefixTurn = from.prefixTurn;
       q.entry = from.entry;
       q.tests = from.tests;
       q.opening = from.opening;

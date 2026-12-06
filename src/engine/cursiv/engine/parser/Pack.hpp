@@ -213,10 +213,8 @@ struct Packed {
   std::vector<Unit> hops{{0, 0}};
   // The runtime unit table and the offsets of the chains used by a transition.
   std::vector<std::uint32_t> unitWords(std::vector<std::uint32_t>& number) const;
-  // Per production, how it stands among those that read one text: `rank <<
-  // 2`, bit 1 where its nonterminal is left recursive, bit 0 where it is a
-  // turn of that recursion. Bases and turns are ranked apart, as a walk from
-  // the recursion's entry reaches them.
+  // Per production, how it stands among those that read one text, as
+  // `Tables::productionOrder` tells it.
   std::vector<std::uint32_t> order;
 
   // The modes: `lexFirst[mode * 256 + byte]`, and the width of a mode's row

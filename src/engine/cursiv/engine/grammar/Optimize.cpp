@@ -16,8 +16,9 @@ namespace {
 void seed_lists(Cfg& cfg) {
   const std::size_t nnts = cfg.nonterminals;
   const auto plain = [](const Production& q) {
-    return q.entry == kNone && !q.tested() && !q.start && !q.implied && !q.prefixTurn &&
-           q.rank == 0 && q.scopes.empty() && q.takes.empty();
+    return q.entry == kNone && !q.tested() && !q.start && !q.implied &&
+           q.prefixTurn == Production::PrefixTurn::none && q.rank == 0 && q.scopes.empty() &&
+           q.takes.empty();
   };
   std::vector<bool> lists(nnts, false);
   for (std::uint32_t nt = 0; nt < nnts; ++nt) {
@@ -42,7 +43,7 @@ void seed_lists(Cfg& cfg) {
       const Production& turn = cfg.productions[cfg.productionsOf[nt].back()];
       std::size_t same = 0;
       if (user.region == turn.region && user.scopes.empty() && user.takes.empty() &&
-          !user.prefixTurn) {
+          user.prefixTurn == Production::PrefixTurn::none) {
         const std::size_t most = std::min({count[nt], turn.rhs.size() - 1, at});
         while (same < most && user.rhs[at - 1 - same] == turn.rhs[turn.rhs.size() - 1 - same] &&
                !list(user.rhs[at - 1 - same]))
@@ -99,7 +100,8 @@ void fold_wrappers(Cfg& cfg) {
     if (cfg.productionsOf[nt].size() != 1) return false;
     const Production& q = cfg.productions[cfg.productionsOf[nt].front()];
     if (q.rhs.size() != 1 || is_terminal(q.rhs[0]) || q.entry == kNone || q.tested() || q.start ||
-        q.implied || q.prefixTurn || q.rank != 0 || !q.scopes.empty() || !q.takes.empty())
+        q.implied || q.prefixTurn != Production::PrefixTurn::none || q.rank != 0 ||
+        !q.scopes.empty() || !q.takes.empty())
       return false;
     const std::uint32_t read = index_of(q.rhs[0]);
     return read != nt && recursive[read] && single[read];

@@ -501,6 +501,52 @@ struct Repeated : Factoring {
   using entry = Root;
 };
 
+// A `?` a nested type and the outer option can both read.
+struct Nested : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct Name : rule<create<ast::Name>(assign<&ast::Name::name>(ref<ID>))> {};
+  struct Type
+      : rule<create<ast::Binary>(lit<"("> + lit<")"> + assign<&ast::Binary::op>(lit<"->">) +
+                                 assign<&ast::Binary::right>(ref<Type>)) |
+             create<ast::Binary>(assign<&ast::Binary::left>(ref<Name>) +
+                                 assign<&ast::Binary::op>(lit<"?">)) |
+             ref<Name>> {};
+  struct Receiver
+      : rule<ref<Type> +
+             option(nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">)))> {};
+  struct Root : rule<create<ast::Call>(assign<&ast::Call::callee>(ref<Receiver>) + lit<"."> +
+                                       assign<&ast::Call::argument>(ref<Name>))> {};
+  // The same over a prefix that is a left recursion of its own.
+  struct Loop : rule<create<ast::Binary>(assign<&ast::Binary::left>(ref<Loop>) +
+                                         assign<&ast::Binary::op>(lit<"?">)) |
+                     ref<Name>> {};
+  struct Looped : rule<ref<Loop> + option(nest<ast::Call, &ast::Call::callee>(lit<"?">))> {};
+  struct LoopRoot : rule<create<ast::Call>(assign<&ast::Call::callee>(ref<Looped>) + lit<"."> +
+                                           assign<&ast::Call::argument>(ref<Name>))> {};
+  // The same over a prefix of several symbols, on the fold of an outer option.
+  struct Merged
+      : rule<create<ast::Binary>(
+            assign<&ast::Binary::left>(ref<Name>) +
+            option(assign<&ast::Binary::op>(lit<":">) + assign<&ast::Binary::right>(ref<Type>) +
+                   option(nest<ast::Call, &ast::Call::callee>(lit<"?">))))> {};
+  // A scope around such an option leaves the gap before it to the caller.
+  struct Opened : rule<ref<Name> + lit<":"> +
+                       tight(option(nest<ast::Call, &ast::Call::callee>(lit<"?">)))> {};
+  // An option that nests within a turn of a left recursion, whose fold holds it.
+  struct Primary;
+  struct Postfix
+      : rule<ref<Primary> +
+             many(nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<".">) +
+                                                       assign<&ast::Binary::right>(ref<Name>)) +
+                  option(nest<ast::Call, &ast::Call::callee>(lit<"!">)))> {};
+  struct Primary : rule<create<ast::Call>(lit<"@"> + assign<&ast::Call::callee>(ref<Name>) +
+                                          option(assign<&ast::Call::argument>(ref<Postfix>))) |
+                        ref<Name>> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
 struct Turn : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct Item
@@ -1245,6 +1291,11 @@ struct Suite : cursiv::GrammarSpec {
              (lit<"mixedleading:"> + ref<MixedLeading::Root>) |
              (lit<"literalbesideguard:"> + ref<LiteralBesideGuard::Root>) |
              (lit<"mergedlookahead:"> + ref<MergedLookahead::Root>) |
+             (lit<"nested:"> + ref<Nested::Root>) |
+             (lit<"looped:"> + ref<Nested::LoopRoot>) |
+             (lit<"inloop:"> + ref<Nested::Postfix>) |
+             (lit<"merged:"> + ref<Nested::Merged>) |
+             (lit<"opened:"> + ref<Nested::Opened>) |
              (lit<"turn:"> + ref<Turn::Root>) |
              (lit<"turnshortfirst:"> + ref<TurnShortFirst::Root>) |
              (lit<"arms:"> + ref<Arms::Root>) |

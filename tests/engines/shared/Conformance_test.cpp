@@ -954,6 +954,29 @@ int main() {
            n.b->letters.size() == 2 && n.c == nullptr;
   });
 
+  // The decision on the nested type comes first: it reads the `?`.
+  const Entry nested{"nested:"};
+  tree<ast::Call>(nested, "( ) -> t ? . f", [](const ast::Call& n) {
+    const auto* fn = cursiv::ast_cast<ast::Binary>(n.callee);
+    const auto* right = fn != nullptr ? cursiv::ast_cast<ast::Binary>(fn->right) : nullptr;
+    return fn != nullptr && fn->op == "->" && right != nullptr && right->op == "?";
+  });
+  tree<ast::Call>(Entry{"looped:"}, "t ? . f", [](const ast::Call& n) {
+    const auto* loop = cursiv::ast_cast<ast::Binary>(n.callee);
+    return loop != nullptr && loop->op == "?";
+  });
+  tree<ast::Binary>(Entry{"merged:"}, "a : t ?", [](const ast::Binary& n) {
+    const auto* type = cursiv::ast_cast<ast::Binary>(n.right);
+    return n.op == ":" && type != nullptr && type->op == "?";
+  });
+  tree<ast::Call>(Entry{"opened:"}, "a : ?",
+                  [](const ast::Call& n) { return cursiv::ast_cast<ast::Name>(n.callee) != nullptr; });
+  // The argument, the base of the outer fold, reads its own turns first.
+  tree<ast::Call>(Entry{"inloop:"}, "@ a b . c", [](const ast::Call& n) {
+    const auto* arg = cursiv::ast_cast<ast::Binary>(n.argument);
+    return arg != nullptr && arg->op == ".";
+  });
+
   const Entry turn{"turn:"};
   tree<ast::Turns>(turn, "aa", [](const ast::Turns& n) {
     return n.turns.size() == 1 && n.turns[0]->letters.size() == 2;

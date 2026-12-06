@@ -945,11 +945,16 @@ class Election {
   [[nodiscard]] TextOffset end_of(std::uint32_t node) const {
     return node != kNoStack && node >= stacks.base() ? stacks.end(node) : _origin;
   }
-  // The left operand of the turn `c` stands on; none for a base or a frame.
+  // The left operand of the turn `c` stands on; none where `c` is a frame or
+  // the base of its fold, as a turn that reads a prefix is.
   Cursor lead(const Cursor& c) {
     if (c.way == kNoStack) return {};
     const std::uint32_t p = production(c);
-    if (p == kNoProduction || (t.productionOrder[p] & 1) == 0) return {};
+    if (p == kNoProduction || (t.productionOrder[p] & 5) != 1) return {};
+    return first(c, p);
+  }
+  // The first child of `c`, which `p` made.
+  Cursor first(const Cursor& c, std::uint32_t p) {
     throwIfCancelled(stop);
     if (c.unit(t)) return c.inner();
     return cursor(stacks.kids(stacks.way(c.way), t.productionSize[p]).back());
@@ -1066,40 +1071,48 @@ class Election {
         // one that goes on where the other stops is preferred. Of two folds
         // that end apart, the bases compare first; where they tie, the one
         // that ends further goes on.
-        if (over == kNoStack && !frame && (t.productionOrder[px] & 2) != 0) {
-          const TextOffset endX = end_of(x.node);
-          const TextOffset endY = end_of(y.node);
-          if (endX != endY) {
-            if (!_verdicts.empty())
-              if (const auto known = _verdicts.find({x, y}); known != _verdicts.end())
-                return known->second;
-            const Cursor baseX = turns(x).second;
-            const Cursor baseY = turns(y).second;
-            if (_need != kNoStack) return 0;
-            const int further = endX > endY ? -1 : 1;
-            if (baseX == baseY) return further;
-            _judging.push_back({_remaining.size(), {x, y}});
-            _remaining.push_back({{}, {}, false, kNoStack, further});
-            x = baseX;
-            y = baseY;
-            folded = true;
-            continue;
+        const TextOffset endX = end_of(x.node), endY = end_of(y.node);
+        if (over == kNoStack && !frame && endX != endY &&
+            ((t.productionOrder[px] | (py == kNoProduction ? 0 : t.productionOrder[py])) & 2) != 0) {
+          if (!_verdicts.empty())
+            if (const auto known = _verdicts.find({x, y}); known != _verdicts.end())
+              return known->second;
+          const Cursor baseX = turns(x).second;
+          const Cursor baseY = turns(y).second;
+          if (_need != kNoStack) return 0;
+          const int further = endX > endY ? -1 : 1;
+          if (baseX == baseY) return further;
+          _judging.push_back({_remaining.size(), {x, y}});
+          _remaining.push_back({{}, {}, false, kNoStack, further});
+          x = baseX;
+          y = baseY;
+        } else {
+          const std::size_t countX = turns(x).first;
+          const std::size_t countY = turns(y).first;
+          if (_need != kNoStack) return 0;
+          Cursor past{};
+          for (std::size_t i = countY; i < countX; ++i) past = std::exchange(x, lead(x));
+          for (std::size_t i = countX; i < countY; ++i) past = std::exchange(y, lead(y));
+          if (x == y && countX == countY) return 0;
+          if (x == y)
+            return (countX > countY ? -1 : 1) *
+                   (over == kNoStack ? 1 : ahead(past, over));
+          for (Cursor a = lead(x), b = lead(y); !(a == b); a = lead(x), b = lead(y)) {
+            _remaining.push_back({x, y, true});
+            x = a;
+            y = b;
           }
         }
-        const std::size_t countX = turns(x).first;
-        const std::size_t countY = turns(y).first;
-        if (_need != kNoStack) return 0;
-        Cursor past{};
-        for (std::size_t i = countY; i < countX; ++i) past = std::exchange(x, lead(x));
-        for (std::size_t i = countX; i < countY; ++i) past = std::exchange(y, lead(y));
-        if (x == y && countX == countY) return 0;
-        if (x == y)
-          return (countX > countY ? -1 : 1) *
-                 (over == kNoStack ? 1 : ahead(past, over));
-        for (Cursor a = lead(x), b = lead(y); !(a == b); a = lead(x), b = lead(y)) {
+        // Bases that read their prefixes compare those afresh, then the rest.
+        if (const std::uint32_t rx = production(x), ry = production(y);
+            x.way != kNoStack && y.way != kNoStack && rx != kNoProduction && ry != kNoProduction &&
+            (t.productionOrder[rx] & t.productionOrder[ry] & 4) != 0) {
           _remaining.push_back({x, y, true});
-          x = a;
-          y = b;
+          x = first(x, rx);
+          y = first(y, ry);
+          if (_need != kNoStack) return 0;
+          over = kNoStack;
+          continue;
         }
         folded = true;
         continue;

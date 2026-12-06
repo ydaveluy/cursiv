@@ -235,8 +235,8 @@ void word_class(const GrammarImage& image, Packed& out) {
 }
 
 // Per production, how it stands among those that read one text. A left
-// recursion reads as its fold: its bases, then its turns, each numbered as a
-// walk from the rule called from outside the recursion reaches them.
+// recursion, prefix turns on it included, reads as its fold: its bases, then
+// its turns, each numbered as a walk from outside the recursion reaches them.
 std::vector<std::uint32_t> election_order(const Cfg& cfg, const std::vector<bool>& turns) {
   const std::size_t nnts = cfg.nonterminals;
   const std::size_t nprods = cfg.productions.size();
@@ -252,8 +252,11 @@ std::vector<std::uint32_t> election_order(const Cfg& cfg, const std::vector<bool
       if (!is_terminal(q.rhs[i])) outside[index_of(q.rhs[i])] = true;
   }
   std::vector<std::uint32_t> order(nprods, 0);
-  for (std::uint32_t p = 0; p < nprods; ++p)
-    order[p] = cfg.productions[p].rank << 2 | (cfg.productions[p].prefixTurn ? 1u : 0u);
+  for (std::uint32_t p = 0; p < nprods; ++p) {
+    const auto turn = cfg.productions[p].prefixTurn;
+    order[p] = cfg.productions[p].rank << 3 | (turn == Production::PrefixTurn::reads ? 4u : 0u) |
+               (turn != Production::PrefixTurn::none ? 1u : 0u);
+  }
   std::uint32_t bases = 0, turned = 0;
   std::vector<std::pair<std::uint32_t, std::size_t>> walk;
   const auto visit = [&](std::uint32_t root) {
@@ -267,8 +270,8 @@ std::vector<std::uint32_t> election_order(const Cfg& cfg, const std::vector<bool
         continue;
       }
       const std::uint32_t p = of[nt][i];
-      if (!cfg.productions[p].prefixTurn)
-        order[p] = (turns[p] ? turned++ : bases++) << 2 | 2u | (turns[p] ? 1u : 0u);
+      if (cfg.productions[p].prefixTurn == Production::PrefixTurn::none || turns[p])
+        order[p] = (turns[p] ? turned++ : bases++) << 3 | 2u | (turns[p] ? 1u : 0u);
       // A turn's left operand is read before the rule's next production.
       if (const std::uint32_t lead = turns[p] ? index_of(cfg.productions[p].rhs[0]) : nt;
           !seen[lead]) {
