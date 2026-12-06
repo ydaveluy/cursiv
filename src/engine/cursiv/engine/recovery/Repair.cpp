@@ -92,9 +92,10 @@ enum class Work : std::uint8_t { none, read, fork, insertions, replacement };
 // One edit of a path, and where it was made.
 struct Edit {
   // A token inserted; the author's bytes read as a terminal, or as trivia
-  // the lexer refused; the token in hand dropped; or no edit: the action
-  // taken at a split the text read ahead left undecided.
-  enum Kind : std::uint8_t { root, ins, rep, skip, del, arm, substitute };
+  // the lexer refused; the token in hand dropped; the constructs open at the
+  // end of the text given up; or no edit: the action taken at a split the
+  // text read ahead left undecided.
+  enum Kind : std::uint8_t { root, ins, rep, skip, del, abandon, arm, substitute };
   std::uint32_t parent = kNoLink;
   // Its place among the edits of its reading: the lower ranks first.
   std::uint32_t choice = 0;
@@ -111,7 +112,7 @@ struct Edit {
   const char* at = nullptr;
   Token tok{nullptr, 0};
   std::uint32_t cost = 0;
-  // The action an arm goes on from.
+  // The action an arm goes on from, or the frames a construct given up keeps.
   std::uint32_t resume = kNoStack;
 
   [[nodiscard]] bool matches(const Machine& m) const {
@@ -361,6 +362,7 @@ class Repair {
   void misread(std::uint32_t at, std::uint32_t read);
   bool start();
   std::uint32_t run(bool& exhausted);
+  std::uint32_t close_greedily();
   void expand(std::uint32_t at);
   bool insertions(std::uint32_t from, std::uint32_t rank, bool required);
   bool reread(std::uint32_t from, Edit edit, std::uint32_t cost);
@@ -442,6 +444,7 @@ class Repair {
   bool take(std::uint32_t elected, bool bound);
   bool apply();
   bool degrade();
+  void give_up(std::uint32_t keep);
   void note();
   void open_span(TextOffset from, std::uint64_t least);
   void note_span();
@@ -550,6 +553,8 @@ class Repair {
   // last edit made without a search did.
   const char* _openAt = nullptr;
   const char* _degradedAt = nullptr;
+  // The note of the constructs given up, none before one is.
+  std::size_t _givenUpNote = ~std::size_t{0};
   // A span a work bound decided, said once its path is written and the
   // edits cost `_spanLeast` at least.
   bool _spanOpen = false;
@@ -1591,7 +1596,71 @@ std::uint32_t Repair::run(bool& exhausted) {
     expand(e.at);
   }
   exhausted = exhausted || spent();
-  return _goals.empty() ? furthest : elect(exhausted);
+  if (!_goals.empty()) return elect(exhausted);
+  // With no goal at the end of the text, it closes what it can one step at a time.
+  if (m.tok.terminal() == kEndOfInput)
+    if (const std::uint32_t closed = close_greedily(); closed != kNoReading) return closed;
+  return furthest;
+}
+
+// Each step reads the first token inserted that ends the text or lowers the
+// fewest tokens completing the stack, else starts over with the constructs
+// open on top given up. None where no frame is left.
+std::uint32_t Repair::close_greedily() {
+  const std::uint64_t limit = _limit;
+  // Each step lowers that count or the frames kept: no share bounds them.
+  _limit = ~std::uint64_t{0} / kWorkBytes;
+  // Reading `e` read on, or the first arm of the split it stands at, where
+  // `fits` takes it.
+  const auto settled = [&](std::uint32_t e, auto&& fits) {
+    const Work work = read(e);
+    if (work == Work::read) return fits(e) ? e : kNoReading;
+    if (work == Work::fork) {
+      const auto [first, count] = split_at(_readings[e]);
+      for (std::uint32_t a = 0; a < count; ++a) {
+        const std::uint32_t arm = child(e, {.choice = a, .kind = Edit::arm, .resume = first + a});
+        if (read(arm) == Work::read && fits(arm)) return arm;
+        discard(arm);
+      }
+    }
+    return kNoReading;
+  };
+  std::uint32_t at = 0;
+  std::uint32_t kept = _readings[0].node + 1;
+  while (at != kNoReading && !_readings[at].done) {
+    throwIfCancelled(m.stop);
+    const std::uint64_t here = completion(_readings[at].node);
+    const auto lowers = [&](std::uint32_t e) {
+      return _readings[e].done || completion(_readings[e].node) < here;
+    };
+    std::uint32_t next = kNoReading;
+    each_insert(_stacks.state(_readings[at].node), [&](std::uint16_t term, std::uint32_t rank) {
+      const std::uint32_t made = invent(at, term, rank);
+      next = settled(made, lowers);
+      if (next != kNoReading) return false;
+      discard(made);
+      return true;
+    });
+    // Down to the deepest frame the search stood on whose state takes the
+    // end, fewer than the last time.
+    if (next == kNoReading) {
+      std::uint32_t node = _stacks.parent(_readings[at].node);
+      while (node != kNoStack && node >= _stacks.base()) node = _stacks.parent(node);
+      std::uint32_t keep = std::min(node + 1, kept - 1);
+      while (keep != 0 && !t.inSet(t.followOf[_stacks.state(keep - 1)], kEndOfInput)) --keep;
+      if (keep != 0) {
+        kept = keep;
+        next = child(0, {.kind = Edit::abandon, .resume = keep});
+        Candidate& r = _readings[next];
+        r.node = keep - 1;
+        r.resume = 2 * _stacks.state(r.node) + 1;
+        next = settled(next, [](std::uint32_t) { return true; });
+      }
+    }
+    at = next;
+  }
+  _limit = limit;
+  return at;
 }
 
 // The goal of the least cost with what it owes, then of the least key, then
@@ -1779,6 +1848,12 @@ bool Repair::write(const Step& st) {
     _cost += st.cost;
     return true;
   }
+  if (st.edit.kind == Edit::abandon) {
+    note();
+    give_up(st.edit.resume);
+    _cost += st.cost;
+    return true;
+  }
   Fault& f = _fault;
   if (st.edit.opens) {
     note();
@@ -1846,6 +1921,50 @@ bool Repair::degrade() {
   }
   note();
   return false;
+}
+
+// The constructs open at the end of the text given up down to `keep` frames,
+// the text they read skipped. Those given up at the end are one fault.
+void Repair::give_up(std::uint32_t keep) {
+  if (_givenUpNote == ~std::size_t{0}) {
+    _givenUpNote = _notes.size();
+    ParseDiagnostic& n = _notes.emplace_back();
+    n.kind = DiagnosticKind::Incomplete;
+    each_insert(m.under(), [&](std::uint16_t term, std::uint32_t) {
+      n.element = term;
+      return false;
+    });
+    n.begin = n.end = offset(m.end);
+  }
+  ParseDiagnostic& note = _notes[_givenUpNote];
+  // The tape ends on the last symbol kept, as a reduction reads it. What
+  // follows, to the end of the text given up, waits as one skipped leaf.
+  NodeCount from = m.frames[keep].open;
+  while (from != m.frames[keep - 1].open && m.tape.at(from - 1).element() >= kSkippedElement)
+    --from;
+  Machine::Hidden skipped{~TextOffset{0}, 0, kSkippedElement};
+  for (NodeCount r = from; r < m.tape.records(); ++r) {
+    const CstNode& leaf = m.tape.at(r);
+    if (leaf.subtreeSize != 1 || leaf.begin == leaf.end) continue;
+    skipped.begin = std::min(skipped.begin, leaf.begin);
+    skipped.end = std::max(skipped.end, leaf.end);
+    if (leaf.element() < kSkippedElement) note.begin = std::min(note.begin, leaf.begin);
+  }
+  if (skipped.begin < skipped.end) {
+    m.triviaEnd = std::min(m.triviaEnd, skipped.begin);
+    // Skipped text waiting first follows it: the two are one leaf.
+    if (!m.pending.empty() && m.pending.front().entry == kSkippedElement)
+      m.pending.front() = {skipped.begin, std::max(skipped.end, m.pending.front().end),
+                           kSkippedElement};
+    else
+      m.pending.insert(m.pending.begin(), skipped);
+  }
+  // The copies a left recursion wrote there go with them.
+  if (m.prefixes)
+    std::erase_if(m.prefixes->recalls, [&](const auto& recall) { return recall.from >= from; });
+  m.tape.truncate(from);
+  m.top = m.frames + keep;
+  m.resume = 2 * m.under() + 1;
 }
 
 // The next step of the plan written: false where the states refuse it, and

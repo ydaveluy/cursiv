@@ -288,6 +288,20 @@ struct Trailing : cursiv::GrammarSpec {
   using ignored = WS;
 };
 
+// An operand may end on a `!` that a `?` must follow, and nothing reads a `?`.
+struct Stranded : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct NOTE : terminal<lit<"#">> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct Name : rule<create<Sum>(assign<&Sum::name>(ref<ID>))> {};
+  struct Operand : rule<ref<Name> | (ref<Name> + lit<"!"> + &lit<"?">)> {};
+  struct Climb : infix<Operand, Sum, left(lit<"+">)> {};
+  struct Root : rule<create<Holder>(assign<&Holder::sum>(ref<Climb>))> {};
+  using entry = Root;
+  using ignored = WS;
+  using hidden = NOTE;
+};
+
 }  // namespace tcondcontract
 
 // A template tail opens on `}`, as a block's end does: it is lexed only
@@ -335,6 +349,8 @@ struct Suite : Main {
                      (lit<"worded:"> + ref<Worded::Root>) |
                      (lit<"listed:"> + ref<Listed::Root>) |
                      (lit<"trailing:"> + ref<Trailing::Root>) |
+                     (lit<"stranded:"> + skip(ignore<Stranded::WS>, hide<Stranded::NOTE>,
+                                              ref<Stranded::Root> + eof)) |
                      skip(ignore<Remark::WS>, hide<Remark::REMARK>,
                           ref<Remark::Root> + eof)> {};
   using entry = Root;

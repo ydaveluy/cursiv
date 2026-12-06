@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -7,6 +8,7 @@
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
 #include "cursiv/Check.hpp"
+#include "cursiv/ParseHelper.hpp"
 #include "engines/shared/ConditionContractGrammar.hpp"
 
 namespace condition_contract_cases {
@@ -214,6 +216,17 @@ void run() {
     const auto r = p.parse(text);
     CHECK(r.accepted && r.value != nullptr && !r.diagnostics.empty());
   }
+  {
+    // More `do`s left open than a search follows are closed one token at a time.
+    std::string text = "doing:";
+    for (int level = 0; level < 5000; ++level) text += "do ";
+    text += 'a';
+    const auto r = p.parse(text);
+    CHECK(r.accepted && r.value != nullptr &&
+          std::ranges::none_of(r.diagnostics, [](const cursiv::ParseDiagnostic& d) {
+            return d.kind == cursiv::DiagnosticKind::Incomplete;
+          }));
+  }
   reads(p, "worded:local n = record {}", true);
   reads(p, "worded:local n = other {}", false);
   {
@@ -231,6 +244,20 @@ void run() {
   reads(p, "trailing:a:<x> is b:<y> is c:<z> ( )", true);
   reads(p, "trailing:b:<y> is a:<x> is", true);
   reads(p, "trailing:c:<z> (w)", false);
+  reads(p, "stranded:a + b", true);
+  for (const std::string_view text : {"stranded:a + b!", "stranded:a + b # !"}) {
+    // No token ends the last operand: it is given up, and the text before it
+    // keeps its tree.
+    const auto r = p.parse(text);
+    const auto* holder = r.valueAs<tcondcontract::Holder>();
+    CHECK(r.accepted && r.error == cursiv::AstBuildError::None && holder != nullptr &&
+          holder->sum != nullptr && holder->sum->right != nullptr &&
+          holder->sum->right->name == "b" &&
+          std::ranges::any_of(r.diagnostics, [](const cursiv::ParseDiagnostic& d) {
+            return d.kind == cursiv::DiagnosticKind::Incomplete;
+          }));
+    cursiv::test::expectValidTree(p, text);
+  }
 }
 
 }  // namespace condition_contract_cases
