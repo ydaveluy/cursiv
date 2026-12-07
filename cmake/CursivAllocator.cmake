@@ -30,7 +30,7 @@ if(_allocator_flags MATCHES "[-/]fsanitize=")
 endif()
 
 include(FetchContent)
-set(_mimalloc_revision 1c842769cd1ef35f044f659804806505b58f0b48) # v3.7.1
+set(_mimalloc_revision d152301e379fd5040408a9a1f60b4b0db9811ab4) # v3.7.2
 set(_mimalloc_dir "cursiv_mimalloc-${_mimalloc_revision}")
 if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
   # A changed WASI patch gets fresh sources, never a tree an older one patched.
