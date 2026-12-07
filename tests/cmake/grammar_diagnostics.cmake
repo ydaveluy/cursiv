@@ -86,3 +86,20 @@ if(link STREQUAL "0")
     message(FATAL_ERROR "Two generated files shared a destination: ${message}")
   endif()
 endif()
+
+# A writer clears what a killed generator left staged, even with nothing to
+# write. Where flock(1) exists, the writer starts once flock holds the
+# directory, and must wait for it.
+set(dir "${CMAKE_CURRENT_BINARY_DIR}/grammar_diagnostics/FACTORING")
+file(MAKE_DIRECTORY "${dir}/.cursiv-gen")
+file(WRITE "${dir}/.cursiv-gen/0" "killed")
+set(run COMMAND "${FACTORING}" "${dir}")
+find_program(FLOCK flock)
+if(FLOCK)
+  set(run COMMAND "${FLOCK}" "${dir}" sh -c "echo && sleep 1"
+      COMMAND sh -c "read line && exec \"$0\" \"$1\"" "${FACTORING}" "${dir}")
+endif()
+execute_process(${run} RESULTS_VARIABLE results OUTPUT_QUIET ERROR_VARIABLE message)
+if(NOT results MATCHES "^(0;)?0$" OR EXISTS "${dir}/.cursiv-gen")
+  message(FATAL_ERROR "A writer must wait for the directory and clear its stage: ${results} ${message}")
+endif()

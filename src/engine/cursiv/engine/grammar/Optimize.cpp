@@ -11,15 +11,17 @@ namespace cursiv::engine::gen {
 
 namespace {
 
+// Whether `q` carries nothing past its symbols, its scope and its entry.
+bool bare(const Production& q) {
+  return !q.tested() && !q.start && !q.implied && q.prefixTurn == Production::PrefixTurn::none &&
+         q.rank == 0 && q.scopes.empty() && q.takes.empty();
+}
+
 // A list read after its first item, `X N` with `N -> | N S X`, takes that
 // item as its base, `N -> X | N S X`: no production of it reads nothing.
 void seed_lists(Cfg& cfg) {
   const std::size_t nnts = cfg.nonterminals;
-  const auto plain = [](const Production& q) {
-    return q.entry == kNone && !q.tested() && !q.start && !q.implied &&
-           q.prefixTurn == Production::PrefixTurn::none && q.rank == 0 && q.scopes.empty() &&
-           q.takes.empty();
-  };
+  const auto plain = [](const Production& q) { return q.entry == kNone && bare(q); };
   std::vector<bool> lists(nnts, false);
   for (std::uint32_t nt = 0; nt < nnts; ++nt) {
     const auto& rules = cfg.productionsOf[nt];
@@ -99,10 +101,7 @@ void fold_wrappers(Cfg& cfg) {
   const auto folds = [&](std::uint32_t nt) {
     if (cfg.productionsOf[nt].size() != 1) return false;
     const Production& q = cfg.productions[cfg.productionsOf[nt].front()];
-    if (q.rhs.size() != 1 || is_terminal(q.rhs[0]) || q.entry == kNone || q.tested() || q.start ||
-        q.implied || q.prefixTurn != Production::PrefixTurn::none || q.rank != 0 ||
-        !q.scopes.empty() || !q.takes.empty())
-      return false;
+    if (q.rhs.size() != 1 || is_terminal(q.rhs[0]) || q.entry == kNone || !bare(q)) return false;
     const std::uint32_t read = index_of(q.rhs[0]);
     return read != nt && recursive[read] && single[read];
   };

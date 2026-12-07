@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "cursiv/engine/generator/EmitArray.hpp"
+#include "cursiv/engine/grammar/Worklist.hpp"
 
 namespace cursiv::engine::gen {
 
@@ -60,37 +61,6 @@ struct Cell {
   std::uint16_t element = 0;
   std::uint16_t extra = 0;
   [[nodiscard]] std::uint32_t wide() const { return element | std::uint32_t{extra} << 16; }
-};
-
-// Lists laid end to end in `words`, each once: a list has the number from one
-// of its first sight, and begins where it was first laid.
-template <class Row>
-class Interned {
- public:
-  explicit Interned(Row& words) : _words(words) {}
-  Interned(const Interned&) = delete;
-  Interned& operator=(const Interned&) = delete;
-
-  std::uint32_t number(const Row& list) {
-    const auto [it, fresh] = _numbers.try_emplace(list, static_cast<std::uint32_t>(_numbers.size() + 1));
-    if (fresh) {
-      _begins.push_back(static_cast<std::uint32_t>(_words.size()));
-      _words.insert(_words.end(), list.begin(), list.end());
-    }
-    return it->second;
-  }
-  std::uint32_t at(const Row& list) { return _begins[number(list) - 1]; }
-  // Where each list begins, and the end of the last.
-  std::vector<std::uint32_t> offsets() const {
-    std::vector<std::uint32_t> offsets = _begins;
-    offsets.push_back(static_cast<std::uint32_t>(_words.size()));
-    return offsets;
-  }
-
- private:
-  Row& _words;
-  std::map<Row, std::uint32_t> _numbers;
-  std::vector<std::uint32_t> _begins;
 };
 
 class Emitter {
@@ -152,6 +122,7 @@ class Emitter {
     // more steps.
     _rows.resize(_p.states.size());
     _enters.resize(_p.states.size());
+    _reductionOf.assign(_cfg.productions.size(), kNone);
     // The machine's reads and shifts are written per state where the cells
     // of all states fit in a budget.
     constexpr std::size_t kStateCells = std::size_t{1} << 15;
@@ -281,8 +252,8 @@ class Emitter {
     line("  static constexpr ::std::uint32_t followWords = ", (_p.terminalElement.size() + 63) / 64, ";");
     line("  static constexpr const ::std::uint32_t* gotoBase = kLrGotoBase;");
     line("  static constexpr GotoCells gotos{kLrGotos};");
-    for (const auto& [nt, column] : gotoColumns) {
-      line("  template <::std::uint32_t Lhs> requires (Lhs == ", nt, ")");
+    for (const auto column : gotoColumns) {
+      line("  template <::std::uint32_t Column> requires (Column == ", column, ")");
       line("  [[maybe_unused]] static CURSIV_ALWAYS_INLINE ::std::uint32_t gotoWord(::std::uint32_t state) {");
       line("    return kLrGoto", column, "[state];");
       line("  }");
@@ -291,6 +262,7 @@ class Emitter {
     line("  static constexpr const ReadAgain* agains = kLrAgains;");
     line("  static constexpr ::std::uint32_t againCount = ", _agains.size(), ";");
     line("  static constexpr const Reduction* reductions = kLrReductions;");
+    line("  static constexpr const ::std::uint16_t* reductionOf = kLrReductionOf;");
     line("  static constexpr const ::std::uint64_t* records = kLrRecords;");
     line("  static constexpr const ::std::uint32_t* fuseMap = kFuseMap;");
     line("  static constexpr ::std::size_t fuseSlots = sizeof kFuseMap / sizeof *kFuseMap;");
@@ -325,9 +297,8 @@ class Emitter {
     // written for.
     line("namespace {");
     line("using M = Machine;");
-    for (std::size_t step = 0; step < _stepReduces.size(); ++step)
-      if (_stepReduces[step] != kNone)
-        line("constexpr Reduction kR", step, " = ", _reductions[step], ";");
+    for (std::size_t reduction = 0; reduction < _reductions.size(); ++reduction)
+      line("constexpr Reduction kR", reduction, " = ", _reductions[reduction], ";");
     line("template <>");
     line("constexpr State<M>* const L::steps<M>[] = {");
     for (const auto& expression : _steps) line("    ", entering(expression), ",");
@@ -448,8 +419,7 @@ class Emitter {
     // none to read alike.
     std::vector<std::uint16_t> own = state.follow;
     for (const PackedAction& a : state.actions) own.push_back(a.terminal);
-    std::ranges::sort(own);
-    own.erase(std::unique(own.begin(), own.end()), own.end());
+    sort_unique(own);
     for (const std::uint16_t terminal : own) {
       if (terminal == kEndOfInput || !_p.modeTerminals[mode].test(terminal)) continue;
       const auto rank = _p.terminalRank[terminal];
@@ -503,9 +473,15 @@ class Emitter {
     return !x.empty() && std::ranges::equal(x, on(state, b), {}, key, key);
   }
 
-  // A reduction of `production` is reached, a token in hand or not.
-  void reached(std::uint32_t production, bool held) {
+  // A reduction of `production` is reached, a token in hand or not: its
+  // number, given in the order productions are first reached.
+  std::uint32_t reached(std::uint32_t production, bool held) {
     if (_reduced.emplace(production, held).second) _reduces.emplace_back(production, held);
+    if (_reductionOf[production] == kNone) {
+      _reductionOf[production] = static_cast<std::uint32_t>(_reductionProductions.size());
+      _reductionProductions.push_back(production);
+    }
+    return _reductionOf[production];
   }
 
   template <class Values>
@@ -666,9 +642,7 @@ class Emitter {
     line("");
     std::vector<std::uint16_t> stateMode;
     for (std::uint32_t s = 0; s < _p.states.size(); ++s)
-      stateMode.push_back(_p.states[s].reduce == kNone && _read[_p.states[s].mode]
-                              ? _p.states[s].mode
-                              : kNoToken);
+      stateMode.push_back(_p.states[s].reduce == kNone ? _p.states[s].mode : kNoToken);
     field("stateMode", stateMode);
     if (_muted) {
       values.clear();
@@ -744,7 +718,6 @@ class Emitter {
       for (std::size_t nt = 0; nt < _p.gotos.size(); ++nt) {
         const auto& ways = _cfg.productionsOf[nt];
         for (const PackedGoto& site : _p.gotos[nt]) {
-          if (site.target >= soleOf.size()) continue;
           std::uint32_t& sole = soleOf[site.target];
           if (ways.size() != 1 || (sole != kNoProduction && sole != ways.front())) several[site.target] = true;
           else sole = ways.front();
@@ -876,12 +849,10 @@ class Emitter {
              m.exits[ends.front().term].action == MatchAction::end;
     };
     const auto just_returns = [&](std::size_t state) { return returns(state) && dead(state); };
-    std::map<ByteSet, std::uint16_t> known;
     std::vector<std::uint64_t> sets;
+    Interned<std::vector<std::uint64_t>> known(sets);
     const auto set_of = [&](const ByteSet& bytes) {
-      const auto [it, fresh] = known.try_emplace(bytes, static_cast<std::uint16_t>(known.size() + 1));
-      if (fresh) sets.insert(sets.end(), bytes.words.begin(), bytes.words.end());
-      return it->second;
+      return static_cast<std::uint16_t>(known.number({bytes.words.begin(), bytes.words.end()}));
     };
     // The bytes that lead out of `state`.
     const auto leaving = [&](std::size_t state) {
@@ -1138,8 +1109,7 @@ class Emitter {
     return LexBlocks{_p.lexWin.data(), _p.winBlocks.data() + _p.winOf[mode]}.at(0, _p.lexAccept[state]);
   }
   [[nodiscard]] bool onward(std::uint16_t mode, std::uint32_t state) const {
-    return ((_p.lexOnward[_p.onwardOf[mode] + (state >> 3)] >>
-             (state & 7)) & 1) != 0;
+    return lex_continues(_p.lexOnward.data() + _p.onwardOf[mode], state);
   }
   // Whether the byte that leads to `state` is a token alone.
   [[nodiscard]] bool alone(std::uint16_t mode, std::uint32_t state) const {
@@ -1271,8 +1241,8 @@ class Emitter {
       return it->second;
     };
     // The arm that reads nothing is numbered once the others are: the last.
-    std::map<std::vector<std::uint16_t>, std::uint32_t> rowOf;
     std::vector<std::uint16_t> arms;
+    Interned<std::vector<std::uint16_t>> rowOf(arms);
     std::vector<std::uint32_t> rowAt(_p.modeCount);
     bool skips = false;
     for (std::uint16_t mode = 0; mode < _p.modeCount; ++mode) {
@@ -1319,9 +1289,7 @@ class Emitter {
         }
         for (const unsigned b : bytes) row[b] = id;
       }
-      const auto [it, fresh] = rowOf.try_emplace(std::move(row), static_cast<std::uint32_t>(arms.size()));
-      if (fresh) arms.insert(arms.end(), it->first.begin(), it->first.end());
-      rowAt[mode] = it->second;
+      rowAt[mode] = rowOf.at(row);
     }
     auto nothing = kNoToken;
     if (std::ranges::find(arms, kNoToken) != arms.end()) {
@@ -1434,22 +1402,13 @@ class Emitter {
   }
 
   // The step an expression names, a function over machine `M`; `stepping`
-  // names the one a machine that steps takes, where it is another, and
-  // `reduces` the production it reduces: a step reduces one production.
-  std::uint16_t step_of(const std::string& expression, const std::string& stepping = {},
-                        std::uint32_t reduces = kNone) {
-    const auto [at, fresh] =
-        _stepOf.try_emplace({expression, reduces}, static_cast<std::uint16_t>(_steps.size()));
+  // names the one a machine that steps takes, where it is another.
+  std::uint16_t step_of(const std::string& expression, const std::string& stepping = {}) {
+    const auto [at, fresh] = _stepOf.try_emplace(expression, static_cast<std::uint16_t>(_steps.size()));
     if (fresh) {
       if (_steps.size() == 0xFFFF) throw Refused("the grammar takes too many kinds of steps");
-      // An expression names its own step by `@`.
-      std::string written = expression;
-      const std::string index = std::to_string(_steps.size());
-      for (auto at = written.find('@'); at != std::string::npos; at = written.find('@'))
-        written.replace(at, 1, index);
-      _stepping.push_back(stepping.empty() ? written : stepping);
-      _steps.push_back(std::move(written));
-      _stepReduces.push_back(reduces);
+      _stepping.push_back(stepping.empty() ? expression : stepping);
+      _steps.push_back(expression);
     }
     return at->second;
   }
@@ -1458,10 +1417,10 @@ class Emitter {
                                  kSplit = 5, kPass = 6, kReread = 7,
                                  kRetryTie = 8, kTiedArm = 9, kRivalArm = 10;
 
-  // The steps that reduce a production: over the machine, one written for its
-  // reduction, which `@` numbers; over a machine that steps, the general one
-  // for its form, with its tests.
-  std::pair<std::string, std::string> reductions_of(std::uint32_t production, bool held) {
+  // The steps that reduce a production, and the number of its reduction:
+  // over the machine, one written for that reduction; over a machine that
+  // steps, the general one for its form, with its tests.
+  std::tuple<std::string, std::string, std::uint32_t> reductions_of(std::uint32_t production, bool held) {
     const Production& prod = _cfg.productions[production];
     const std::vector<PackedGoto>& gotos = _p.gotos[prod.lhs];
     unsigned form = 0;
@@ -1483,7 +1442,8 @@ class Emitter {
     const bool holds = held && tested(production);
     std::string tests;
     if (holds) tests = ", &holds" + std::to_string(production) + "<M>";
-    reached(production, held);
+    const std::uint32_t reduction = reached(production, held);
+    const std::string written = ", &kR" + std::to_string(reduction);
     // The machine's form where sites end a turn of a list: all, or some.
     unsigned machine = form;
     if (_ends[prod.lhs].all.list != kNone) machine = (form & ~unsigned{kThenReduces}) | kStays;
@@ -1493,8 +1453,9 @@ class Emitter {
     if (prod.opening)
       for (const auto& slot : std::views::reverse(_cfg.openings[prod.opening - 1]))
         if (slot.writes) prefix += ", " + std::to_string(slot.depth);
-    return {step(machine) + tests + (holds ? ", &kR@" : ", nullptr, &kR@") + prefix + ">",
-            step(form) + tests + (prefix.empty() ? "" : (holds ? ", nullptr" : ", nullptr, nullptr") + prefix) + ">"};
+    return {step(machine) + tests + (holds ? "" : ", nullptr") + written + prefix + ">",
+            step(form) + tests + (prefix.empty() ? "" : (holds ? ", nullptr" : ", nullptr, nullptr") + prefix) + ">",
+            reduction};
   }
   // The turn of a list that a transition from `from` to `tail` ends: the
   // list's state and the `drops` frames over it, where that state is one.
@@ -1529,9 +1490,10 @@ class Emitter {
       return 0;
     return static_cast<std::uint32_t>(prod.rhs.size() - 1);
   }
-  std::uint16_t reduce_step(std::uint32_t production, bool held) {
-    const auto [machine, stepping] = reductions_of(production, held);
-    return step_of(machine, stepping, production);
+  // The cell of a step that reduces `production`: its value numbers the reduction.
+  Cell reduce_cell(std::uint32_t production, bool held) {
+    const auto [machine, stepping, reduction] = reductions_of(production, held);
+    return {.value = reduction, .step = step_of(machine, stepping)};
   }
 
   // A step's expression, each step it names by the state it enters, `$state;`,
@@ -1594,7 +1556,7 @@ class Emitter {
     } else {
       const std::uint32_t lone = _p.states[action.value].reduce;
       machine += std::to_string(lone == kNone ? entered(action.value)
-                                              : reduce_step(lone, false));
+                                              : reduce_cell(lone, false).step);
     }
     return {.value = action.value,
             .terminal = action.terminal,
@@ -1613,8 +1575,11 @@ class Emitter {
     switch (action.kind) {
       case PackedAction::Kind::shift:
         return shift_cell(s, action);
-      case PackedAction::Kind::reduce:
-        return {.terminal = action.terminal, .step = reduce_step(action.value, true)};
+      case PackedAction::Kind::reduce: {
+        Cell cell = reduce_cell(action.value, true);
+        cell.terminal = action.terminal;
+        return cell;
+      }
       case PackedAction::Kind::accept:
         return {.terminal = action.terminal, .step = kAccepted};
       case PackedAction::Kind::reread:
@@ -1717,16 +1682,16 @@ class Emitter {
         common = it;
     std::uint32_t otherwise = 0;
     for (auto it = reduces.begin(); it != reduces.end(); ++it) {
-      const auto [machine, stepping] = reductions_of(it->first, true);
+      const auto [machine, stepping, reduction] = reductions_of(it->first, true);
       if (it == common) {
         const auto followed = [](const std::string& next) {
           return "&Drive<L>::template followed<M, " + next + ">";
         };
-        otherwise = loose({.step = step_of(followed(machine), followed(stepping), it->first)});
+        otherwise = loose({.value = reduction, .step = step_of(followed(machine), followed(stepping))});
       }
       for (const std::uint16_t terminal : it->second)
         if (it != common || (_cfg.unread != 0 && terminal == _cfg.unread))
-          plain[terminal] = {.terminal = terminal, .step = step_of(machine, stepping, it->first)};
+          plain[terminal] = {.value = reduction, .terminal = terminal, .step = step_of(machine, stepping)};
     }
     for (const std::uint16_t terminal : state.passes)
       plain[terminal] = {.value = otherwise, .terminal = terminal, .step = kPass};
@@ -1872,8 +1837,8 @@ class Emitter {
       const std::uint32_t lone = _p.states[s].reduce;
       if (lone == kNone) continue;
       _enters[s] = kRefuse;
-      if (_reduced.contains({lone, false})) _enters[s] = reduce_step(lone, false);
-      if (_reduced.contains({lone, true})) _rows[s].otherwise = loose({.step = reduce_step(lone, true)});
+      if (_reduced.contains({lone, false})) _enters[s] = reduce_cell(lone, false).step;
+      if (_reduced.contains({lone, true})) _rows[s].otherwise = loose(reduce_cell(lone, true));
     }
   }
 
@@ -1883,8 +1848,7 @@ class Emitter {
     const auto [it, fresh] = _sites.try_emplace(nt);
     if (fresh) {
       for (const PackedGoto& site : _p.gotos[nt]) it->second.push_back(site.entry);
-      std::ranges::sort(it->second);
-      it->second.erase(std::unique(it->second.begin(), it->second.end()), it->second.end());
+      sort_unique(it->second);
       if (it->second.size() >= GotoCell::kRereads)
         throw Refused("a rule is called from too many kinds of places");
     }
@@ -1994,14 +1958,14 @@ class Emitter {
     return low | std::uint64_t{mid} << 32 | std::uint64_t{high} << 48;
   }
 
-  using GotoColumns = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
-
-  // The direct column for each selected nonterminal. Identical columns share
-  // storage, up to the size of the packed gotos or 32 KiB, whichever is smaller.
-  GotoColumns goto_columns(std::span<const std::uint64_t> words,
-                           std::span<const std::uint32_t> bases) {
+  // The goto columns read directly, each a word per state: the most used, in
+  // as much room as the packed gotos take or one column, up to 32 KiB.
+  std::vector<std::uint32_t> goto_columns(std::span<const std::uint64_t> words,
+                                          std::span<const std::uint32_t> bases,
+                                          std::uint32_t columnCount) {
     constexpr std::size_t kMaxWords = 8192;
-    const std::size_t budget = std::min(words.size_bytes() / sizeof(std::uint32_t), kMaxWords);
+    const std::size_t budget =
+        std::min(kMaxWords, std::max(bases.size(), words.size_bytes() / sizeof(std::uint32_t)));
     if (bases.empty() || bases.size() > budget) return {};
     const std::size_t limit = budget / bases.size();
     std::vector<std::uint32_t> candidates;
@@ -2011,40 +1975,35 @@ class Emitter {
       return _p.gotos[a].size() > _p.gotos[b].size();
     });
     const GotoCells packed{words.data()};
-    using Sites = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
-    std::map<Sites, std::uint32_t> known;
-    GotoColumns selected;
+    std::vector<bool> tried(columnCount);
+    std::vector<std::uint32_t> selected;
     for (const auto nt : candidates) {
-      const auto cell = [&](const PackedGoto& site) { return packed[bases[site.from] + nt]; };
-      if (!std::ranges::all_of(_p.gotos[nt], [](const GotoCell& c) {
-            return c.target <= 0xFF && c.enter <= 0xFF && c.row <= 0xFFFF &&
-                   c.site == 0 && c.tail == 0 && c.back == 0;
-          }, cell)) continue;
-      Sites sites;
-      bool usesEnter = false;
+      const std::uint32_t column = _gotoColumn[nt];
+      if (selected.size() == limit) break;
+      if (tried[column]) continue;
+      tried[column] = true;
+      const auto cell = [&](const PackedGoto& site) { return packed[bases[site.from] + column]; };
+      const auto fits = [](const GotoCell& c) {
+        return c.target <= 0xFF && c.enter <= 0xFF && c.row <= 0xFFFF &&
+               c.site == 0 && c.tail == 0 && c.back == 0;
+      };
+      // A column used only with a held token keeps its packed gotos.
+      const auto enters = [](const GotoCell& c) { return c.enter != kRefuse; };
+      if (!std::ranges::all_of(_p.gotos[nt], fits, cell) ||
+          !std::ranges::any_of(_p.gotos[nt], enters, cell)) continue;
+      std::vector<std::uint32_t> direct(bases.size());
       for (const PackedGoto& site : _p.gotos[nt]) {
         const GotoCell c = cell(site);
-        usesEnter = usesEnter || c.enter != kRefuse;
-        const auto word = c.target | std::uint32_t{c.enter} << 8 | c.row << 16;
-        if (word != 0) sites.emplace_back(site.from, word);
+        direct[site.from] = c.target | std::uint32_t{c.enter} << 8 | c.row << 16;
       }
-      // A column used only with a held token keeps its packed gotos.
-      if (!usesEnter) continue;
-      auto it = known.find(sites);
-      if (it == known.end()) {
-        if (known.size() == limit) continue;
-        it = known.emplace(std::move(sites), nt).first;
-        std::vector<std::uint32_t> column(bases.size());
-        for (const auto& [state, word] : it->first) column[state] = word;
-        table("::std::uint32_t", "kLrGoto" + std::to_string(nt), column);
-      }
-      selected.emplace_back(nt, it->second);
+      table("::std::uint32_t", "kLrGoto" + std::to_string(column), direct);
+      selected.push_back(column);
     }
     return selected;
   }
 
-  // The tables of the steps, with the nonterminals that have a direct goto column.
-  GotoColumns transitions() {
+  // The tables of the steps, with the goto columns read directly.
+  std::vector<std::uint32_t> transitions() {
     const std::size_t nterms = _cfg.terminals.size();
     std::vector<std::uint64_t> words;
     std::vector<std::uint32_t> operands;
@@ -2057,9 +2016,17 @@ class Emitter {
     std::vector<std::string> values;
     table("::std::uint32_t", "kLrRows", _bases);
     table("::std::uint16_t", "kLrEnters", _enters);
+    // Per state that only reduces, its reduction.
+    std::vector<std::uint16_t> reductionOf;
+    for (const PackedState& state : _p.states)
+      reductionOf.push_back(state.reduce == kNone || _reductionOf[state.reduce] == kNone
+                                ? 0
+                                : static_cast<std::uint16_t>(_reductionOf[state.reduce]));
+    table("::std::uint16_t", "kLrReductionOf", reductionOf);
 
-    // Per state, where each nonterminal reduced over it leads.
-    std::vector<std::vector<std::pair<std::uint32_t, std::array<std::uint64_t, 2>>>> leads(_p.states.size());
+    // Per nonterminal, where it leads from each state it is reduced over.
+    using Lead = std::pair<std::uint32_t, std::array<std::uint64_t, 2>>;
+    std::vector<std::vector<Lead>> ledFrom(_p.gotos.size());
     for (std::uint32_t nt = 0; nt < _p.gotos.size(); ++nt) {
       if (_single[nt]) continue;
       const std::vector<std::uint32_t>& sites = sites_of(nt);
@@ -2068,33 +2035,62 @@ class Emitter {
         const Turn turn = turn_at(site.from, site.target);
         const std::uint32_t to = turn.list != kNone ? turn.list : site.target;
         const std::uint64_t tail = turn.list != kNone ? site.target << 8 | (turn.drops + 1) : 0;
-        leads[site.from].emplace_back(
-            nt, std::array<std::uint64_t, 2>{
-                    cell_word(to, _enters[to],
-                              id | (_p.states[to].rereads() ? GotoCell::kRereads : 0)),
-                    _bases[to] | tail << 32});
+        ledFrom[nt].emplace_back(
+            site.from, std::array<std::uint64_t, 2>{
+                           cell_word(to, _enters[to],
+                                     id | (_p.states[to].rereads() ? GotoCell::kRereads : 0)),
+                           _bases[to] | tail << 32});
       }
+      std::ranges::sort(ledFrom[nt]);
     }
-    std::map<std::vector<std::pair<std::uint32_t, std::array<std::uint64_t, 2>>>, std::uint32_t> led;
+    // Nonterminals that lead alike share the column of the first of them.
+    const auto before = [&](std::uint32_t a, std::uint32_t b) { return ledFrom[a] < ledFrom[b]; };
+    std::set<std::uint32_t, decltype(before)> alike(before);
+    std::vector<std::uint32_t> first(ledFrom.size(), kNone);
+    for (std::uint32_t nt = 0; nt < ledFrom.size(); ++nt) {
+      if (ledFrom[nt].empty()) continue;
+      first[nt] = *alike.insert(nt).first;
+      if (first[nt] != nt) ledFrom[nt] = {};
+    }
+    // Per state, its columns and where they lead; columns are numbered in
+    // the order the states first hold them.
+    std::vector<std::vector<Lead>> leads(_p.states.size());
+    for (std::uint32_t nt = 0; nt < ledFrom.size(); ++nt) {
+      for (const auto& [from, cell] : ledFrom[nt]) leads[from].emplace_back(nt, cell);
+      ledFrom[nt] = {};
+    }
+    std::vector<std::uint32_t> columnOf(ledFrom.size(), kNone);
+    std::uint32_t columnCount = 0;
+    for (std::vector<Lead>& lead : leads) {
+      for (auto& [nt, cell] : lead) {
+        if (columnOf[nt] == kNone) columnOf[nt] = columnCount++;
+        nt = columnOf[nt];
+      }
+      std::ranges::sort(lead);
+    }
+    _gotoColumn.assign(ledFrom.size(), 0);
+    for (std::uint32_t nt = 0; nt < ledFrom.size(); ++nt)
+      if (first[nt] != kNone) _gotoColumn[nt] = columnOf[first[nt]];
+    std::map<std::vector<Lead>, std::uint32_t> led;
     std::vector<std::uint32_t> like(leads.size());
     std::vector<std::vector<std::uint32_t>> columns(leads.size());
     std::size_t width = 0;
     for (std::uint32_t s = 0; s < leads.size(); ++s) {
       like[s] = led.try_emplace(leads[s], s).first->second;
       if (like[s] == s)
-        for (const auto& [nt, cell] : leads[s]) columns[s].push_back(nt);
+        for (const auto& [column, cell] : leads[s]) columns[s].push_back(column);
     }
     const std::vector<std::uint32_t> gotoBases = comb(columns, width);
     words.assign(2 * std::max<std::size_t>(width, 1), 0);
     for (std::uint32_t s = 0; s < leads.size(); ++s)
       if (like[s] == s)
-        for (const auto& [nt, cell] : leads[s])
-          std::ranges::copy(cell, words.begin() + 2 * (gotoBases[s] + nt));
+        for (const auto& [column, cell] : leads[s])
+          std::ranges::copy(cell, words.begin() + 2 * (gotoBases[s] + column));
     table("::std::uint64_t", "kLrGotos", words, 12);
     std::vector<std::uint32_t> gotoBase;
     for (std::uint32_t s = 0; s < leads.size(); ++s) gotoBase.push_back(gotoBases[like[s]]);
     table("::std::uint32_t", "kLrGotoBase", gotoBase);
-    const auto gotoColumns = goto_columns(words, gotoBase);
+    const auto gotoColumns = goto_columns(words, gotoBase, columnCount);
 
     values.clear();
     for (const TieCheck& check : _ties) values.push_back(tie_check(check));
@@ -2130,18 +2126,17 @@ class Emitter {
                        std::to_string(again.mode) + "}");
     table(engine("ReadAgain"), "kLrAgains", values, 6, "{}");
 
-    // Per step, the production it reduces. Its record at each call site,
-    // with the number of the fuse under it.
-    std::vector<std::vector<std::array<std::uint32_t, 2>>> closes(_stepReduces.size());
-    for (std::size_t step = 0; step < _stepReduces.size(); ++step) {
-      const std::uint32_t production = _stepReduces[step];
-      if (production == kNone) continue;
+    // Per reduction, its record at each call site, with the number of the
+    // fuse under it.
+    std::vector<std::vector<std::array<std::uint32_t, 2>>> closes(_reductionProductions.size());
+    for (std::size_t reduction = 0; reduction < closes.size(); ++reduction) {
+      const std::uint32_t production = _reductionProductions[reduction];
       const Production& prod = _cfg.productions[production];
       for (const std::uint32_t site : sites_of(prod.lhs)) {
         const std::uint32_t entry = _p.closed(prod.entry, site);
         const bool lone = entry != kNone && (_p.shapes[production] & kRecordLone) != 0;
-        closes[step].push_back({entry == kNone ? std::uint32_t{kNoElement} : _p.element(entry),
-                                lone ? std::uint32_t{fuse_of(entry)} : 0});
+        closes[reduction].push_back({entry == kNone ? std::uint32_t{kNoElement} : _p.element(entry),
+                                     lone ? std::uint32_t{fuse_of(entry)} : 0});
       }
       for (const std::uint32_t take : prod.takes)
         if (take != kNone) fuse_of(take);
@@ -2169,28 +2164,19 @@ class Emitter {
         map[fuseAt[number] + column(it->first.second)] = _p.element(it->second);
     }
     // The records, one per call site where they differ, each run written
-    // once: a record, then the row of its fuse.
-    std::map<std::vector<std::uint64_t>, std::uint32_t> runs;
+    // once: each word a record and, above it, its fuse row.
     std::vector<std::uint64_t> records;
+    Interned<std::vector<std::uint64_t>> runs(records);
     values.clear();
-    for (std::size_t step = 0; step < _stepReduces.size(); ++step) {
-      const std::uint32_t production = _stepReduces[step];
-      if (production == kNone) {
-        values.emplace_back("{}");
-        continue;
-      }
+    for (std::size_t reduction = 0; reduction < closes.size(); ++reduction) {
+      const std::uint32_t production = _reductionProductions[reduction];
       const Production& prod = _cfg.productions[production];
       std::vector<std::uint64_t> run;
-      for (const auto& [element, fuse] : closes[step])
+      for (const auto& [element, fuse] : closes[reduction])
         run.push_back(element | std::uint64_t{fuse != 0 ? fuseAt[fuse] : 0} << 32);
       const bool bySite = std::ranges::adjacent_find(run, std::not_equal_to{}) != run.end();
       if (!bySite) run.assign(1, run.empty() ? std::uint64_t{kNoElement} : run.front());
-      std::uint64_t record = run.front();
-      if (bySite) {
-        const auto [at, fresh] = runs.try_emplace(run, static_cast<std::uint32_t>(records.size()));
-        if (fresh) records.insert(records.end(), run.begin(), run.end());
-        record = at->second;
-      }
+      const std::uint64_t record = bySite ? runs.at(run) : run.front();
       // Where every site leads to one state, its goto, and the cell a token in
       // hand takes there where that state only reduces.
       const std::vector<PackedGoto>& gotos = _p.gotos[prod.lhs];
@@ -2210,7 +2196,7 @@ class Emitter {
                    std::to_string(fuseAt[fuse_of(prod.takes[at])]) + "}";
         }
       values.push_back(
-          "{" + std::to_string(production) + "," + std::to_string(prod.lhs) + "," +
+          "{" + std::to_string(production) + "," + std::to_string(_gotoColumn[prod.lhs]) + "," +
           std::to_string(static_cast<std::uint32_t>(record)) + "," + std::to_string(record >> 32) +
           "," + std::to_string(next) + ",{" + (told ? engine("kNoStack") : std::to_string(to)) +
           "," + std::to_string(one && !told ? _enters[to] : 0) + "," +
@@ -2428,14 +2414,15 @@ class Emitter {
     for (const auto& [cell, decision] : _prefixes.cells)
       wayAt[cell.first] = {cell.second, decision.fallback, decision.contexts};
     const std::uint32_t first = wayAt.empty() ? 0 : wayAt.begin()->first;
-    std::vector<std::uint32_t> wayOf(wayAt.empty() ? 0 : wayAt.rbegin()->first - first + 1);
+    std::vector<std::uint16_t> wayOf(wayAt.empty() ? 0 : wayAt.rbegin()->first - first + 1);
     std::map<Way, std::uint32_t> known;
     std::vector<std::uint32_t> states;
     std::vector<std::string> contexts;
     values.clear();
     for (const auto& [cell, way] : wayAt) {
       const auto [at, fresh] = known.try_emplace(way, static_cast<std::uint32_t>(known.size() + 1));
-      wayOf[cell - first] = at->second;
+      if (at->second > 0xFFFF) throw Refused("the grammar predicts its splits in too many ways");
+      wayOf[cell - first] = static_cast<std::uint16_t>(at->second);
       if (!fresh) continue;
       const auto& [depth, fallback, byState] = way;
       values.push_back("{" + std::to_string(depth) + ", " + plan_of(fallback) + ", " +
@@ -2445,7 +2432,7 @@ class Emitter {
         contexts.push_back(plan_of(plan));
       }
     }
-    table("::std::uint32_t", "kPrefixWayOf", wayOf);
+    table("::std::uint16_t", "kPrefixWayOf", wayOf);
     table(engine("PrefixWay"), "kPrefixWays", values, 8, "{}");
     table("::std::uint32_t", "kPrefixStates", states);
     table("::std::uint32_t", "kPrefixPlans", contexts, 24, "0");
@@ -2482,17 +2469,20 @@ class Emitter {
   // The plain tables, defined in a unit of their own, and their declarations.
   std::string _tables;
   std::string _declared;
-  // Per step, its reduction as the tables write it.
-  std::vector<std::string> _reductions;
   // The steps asked for, each an expression of a function over the machine
-  // and over a machine that steps, with the production it reduces; and the
-  // reductions in the order they were first reached.
+  // and over a machine that steps; and the reductions in the order they were
+  // first reached, with and without a token in hand.
   std::vector<std::string> _steps;
   std::vector<std::string> _stepping;
-  std::vector<std::uint32_t> _stepReduces;
-  std::map<std::pair<std::string, std::uint32_t>, std::uint16_t> _stepOf;
+  std::map<std::string, std::uint16_t> _stepOf;
   std::set<std::pair<std::uint32_t, bool>> _reduced;
   std::vector<std::pair<std::uint32_t, bool>> _reduces;
+  // Per production, the number of its reduction, `kNone` where none is
+  // reached; per number, its production and the reduction as the tables
+  // write it.
+  std::vector<std::uint32_t> _reductionOf;
+  std::vector<std::uint32_t> _reductionProductions;
+  std::vector<std::string> _reductions;
   // The rows of cells, the states' first; the cells no row holds; the arms
   // of the cells with several actions, in the order of their resume points.
   struct Row {
@@ -2524,8 +2514,9 @@ class Emitter {
   // The entries closed over a lone child, each with its number from 1.
   std::map<std::uint32_t, std::uint16_t> _fuses;
   // Per nonterminal, whether every site of it leads to one state and adds
-  // one entry.
+  // one entry; else its column of the gotos.
   std::vector<bool> _single;
+  std::vector<std::uint32_t> _gotoColumn;
   // Per state, the frames it drops plus one where it ends a list turn.
   std::vector<std::uint32_t> _tails;
   std::map<std::pair<std::uint32_t, std::uint32_t>, Turn> _turns;

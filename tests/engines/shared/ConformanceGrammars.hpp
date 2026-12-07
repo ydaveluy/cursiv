@@ -530,6 +530,48 @@ struct Nested : cursiv::GrammarSpec {
             assign<&ast::Binary::left>(ref<Name>) +
             option(assign<&ast::Binary::op>(lit<":">) + assign<&ast::Binary::right>(ref<Type>) +
                    option(nest<ast::Call, &ast::Call::callee>(lit<"?">))))> {};
+  // The same where a choice holds the nest.
+  struct Chosen
+      : rule<ref<Type> + (nest<ast::Binary, &ast::Binary::left>(
+                              assign<&ast::Binary::op>(lit<"?">) + lit<".">) |
+                          lit<".">)> {};
+  struct ChosenRoot : rule<create<ast::Call>(assign<&ast::Call::callee>(ref<Chosen>) +
+                                             assign<&ast::Call::argument>(ref<Name>))> {};
+  // Choices over that prefix, some alternatives nesting: the first written
+  // alternative that reads the text is chosen, and an option is present.
+  struct Ordered
+      : rule<ref<Name> + ((lit<"?"> + lit<".">) |
+                          nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">) +
+                                                                lit<".">) |
+                          nest<ast::Call, &ast::Call::callee>(lit<"?"> + lit<".">))> {};
+  struct Inner
+      : rule<ref<Name> + (nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">) +
+                                                                (lit<"!"> | lit<".">)) |
+                          nest<ast::Call, &ast::Call::callee>(lit<"?"> + (lit<"."> | lit<"!">)))> {};
+  struct Optional
+      : rule<ref<Name> + ((option(nest<ast::Call, &ast::Call::callee>(lit<"?">)) + lit<".">) |
+                          (nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">)) +
+                           lit<".">))> {};
+  struct InOption
+      : rule<ref<Name> + option((lit<"?"> + lit<".">) |
+                                nest<ast::Binary, &ast::Binary::left>(
+                                    assign<&ast::Binary::op>(lit<"?">) + lit<".">))> {};
+  struct Grouped
+      : rule<ref<Name> +
+             (unordered(lit<".">, nest<ast::Call, &ast::Call::callee>(lit<"?">)) |
+              unordered(nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">)),
+                        lit<".">))> {};
+  struct Counted
+      : rule<ref<Name> +
+             (repeat<0, 2>(nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">))) |
+              nest<ast::Call, &ast::Call::callee>(lit<"?"> + lit<"?">))> {};
+  struct Present
+      : rule<ref<Name> +
+             option(nest<ast::Call, &ast::Call::callee>(lit<"!">) |
+                    nest<ast::Call, &ast::Call::callee>(lit<"#">) | lit<"?">) +
+             option(nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">)))> {};
+  template <class Choice>
+  struct Ended : rule<create<ast::Call>(assign<&ast::Call::argument>(ref<Choice>) + lit<";">)> {};
   // A scope around such an option leaves the gap before it to the caller.
   struct Opened : rule<ref<Name> + lit<":"> +
                        tight(option(nest<ast::Call, &ast::Call::callee>(lit<"?">)))> {};
@@ -1265,6 +1307,34 @@ struct Declarations : cursiv::GrammarSpec {
   struct Data : rule<create<ast::Stated>(kw<"data"> + many(append<&ast::Stated::body>(ref<Ctor>)))> {};
 };
 
+// Three constructs begin with `alpha`: the one with the least left to read
+// after it is not one the text goes on with, and one more is a typo away.
+struct Deferred : cursiv::GrammarSpec {
+  struct A : rule<kw<"alpha"> + kw<"beta">> {};
+  struct B : rule<kw<"alpha"> + kw<"gamma"> + kw<"tango"> + some(kw<"x">)> {};
+  struct D : rule<kw<"alpha"> + kw<"tangy"> + kw<"x"> + kw<"x"> + kw<"x"> + many(kw<"x">)> {};
+  struct Root : rule<create<ast::Doc>((ref<A> + kw<"x"> + kw<"x"> + kw<"x">) | ref<B> | ref<D>)> {};
+};
+
+// Before `victor`, `papa quebec romeo` and `papa sierra` are runs of
+// insertions that cost alike.
+struct TiedRun : cursiv::GrammarSpec {
+  struct A : rule<kw<"papa"> + kw<"quebec"> + kw<"romeo">> {};
+  struct B : rule<kw<"papa"> + kw<"sierra"> + kw<"victor"> + kw<"x"> + kw<"x"> + kw<"x">> {};
+  struct Root : rule<create<ast::Doc>((ref<A> + kw<"victor"> + kw<"x"> + kw<"x"> + many(kw<"x">)) |
+                                      ref<B>)> {};
+};
+
+// A string ends with its line, whose break may be `\r\n`; a comment spans lines.
+struct LineBreaks : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct NOTE : terminal<lit<"/*"> + many(cr<"^*">) + lit<"*/">> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct STRING : terminal<lit<"\""> + many(cr<R"(^"\\\n)">) + lit<"\"">> {};
+  struct Root
+      : rule<create<ast::Doc>(many(ref<ID> + lit<"="> + (ref<ID> | ref<STRING>) + lit<";">))> {};
+};
+
 // One document selects a conformance scenario before its original rule.
 // Hidden-terminal policies are scoped to their own tagged cases.
 struct Suite : cursiv::GrammarSpec {
@@ -1296,6 +1366,14 @@ struct Suite : cursiv::GrammarSpec {
              (lit<"inloop:"> + ref<Nested::Postfix>) |
              (lit<"merged:"> + ref<Nested::Merged>) |
              (lit<"opened:"> + ref<Nested::Opened>) |
+             (lit<"chosen:"> + ref<Nested::ChosenRoot>) |
+             (lit<"ordered:"> + ref<Nested::Ended<Nested::Ordered>>) |
+             (lit<"inner:"> + ref<Nested::Ended<Nested::Inner>>) |
+             (lit<"optional:"> + ref<Nested::Ended<Nested::Optional>>) |
+             (lit<"inoption:"> + ref<Nested::Ended<Nested::InOption>>) |
+             (lit<"grouped:"> + ref<Nested::Ended<Nested::Grouped>>) |
+             (lit<"counted:"> + ref<Nested::Ended<Nested::Counted>>) |
+             (lit<"present:"> + ref<Nested::Ended<Nested::Present>>) |
              (lit<"turn:"> + ref<Turn::Root>) |
              (lit<"turnshortfirst:"> + ref<TurnShortFirst::Root>) |
              (lit<"arms:"> + ref<Arms::Root>) |
@@ -1346,6 +1424,10 @@ struct Suite : cursiv::GrammarSpec {
              (lit<"divided:"> + skip(ignore<Divided::WS>, hide<Divided::COMMENT>,
                                      ref<Divided::Root> + eof)) |
              (lit<"stars:"> + ref<Stars::Root>) |
+             (lit<"deferred:"> + ref<Deferred::Root>) |
+             (lit<"tiedrun:"> + ref<TiedRun::Root>) |
+             (lit<"linebreaks:"> + skip(ignore<LineBreaks::WS>, hide<LineBreaks::NOTE>,
+                                        ref<LineBreaks::Root> + eof)) |
              (lit<"starlines:"> + ref<Stars::Lines>) |
              (lit<"misspeltstars:"> + ref<MisspeltStars::Root>) |
              (lit<"apart:"> + ref<Apart::Root>) |

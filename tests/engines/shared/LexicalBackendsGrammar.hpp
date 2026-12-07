@@ -222,6 +222,12 @@ struct Base : cursiv::GrammarSpec {
   struct Inside : terminal<through(lit<"[">, lit<"aab"> | lit<"a">)> {};
   // A closer that begins a longer one closes where the longer one does not.
   struct Begun : terminal<through(lit<"[">, lit<"a"> | lit<"abc">)> {};
+  struct BegunEnd : terminal<through(lit<"[">, lit<"a"> | lit<"abc"> | eof)> {};
+  // A closer that names itself.
+  struct Again : terminal<lit<"*/"> | ref<Again>> {};
+  struct Named : terminal<through(lit<"/*">, ref<Again>)> {};
+  // A closer only looked at, longer than the lexer reads past a token's end.
+  struct Ahead : terminal<through(lit<"%">, &lit<"STOPPED">)> {};
 
   static constexpr auto Open =
       lit<"<<<"> + mark<Label>(some(cr<"A-Z">)) + &lit<"\n">;
@@ -306,7 +312,10 @@ struct Base : cursiv::GrammarSpec {
             (lit<"char-split:"> + Read<ScalarSplit>) |
             (lit<"writing:"> + Read<Writing>) |
             (lit<"first:"> + Read<Choices> + lit<"tail">) |
-            (lit<"begun:"> + Read<Begun> + option(lit<"bza">)))> {};
+            (lit<"begun:"> + Read<Begun> + option(lit<"bza">)) |
+            (lit<"begunend:"> + Read<BegunEnd> + option(lit<"b">)) |
+            (lit<"named:"> + Read<Named>) |
+            (lit<"ahead:"> + Read<Ahead> + lit<"STOPPED">))> {};
   using entry = Root;
 };
 }  // namespace tthrough

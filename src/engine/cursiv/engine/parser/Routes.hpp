@@ -55,10 +55,14 @@ struct Routes {
   }
 };
 
-// The step `from` names, taken again by `x`.
-inline Exit again(Explorer& x, const Routes::Again& from) {
+// The next step of `x`, down the way `way` pins: the step `way` names taken
+// again, else the step its reading stands at.
+inline Exit step_down(Explorer& x, const Routes::Again& way) {
+  x.options.routes->follow(way.pin);
+  x.stacks.pinned(way.pin != kNoStack);
+  if (way.step == nullptr) return x.step();
   ++x.text.explored;
-  return from.step(x, from.p, from.at, x.tok.end, x.tok.head);
+  return way.step(x, way.p, way.at, x.tok.end, x.tok.head);
 }
 
 }  // namespace cursiv::engine

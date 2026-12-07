@@ -17,7 +17,7 @@
 #include "cursiv/CstInvariants.hpp"
 #endif
 
-#if RGRAM_SEED == 28111269 || RGRAM_SEED == 28111445
+#if RGRAM_SEED == 28111269 || RGRAM_SEED == 28111445 || RGRAM_SEED == 584517
 #include <algorithm>
 #include <tuple>
 #endif
@@ -82,6 +82,17 @@ int main() {
     return 1;
   }
   (void)parser->parse("cbabdd c c c da\n");
+  // Deferred insertions that tie the repair wait behind it: one insertion
+  // repairs the text.
+  const auto tied = parser->parse("ba a\nbb a\nd b\n");
+  const auto edits = std::ranges::count_if(tied.diagnostics, [](const auto& d) {
+    return d.kind != cursiv::DiagnosticKind::Bounded;
+  });
+  if (!tied.accepted || edits != 1 ||
+      tied.diagnostics[0].kind != cursiv::DiagnosticKind::Inserted) {
+    std::printf("rgram %u: one insertion repairs a tied run\n", RGRAM_SEED);
+    return 1;
+  }
 #endif
 #if RGRAM_SEED == 28110077
   const auto chosen = parser->parse("dd d\nddaddd\nd\nb d d");

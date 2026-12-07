@@ -20,6 +20,16 @@ struct BrokenTape {
   NodeId id;
 };
 
+// Takes the first node from `item` up to `end` that no write names yet and
+// whose class `fits`; null where there is none.
+template <class Fits>
+AstNode* claim(Pending* item, const Pending* end, Fits fits) {
+  for (; item != end; ++item)
+    if (item->action == kNoAction && item->node != nullptr && fits(item->node->type))
+      return std::exchange(item->node, nullptr);
+  return nullptr;
+}
+
 }  // namespace
 
 struct AstBuilder::Reading {
@@ -264,8 +274,8 @@ bool AstBuilder::folds(NodeId id) {
     const CstNode& node = cst[at];
     if (node.subtreeSize != 1 || node.element() >= kSkippedElement || node.begin == node.end)
       continue;
-    if (node.element() >= g.elementCount) return false;
-    const auto fold = g.elements[node.element()].fold;
+    const ElementFacts* const facts = g.element(node.element());
+    const auto fold = facts != nullptr ? facts->fold : std::uint16_t{0};
     if (!fold) return false;
     if (fold > 1) {
       const auto text = cst.text(at);
@@ -353,27 +363,19 @@ NodeId AstBuilder::run(NodeId first, NodeId last) {
 }
 
 AstNode* AstBuilder::adopt(const AstTypeTag* type, Pending* first, NodeId id) {
-  AstNode* owner = nullptr;
-  for (Pending* item = first; item != _top && owner == nullptr; ++item) {
-    if (item->action != kNoAction || item->node == nullptr) continue;
-    if (!item->node->type->derivesFrom(type)) continue;
-    owner = std::exchange(item->node, nullptr);
-  }
+  AstNode* const owner =
+      claim(first, _top, [type](const AstTypeTag* t) { return t->derivesFrom(type); });
   if (owner == nullptr) broken(id);
   // The node spans what its rule read.
   const auto element = cst[owner->cstNodeId].element();
-  const auto* facts = tables.grammar;
-  const bool filled = facts && element < facts->elementCount &&
-                      facts->elements[element].fills != facts->elements[element].end;
+  const ElementFacts* const facts = tables.grammar ? tables.grammar->element(element) : nullptr;
+  const bool filled = facts && facts->fills != facts->end;
   out.moveNode(*owner, id, filled);
   return owner;
 }
 
 AstNode* AstBuilder::wrapped(Pending* first, Pending* end, NodeId id) {
-  AstNode* inner = nullptr;
-  for (Pending* item = first; item != end && inner == nullptr; ++item)
-    if (item->action == kNoAction && item->node != nullptr)
-      inner = std::exchange(item->node, nullptr);
+  AstNode* const inner = claim(first, end, [](const AstTypeTag*) { return true; });
   if (inner == nullptr) broken(id);
   for (const Pending* item = first; item != end; ++item)
     if (item->action != kNoAction && !tables.writes[item->action](*this, inner, *item))
@@ -383,12 +385,7 @@ AstNode* AstBuilder::wrapped(Pending* first, Pending* end, NodeId id) {
 
 AstNode* AstBuilder::take(bool (*takes)(const AstTypeTag*) noexcept, NodeId id,
                           const CstNode& node) {
-  for (Pending* item = inside(id, node); item != _top; ++item) {
-    if (item->action != kNoAction || item->node == nullptr) continue;
-    if (!takes(item->node->type)) continue;
-    return std::exchange(item->node, nullptr);
-  }
-  return nullptr;
+  return claim(inside(id, node), _top, takes);
 }
 
 }  // namespace cursiv::engine

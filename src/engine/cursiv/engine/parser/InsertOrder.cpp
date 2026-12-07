@@ -12,11 +12,6 @@ constexpr std::uint64_t kUnread = ~std::uint64_t{0};
 constexpr std::uint64_t kStays = std::uint64_t{1} << 32;
 constexpr std::uint32_t kNoList = ~std::uint32_t{0};
 
-void sort_unique(auto& v) {
-  std::ranges::sort(v);
-  v.erase(std::unique(v.begin(), v.end()), v.end());
-}
-
 }  // namespace
 
 InsertOrder::InsertOrder(const Cfg& cfg, const LrAutomaton& automaton, const Closers& needs)
@@ -141,9 +136,7 @@ std::uint32_t InsertOrder::returns(std::uint32_t state) {
       here.swap(next);
     }
     for (const std::uint32_t below : here) {
-      const auto& gotos = _lr.states[below].gotos;
-      const auto at = std::ranges::lower_bound(gotos, lhs, {}, [](const auto& g) { return g.first; });
-      if (at != gotos.end() && at->first == lhs) out.push_back(at->second);
+      if (const auto* to = find_key(_lr.states[below].gotos, lhs)) out.push_back(*to);
     }
   }
   const std::uint32_t list = list_of(std::move(out));

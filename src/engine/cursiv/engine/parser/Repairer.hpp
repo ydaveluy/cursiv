@@ -19,6 +19,9 @@ struct Repairer {
         at(machine.at),
         tok(machine.tok),
         indented(machine.indented),
+        arms(machine.arms),
+        armCount(machine.armCount),
+        rereads(machine.rereads),
         repairs(repairs) {}
 
   static constexpr bool kSteps = true;
@@ -67,19 +70,17 @@ struct Repairer {
   }
   CURSIV_ALWAYS_INLINE void accept() { m.accept(); }
   CURSIV_ALWAYS_INLINE Exit shifted() { return m.shifted(); }
-  Exit refused(Token held) { return m.refused(held); }
-  Exit split(Token held, std::uint32_t first, std::uint32_t count,
-             std::uint32_t rereads = 0) {
-    return m.split(held, first, count, rereads);
-  }
 
   Machine& m;
   // The machine's own: where it goes on from, the text read, the token in
-  // hand.
+  // hand, and the actions of the split it stops on.
   std::uint32_t& resume;
   const char*& at;
   Token& tok;
   Indented& indented;
+  std::uint32_t& arms;
+  std::uint32_t& armCount;
+  std::uint32_t& rereads;
   bool repairs;
 };
 

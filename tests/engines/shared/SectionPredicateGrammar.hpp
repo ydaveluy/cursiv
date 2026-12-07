@@ -80,6 +80,16 @@ struct ReachRule : Reach {
   using entry = Root;
 };
 
+// The state past `b a` acts on the token that closes the section only for
+// its condition.
+struct CloseOr : cursiv::GrammarSpec {
+  struct WS : terminal<some(cr<" ">)> {};
+  struct Root : rule<create<ast::Items>(lit<"b"> + lit<"a"> +
+                                        (&lit<">"> | lit<"c"> | lit<"b">))> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
 // Tokens that stay open in a section, read up to the token that closes it.
 struct Quoted : cursiv::GrammarSpec {
   struct WS : terminal<some(cr<" ">)> {};
@@ -191,6 +201,7 @@ struct Suite : Last {
                      (lit<"inlast:"> + ref<Host<Last>::Root>) |
                      (lit<"inreach:"> + ref<Host<Reach>::Root>) |
                      (lit<"inreachrule:"> + ref<Host<ReachRule>::Root>) |
+                     (lit<"incloseor:"> + ref<Host<CloseOr>::Root>) |
                      (lit<"inquoted:"> + ref<Host<Quoted>::Root>) |
                      (lit<"inhushed:"> + ref<Host<Hushed>::Root>) |
                      (lit<"values:"> + ref<SectionValues::Root>)> {};

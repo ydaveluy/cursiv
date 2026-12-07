@@ -365,6 +365,17 @@ void exercise(const cursiv::Parser& parser) {
   check(parser, "begun:", "[xabc");
   check(parser, "begun:", "[xa", true, "bza");
   check(parser, "begun:", "[xab", false);
+  check(parser, "begunend:", "[xa");
+  check(parser, "begunend:", "[xabc");
+  check(parser, "begunend:", "[xq");
+  check(parser, "begunend:", "[xa", true, "b");
+  check(parser, "named:", "/* x */");
+  check(parser, "named:", "/**/");
+  check(parser, "named:", "/* x", false);
+  check(parser, "named:", "/* x */ y */", false);
+  check(parser, "ahead:", "%x", true, "STOPPED");
+  check(parser, "ahead:", "%STOPSTOPPE", true, "STOPPED");
+  check(parser, "ahead:", "%xSTOPPE", false);
   for (auto prefix : {"heredoc:", "explicit:"}) {
     check(parser, prefix, "<<<TAG\nTAG");
     check(parser, prefix, "<<<TAG\nbody\n  TAG");

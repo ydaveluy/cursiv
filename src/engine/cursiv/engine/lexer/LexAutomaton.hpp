@@ -8,7 +8,7 @@
 #include <map>
 #include <optional>
 #include <span>
-#include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -83,8 +83,8 @@ struct LexDfa : LexAutomaton {
   std::vector<std::vector<std::uint16_t>> predecessors;
   // What reads the terminals the automaton reads the first bytes of only.
   LexMatcher matcher;
-  // The conditions left to be read once a token ends: the monitors, and the
-  // lists of (monitor, whether it must not match, the monitor's state).
+  // The monitors the runtime reads, and the conditions left to be read once a
+  // token ends: lists of (monitor, whether it must not match, its state).
   std::vector<LexMonitor> monitors;
   std::vector<std::vector<std::array<std::uint32_t, 3>>> waits;
 };
@@ -136,10 +136,6 @@ class LexAutomatonBuilder {
     std::uint32_t in = 0;
     std::uint32_t out = 0;
   };
-  struct Closer {
-    std::string bytes;
-    bool consumed = true;
-  };
   struct NotRegular {
     const char* why = "";
   };
@@ -154,7 +150,10 @@ class LexAutomatonBuilder {
   // character of the word class.
   std::uint32_t monitor(ImageId body, std::uint8_t how = kAt);
   std::uint32_t add_monitor(const LexAutomatonBuilder& reads);
-  std::uint16_t wait_list(const Waits& waits);
+  // The number of `monitor` among those the runtime reads, given when first read.
+  std::uint32_t read_monitor(std::uint32_t monitor);
+  // The list of `waits`, its monitors numbered as the runtime reads them.
+  std::uint16_t wait_list(Waits waits);
   std::uint32_t word_monitor();
   std::uint32_t end_monitor();
   // `waits` with a test begun, or moved on by a byte, or at the end of
@@ -237,7 +236,6 @@ class LexAutomatonBuilder {
   // no bound.
   detail::Descent<Frag> copies(ImageId item, std::uint64_t least, std::uint64_t most);
   detail::Descent<Frag> through(ImageNode n, bool tail);
-  void closers(ImageId close, std::vector<Closer>& out, bool& eof) const;
 
   GrammarImage& _image;
   std::vector<State> _states{State{}};
@@ -287,9 +285,9 @@ class LexAutomatonBuilder {
   std::vector<std::uint32_t> _leads;
   // Features per expression, or its local graph index while computing them.
   std::unordered_map<ImageId, std::uint32_t> _needs;
-  // Whether a monitor is read at run time: by a gap test, or by a list of
-  // conditions.
-  bool _monitored = false;
+  // The monitors read at run time, by a gap test or a list of conditions:
+  // each with its number among them.
+  std::map<std::uint32_t, std::uint32_t> _readOf;
   // The lists of conditions left to be read at run time, each numbered once.
   std::vector<Waits> _waits;
   std::map<Waits, std::uint32_t> _waitOf;

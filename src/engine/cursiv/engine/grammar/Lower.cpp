@@ -78,7 +78,7 @@ class Lowering {
       const bool silent = stage.kind == ImageRuleKind::data && action == _action.end();
       if (stage.kind == ImageRuleKind::data && !silent)
         _cfg.dataRules.emplace_back(action->second, nt);
-      detail::descend(alternatives(body_of(rule), nt, silent ? kNone : entry_of(closing)));
+      detail::descend(alternatives(body_of(rule), nt, silent ? kNone : entry_of(closing), {}));
     }
     // A section's text ends at its close, which its grammar reads nowhere, and
     // no line of it is measured as the document's.
@@ -232,17 +232,12 @@ class Lowering {
     const auto ask = [&](std::uint32_t nt) {
       const auto [known, fresh] = asks.try_emplace(nt);
       if (!fresh) return known->second;
-      const auto read = static_cast<std::uint32_t>(_cfg.productions.size());
-      Production asked;
-      asked.lhs = _cfg.nonterminals++;
-      asked.rule = _cfg.productions[_cfg.productionsOf[nt].front()].rule;
-      asked.region = _cfg.productions[_cfg.productionsOf[nt].front()].region;
-      asked.rhs = {nonterminal(nt)};
-      asked.start = true;
-      _cfg.productions.push_back(std::move(asked));
-      _cfg.productionsOf.emplace_back(1, read);
-      _cfg.conditions.push_back(read);
-      return known->second = static_cast<std::uint32_t>(_cfg.conditions.size());
+      const Production& first = _cfg.productions[_cfg.productionsOf[nt].front()];
+      const std::uint32_t rule = first.rule;
+      known->second = _cfg.addCondition(nt, first.region);
+      _cfg.productions.back().rule = rule;
+      _cfg.productionsOf.emplace_back(1, _cfg.conditions.back());
+      return known->second;
     };
     const auto gaps_of = [&](std::uint32_t nt) {
       gaps.resize(_cfg.nonterminals, kUntold);
@@ -430,10 +425,7 @@ class Lowering {
             fails = q.tests.front();
           else
             fails.condition = ask(g);
-          if (fails.condition != 0)
-            fails.unless = !fails.unless;
-          else
-            fails.gapUnless = !fails.gapUnless;
+          fails.negate();
         }
         node.copyOf = level.node;
         copy->second = static_cast<std::uint32_t>(_cfg.productions.size());
@@ -937,21 +929,28 @@ class Lowering {
     return {nt, true};
   }
 
-  // One production per alternative of `id`, each record carrying `closing`.
-  Descent<void> alternatives(ImageId id, std::uint32_t lhs, std::uint32_t closing) {
+  // One production per alternative of `id`, each reading `before` first, its
+  // record carrying `closing`, and over a fold's prefix ranked with all it
+  // makes after what earlier alternatives make.
+  Descent<void> alternatives(ImageId id, std::uint32_t lhs, std::uint32_t closing,
+                             Alternative before) {
     const ImageNode n = _image.nodes[id];
     if (n.kind != ImageKind::choice) {
-      Alternative alt;
+      Alternative alt = std::move(before);
       co_await emit(id, alt);
       produce(lhs, std::move(alt), closing);
       co_return;
     }
+    const bool folds = turn_of(before) != Production::PrefixTurn::none;
+    std::uint32_t next = 0;
     for (std::uint32_t i = 0; i < n.count; ++i) {
       const auto outer = std::exchange(_alternative, i + 1);
-      Alternative alt;
+      const auto from = _cfg.productions.size();
+      Alternative alt = before;
       co_await emit(_image.children[n.first + i], alt);
-      produce(lhs, std::move(alt), closing, i);
+      produce(lhs, std::move(alt), closing, folds ? 0 : i);
       _alternative = outer;
+      if (folds) next = rank_branch(from, next);
     }
   }
 
@@ -1011,22 +1010,14 @@ class Lowering {
         co_return;
       case ImageKind::gapHas:
       case ImageKind::gapIs:
-        gap_test(id, id, false, out);
-        co_return;
       case ImageKind::notOf:
       case ImageKind::andOf: {
-        if (const ImageId tested = _image.children[n.first];
-            _image.nodes[tested].kind == ImageKind::gapHas ||
-            _image.nodes[tested].kind == ImageKind::gapIs) {
-          gap_test(id, tested, n.kind == ImageKind::notOf, out);
-          co_return;
-        }
-        // A condition reads nothing: a nonterminal of its own is whole only
-        // where the token that comes is, or is not, one the condition names.
+        // A condition or a gap test reads nothing: a nonterminal of its own is
+        // whole only where the text that comes is, or is not, what it names.
         const auto [nt, made] = auxiliary(nodes(), id);
         put(out, nonterminal(nt));
         if (!made) co_return;
-        std::vector<Test> tests = co_await asks(n);
+        std::vector<Test> tests = co_await asks(id);
         produce(nt, {});
         _cfg.productions.back().tests = std::move(tests);
         co_return;
@@ -1068,23 +1059,17 @@ class Lowering {
           co_await emit(_image.children[n.first + i], out);
         co_return;
       case ImageKind::choice: {
-        if (wraps(id)) {
-          // Each alternative reads what stands before the choice too: a nest
-          // in it wraps that.
-          const std::uint32_t nt = _cfg.nonterminals++;
-          for (std::uint32_t i = 0; i < n.count; ++i) {
-            const auto outer = std::exchange(_alternative, i + 1);
-            Alternative alt = out;
-            co_await emit(_image.children[n.first + i], alt);
-            produce(nt, std::move(alt), kNone, i);
-            _alternative = outer;
-          }
-          out = {nonterminal(nt)};
+        if (!wraps(id)) {
+          co_await over(id, id, kNone, out);
           co_return;
         }
-        const auto [nt, made] = auxiliary(nodes(), id);
-        if (made) co_await alternatives(id, nt, kNone);
-        put(out, nonterminal(nt));
+        // Each alternative reads what stands before the choice too, a fold
+        // over it: a nest in an alternative wraps that.
+        const auto fold = fold_over(out);
+        const std::uint32_t nt = _cfg.nonterminals++;
+        co_await alternatives(id, nt, kNone, std::move(out));
+        out = {nonterminal(nt)};
+        _fold = fold;
         co_return;
       }
       case ImageKind::repeat:
@@ -1129,6 +1114,8 @@ class Lowering {
         co_return;
       case ImageKind::create:
       case ImageKind::flag:
+      case ImageKind::assign:
+      case ImageKind::append:
         if (!wraps(id)) {
           co_await over(id, _image.children[n.first], entry_of(n.row), out);
         } else if (n.kind == ImageKind::create) {
@@ -1142,28 +1129,26 @@ class Lowering {
           out = {nonterminal(nt)};
         }
         co_return;
-      case ImageKind::assign:
-      case ImageKind::append:
-        co_await over(id, _image.children[n.first], entry_of(n.row), out);
-        co_return;
       case ImageKind::mark: unsupported("a mark");
       case ImageKind::same: unsupported("an echo");
       case ImageKind::commit: unsupported("a commit");
     }
   }
 
-  // The tests one of which holds where the condition `n` does. An `&` of a
-  // choice that tests a gap asks each alternative: the gap reads no text.
-  Descent<std::vector<Test>> asks(ImageNode n) {
+  // The tests one of which holds where the condition or gap test `id` does.
+  // An `&` of a choice that tests a gap asks each alternative: the gap reads
+  // no text.
+  Descent<std::vector<Test>> asks(ImageId id) {
+    const ImageNode n = _image.nodes[id];
     std::vector<Test> all;
-    const auto gap = [&](ImageId id) {
-      const ImageKind kind = _image.nodes[id].kind;
-      return kind == ImageKind::gapHas || kind == ImageKind::gapIs;
-    };
+    if (Test gap; gap_of(id, gap)) {
+      all.push_back(std::move(gap));
+      co_return all;
+    }
     const ImageNode tested = _image.nodes[_image.children[n.first]];
     const auto alternatives = std::span(_image.children).subspan(tested.first, tested.count);
     if (n.kind != ImageKind::andOf || tested.kind != ImageKind::choice ||
-        std::ranges::none_of(alternatives, gap)) {
+        std::ranges::none_of(alternatives, [&](ImageId child) { return is_gap(child); })) {
       all.push_back(co_await condition(n));
       co_return all;
     }
@@ -1171,8 +1156,8 @@ class Lowering {
     for (std::uint32_t i = 0; i < tested.count; ++i) {
       // Read by its place: lowering an alternative may grow the children.
       const ImageId child = _image.children[tested.first + i];
-      if (gap(child)) {
-        gap_of(child, false, all.emplace_back());
+      if (is_gap(child)) {
+        gap_of(child, all.emplace_back());
         continue;
       }
       ImageNode alternative;
@@ -1193,8 +1178,7 @@ class Lowering {
     for (const auto group : groups) {
       if (group == alternatives.size()) continue;
       auto& ahead = all[group].ahead;
-      std::ranges::sort(ahead);
-      ahead.erase(std::ranges::unique(ahead).begin(), ahead.end());
+      sort_unique(ahead);
     }
     co_return all;
   }
@@ -1305,14 +1289,10 @@ class Lowering {
         co_return all;
       case ImageKind::gapHas:
       case ImageKind::gapIs:
-        gap_of(id, false, all.emplace_back());
-        co_return all;
       case ImageKind::notOf:
       case ImageKind::andOf:
-        if (const ImageId tested = _image.children[n.first];
-            _image.nodes[tested].kind == ImageKind::gapHas ||
-            _image.nodes[tested].kind == ImageKind::gapIs)
-          gap_of(tested, n.kind == ImageKind::notOf, all.emplace_back());
+        if (Test gap; gap_of(id, gap))
+          all.push_back(std::move(gap));
         else
           all.push_back(co_await condition(n));
         co_return all;
@@ -1321,20 +1301,19 @@ class Lowering {
     }
   }
 
-  // A test of the text between two tokens reads nothing: a nonterminal of
-  // its own is whole only where that text is, or with `unless` is not, what
-  // `tested` says. `id` is the node the nonterminal is kept for.
-  void gap_test(ImageId id, ImageId tested, bool unless, Alternative& out) {
-    const auto [nt, made] = auxiliary(nodes(), id);
-    put(out, nonterminal(nt));
-    if (!made) return;
-    produce(nt, {});
-    gap_of(tested, unless, _cfg.productions.back().tests.emplace_back());
+  // Whether `id` tests the text between two tokens.
+  [[nodiscard]] bool is_gap(ImageId id) const {
+    const ImageKind kind = _image.nodes[id].kind;
+    return kind == ImageKind::gapHas || kind == ImageKind::gapIs;
   }
 
-  // What the gap test `tested`, or with `unless` its contrary, asks.
-  void gap_of(ImageId tested, bool unless, Test& test) {
-    const ImageNode n = _image.nodes[tested];
+  // What the gap test `id`, or the `&` or `!` of one, asks of the text
+  // between two tokens; false where `id` is a condition of another kind.
+  bool gap_of(ImageId id, Test& test) {
+    const bool unless = _image.nodes[id].kind == ImageKind::notOf;
+    if (!is_gap(id)) id = _image.children[_image.nodes[id].first];
+    if (!is_gap(id)) return false;
+    const ImageNode n = _image.nodes[id];
     test.gapUnless = unless;
     if (n.kind == ImageKind::gapHas && (n.flags & kGapLine) != 0) {
       test.gap = Test::Gap::line;
@@ -1345,6 +1324,7 @@ class Lowering {
       test.gap = n.kind == ImageKind::gapHas ? Test::Gap::has : Test::Gap::is;
       test.gapPattern = _image.children[n.first];
     }
+    return true;
   }
 
   // Each subset shares its remaining items, or its prefix where a nest
@@ -1465,8 +1445,7 @@ class Lowering {
       return true;
     };
     if (!walk(id, expands, terminal)) return false;
-    std::ranges::sort(out);
-    out.erase(std::unique(out.begin(), out.end()), out.end());
+    sort_unique(out);
     return true;
   }
 
@@ -1526,6 +1505,11 @@ class Lowering {
     const ImageId item = _image.children[n.first];
     for (std::uint64_t i = 0; i < n.m; ++i) co_await emit(item, out);
     if (n.n == kUnboundedCount) {
+      // One production reads each turn after the list: the gap before the
+      // first would follow the scope under way, not the caller's.
+      if (out.opening != kNoToken && out.opening != _region)
+        throw Refused("the trivia before the first turn of a repetition in rule " +
+                      std::string(_image.rules[_rule]->name) + " could follow either setting");
       const std::uint32_t list = _cfg.nonterminals++;
       produce(list, std::move(out));
       Alternative turn{nonterminal(list)};
@@ -1535,36 +1519,67 @@ class Lowering {
       co_return;
     }
     // `x` up to k times after `a` is `a` or (`a x`, then `x` up to k - 1): a
-    // fold over `a` read as one symbol, unless `a` goes on the fold under way.
+    // fold over `a`.
+    const auto outer = n.n > n.m ? fold_over(out) : _fold;
+    const bool folds = turn_of(out) != Production::PrefixTurn::none;
+    std::vector<std::size_t> absent;
+    for (std::uint64_t left = n.n > n.m ? n.n - n.m : 0; left != 0; --left) {
+      absent.push_back(_cfg.productions.size());
+      produce(_cfg.nonterminals++, Alternative(out), kNone, 1);
+      co_await emit(item, out);
+    }
+    for (auto at = absent.rbegin(); at != absent.rend(); ++at) {
+      const std::uint32_t option = _cfg.productions[*at].lhs;
+      produce(option, std::move(out));
+      out = {nonterminal(option)};
+    }
+    // In a fold, an option left out ranks after all that its presence makes.
+    std::uint32_t next = 1;
+    auto at = absent.rbegin();
+    for (auto p = _cfg.productions.size(); folds && at != absent.rend();) {
+      Production& q = _cfg.productions[--p];
+      if (p == *at) {
+        q.rank = next;
+        ++at;
+      }
+      if (q.prefixTurn != Production::PrefixTurn::none) next = std::max(next, q.rank + 1);
+    }
+    _fold = outer;
+  }
+
+  // Ranks the marked productions made from `from` on after `base`, in their
+  // order; returns the rank past the highest.
+  std::uint32_t rank_branch(std::size_t from, std::uint32_t base) {
+    std::uint32_t next = base;
+    for (auto p = from; p < _cfg.productions.size(); ++p)
+      if (Production& q = _cfg.productions[p]; q.prefixTurn != Production::PrefixTurn::none) {
+        q.rank += base;
+        next = std::max(next, q.rank + 1);
+      }
+    return next;
+  }
+
+  // Reads `out` as one symbol, the prefix of a fold, unless it goes on the fold
+  // under way; returns the fold to restore once this one is lowered.
+  std::uint32_t fold_over(Alternative& out) {
     const auto outer = _fold;
-    if (n.n > n.m && out.size() > 1) {
+    if (out.size() > 1) {
       const auto opening = out.opening;
       const std::uint32_t base = _cfg.nonterminals++;
       produce(base, std::move(out));
       out = {nonterminal(base)};
       out.opening = opening;
     }
-    if (n.n > n.m && out.size() != 0 && turn_of(out) == Production::PrefixTurn::none)
+    if (out.size() != 0 && turn_of(out) == Production::PrefixTurn::none)
       out.prefix = _fold = _cfg.nonterminals;
-    std::vector<std::uint32_t> options;
-    for (std::uint64_t left = n.n > n.m ? n.n - n.m : 0; left != 0; --left) {
-      const std::uint32_t option = _cfg.nonterminals++;
-      produce(option, Alternative(out), kNone, 1);
-      co_await emit(item, out);
-      options.push_back(option);
-    }
-    for (std::size_t i = options.size(); i-- > 0;) {
-      produce(options[i], std::move(out));
-      out = {nonterminal(options[i])};
-    }
-    _fold = outer;
+    return outer;
   }
 
   // A directive stands over what it wraps: a nonterminal of its own reads
   // that, and its record applies the directive.
   Descent<void> over(ImageId id, ImageId payload, std::uint32_t entry, Alternative& out) {
     const auto [nt, made] = auxiliary(nodes(), id);
-    if (made) co_await alternatives(payload, nt, entry);
+    if (made) co_await alternatives(payload, nt, entry, {});
     put(out, nonterminal(nt));
   }
 
@@ -1639,8 +1654,7 @@ class Lowering {
     const auto listed = [&](ImageRules rules, Trivia role, std::vector<std::uint16_t>& out) {
       out.reserve(rules.size());
       for (auto rule : rules) out.push_back(twin(terminal_of(_image.rule(*rule)), role));
-      std::ranges::sort(out);
-      out.erase(std::ranges::unique(out).begin(), out.end());
+      sort_unique(out);
     };
     listed(trivia.ignored, Trivia::ignored, region.ignored);
     listed(trivia.hidden, Trivia::hidden, region.hidden);
@@ -1665,8 +1679,8 @@ class Lowering {
   // Per image node in postorder, whether it holds a nest of its own context.
   std::vector<std::uint8_t> _wraps;
   VisitMarks _expanded;
-  // The fold under way, an unordered group's or a bounded nest's, and per
-  // marked nonterminal the fold whose prefix it carries.
+  // The fold under way, an unordered group's, a bounded nest's or a nesting
+  // choice's, and per marked nonterminal the fold whose prefix it carries.
   std::vector<std::uint32_t> _prefixes;
   std::uint32_t _fold = kNone;
   // Per rule, 1 while a condition's reading of it is being followed, 2 once

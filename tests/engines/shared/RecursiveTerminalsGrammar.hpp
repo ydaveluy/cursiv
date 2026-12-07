@@ -211,6 +211,9 @@ struct Base : cursiv::GrammarSpec {
   struct Nested : terminal<lit<"("> + option(ref<Nested>) + lit<")">> {};
   // Each call ends at every second place of a run of `a`.
   struct Odd : terminal<lit<"a"> + option(ref<Odd> + lit<"a">)> {};
+  // Each end of the capture reads the rest of the text again.
+  struct Recaptured
+      : terminal<mark<Capture>(many(cr<"ab">)) + many(lit<"ab">) + lit<"z"> + same<Capture>> {};
 
   template <class T>
   static constexpr auto Read = assign<&Node::text>(ref<T>);
@@ -232,7 +235,8 @@ struct Base : cursiv::GrammarSpec {
                                   (lit<"guarded:"> + Read<Guarded>) |
                                   (lit<"end:"> + Read<EndGuarded>) |
                                   (lit<"nested:"> + Read<Nested>) |
-                                  (lit<"odd:"> + Read<Odd>))> {};
+                                  (lit<"odd:"> + Read<Odd>) |
+                                  (lit<"recapture:"> + Read<Recaptured>))> {};
   using entry = Root;
 };
 }  // namespace trightlinear

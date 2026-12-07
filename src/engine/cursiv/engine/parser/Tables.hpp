@@ -159,7 +159,7 @@ struct PrefixWay {
 // the arms of plan `k` from `planAt[k]` to `planAt[k + 1]`.
 struct PrefixTable {
   std::uint32_t first;
-  std::span<const std::uint32_t> wayOf;
+  std::span<const std::uint16_t> wayOf;
   const PrefixWay* ways;
   const std::uint32_t* states;
   const std::uint32_t* plans;
@@ -360,12 +360,12 @@ struct Take {
 };
 inline constexpr std::size_t kMostTakes = 4;
 
-// A reduction as its step reads it: `production` of `size` symbols to `lhs`;
-// its record `records` and the row `fuse` that fuses a lone child under it,
-// or with `bySite` where its records begin, one a call site.
+// A reduction as its step reads it: `production` of `size` symbols, its
+// nonterminal's goto column `column`, its record `records` and fuse row `fuse`,
+// or with `bySite` where its records by site begin, each with its fuse row.
 struct Reduction {
   std::uint32_t production;
-  std::uint32_t lhs;
+  std::uint32_t column;
   std::uint32_t records;
   std::uint32_t fuse;
   // With one site: its goto `to`, and where that state only reduces, the
@@ -508,8 +508,8 @@ struct Tables {
 
   // Per terminal: how it stands among the tokens, its rank where several end
   // at one place, the lowest winning, and the entry of its leaf where no
-  // directive stands over it, `kNoElement` for none. The terminal past the
-  // last stands for text no terminal reads.
+  // directive stands over it, `kNoElement` for none. In the first two, the
+  // terminal past the last stands for text no terminal reads.
   const Trivia* terminalTrivia = nullptr;
   const std::uint8_t* terminalRank = nullptr;
   const std::uint16_t* terminalEntry = nullptr;
@@ -536,9 +536,9 @@ struct Tables {
   const std::uint16_t* followOf = nullptr;
   std::uint32_t followWords = 0;
   // Per state, one more than its list of `insertWord`, 0 for none: list `k`
-  // is `insertWord[insertAt[k]]` up to `insertWord[insertAt[k + 1]]`, the
-  // terminals a repair tries first there, in order. The others follow by
-  // number.
+  // is `insertWord[insertAt[k]]` up to `insertWord[insertAt[k + 1]]`. A repair
+  // inserts the terminals of `followOf` but the end of input, in its list's
+  // order, or by number where it has none.
   const std::uint32_t* insertOf = nullptr;
   const std::uint32_t* insertAt = nullptr;
   const std::uint16_t* insertWord = nullptr;
@@ -574,15 +574,14 @@ struct Tables {
   std::span<const LexMode> modes;
   // The bytes dropped before a token without being read as one: 256 flags.
   const std::uint8_t* skipBytes = nullptr;
-  // Per mode, the mode the text of a fault of its states is read in.
+  // Per mode a state reads in, the mode the text of a fault there is read in.
   const std::uint16_t* modeFault = nullptr;
   // Per mode, the terminal that closes the section its states read in,
   // `kNoToken` where none does; null where the grammar has no section.
   const std::uint16_t* modeClose = nullptr;
-  // The conditions a lexer leaves to be read once a token ends: list `k` is
-  // `waitWord[waitAt[k]]` up to `waitWord[waitAt[k + 1]]`, three words a
-  // condition: its monitor of `monitors`, whether it must not match, and the
-  // state its monitor is in.
+  // The monitors gap tests and waiting conditions read. List `k` of conditions
+  // is `waitWord[waitAt[k]]` up to `waitWord[waitAt[k + 1]]`, three words a
+  // condition: its monitor, whether it must not match, and the monitor's state.
   const TextMonitor* monitors = nullptr;
   const std::uint32_t* waitAt = nullptr;
   const std::uint32_t* waitWord = nullptr;

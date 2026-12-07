@@ -213,6 +213,23 @@ void run() {
       CHECK(std::get<std::string_view>(block->atoms[2]) == "B");
     }
   }
+  {
+    // A list longer than the waiting stack keeps its text and nodes in order.
+    const auto word = [](std::size_t i) {
+      return std::string{static_cast<char>('A' + i / 26), static_cast<char>('A' + i % 26)};
+    };
+    std::string source = "mat:atomchain:";
+    for (std::size_t i = 0; i < 300; ++i) source += i == 10 ? "$a " : word(i) + " ";
+    const auto result = chain.parser->parse(source);
+    const auto* block = result.valueAs<tmaterialise::Block>();
+    CHECK(result.accepted && block != nullptr && block->atoms.size() == 300);
+    bool ordered = block != nullptr && block->atoms.size() == 300;
+    for (std::size_t i = 0; ordered && i < 300; ++i) {
+      const auto* text = std::get_if<std::string_view>(&block->atoms[i]);
+      ordered = i == 10 ? text == nullptr : text != nullptr && *text == word(i);
+    }
+    CHECK(ordered);
+  }
 
   const Reader flanked = reader("flanked:");
   expect(flanked, "[1]", "Row{}");
@@ -230,6 +247,21 @@ void run() {
       CHECK(inner != nullptr && inner->items.size() == 1);
       CHECK(std::get<std::int64_t>(row->items[2]) == 3);
     }
+  }
+  {
+    std::string source = "mat:flanked:[0, [1]";
+    for (int i = 2; i < 300; ++i) source += ", " + std::to_string(i);
+    source += "]";
+    const auto result = flanked.parser->parse(source);
+    const auto* row = result.valueAs<tmaterialise::Row>();
+    CHECK(result.accepted && row != nullptr && row->items.size() == 300);
+    bool ordered = row != nullptr && row->items.size() == 300;
+    for (std::size_t i = 0; ordered && i < 300; ++i) {
+      const auto* number = std::get_if<std::int64_t>(&row->items[i]);
+      ordered = i == 1 ? std::holds_alternative<tmaterialise::Row*>(row->items[i])
+                       : number != nullptr && *number == static_cast<std::int64_t>(i);
+    }
+    CHECK(ordered);
   }
 
   const Reader shared = reader("sharedprefix:");

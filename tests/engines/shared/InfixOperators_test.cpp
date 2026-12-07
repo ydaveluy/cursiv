@@ -1217,6 +1217,17 @@ void blocks_left_open_close_without_a_semicolon(const cursiv::Parser& p) {
   }
 }
 
+// A token without text, such as the line end a comment carries, validates
+// no edit: the `.` is replaced, as it is without the comments.
+void a_token_without_text_validates_no_edit(const cursiv::Parser& p) {
+  const std::string source = "lines:./*\n*/{d e]/*\n*/";
+  const cursiv::ParseResult r = p.parse(source);
+  const auto& d = r.diagnostics;
+  CHECK(r.accepted && d.size() == 2 && d[0].kind == cursiv::DiagnosticKind::Replaced &&
+        d[0].begin == source.find('.') && d[0].end == d[0].begin + 1 &&
+        d[1].kind == cursiv::DiagnosticKind::Inserted && d[1].begin == source.find(" e"));
+}
+
 // A test of the end of text costs no token: a few bytes repair well within
 // the bound.
 void an_end_test_costs_no_token(const cursiv::Parser& p) {
@@ -1283,6 +1294,7 @@ void exercise(const cursiv::Parser& p) {
   an_operator_guarded_twice_ends_where_one_fails(p);
   a_block_brings_line_ends_back(p);
   blocks_left_open_close_without_a_semicolon(p);
+  a_token_without_text_validates_no_edit(p);
   an_end_test_costs_no_token(p);
   a_nested_choice_costs_its_depth(p);
   a_chain_of_bodies_costs_its_depth(p);

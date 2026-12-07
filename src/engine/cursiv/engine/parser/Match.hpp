@@ -143,11 +143,14 @@ class Matching {
   [[nodiscard]] static const char* stride(const Machine& m, const char* p) {
     return p + std::min(m.mark - p, kQuietSpan - ((p - m.src) & (kQuietSpan - 1)));
   }
-  // At a stride, reuse a known suffix for a markless thread. Called rules
-  // need every end. The root needs only the furthest one.
+  // At a stride, charges the bytes from `from` to the stride's end and reuses
+  // a known suffix for a markless thread. Called rules need every end. The
+  // root needs only the furthest one.
   bool passes(Machine& m, const MatchThread& th, std::uint32_t state, const char* p,
-              const char*& limit) {
+              const char*& from, const char*& limit) {
     if (p >= m.mark) m.watch(p);
+    if (limit > from) watch(static_cast<std::uint32_t>(limit - from));
+    from = p;
     limit = stride(m, p);
     if (th.marks != decltype(th.marks){}) return true;
     const auto at = static_cast<TextOffset>(p - m.src);
@@ -186,10 +189,11 @@ class Matching {
     std::uint32_t next;
     Ranges pending{};
   };
-  void watch() {
-    if ((++_steps & 0x3FF) == 0) charge();
+  void watch(std::uint32_t steps = 1) {
+    if ((_steps += steps) >= 0x400) charge();
   }
-  // Reads the stop, and charges the token read its last 1024 steps.
+  // Reads the stop, and charges the token read the steps counted since the
+  // last charge.
   void charge();
   template <class Each>
   void add(Ranges& ranges, TextOffset first, TextOffset last, Each each);

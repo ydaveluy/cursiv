@@ -41,8 +41,11 @@ struct TerminalFacts {
   std::span<const std::string_view> spellings{};
 };
 
+// Elements that say alike share one of `elements`: element `e` says
+// `elements[elementOf[e]]`.
 struct GrammarFacts {
   const ElementFacts* elements = nullptr;
+  const std::uint16_t* elementOf = nullptr;
   std::uint32_t elementCount = 0;
   const std::uint16_t* members = nullptr;
   // Every name an element gives, the empty one first.
@@ -52,6 +55,10 @@ struct GrammarFacts {
   std::span<const GrammarWord> words;
   const std::span<const FoldedWord>* foldedSets = nullptr;
   const Tables* lexer = nullptr;
+  // What element `e` says, null past the last.
+  [[nodiscard]] const ElementFacts* element(std::uint32_t e) const noexcept {
+    return e < elementCount ? &elements[elementOf[e]] : nullptr;
+  }
 };
 
 struct Language {

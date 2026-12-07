@@ -47,7 +47,7 @@ struct Ahead : Explorer {
     fresh = left = kids = 0;
     solid = false;
     events = 0;
-    const Exit exit = again.step != nullptr ? engine::again(*this, again) : step();
+    const Exit exit = step_down(*this, again);
     again.step = nullptr;
     again.pin = kNoStack;
     return exit;
@@ -383,8 +383,6 @@ std::uint32_t Cactus::descend(std::uint32_t top, std::uint32_t node, std::uint32
                               std::uint32_t done, Routes& routes, bool keep, bool inspect) {
   if (inspect) routes.inspected = true;
   routes.top = top;
-  // A guard keeps the nodes it takes too, until it has looked.
-  const bool marks = keep || inspect;
   const std::size_t kept = _kids.size();
   std::uint32_t used = 0;
   // Whether it took each node's own way so far.
@@ -396,7 +394,7 @@ std::uint32_t Cactus::descend(std::uint32_t top, std::uint32_t node, std::uint32
       --node;
     } else {
       Node& n = _nodes[node - _base];
-      if (marks) {
+      if (keep) {
         // A way pinned was noted as it was first taken.
         if (node >= _fresh && node != top && used == routes.path.size()) noted(top, node, done, own);
         n.tag |= kPassed;
@@ -429,7 +427,7 @@ std::uint32_t Cactus::descend(std::uint32_t top, std::uint32_t node, std::uint32
       own &= taken == node;
       node = _nodes[taken - _base].parent;
     }
-    if (marks) _kids.push_back(taken);
+    if (keep) _kids.push_back(taken);
   }
   if (inspect) _kids.resize(kept);
   return node;
@@ -1349,8 +1347,6 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
       routes.pins.clear();
       for (std::uint32_t taking = place;;) {
         throwIfCancelled(text.stop);
-        routes.follow(readings[taking].again.pin);
-        stacks.pinned(readings[taking].again.pin != kNoStack);
         Exit exit = readings[taking].take();
         for (const Routes::Entry& way : routes.entries) {
           Ahead& other = readings[open.emplace_back(begun(way.reading))];
@@ -1825,10 +1821,8 @@ bool takes(Machine& text, Cactus& stacks, const Reading& from,
     const auto step = q.walk.open.back();
     q.walk.open.pop_back();
     throwIfCancelled(text.stop);
-    routes.follow(step.context.pin);
-    stacks.pinned(step.context.pin != kNoStack);
     Explorer x(text, stacks, step.reading, {.routes = &routes, .keepShift = false});
-    const Exit exit = step.context.step != nullptr ? again(x, step.context) : x.step();
+    const Exit exit = step_down(x, step.context);
     for (const Routes::Entry& way : routes.entries) q.walk.open.push_back({way.reading, way.again});
     routes.entries.clear();
     const auto same = [&](Token tok) {
@@ -1867,9 +1861,13 @@ bool takes(Machine& text, Cactus& stacks, const Reading& from,
 
 namespace {
 
-// Whether the record is a token with text, written as a leaf.
-bool written(const CstNode& node) {
-  return node.subtreeSize == 1 && !node.isHidden() && node.end != node.begin;
+// Whether the record counts as a real token: a leaf with text that, where the
+// language has indentation, is not made of blanks alone as an indent is.
+bool real(const Machine& m, const CstNode& node) {
+  return node.subtreeSize == 1 && !node.isHidden() && node.end != node.begin &&
+         (m.t.indentTerminal == 0 ||
+          !std::all_of(m.src + node.begin, m.src + node.end,
+                       [](char c) { return c == ' ' || c == '\t' || c == '\f' || c == '\v'; }));
 }
 
 // Check the outstanding elections against the last real tokens of the refused text.
@@ -1877,20 +1875,12 @@ bool unproved(const Machine& m, const Owed& owed) {
   auto due = owed.size();
   while (due && owed[due - 1] == 0) --due;
   if (!due) return false;
-  // As `resolve` counts them: where a language has indentation, a token of
-  // blanks counts for none.
-  const auto real = [&](const CstNode& node) {
-    return written(node) &&
-           (m.t.indentTerminal == 0 ||
-            !std::all_of(m.src + node.begin, m.src + node.end,
-                         [](char c) { return c == ' ' || c == '\t' || c == '\f' || c == '\v'; }));
-  };
   TextOffset first = kMaxDocument;
   std::size_t found = 0;
   for (NodeCount i = m.tape.records(); i != 0;) {
     const auto& node = m.tape.at(--i);
     if ((i & 1023) == 0) throwIfCancelled(m.stop);
-    if (!real(node)) continue;
+    if (!real(m, node)) continue;
     first = std::min(first, node.begin);
     if (first + 1u < owed[found]) return true;
     if (++found == due) return false;
@@ -1967,7 +1957,7 @@ CURSIV_NOINLINE Exit run_splits(Machine& m, bool* retry, FunctionRef<bool()> sto
       const auto& node = m.tape.at(--i);
       if (node.end < s.sole) break;
       if ((i & 1023) == 0) throwIfCancelled(m.stop);
-      if (written(node) && --need == 0) {
+      if (real(m, node) && --need == 0) {
         choices[s.choice].confirmed = true;
         break;
       }

@@ -84,7 +84,7 @@ struct Drive {
   [[gnu::cold]] CURSIV_NOINLINE CURSIV_PRESERVE_NONE static Exit refuse(
       M& m, const char* p, NodeCount, const char* tokenEnd, std::uint64_t tokenHead) {
     if constexpr (!L::mutedLines) m.at = p;
-    return m.refused({tokenEnd, tokenHead});
+    return refused(m, {tokenEnd, tokenHead});
   }
   // Room made for a step's writes, the hidden trivia written first with
   // `Flush`; then the step is taken again.
@@ -214,7 +214,7 @@ struct Drive {
     const std::uint32_t entry = Element == kNoStack ? element(at) : Element;
     if constexpr (To == kInPlace) {
       m.template leaf<L::matching>(entry, tok);
-      m.pop(Drops);
+      m.top -= Drops;
     } else {
       const std::uint32_t state = To == kNoStack ? L::cells[at].value : To;
       if constexpr (M::kSteps) m.shift(state, entry, tok);
@@ -256,7 +256,7 @@ struct Drive {
   CURSIV_PRESERVE_NONE static Exit split(M& m, const char* p, NodeCount at, const char* tokenEnd,
                                          std::uint64_t tokenHead) {
     if constexpr (!L::mutedLines) m.at = p;
-    return m.split({tokenEnd, tokenHead}, L::cells[at].value, element(at), extra(at));
+    return split_on(m, {tokenEnd, tokenHead}, L::cells[at].value, element(at), extra(at));
   }
 
   // Where a bracket mutes line ends, the end of a line written in the text is
@@ -318,7 +318,7 @@ struct Drive {
     const TieCheck& check = L::ties[L::operands[at]];
     if (ties(m, tok, check)) {
       if constexpr (!L::mutedLines) m.at = p;
-      return m.split(tok, check.first, check.count, check.rereads);
+      return split_on(m, tok, check.first, check.count, check.rereads);
     }
     const std::uint32_t next = L::cells[at].value;
     CURSIV_MUSTTAIL return L::template steps<M>[L::cells[next].step](m, p, next, tokenEnd, tokenHead);
@@ -454,8 +454,8 @@ struct Drive {
     ((K < r.taken ? m.take(r.takes[K].at, r.size, fused(r.takes[K].row)) : void()), ...);
   }
 
-  // A production reduced as `reductions` tells it for the step of cell `at`,
-  // or with no token for the step that enters the state on top; the step is
+  // A production reduced as `reductions` tells it: the reduction cell `at`
+  // numbers, or with no token the one of the state on top; the step is
   // written for its `Form`, the `Shapes` of its record and its tests `Holds`.
   template <class M, bool Held, unsigned Form, unsigned Shapes, auto Holds = nullptr,
             const Reduction* R = nullptr, int... Prefix>
@@ -465,7 +465,7 @@ struct Drive {
     Token tok = Held ? Token{tokenEnd, tokenHead} : Token{nullptr, 0};
     // Written for reduction `R`, the step knows it where it is written.
     const Reduction& r =
-        R != nullptr ? *R : L::reductions[Held ? L::cells[at].step : L::enters[m.under()]];
+        R != nullptr ? *R : L::reductions[Held ? L::cells[at].value : L::reductionOf[m.under()]];
     // A reading with no forest ends at an empty reduction it took before from
     // the same node, place and token.
     if constexpr (std::is_same_v<M, Explorer> && nothing)
@@ -494,11 +494,11 @@ struct Drive {
     }
     GotoCell to = [&] {
       if constexpr ((Form & kOneSite) != 0) return r.to;
-      if constexpr (!M::kSteps && R != nullptr && requires { L::template gotoWord<R->lhs>(m.under()); }) {
-        const std::uint32_t word = L::template gotoWord<R->lhs>(m.under());
+      if constexpr (!M::kSteps && R != nullptr && requires { L::template gotoWord<R->column>(m.under()); }) {
+        const std::uint32_t word = L::template gotoWord<R->column>(m.under());
         return GotoCell{word & 0xFFu, static_cast<std::uint16_t>((word >> 8) & 0xFFu), 0, word >> 16};
       }
-      return L::gotos[L::gotoBase[m.under()] + r.lhs];
+      return L::gotos[L::gotoBase[m.under()] + r.column];
     }();
     // A machine that steps ends a turn of a list by the state that reduces it.
     if constexpr (M::kSteps) {
@@ -530,14 +530,14 @@ struct Drive {
                    ((to.site & GotoCell::kRereads) != 0 && tok.terminal() != kEndOfInput)));
     // The machine leaves the state of a list where a turn of it ends.
     if constexpr (!M::kSteps && (Form & kStays) != 0) {
-      m.pop(to.back - 1);
+      m.top -= to.back - 1;
       if (to.target == kNoStack) {
         to.enter = L::enters[m.under()];
         to.row = L::rows[m.under()];
       }
     } else {
       m.push(to.target, open, gives || !L::splits ? Token{nullptr, 0} : tok);
-      if constexpr (!M::kSteps && (Form & kMayStay) != 0) m.pop(to.back);
+      if constexpr (!M::kSteps && (Form & kMayStay) != 0) m.top -= to.back;
     }
     // The node it made is read on from already, or it went down where nodes
     // stand for others: the other ways down take the reduction again.

@@ -1,9 +1,11 @@
-// Iterative traversals for grammar graphs.
+// The generator's shared helpers: marks and worklists for iterative
+// traversals, lists interned end to end, and sorted lists.
 #pragma once
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -78,6 +80,51 @@ auto postorder(Key root, Results& results, Children children, Make make) {
     stack.pop_back();
     if (stack.empty()) return result;
   }
+}
+
+// Lists laid end to end in `words`, each once: a list has the number from one
+// of its first sight, and begins where it was first laid.
+template <class Row>
+class Interned {
+ public:
+  explicit Interned(Row& words) : _words(words) {}
+  Interned(const Interned&) = delete;
+  Interned& operator=(const Interned&) = delete;
+
+  std::uint32_t number(const Row& list) {
+    const auto [it, fresh] = _numbers.try_emplace(list, static_cast<std::uint32_t>(_numbers.size() + 1));
+    if (fresh) {
+      _begins.push_back(static_cast<std::uint32_t>(_words.size()));
+      _words.insert(_words.end(), list.begin(), list.end());
+    }
+    return it->second;
+  }
+  std::uint32_t at(const Row& list) { return _begins[number(list) - 1]; }
+  [[nodiscard]] std::size_t size() const { return _begins.size(); }
+  // Where each list begins, and the end of the last.
+  std::vector<std::uint32_t> offsets() const {
+    std::vector<std::uint32_t> offsets = _begins;
+    offsets.push_back(static_cast<std::uint32_t>(_words.size()));
+    return offsets;
+  }
+
+ private:
+  Row& _words;
+  std::map<Row, std::uint32_t> _numbers;
+  std::vector<std::uint32_t> _begins;
+};
+
+// Sorts `v` and drops its repeats.
+void sort_unique(auto& v) {
+  std::ranges::sort(v);
+  v.erase(std::unique(v.begin(), v.end()), v.end());
+}
+
+// In a list of pairs sorted by their first, the second of `key`, or null.
+template <class List, class Key>
+auto* find_key(List& list, const Key& key) {
+  const auto at = std::ranges::lower_bound(list, key, {}, [](const auto& e) { return e.first; });
+  return at != list.end() && at->first == key ? &at->second : nullptr;
 }
 
 }  // namespace cursiv::engine::gen

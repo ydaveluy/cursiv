@@ -696,6 +696,49 @@ int main() {
                                 }));
     }
   }
+  // A run of insertions costs one edit: the repair inserts `alpha gamma`
+  // rather than read `tango` as `tangy`.
+  {
+    const Entry deferred{"deferred:"};
+    const std::string source = deferred.source("tango x x x");
+    const auto r = conformance_test::parser().parse(source);
+    CHECK(r.accepted && r.diagnostics.size() == 1 &&
+          r.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted &&
+          r.diagnostics[0].begin == source.find("tango"));
+  }
+  // Of two runs of insertions that cost alike, the shorter: `papa sierra`.
+  {
+    const Entry tied{"tiedrun:"};
+    const std::string source = tied.source("victor x x x");
+    const auto r = conformance_test::parser().parse(source);
+    int invented = 0;
+    r.cst().visitLeaves([&](const cursiv::CstLeaf& leaf) {
+      invented += leaf.recovered && leaf.begin == leaf.end ? 1 : 0;
+    });
+    CHECK(r.accepted && r.diagnostics.size() == 1 && invented == 2);
+  }
+  // A line break starts at its first byte: a string left open ends before a
+  // `\r\n` as before a `\n`, and a comment left open counts a `\r\n` as one
+  // line end.
+  {
+    const Entry breaks{"linebreaks:"};
+    for (const std::string_view eol : {"\n", "\r\n"}) {
+      const std::string text = std::string("x = \"ab + c;") + std::string(eol) + "y = d;";
+      const std::string source = breaks.source(text);
+      const auto r = conformance_test::parser().parse(source);
+      CHECK(r.accepted && r.diagnostics.size() == 1 &&
+            r.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
+            r.diagnostics[0].begin == source.find('"') && r.diagnostics[0].end == source.find(';'));
+      const std::string comment = std::string("x = y; /* c") + std::string(eol) + "@" +
+                                  std::string(eol) + "z = w;";
+      const std::string commented = breaks.source(comment);
+      const auto c = conformance_test::parser().parse(commented);
+      CHECK(c.accepted && c.diagnostics.size() == 1 &&
+            c.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
+            c.diagnostics[0].begin == commented.find("/*") &&
+            c.diagnostics[0].end == commented.find(std::string(eol) + "z"));
+    }
+  }
   // A gap beside a token a repair invents holds: the names `go` takes are
   // inserted at the end of the text.
   {
@@ -961,6 +1004,28 @@ int main() {
     const auto* right = fn != nullptr ? cursiv::ast_cast<ast::Binary>(fn->right) : nullptr;
     return fn != nullptr && fn->op == "->" && right != nullptr && right->op == "?";
   });
+  tree<ast::Call>(Entry{"chosen:"}, "( ) -> t ? . f", [](const ast::Call& n) {
+    const auto* fn = cursiv::ast_cast<ast::Binary>(n.callee);
+    const auto* right = fn != nullptr ? cursiv::ast_cast<ast::Binary>(fn->right) : nullptr;
+    return fn != nullptr && fn->op == "->" && right != nullptr && right->op == "?";
+  });
+  // Over that prefix too, the first alternative that reads the text wins.
+  const auto argument = [](const auto& is) {
+    return [is](const ast::Call& n) { return n.argument != nullptr && is(*n.argument); };
+  };
+  const auto name = argument([](const ast::Expression& e) { return cursiv::ast_cast<ast::Name>(&e) != nullptr; });
+  const auto binary = argument([](const ast::Expression& e) { return cursiv::ast_cast<ast::Binary>(&e) != nullptr; });
+  const auto call = argument([](const ast::Expression& e) { return cursiv::ast_cast<ast::Call>(&e) != nullptr; });
+  tree<ast::Call>(Entry{"ordered:"}, "t ? . ;", name);
+  tree<ast::Call>(Entry{"inner:"}, "t ? . ;", binary);
+  tree<ast::Call>(Entry{"optional:"}, "t ? . ;", call);
+  tree<ast::Call>(Entry{"inoption:"}, "t ? . ;", name);
+  tree<ast::Call>(Entry{"grouped:"}, "t ? . ;", call);
+  tree<ast::Call>(Entry{"counted:"}, "t ? ? ;", [](const ast::Call& n) {
+    const auto* outer = cursiv::ast_cast<ast::Binary>(n.argument);
+    return outer != nullptr && cursiv::ast_cast<ast::Binary>(outer->left) != nullptr;
+  });
+  tree<ast::Call>(Entry{"present:"}, "t ? ;", name);
   tree<ast::Call>(Entry{"looped:"}, "t ? . f", [](const ast::Call& n) {
     const auto* loop = cursiv::ast_cast<ast::Binary>(n.callee);
     return loop != nullptr && loop->op == "?";

@@ -79,7 +79,7 @@ class RecordGrammar final : public Grammar {
     // A hidden record is read as an element too.
     CstNode shown = node;
     shown.setHidden(false);
-    return shown.element() < _f.elementCount ? &_f.elements[shown.element()] : nullptr;
+    return _f.element(shown.element());
   }
   PropertySites sites(const CstNode& node, std::string_view member, std::size_t depth,
                       const AstNode* owner) const noexcept {

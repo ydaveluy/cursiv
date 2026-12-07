@@ -215,17 +215,13 @@ class Emitter {
       }
     }
     // The sets of terminals, each once.
-    std::map<Bits, std::uint32_t> sets;
     std::vector<std::uint64_t> caretSets;
+    Interned<std::vector<std::uint64_t>> sets(caretSets);
     Bits terminals(nterms);
     const auto set_of = [&](std::uint32_t nt) {
       terminals.clear();
       for (const auto p : own[nt]) begins(_cfg.productions[p], terminals);
-      const auto [known, fresh] =
-          sets.try_emplace(terminals, static_cast<std::uint32_t>(sets.size()));
-      if (fresh)
-        caretSets.insert(caretSets.end(), terminals.words().begin(), terminals.words().end());
-      return known->second;
+      return sets.number(terminals.words()) - 1;
     };
     std::vector<std::vector<std::uint32_t>> read(_packed.states.size());
     // A step also takes the unit productions it was fused with: their
@@ -270,25 +266,14 @@ class Emitter {
     }
     if (sets.size() > 0xFFFF)
       throw Refused("the grammar has too many sets of terminals for a completion");
-    std::map<std::vector<std::uint32_t>, std::uint32_t> lists;
-    std::vector<std::uint32_t> caretOf, caretAt{0}, caretWord;
+    std::vector<std::uint32_t> caretOf, caretWord;
+    Interned<std::vector<std::uint32_t>> lists(caretWord);
     for (std::vector<std::uint32_t>& list : read) {
-      std::ranges::sort(list);
-      list.erase(std::unique(list.begin(), list.end()), list.end());
-      if (list.empty()) {
-        caretOf.push_back(0);
-        continue;
-      }
-      const auto [known, fresh] =
-          lists.try_emplace(list, static_cast<std::uint32_t>(caretAt.size()));
-      if (fresh) {
-        caretWord.insert(caretWord.end(), list.begin(), list.end());
-        caretAt.push_back(static_cast<std::uint32_t>(caretWord.size()));
-      }
-      caretOf.push_back(known->second);
+      sort_unique(list);
+      caretOf.push_back(list.empty() ? 0 : lists.number(list));
     }
     table("::std::uint32_t", "kCaretOf", caretOf, "0");
-    table("::std::uint32_t", "kCaretAt", caretAt, "0");
+    table("::std::uint32_t", "kCaretAt", lists.offsets(), "0");
     table("::std::uint32_t", "kCaretWord", caretWord, "0");
     table("::std::uint64_t", "kCaretSets", caretSets, "0");
   }
@@ -489,6 +474,11 @@ class Emitter {
   // The tree actions kept and the writes and creations seen by completion,
   // each entry extending the facts of its predecessor.
   void records() {
+    const auto makes = [&](std::size_t action) {
+      const WriteKind kind = _rows[action]->kind;
+      return kind == WriteKind::create || kind == WriteKind::climb || kind == WriteKind::close ||
+             kind == WriteKind::nest;
+    };
     _entries.resize(_cfg.entries.size());
     for (std::uint32_t e = 0; e < _cfg.entries.size(); ++e) {
       const Cfg::Entry& entry = _cfg.entries[e];
@@ -500,19 +490,15 @@ class Emitter {
         k.write = entry.action;
       k.builds = k.builds || kind == WriteKind::create || kind == WriteKind::nest ||
                  kind == WriteKind::climb;
+      // A close adopts only where no node is in hand: one after a step that
+      // makes or writes a node is left out.
       if (runs(kind) && !(kind == WriteKind::close && k.made)) {
         k.before = k.last;
         k.last = e;
-        k.made = k.made || kind == WriteKind::create || kind == WriteKind::climb ||
-                 kind == WriteKind::close;
+        k.made = k.made || makes(entry.action) || r.node;
       }
       _entries[e] = k;
     }
-    const auto makes = [&](std::size_t action) {
-      const WriteKind kind = _rows[action]->kind;
-      return kind == WriteKind::create || kind == WriteKind::climb || kind == WriteKind::close ||
-             kind == WriteKind::nest;
-    };
     std::vector<std::string> writesOf, all;
     std::vector<std::vector<std::size_t>> sites(_rows.size());
     std::vector<bool> used(_rows.size());

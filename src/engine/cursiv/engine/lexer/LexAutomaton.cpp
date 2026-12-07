@@ -5,6 +5,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -19,7 +20,6 @@
 #include "cursiv/grammar/expr.hpp"
 #include "cursiv/text/scalar_at.hpp"
 #include "cursiv/utils/CaseFold.hpp"
-#include "cursiv/utils/Utf8.hpp"
 
 namespace cursiv::engine::gen {
 
@@ -197,12 +197,8 @@ std::uint32_t LexAutomatonBuilder::add_monitor(const LexAutomatonBuilder& reads)
   made.flags.reserve(dfa.nstates());
   for (const auto set : dfa.acceptSet) {
     std::uint8_t flags = 0;
-    for (const LexAccept& a : dfa.acceptSets[set]) {
-      if (a.guard == LexTest::word) throw NotRegular{"a keyword's test inside a condition"};
-      if (a.guard == LexTest::waits)
-        throw NotRegular{"a condition inside a condition that reads too far"};
+    for (const LexAccept& a : dfa.acceptSets[set])
       flags |= (a.guard == LexTest::none ? 3 : 2) | (a.back == 0 ? 4 : 0);
-    }
     made.flags.push_back(flags);
   }
   const auto at = static_cast<std::uint32_t>(_monitors.size());
@@ -220,7 +216,7 @@ std::uint32_t LexAutomatonBuilder::fold_guard(ImageId literal) {
     try {
       Waits waits;
       if (!begun(waits, {0, monitor(body), unless})) return FoldedWord::kNever;
-      return waits.empty() ? FoldedWord::kPlain : wait_list(waits);
+      return waits.empty() ? FoldedWord::kPlain : wait_list(std::move(waits));
     } catch (const NotRegular&) {
     }
   }
@@ -239,8 +235,7 @@ std::uint32_t LexAutomatonBuilder::pattern(ImageId body, bool anywhere) {
                   "they take classes, literals, `any`, sequences, choices and repetitions, never "
                   "a `through` or the end of input");
   try {
-    _monitored = true;
-    return monitor(body, anywhere ? kAnywhere : kAt);
+    return read_monitor(monitor(body, anywhere ? kAnywhere : kAt));
   } catch (const NotRegular& refused) {
     throw Refused(std::string("a gap test's pattern is not regular (") + refused.why + ")");
   }
@@ -271,9 +266,14 @@ std::uint32_t LexAutomatonBuilder::word_monitor() {
   return _wordMonitor;
 }
 
-std::uint16_t LexAutomatonBuilder::wait_list(const Waits& waits) {
+std::uint32_t LexAutomatonBuilder::read_monitor(std::uint32_t monitor) {
+  return _readOf.try_emplace(monitor, static_cast<std::uint32_t>(_readOf.size())).first->second;
+}
+
+std::uint16_t LexAutomatonBuilder::wait_list(Waits waits) {
+  for (Wait& wait : waits) wait[0] = read_monitor(wait[0]);
   const auto [known, fresh] = _waitOf.try_emplace(waits, static_cast<std::uint32_t>(_waits.size()));
-  if (fresh) _waits.push_back(waits);
+  if (fresh) _waits.push_back(std::move(waits));
   if (known->second >= 0xFFFF) throw NotRegular{"too many conditions left to read"};
   return static_cast<std::uint16_t>(known->second);
 }
@@ -300,8 +300,7 @@ bool LexAutomatonBuilder::moved(const Waits& waits, unsigned byte, Waits& left) 
     }
     left.push_back({wait[0], wait[1], to});
   }
-  std::ranges::sort(left);
-  left.erase(std::unique(left.begin(), left.end()), left.end());
+  sort_unique(left);
   return true;
 }
 
@@ -1305,156 +1304,21 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::copies(
   co_return Frag{in, out};
 }
 
-// The literals that close a `through`, in written order: each read, or only
-// looked at under `&`; and whether the end of input closes it too.
-void LexAutomatonBuilder::closers(ImageId close, std::vector<Closer>& out,
-                                  bool& eof) const {
-  std::vector<std::pair<ImageId, bool>> todo{{close, true}};
-  // A node met again, as through a terminal that names itself, adds nothing.
-  std::set<std::pair<ImageId, bool>> seen;
-  while (!todo.empty()) {
-    const auto [id, consumed] = todo.back();
-    todo.pop_back();
-    const ImageId at = _image.bare(id);
-    if (!seen.emplace(at, consumed).second) continue;
-    const ImageNode& n = _image.nodes[at];
-    switch (n.kind) {
-      case ImageKind::lit:
-        // The text is read a character at a time: only a closer made of
-        // whole characters closes where the bytes show it.
-        if ((n.flags & ~kLitKeyword) != 0 || !detail::utf8_well_formed(n.text))
-          throw NotRegular{"a closer with a guard or in either case"};
-        out.push_back({std::string(n.text), consumed});
-        break;
-      case ImageKind::eof:
-        eof = true;
-        break;
-      case ImageKind::andOf:
-        if (!consumed) throw NotRegular{"a condition inside a closer's condition"};
-        todo.emplace_back(_image.children[n.first], false);
-        break;
-      case ImageKind::choice:
-        for (std::uint32_t i = n.count; i-- > 0;)
-          todo.emplace_back(_image.children[n.first + i], consumed);
-        break;
-      default:
-        throw NotRegular{"a closer that is no literal"};
-    }
-  }
-}
-
-// `open`, then the text up to the first place a closer stands, read by the
-// closers' own matching automaton: a state is the longest end of the text that
-// begins a closer.
+// Reads `open + many(!close + any) + close`.
 detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::through(
     ImageNode n, bool tail) {
-  std::vector<Closer> ends;
-  bool eof = false;
-  bool literal = true;
-  try {
-    closers(_image.children[n.first + 1], ends, eof);
-  } catch (const NotRegular&) {
-    literal = false;
-  }
-  if (literal && ends.empty() && !eof) throw NotRegular{"a run with no closer"};
-  const bool plain = !eof && std::ranges::all_of(ends, &Closer::consumed);
-  // The closers' trie; node 0 is the empty text.
-  struct Node {
-    std::array<std::int32_t, 256> child;
-    int back = -1;
-    std::uint32_t state = 0;
-    Node() { child.fill(-1); }
-  };
-  std::vector<Node> trie(1);
-  // Where each byte leads from each node: its child, or where the longest
-  // shorter end of the text leads. Nodes are visited by depth, so that end's
-  // row is already whole.
-  std::vector<std::array<std::uint32_t, 256>> go;
-  // Per node, whether a closer ends on the way to it.
-  std::vector<bool> closed;
-  // Whether the trie reads the closers. It gives back a closer that is not
-  // read by its length, at most 255 bytes, and cannot tell which closes where
-  // one ends inside another that is still being read.
-  const auto trie_reads = [&] {
-    for (const Closer& end : ends) {
-      if (!end.consumed && end.bytes.size() > 0xFF) return false;
-      std::uint32_t at = 0;
-      for (const char ch : end.bytes) {
-        const auto b = static_cast<unsigned char>(ch);
-        if (trie[at].child[b] < 0) {
-          trie[at].child[b] = static_cast<std::int32_t>(trie.size());
-          trie.emplace_back();
-        }
-        at = static_cast<std::uint32_t>(trie[at].child[b]);
-      }
-      if (end.consumed || trie[at].back < 0)
-        trie[at].back = end.consumed ? 0 : static_cast<int>(end.bytes.size());
-    }
-    go.resize(trie.size());
-    closed.assign(trie.size(), false);
-    std::vector<std::uint32_t> fail(trie.size(), 0), order{0};
-    // Per node, whether a closer ends its text without beginning it.
-    std::vector<bool> closesWithin(trie.size(), false);
-    for (std::size_t at = 0; at < order.size(); ++at) {
-      const std::uint32_t u = order[at];
-      for (unsigned b = 0; b < 256; ++b) {
-        const std::int32_t child = trie[u].child[b];
-        if (child < 0) {
-          go[u][b] = u == 0 ? 0 : go[fail[u]][b];
-          continue;
-        }
-        if (closesWithin[u]) return false;
-        const auto v = static_cast<std::uint32_t>(child);
-        fail[v] = u == 0 ? 0 : go[fail[u]][b];
-        closesWithin[v] = trie[fail[v]].back >= 0 || closesWithin[fail[v]];
-        closed[v] = closed[u] || trie[u].back >= 0;
-        go[u][b] = v;
-        order.push_back(v);
-      }
-    }
-    return true;
-  };
-  // A closer that is not read, or the end of input, says where the token
-  // ends: nothing can follow it in the same token. Elsewhere, and where the
-  // trie cannot read the closers, the run is `open + many(!close + any) + close`.
-  if (!literal || (!plain && (_matching || !tail)) || !trie_reads()) {
-    const Frag open = co_await compile(_image.children[n.first], false);
-    const ImageId close = _image.children[n.first + 1];
-    const std::uint32_t loop = state();
-    eps(open.out, loop);
-    const Frag other = co_await condition(close, true);
-    eps(loop, other.in);
-    const Frag one = char_class(kAnyChar);
-    eps(other.out, one.in);
-    eps(one.out, loop);
-    const Frag closed = co_await compile(close, tail);
-    eps(loop, closed.in);
-    co_return Frag{open.in, closed.out};
-  }
-  for (Node& node : trie) node.state = state();
-  const std::uint32_t out = state();
-  for (std::size_t u = 0; u < trie.size(); ++u) {
-    const Node& node = trie[u];
-    if (node.back == 0) eps(node.state, out);
-    else if (node.back > 0) accept(node.state, static_cast<std::uint8_t>(node.back), LexTest::none);
-    else if (eof) accept(node.state, 0, LexTest::eof);
-    // By target, the bytes that lead there. Past a closer only one that began
-    // where it began can still be read.
-    std::map<std::uint32_t, ByteSet> to;
-    for (unsigned b = 0; b < 256; ++b) {
-      if (node.back >= 0 || closed[u]) {
-        if (node.child[b] >= 0)
-          to[trie[static_cast<std::size_t>(node.child[b])].state].add(b);
-      } else {
-        to[trie[go[u][b]].state].add(b);
-      }
-    }
-    for (const auto& [target, on] : to) edge(node.state, on, target);
-  }
-  const std::uint32_t body = trie[0].state;
   const Frag open = co_await compile(_image.children[n.first], false);
-  eps(open.out, body);
-  co_return Frag{open.in, out};
+  const ImageId close = _image.children[n.first + 1];
+  const std::uint32_t loop = state();
+  eps(open.out, loop);
+  const Frag other = co_await condition(close, true);
+  eps(loop, other.in);
+  const Frag one = char_class(kAnyChar);
+  eps(other.out, one.in);
+  eps(one.out, loop);
+  const Frag closed = co_await compile(close, tail);
+  eps(loop, closed.in);
+  co_return Frag{open.in, closed.out};
 }
 
 namespace {
@@ -1526,7 +1390,8 @@ LexDfa LexAutomatonBuilder::build(std::size_t nterms) const {
   automaton(start, dfa);
   set_paths(dfa, nterms);
   dfa.waits = _waits;
-  if (!_waits.empty() || _monitored) dfa.monitors = _monitors;
+  dfa.monitors.resize(_readOf.size());
+  for (const auto& [made, read] : _readOf) dfa.monitors[read] = _monitors[made];
   if (_entries.empty()) return dfa;
   // The matcher's automaton, read from each of its entries.
   std::vector<std::uint32_t> starts = _entries;
@@ -1603,8 +1468,7 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
     edgeSets.push_back(ByteSet::range(0x90, 0x9F));
     edgeSets.push_back(ByteSet::range(0xA0, 0xBF));
   }
-  std::ranges::sort(edgeSets);
-  edgeSets.erase(std::unique(edgeSets.begin(), edgeSets.end()), edgeSets.end());
+  sort_unique(edgeSets);
   {
     std::map<std::vector<bool>, std::uint8_t> classes;
     for (unsigned b = 0; b < 256; ++b) {
@@ -1650,10 +1514,9 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
   const auto postBase = static_cast<std::uint32_t>(_states.size() * kPendingCount);
   std::vector<Post> posts;
   std::map<Post, std::uint32_t> postIds;
-  // A stamp visits each thread once per closure.
+  // A closure visits each thread once.
   using Set = std::vector<std::uint32_t>;
-  std::vector<std::uint32_t> seen(postBase, 0);
-  std::uint32_t stamp = 0;
+  VisitMarks seen;
   std::vector<std::uint32_t> work;
   // The thread of `accept` one byte further past its end.
   const auto post = [&](LexAccept accept, std::uint8_t pending) {
@@ -1661,24 +1524,17 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
     ++accept.back;
     const auto [it, fresh] = postIds.try_emplace(
         Post{accept, pending}, postBase + static_cast<std::uint32_t>(posts.size()));
-    if (fresh) {
-      posts.push_back(it->first);
-      seen.push_back(0);
-    }
+    if (fresh) posts.push_back(it->first);
     return it->second;
   };
   const auto close = [&](Set& set) {
-    if (++stamp == 0) {
-      std::ranges::fill(seen, 0);
-      ++stamp;
-    }
+    seen.next();
     work.swap(set);
     set.clear();
     while (!work.empty()) {
       const auto thread = work.back();
       work.pop_back();
-      if (seen[thread] == stamp) continue;
-      seen[thread] = stamp;
+      if (!seen.first(thread)) continue;
       if (thread >= postBase) {
         set.push_back(thread);
         continue;
@@ -1729,8 +1585,7 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
       for (const LexAccept& accept : acceptsAt[thread / kPendingCount])
         ends(accept, static_cast<std::uint8_t>(thread % kPendingCount));
     }
-    std::ranges::sort(accepts);
-    accepts.erase(std::unique(accepts.begin(), accepts.end()), accepts.end());
+    sort_unique(accepts);
     sets.push_back(&it->first);
     acceptOf.push_back(acceptIds.try_emplace(accepts, acceptIds.size()).first->second);
     return it->second;

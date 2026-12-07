@@ -88,6 +88,12 @@ struct Test {
   // `alphabet`.
   std::vector<std::uint16_t> shadows;
   std::uint16_t alphabet = 0;
+  // Makes the test hold where it failed: a gap test negates its gap, any other
+  // its token or condition.
+  void negate() {
+    if (gap == Gap::any) unless = !unless;
+    else gapUnless = !gapUnless;
+  }
 };
 
 struct Production {
@@ -150,12 +156,13 @@ struct Production {
   [[nodiscard]] std::uint16_t scope_at(std::size_t at) const {
     return scopes.empty() ? region : scopes[at];
   }
-  // Its place among the productions of its nonterminal where two of them
-  // read one text: the lowest is preferred.
+  // Its place among the productions of its nonterminal, or of its fold, where
+  // two of them read one text: the lowest is preferred.
   std::uint32_t rank = 0;
-  // An unordered item or a nest repeated up to a bound, built over the prefix
-  // to its left, is elected from that prefix onwards like a turn of a left
-  // recursion: `reads` where it reads that prefix, the base of the fold.
+  // An unordered item, a nest repeated up to a bound or a choice that nests,
+  // built over the prefix to its left, is elected from that prefix onwards like
+  // a turn of a left recursion: `reads` where it reads that prefix, the base of
+  // the fold.
   enum class PrefixTurn : std::uint8_t { none, led, reads };
   PrefixTurn prefixTurn = PrefixTurn::none;
   // Per symbol, the entry its one record takes over, none where the record
@@ -321,6 +328,17 @@ struct Cfg {
   }
   // The productions that read what a condition over several tokens tests.
   std::vector<std::uint32_t> conditions;
+  // Appends a start production that reads `nt` in scope `region`; returns its
+  // condition number, as a test names it.
+  std::uint32_t addCondition(std::uint32_t nt, std::uint16_t region) {
+    Production& reads = productions.emplace_back();
+    reads.lhs = nonterminals++;
+    reads.rhs = {nonterminal(nt)};
+    reads.region = region;
+    reads.start = true;
+    conditions.push_back(static_cast<std::uint32_t>(productions.size() - 1));
+    return static_cast<std::uint32_t>(conditions.size());
+  }
   // Per guarded reduction, its true markers and their depths below the left operand.
   struct Opening { std::uint32_t mark, depth; bool writes; };
   std::vector<std::vector<Opening>> openings;

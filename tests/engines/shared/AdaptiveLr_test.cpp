@@ -293,7 +293,6 @@ void shared_words_are_listed_once() {
 
 struct NamedClosers : cursiv::GrammarSpec {
   struct Close : terminal<lit<"*/">> {};
-  struct Again : terminal<lit<"*/"> | ref<Again>> {};
   template <auto Closer>
   struct Grammar : cursiv::GrammarSpec {
     struct Comment : terminal<through(lit<"/*">, Closer)> {};
@@ -483,6 +482,14 @@ struct ScopedShift : cursiv::GrammarSpec {
   using ignored = WS;
 };
 
+// A scope around a repetition that nests: its first turn would read the
+// caller's trivia before it, the others the scope's.
+struct ScopedTurns : tconformance::Nested {
+  using Call = tconformance::ast::Call;
+  struct Turns : rule<ref<Name> + lit<":"> + tight(many(nest<Call, &Call::callee>(lit<"?">)))> {};
+  using entry = Turns;
+};
+
 void a_shared_shift_requires_one_trivia_setting() {
   (void)plain_tables<ScopedShift<false>>();
   try {
@@ -490,6 +497,13 @@ void a_shared_shift_requires_one_trivia_setting() {
     CHECK(false);
   } catch (const Refused& error) {
     CHECK(std::string_view(error.what()).find("the trivia before 'b'") != std::string_view::npos);
+  }
+  try {
+    (void)plain_tables<ScopedTurns>();
+    CHECK(false);
+  } catch (const Refused& error) {
+    CHECK(std::string_view(error.what()).find("in rule Turns could follow either setting") !=
+          std::string_view::npos);
   }
 }
 
@@ -665,6 +679,48 @@ std::size_t conflicts(const LrAutomaton& lr, std::size_t terminals) {
     for (const auto count : actions) n += count > 1;
   }
   return n;
+}
+
+// `S -> 1 W ID | 2 W ;`, `W -> w A`, `A -> E C | ID`, `E -> | e`, and `C`
+// tests for an `x` an ID may spell. Past `2 w`, no ID may follow `E`: there
+// the state reduces it on `x` alone.
+void a_gated_token_splits_the_contexts_it_follows_in() {
+  enum : Symbol { kOne = 1, kTwo, kW, kId, kX, kE, kSemicolon };
+  Cfg cfg;
+  cfg.terminals.resize(8);
+  cfg.regions.emplace_back();
+  cfg.nonterminals = 6;
+  const auto add = [&](std::uint32_t lhs, std::vector<Symbol> rhs) -> Production& {
+    Production& p = cfg.productions.emplace_back();
+    p.lhs = lhs;
+    p.rhs = std::move(rhs);
+    return p;
+  };
+  add(0, {nonterminal(1)});
+  add(1, {kOne, nonterminal(2), kId});
+  add(1, {kTwo, nonterminal(2), kSemicolon});
+  add(2, {kW, nonterminal(3)});
+  add(3, {nonterminal(4), nonterminal(5)});
+  add(3, {kId});
+  const auto empty = static_cast<std::uint32_t>(cfg.productions.size());
+  add(4, {});
+  add(4, {kE});
+  Test& test = add(5, {}).tests.emplace_back();
+  test.ahead = {kX};
+  test.shadows = {kId};
+  cfg.productionsOf.resize(cfg.nonterminals);
+  for (std::uint32_t p = 0; p < cfg.productions.size(); ++p)
+    cfg.productionsOf[cfg.productions[p].lhs].push_back(p);
+  const std::vector<RivalRow> rivals(cfg.terminals.size());
+  const auto lr = build_lr1(cfg, rivals, Bits(cfg.terminals.size()));
+  std::size_t states = 0, gated = 0;
+  for (const auto& state : lr.states) {
+    if (state.kernel != std::vector<std::pair<std::uint32_t, std::uint32_t>>{{3, 1}}) continue;
+    ++states;
+    const auto* on = find_key(state.reduces, empty);
+    gated += on != nullptr && on->test(kId);
+  }
+  CHECK(states == 2 && gated == 1);
 }
 
 // An optional prefix crosses from its caller's trivia scope into a tight rule.
@@ -1006,7 +1062,6 @@ int main() {
   CHECK(closing_table<N::lit<"*/">.doc<"Ends the comment.">()>() ==
         closing_table<N::lit<"*/">>());
   CHECK(closing_table<N::ref<N::Close>>() == closing_table<N::lit<"*/">>());
-  CHECK(closing_table<N::ref<N::Again>>() == closing_table<N::lit<"*/">>());
   CHECK(modifier_counts<SharedGroup::Once>() == modifier_counts<SharedGroup::Twice>());
   rejects_second_write<UnorderedWrites>("'marked' twice");
   rejects_second_write<AliasedOperands>("'child' twice");
@@ -1038,6 +1093,7 @@ int main() {
   rebuilding_implied_contexts_preserves_infix_decisions();
   rebuilding_preserves_opening_slots();
   a_ceiling_refines_choices_without_exceeding_it();
+  a_gated_token_splits_the_contexts_it_follows_in();
   a_shared_reader_needs_a_terminal_that_separates_its_arms();
   a_repeating_prefix_requires_a_complete_row_on_every_arm();
   CHECK(a_cycle_of_rules_is_refused<Cycles::SilentList>());

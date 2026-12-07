@@ -161,6 +161,12 @@ void exercise(const cursiv::Parser& parser) {
   deep += '!';
   check(parser, deep, true);
 
+  // One thread reads a long comment within the work bound of its bytes.
+  std::string longComment = "comment:/*";
+  for (unsigned i = 0; i < 600000; ++i) longComment += "a*";
+  longComment += "*/!";
+  check(parser, longComment, true);
+
   std::string generic = "unicode:";
   for (unsigned i = 0; i < 2000; ++i) generic += "λ";
   for (unsigned i = 0; i < 2000; ++i) generic += "ω";
@@ -305,6 +311,12 @@ void exercise(const cursiv::Parser& parser) {
   // Every call ends at every other place: past its work bound, the terminal
   // is not read.
   check(parser, "odd:", std::string(16001, 'a'), false);
+  // Each end of the capture reads the rest again: the bytes it reads count.
+  std::string few, many;
+  for (unsigned i = 0; i < 500; ++i) few += "ab";
+  for (unsigned i = 0; i < 4000; ++i) many += "ab";
+  check(parser, "recapture:", few + "z" + few);
+  check(parser, "recapture:", many + "z" + many, false);
   for (auto prefix :
        {"run:", "sequence:", "ambiguous:", "alternative:", "reversed:",
         "seqalt:", "unicode:", "counted:", "variable:"})

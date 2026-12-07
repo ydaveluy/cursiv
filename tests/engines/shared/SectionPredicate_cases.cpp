@@ -7,8 +7,12 @@
 #include <vector>
 
 #include "ConformanceTest.hpp"
+#include "cursiv/engine/parser/Machine.hpp"
+#include "cursiv/engine/parser/Parse.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/AstBuildError.hpp"
+#include "cursiv/syntax-tree/Cst.hpp"
+#include "cursiv/syntax-tree/CstBuilder.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
 #include "cursiv/Check.hpp"
 #include "engines/shared/CaretOffers.hpp"
@@ -16,6 +20,7 @@
 #include "engines/shared/SectionPredicateGrammar.hpp"
 #include "hushedlr/generated/Hushed/Module.hpp"
 #include "sectionpredicatelr/generated/Suite/Module.hpp"
+#include "sectionpredicatelr/generated/Suite/Table.hpp"
 
 namespace section_predicate_cases {
 
@@ -230,6 +235,25 @@ void run() {
     CHECK(blocks("<=a N;>") == "a!,|");
     CHECK(blocks("<=a N>") == "a!,| 0@12-12");
     CHECK(blocks("<=a N > <b>") == "a!,|b,| 0@12-12");
+  }
+  // The state that refuses `<ba>` orders its insertions in a list, which holds
+  // only what the state may read next: no end of input, and no token that
+  // closes the section where only a condition names it.
+  {
+    const std::string read = "incloseor:<bac>", refused = "incloseor:<ba>";
+    CHECK(conformance_test::clean(lr->parse(read)));
+    CHECK(!conformance_test::clean(lr->parse(refused)));
+    const auto& t = gen::Suite::kTables;
+    cursiv::Cst cst(refused);
+    cursiv::CstBuilder builder(cst);
+    cursiv::engine::Machine machine(t, cst.text(), builder.stream(), cursiv::kNoCancel);
+    CHECK(cursiv::engine::run(machine) == cursiv::engine::Exit::refused);
+    const std::uint32_t state = machine.under(), list = t.insertOf[state];
+    CHECK(list != 0);
+    if (list != 0)
+      for (std::uint32_t at = t.insertAt[list - 1]; at != t.insertAt[list]; ++at)
+        CHECK(t.insertWord[at] != cursiv::engine::kEndOfInput &&
+              t.inSet(t.followOf[state], t.insertWord[at]));
   }
   // A predicate of the last word that reads to the caret is answered by what
   // is typed there: behind `x ` the word is the last one on the document's

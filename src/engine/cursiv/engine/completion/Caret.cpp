@@ -258,13 +258,11 @@ class Stand : private Machine::CaretTests {
         const auto state = _stacks.state(o.reading.node);
         const std::uint16_t mode = t.readMode(state, o.reading.indented.muted());
         chain = o.context.tests;
-        routes.follow(o.again.pin);
-        _stacks.pinned(o.again.pin != kNoStack);
         Explorer x(m, _stacks, o.reading, {.routes = &routes});
         x.invented = o.invented;
         const auto reads = m.endReads;
         _sharing = &routes;
-        const Exit exit = o.again.step != nullptr ? again(x, o.again) : x.step();
+        const Exit exit = step_down(x, o.again);
         _sharing = nullptr;
         // Met before its shift, it reads on alone on probes, its tests left as
         // they were, to the token it acts on or shifts.
@@ -342,7 +340,7 @@ class Stand : private Machine::CaretTests {
         // Try its other readings here and elect them on the edited text in keeps_held.
         const auto begin = seen.begin(m);
         const bool touches = held < cut && begin == held;
-        if ((touches || reads_on(seen, reached, mode, chain)) &&
+        if ((touches || reads_on(seen, reached, mode, o.context.tests)) &&
             seen.terminal() != t.indentTerminal && seen.terminal() != t.dedentTerminal &&
             mode != kNoToken && o.again.step == nullptr && o.reading.resume == 2 * state &&
             o.reading.at <= m.src + begin) {
@@ -471,18 +469,18 @@ class Stand : private Machine::CaretTests {
             const auto [tests, fresh, way] = open.back().context;
             chain = tests;
             open.pop_back();
-            routes.follow(way.pin);
-            _stacks.pinned(way.pin != kNoStack);
             Explorer x(m, _stacks, r, {.routes = &routes, .closure = &closure, .keepShift = false});
             x.fresh = fresh;
-            const Exit exit = way.step != nullptr ? again(x, way) : x.step();
+            const Exit exit = step_down(x, way);
             for (const Routes::Entry& other : routes.entries)
               open.push_back({other.reading, {tests, fresh, other.again}});
             routes.entries.clear();
             if (exit == Exit::split) {
-              if (paths.first(x, std::uint64_t{chain} << 32 | x.fresh))
-                paths.branch(x, followed(m, _stacks, x, x.arms, x.armCount, x.rereads),
-                             {chain, x.fresh, {.pin = routes.last()}});
+              if (paths.first(x, std::uint64_t{chain} << 32 | x.fresh)) {
+                // The arms go on with the tests before `takes` probes them.
+                const Continuation arms{chain, x.fresh, {.pin = routes.last()}};
+                paths.branch(x, followed(m, _stacks, x, x.arms, x.armCount, x.rereads), arms);
+              }
               continue;
             }
             if (exit != Exit::shifted || x.taken.terminal() != terminal ||

@@ -484,11 +484,11 @@ void cached_and_uncached_runs_read_the_stop() {
 void a_forced_reread_stops_at_the_next_grammar_choice() {
   Lexer lexer;
   lexer.tables.explore = [](Explorer& x) {
-    return x.resume == 3 ? x.split(x.tok, 4, 2) : x.refused(x.tok);
+    return x.resume == 3 ? split_on(x, x.tok, 4, 2) : refused(x, x.tok);
   };
   Reading input(lexer.tables, "a");
   auto& m = input.machine;
-  m.split(token(0, m.end, 1), 2, 2, 1);
+  split_on(m, token(0, m.end, 1), 2, 2, 1);
   CHECK(arm(m) == 3 && m.plan.size() == 1);
 }
 
@@ -502,11 +502,11 @@ void lookahead_tokens_follow_the_input_window() {
     return token(static_cast<TextOffset>(p - m.src), m.end, m.ended);
   };
   lexer.tables.explore = [](Explorer& x) {
-    return x.refused(x.text.lookahead_token(x.at, 0));
+    return refused(x, x.text.lookahead_token(x.at, 0));
   };
   Reading input(lexer.tables, "aa");
   Machine& m = input.machine;
-  m.split(token(0, m.end, 1), 2, 2);
+  split_on(m, token(0, m.end, 1), 2, 2);
   (void)arm(m);
   CHECK(calls == 1);
   const auto cached = m.on_text([&] { return m.lookahead_token(m.src, 0).end == m.end; });
@@ -516,7 +516,7 @@ void lookahead_tokens_follow_the_input_window() {
   m.read_to(m.end, 2);
   CHECK(m.lookahead_token(m.src, 0).terminal() == 2 && calls == 3);
   Machine empty(lexer.tables, {}, input.builder.stream(), input.stop);
-  empty.split(token(0, empty.end, 1), 2, 2);
+  split_on(empty, token(0, empty.end, 1), 2, 2);
   (void)arm(empty);
   CHECK(calls == 4);
 }
@@ -524,11 +524,11 @@ void lookahead_tokens_follow_the_input_window() {
 void a_lexical_fallback_cannot_elect_its_own_cycle() {
   Lexer lexer;
   lexer.tables.explore = [](Explorer& x) {
-    return x.resume == 2 ? x.refused(x.tok) : x.split(x.tok, 2, 2, 1);
+    return x.resume == 2 ? refused(x, x.tok) : split_on(x, x.tok, 2, 2, 1);
   };
   Reading input(lexer.tables, "a");
   auto& m = input.machine;
-  m.split(token(0, m.end, 1), 2, 2, 1);
+  split_on(m, token(0, m.end, 1), 2, 2, 1);
   CHECK(arm(m) == kNoStack);
 }
 
@@ -538,7 +538,7 @@ void a_split_keeps_the_bytes_consumed_by_a_repair() {
   auto& m = reading.machine;
   m.at = m.src + 2;
   m.hide(0, m.at, kSkippedElement);
-  CHECK(m.split(token(2, m.end, 1), 4, 2) == Exit::split);
+  CHECK(split_on(m, token(2, m.end, 1), 4, 2) == Exit::split);
   CHECK(m.at == m.src + 2);
 }
 
@@ -549,11 +549,11 @@ void refused_readings_keep_the_preferred_derivation() {
   lexer.tables.productionOrder = order;
   lexer.tables.explore = [](Explorer& x) {
     x.push(1, x.resume - 2, x.tok);
-    return x.refused(x.tok);
+    return refused(x, x.tok);
   };
   Reading reading(lexer.tables, "a");
   auto& m = reading.machine;
-  m.split(token(0, m.end, 1), 2, 2);
+  split_on(m, token(0, m.end, 1), 2, 2);
   CHECK(arm(m) == 2);
 }
 
@@ -563,13 +563,13 @@ void consecutive_splits_survive_a_forest_election() {
   lexer.tables.productionSize = empty;
   lexer.tables.productionOrder = order;
   lexer.tables.explore = [](Explorer& x) {
-    if (x.resume == 2) return x.split(x.tok, 4, 2);
+    if (x.resume == 2) return split_on(x, x.tok, 4, 2);
     x.push(1, x.resume == 4 ? 0 : x.resume == 5 ? 1 : 2, x.tok);
     return Exit::accepted;
   };
   Reading input(lexer.tables, "a");
   auto& m = input.machine;
-  m.split(token(0, m.end, 1), 2, 2);
+  split_on(m, token(0, m.end, 1), 2, 2);
   CHECK(arm(m) == 2);
   CHECK((m.plan == std::vector<std::uint32_t>{2, 4}));
 }
@@ -592,15 +592,15 @@ void an_election_compares_each_ambiguous_child_before_the_last_decides() {
   };
   Reading reading(lexer.tables, "a");
   auto& m = reading.machine;
-  m.split(token(0, m.end, 1), 2, 2);
+  split_on(m, token(0, m.end, 1), 2, 2);
   CHECK(arm(m) == 2);
 }
 
 void lexical_probes_charge_their_actions_and_keep_all_fallbacks() {
   Lexer lexer;
   lexer.tables.explore = [](Explorer& x) {
-    if (x.resume == 2) return x.split(x.tok, 10, 2);
-    if (x.resume == 10) return x.refused(x.tok);
+    if (x.resume == 2) return split_on(x, x.tok, 10, 2);
+    if (x.resume == 10) return refused(x, x.tok);
     CHECK(x.resume == 11);
     x.shift(1, 0, x.tok);
     return x.shifted();
@@ -608,7 +608,7 @@ void lexical_probes_charge_their_actions_and_keep_all_fallbacks() {
   Reading input(lexer.tables, "a");
   auto& m = input.machine;
   Repairer writer(m, true);
-  writer.split(token(0, m.end, 1), 2, 4, 3);
+  split_on(writer, token(0, m.end, 1), 2, 4, 3);
   CHECK(m.rereads == 3);
   resolve(m, {m.frames, m.top}, {}, m.at, m.tok, m.indented, m.arms, m.armCount, m.rereads, m.plan);
   CHECK(m.explored == 4 && m.plan.size() == 1 && m.plan.front() == 2);
@@ -618,7 +618,7 @@ void prefix_predictions_require_a_unique_shift() {
   Lexer lexer;
   Reading input(lexer.tables, "a");
   auto& m = input.machine;
-  m.split(token(0, m.end, 1), 2, 2);
+  split_on(m, token(0, m.end, 1), 2, 2);
   const Reader read = [](Machine& m, const char*, std::uint32_t) { return m.tok; };
   const Reader grouped = [](Machine& m, const char*, std::uint32_t) { return m.grouped(m.tok, {1, 2}); };
   lexer.modes[1].read = read;
@@ -640,7 +640,7 @@ void prefix_predictions_require_a_unique_shift() {
 
   Reading longer(lexer.tables, "abc");
   auto& many = longer.machine;
-  many.split(token(0, many.end, 1), 7, 3);
+  split_on(many, token(0, many.end, 1), 7, 3);
   lexer.modes[1].read = [](Machine& m, const char*, std::uint32_t) { return token(0, m.src + 1, 1); };
   lexer.modes[2].read = [](Machine& m, const char*, std::uint32_t) { return token(0, m.end, 1); };
   // Arms that each shift the token they read leave the text to tell, the
@@ -678,7 +678,7 @@ void a_repeated_prefix_needs_one_surviving_arm() {
   const auto arm = [&](std::string_view text) {
     Reading input(lexer.tables, text);
     auto& m = input.machine;
-    m.split(token(0, m.src + 1, 1), 2, 2);
+    split_on(m, token(0, m.src + 1, 1), 2, 2);
     const auto predicted = predict_prefix(m, arms, &path);
     CHECK(predicted.soleEnd == 0);
     return predicted.arm;
@@ -715,7 +715,7 @@ void predictions_restore_the_stack_across_a_reduced_prefix() {
   static std::vector<std::vector<std::uint32_t>> states;
   states.clear();
   lexer.tables.drive = [](Machine& m) {
-    if (m.at == m.end) return m.refused(m.tok);
+    if (m.at == m.end) return refused(m, m.tok);
     const auto i = static_cast<std::uint32_t>(m.at - m.src);
     m.make_room();
     auto open = m.tape.records();
@@ -727,7 +727,7 @@ void predictions_restore_the_stack_across_a_reduced_prefix() {
     auto& expected = states.emplace_back();
     for (const Frame* f = m.frames; f != m.top; ++f) expected.push_back(f->state);
     ++m.at;
-    return m.split(token(i, m.at, 1), 2, 2, 1);
+    return split_on(m, token(i, m.at, 1), 2, 2, 1);
   };
   lexer.tables.predict = [](Machine&) { return Prediction{2}; };
   lexer.tables.explore = [](Explorer& x) {
@@ -755,29 +755,35 @@ void lexical_refusals_expire_only_after_real_shifts() {
     return predict_prefix(m, arms);
   };
   lexer.tables.drive = [](Machine& m) {
-    if (!m.resume) return m.split(token(0, m.src + 1, 1), 2, 2);
+    if (!m.resume) return split_on(m, token(0, m.src + 1, 1), 2, 2);
     for (; m.at != m.end; ++m.at) {
       const auto i = static_cast<TextOffset>(m.at - m.src);
-      if (m.src[i] == '?' && i != m.tok.begin(m)) return m.split(token(i, m.src + i + 1, 1), 6, 2);
+      if (m.src[i] == '?' && i != m.tok.begin(m)) return split_on(m, token(i, m.src + i + 1, 1), 6, 2);
       m.tape.leaf(i, i, 0);
       if (m.src[i] == ' ') m.tape.hidden(i, i + 1, 0);
       else m.tape.leaf(i, i + 1, 0);
     }
-    return m.refused(token(m.end - m.src, m.end, 0));
+    return refused(m, token(m.end - m.src, m.end, 0));
   };
   lexer.tables.explore = [](Explorer& x) {
     auto p = x.at;
     while (p != x.text.end && *p == ' ') ++p;
     const auto i = static_cast<TextOffset>(p - x.text.src);
-    if (p == x.text.end || x.resume == 8) return x.refused(token(i, p, 0));
-    if (*p == '?' && x.resume == 10) return x.split(token(i, p + 1, 1), 6, 2);
-    x.shift(x.resume == 2 || x.resume == 6 ? 4 : 5, 0, token(i, p + 1, 1));
+    if (p == x.text.end || x.resume == 8) return refused(x, token(i, p, 0));
+    if (*p == '?' && x.resume == 10) return split_on(x, token(i, p + 1, 1), 6, 2);
+    x.shift(x.resume == 2 || x.resume == 6 ? 4 : 5, 0, token(i, p + 1, *p == '\t' ? 2 : 1));
     return x.shifted();
   };
   std::string chain = "ab";
   for (unsigned i = 0; i < 4096; ++i) chain += "?b";
   chain += "cd";
-  for (const std::string_view source : std::initializer_list<std::string_view>{"ab  c", "ab  cd", "ab?b  c", chain}) {
+  // Where the language has indentation, a tab is an indent: no real token.
+  const std::string indentedOne = "ab\tc";
+  const std::string indentedTwo = "ab\tcd";
+  const std::pair<std::string_view, std::uint16_t> sources[]{
+      {"ab  c", 0}, {"ab  cd", 0}, {"ab?b  c", 0}, {indentedOne, 2}, {indentedTwo, 2}, {chain, 0}};
+  for (const auto& [source, indent] : sources) {
+    lexer.tables.indentTerminal = indent;
     Reading input(lexer.tables, source);
     bool retry = false;
     CHECK(run(input.machine, &retry) == Exit::refused);
@@ -791,8 +797,8 @@ void the_reader_checks_its_stop_only_at_a_split() {
   lexer.tables.drive = [](Machine& m) {
     ++m.explored;
     if (m.at == m.end) return Exit::accepted;
-    if (*m.at == '?') return m.refused(m.tok);
-    return m.split(token(0, m.end, 1), 2, 2);
+    if (*m.at == '?') return refused(m, m.tok);
+    return split_on(m, token(0, m.end, 1), 2, 2);
   };
   for (auto [text, expected] : {std::pair{"", Exit::accepted}, {"?", Exit::refused},
                                 {"a", Exit::split}}) {
@@ -815,14 +821,14 @@ void only_divergent_predictions_restart_before_repair() {
   static std::array<unsigned, 3> predictions;
   lexer.tables.drive = [](Machine& m) {
     const auto first = (m.resume & ~1u) + 2;
-    if (first > 6) return m.refused(m.tok);
+    if (first > 6) return refused(m, m.tok);
     const auto at = (first - 2) / 2;
     m.make_room();
     m.tape.leaf(at, at + 1, 0);
     m.at = m.src + at + 1;
-    return m.split(token(at, m.at, 1), first, 2, 1);
+    return split_on(m, token(at, m.at, 1), first, 2, 1);
   };
-  lexer.tables.explore = [](Explorer& x) { return x.refused(x.tok); };
+  lexer.tables.explore = [](Explorer& x) { return refused(x, x.tok); };
   lexer.tables.predict = [](Machine& m) {
     ++predictions[(m.arms - 2) / 2];
     if (m.arms == 4) {

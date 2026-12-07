@@ -91,8 +91,9 @@ Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work, LexVisits&
   for (;;) {
     const bool admits = i < len && step(body, byte(i)) != 0;
     if (i >= len || (!admits && (src[i] == '\n' || src[i] == '\r'))) {
+      // Where its body read the `\r` of a CRLF, the token ends before it.
       out.body = body;
-      out.end = i;
+      out.end = i - (i < len && src[i] == '\n' && i > out.open && src[i - 1] == '\r');
       return out;
     }
     const TextOffset from = admits ? i : i + 1;

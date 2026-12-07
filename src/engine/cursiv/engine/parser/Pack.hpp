@@ -19,6 +19,7 @@
 #include "cursiv/engine/parser/Bits.hpp"
 #include "cursiv/engine/lexer/ByteSet.hpp"
 #include "cursiv/engine/grammar/Cfg.hpp"
+#include "cursiv/engine/grammar/Worklist.hpp"
 #include "cursiv/engine/lexer/LexAutomaton.hpp"
 #include "cursiv/engine/parser/Lr1.hpp"
 #include "cursiv/engine/parser/Tables.hpp"
@@ -193,8 +194,8 @@ struct Packed {
   // The matcher's transitions in shared blocks, as `lexNext`.
   std::vector<std::uint16_t> matchNext;
   std::vector<std::uint32_t> matchBlocks, matchOf;
-  // The conditions left to be read once a token ends, as the automaton has
-  // them.
+  // The monitors the runtime reads, and the conditions left to be read once a
+  // token ends, as the automaton has them.
   std::vector<LexMonitor> monitors;
   std::vector<std::vector<std::array<std::uint32_t, 3>>> waits;
   std::vector<std::uint8_t> terminalRank;
@@ -217,8 +218,7 @@ struct Packed {
   // `Tables::productionOrder` tells it.
   std::vector<std::uint32_t> order;
 
-  // The modes: `lexFirst[mode * 256 + byte]`, and the width of a mode's row
-  // of `lexWin`.
+  // The number of lexer modes.
   std::uint16_t modeCount = 0;
   // Per mode, whether it passes every terminal the grammar drops and reads
   // none of them as a token: the bytes of `skipped` are then dropped unread.
@@ -234,8 +234,8 @@ struct Packed {
   std::vector<std::uint16_t> yields;
   // Per nonterminal, whether it can read nothing.
   std::vector<bool> nullable;
-  // Per mode, the mode a fault of its states is read in: the terminals
-  // shifted where they stand, and what any scope passes.
+  // Per mode a state reads in, the mode its faults are read in: the
+  // terminals shifted where they stand, and what any scope passes.
   std::vector<std::uint16_t> modeFault;
   // Per mode, the terminal that closes the section its states read in;
   // `kNoToken` where they read in none, or in several.
@@ -254,6 +254,7 @@ struct Packed {
   std::vector<std::uint16_t> solo;  // By terminal, its mode for checking a delayed tie.
   std::vector<bool> mixed;  // Terminals with both literal and pattern branches.
   std::vector<std::vector<std::uint32_t>> modeTies;
+  // The width of a mode's row of `lexWin`, and `lexFirst[mode * 256 + byte]`.
   std::uint32_t winRow = 0;
   std::vector<std::uint32_t> lexFirst;
   std::vector<WordPath> wordPaths;
@@ -355,9 +356,8 @@ struct PrefixPredictions {
     std::unordered_map<std::uint64_t, Site> sites;
     std::vector<Bits> tied;
     std::vector<std::uint32_t> readerOf;
-    struct Visit { std::uint32_t generation = 0; bool plain = false; };
-    std::vector<Visit> visited;
-    std::uint32_t generation = 0;
+    VisitMarks visited;
+    std::vector<bool> plain;
     std::vector<std::vector<std::uint32_t>> actions;
     // By reader's stack, the frames under it last; the parts of rows, each once.
     std::map<std::vector<std::uint32_t>, Row> rows;

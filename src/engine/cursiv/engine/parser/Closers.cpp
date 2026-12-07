@@ -38,14 +38,10 @@ Closers closers(const Cfg& cfg, const LrAutomaton& automaton) {
   std::vector<std::uint64_t> yield(nnts, kInf);
   std::vector<bool> ending(nterms, false);
   for (const Region& region : cfg.regions) ending[region.end] = true;
-  std::vector<std::vector<std::uint32_t>> readers(nnts);
+  const auto readers = cfg.productionUsers();
   std::vector<std::uint32_t> unpriced(nprods, 0);
-  for (std::uint32_t p = 0; p < nprods; ++p)
-    for (const Symbol s : prods[p].rhs)
-      if (!is_terminal(s)) {
-        readers[index_of(s)].push_back(p);
-        ++unpriced[p];
-      }
+  for (const auto& users : readers)
+    for (const std::uint32_t p : users) ++unpriced[p];
   const auto yield_of = [&](Symbol s) {
     return is_terminal(s) ? std::uint64_t{1} : yield[index_of(s)];
   };

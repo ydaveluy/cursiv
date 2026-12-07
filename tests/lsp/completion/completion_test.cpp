@@ -797,7 +797,7 @@ cursiv::engine::Exit with_length_guard(cursiv::engine::Explorer& x) {
   auto& m = x.text;
   if (m.ended == guardedTerminal && x.tok.terminal() == guardedTerminal &&
       x.tok.end == m.end && !m.check(accepts_length, x.at, x.at, x.tok, x.indented))
-    return x.refused(x.tok);
+    return refused(x, x.tok);
   return unguardedExplore(x);
 }
 

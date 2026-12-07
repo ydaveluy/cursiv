@@ -237,22 +237,6 @@ struct Machine {
     resume = 2 * under();
     return Exit::shifted;
   }
-  Exit refused(Token held) {
-    tok = held;
-    resume = 2 * under() + 1;
-    return Exit::refused;
-  }
-
-  // A run stopped on a token its state has `count` actions for, each a
-  // resume point from `first` on: it goes on from the one chosen.
-  [[gnu::cold]] CURSIV_NOINLINE Exit split(Token held, std::uint32_t first, std::uint32_t count,
-                                         std::uint32_t reread = 0) {
-    refused(held);
-    arms = first;
-    armCount = count;
-    rereads = reread;
-    return Exit::split;
-  }
 
   // Room for what one step of the states writes: a frame, a record, or both.
   // A step without it makes it out of line, then is taken again.
@@ -843,6 +827,26 @@ struct Machine {
   Frame small[kSmallStack];
   ~Machine();
 };
+
+// A run of machine `m` stopped on the token in hand: it goes on from the state on top.
+template <class M>
+Exit refused(M& m, Token held) {
+  m.tok = held;
+  m.resume = 2 * m.under() + 1;
+  return Exit::refused;
+}
+
+// A run stopped on a token its state has `count` actions for, each a
+// resume point from `first` on: it goes on from the one chosen.
+template <class M>
+[[gnu::cold]] CURSIV_NOINLINE Exit split_on(M& m, Token held, std::uint32_t first,
+                                            std::uint32_t count, std::uint32_t rereads = 0) {
+  refused(m, held);
+  m.arms = first;
+  m.armCount = count;
+  m.rereads = rereads;
+  return Exit::split;
+}
 
 inline TextOffset Token::begin(const Machine& m, bool matching) const {
   if (matching && (head & kWide)) [[unlikely]] return m.matchTies->wide.values[head >> kGroupShift]->first;

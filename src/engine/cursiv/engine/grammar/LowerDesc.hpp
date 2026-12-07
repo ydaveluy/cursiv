@@ -53,8 +53,8 @@ struct MemberDesc {
 };
 
 // An action as data. `name` is the class built or closed, the rule
-// converted, or a `doc`'s text, and `type` that class; `feature` names the member written, which
-// `member` describes; `narrow` is the class a reference site narrows to. A
+// converted, or a `doc`'s text, and `type` that class; `member` describes the
+// member written; `narrow` is the class a reference site narrows to. A
 // conversion says whether its rule is a terminal or a data rule, and what
 // its converter gives.
 enum class Converts : std::uint8_t { nothing, text, value, pass };

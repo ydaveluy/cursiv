@@ -29,7 +29,7 @@ keyword, use `option(flag<&Decl::isStatic>(kw<"static">))`.
 | `a character class matches no character` | Give the class at least one character. |
 | `a trivia rule is not a terminal` | Use terminals for whitespace and comments. |
 | `which its trivia scope passes` | The rule asks for a token it skips. Remove that call or change its trivia scope. |
-| `could follow either setting` | Make the alternatives agree on which trivia to keep or skip before their shared token. |
+| `could follow either setting` | Make the alternatives, or the first and later turns of a repetition, agree on which trivia to keep or skip before their shared token. |
 | `is a second indent or dedent terminal` | Declare each indentation terminal only once. |
 | `with its tag is not set on every path` | Set the `mark<>` on every path that reaches the `same<>` of its tag. |
 | `an indentation bracket is not one token` | Name each opening or closing bracket by its token, using a choice for several spellings. |
@@ -50,9 +50,8 @@ in parentheses. The following excerpts identify the part to simplify.
 | `a call to a rule`, `a construct only a rule reads` | Move that expression into a parser rule. A terminal matches a single token. |
 | `more than four tags of marks in one terminal`, `a mark in a repetition counted past what the lexer unrolls` | Use fewer capture tags or move the capture outside the counted repetition. |
 | `conditions nested too deep`, `a condition that reads too far past the token` | Flatten nested lookaheads or shorten the tested text. |
-| `a keyword's test inside a condition`, `a condition inside a condition that reads too far`, `a condition with unbounded lookahead` | Shorten the lookahead or test it once in the enclosing rule. |
+| `a condition with unbounded lookahead` | Shorten the lookahead or test it once in the enclosing rule. |
 | `too many conditions left to read`, `an end reached while a condition waits` | Reduce overlapping lookaheads or move the condition to a rule. |
-| `a closer with a guard or in either case`, `a condition inside a closer's condition`, `a closer that is no literal`, `a run with no closer` | Use a distinct literal delimiter or simplify the closing condition. |
 
 ## Sections and conditions
 
@@ -131,7 +130,7 @@ for examples.
 | `the terminals are too large for one lexer`, `the terminals need more than 65534 lexer states`, `the terminals end in too many ways for one lexer`, `the automaton has too many transitions` | Simplify overlapping terminal patterns or move choices between tokens into rules. |
 | `the terminals start in too many ways for one lexer` | Reuse terminal definitions and reduce the literals and keywords that begin with different text. |
 | `the grammar has too many ties of terminals` | Reduce the terminals that can read the same text in one place. |
-| `the grammar has too many kernels`, `the grammar takes too many kinds of steps`, `the grammar takes too many unit reductions`, `a rule is called from too many kinds of places`, `a state has too many actions on one token` | The parser tables are full. Lower the [state limit](cmake.md#cursiv_generate_language), or merge rules that differ only in the node they build. |
+| `the grammar has too many kernels`, `the grammar takes too many kinds of steps`, `the grammar takes too many unit reductions`, `a rule is called from too many kinds of places`, `a state has too many actions on one token`, `the grammar predicts its splits in too many ways` | The parser tables are full. Lower the [state limit](cmake.md#cursiv_generate_language), or merge rules that differ only in the node they build. |
 | `the grammar has too many records`, `the grammar publishes too many actions`, `the grammar names too many members and rules`, `the grammar names too many AST classes or members` | The grammar holds more rules, properties or directives than the tables can number; a grammar publishes at most 16384 actions. Factor repeated directives into named rules. |
 | `a reference narrows to too many classes` | Narrow the target types of the reference, or give them a common base. |
 

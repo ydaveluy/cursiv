@@ -516,8 +516,8 @@ bool Machine::tied(Token tok, std::uint32_t tie) const {
 
 bool Machine::reads_as(Token tok, std::uint32_t mode, std::uint16_t terminal) {
   const char* const begin = src + tok.begin(*this);
-  // A matcher may start before the first byte if the DFA root has an accept set.
-  if (begin < tok.end && begin < mark && t.lexStates[1].accept == 0) {
+  // A token whose first byte leads to no end of `terminal` is not read again.
+  if (begin < tok.end && begin < mark) {
     const auto state = t.transition(1, t.byteClass[byte_at(begin)]);
     if (!t.inSet(t.lexStates[state].reach, terminal)) return false;
   }
@@ -594,9 +594,9 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode, std::uint32_t st
                          const char* q, Held held) {
   const LexBlocks win = t.modes[mode].win;
   const std::uint8_t* const onward = t.modes[mode].onward;
-  // Failed walks sort before the matcher's places and the runs: none is noted
-  // where the first stretch is one of theirs.
-  const bool noted = !stretches.empty() && stretches.begin()->first >> 48 < kMatchState;
+  // Failed walks sort before the reserved modes, the lowest `kMatched`: none is
+  // noted where the first stretch has a reserved mode.
+  const bool noted = !stretches.empty() && stretches.begin()->first >> 48 < kMatched;
   if constexpr (kMatching) {
     if (matchedOf.empty()) matchedOf.resize(t.terminalCount);
     for (const Matched& read : matchedHere) matchedOf[read.terminal][read.literal] = 0;
@@ -605,7 +605,7 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode, std::uint32_t st
   const char* entered = q;
   // Past a state no terminal of the mode goes on from, the automaton only
   // reads for other modes.
-  bool more = ((onward[state >> 3] >> (state & 7)) & 1) != 0;
+  bool more = lex_continues(onward, state);
   for (;;) {
     // The matcher reads the terminals whose first bytes end here; the
     // automaton's are read as they end.
@@ -664,7 +664,7 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode, std::uint32_t st
         break;
       }
     }
-    more = ((onward[state >> 3] >> (state & 7)) & 1) != 0;
+    more = lex_continues(onward, state);
     if (!more) continue;
     if (const std::uint8_t run = t.lexRun[state]; run != 0) {
       // A short run is read here, a long one by its scanner.

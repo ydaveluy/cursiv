@@ -55,8 +55,9 @@ struct Overspent {};
 
 void Matching::charge() {
   throwIfCancelled(_machine->stop);
+  const std::uint32_t steps = std::exchange(_steps, 0);
   if (Machine::Matchings* const all = _machine->matchings.get();
-      all != nullptr && (all->spent += 1024) > kStepsPerByte * (all->reach - all->from + 1) + kSteps)
+      all != nullptr && (all->spent += steps) > kStepsPerByte * (all->reach - all->from + 1) + kSteps)
     throw Overspent{};
 }
 
@@ -209,6 +210,7 @@ void Matching::run(Machine& m) {
       state = std::exchange(_alone.state, 0);
       p = src + _alone.at;
     }
+    const char* from = p;
     const char* limit = stride(m, p);
     while (state != 0) {
       const MatchState here = a.states[state];
@@ -224,8 +226,10 @@ void Matching::run(Machine& m) {
         if (p < bound) p = m.t.runScanners[run](m.t.runSets + run * 256u, p, bound);
         if (p >= bound) p = m.run_on(run, p);
       }
-      if (p >= limit) [[unlikely]]
-        if (m.observe_end(p == end) || !passes(m, th, state, p, limit)) break;
+      if (p >= limit) [[unlikely]] {
+        m.matchings->reach = std::max(m.matchings->reach, static_cast<TextOffset>(p - src));
+        if (m.observe_end(p == end) || !passes(m, th, state, p, from, limit)) break;
+      }
       state = a.next.at(here.row, a.byteClass[byte_at(p++)]);
     }
     m.matchings->reach = std::max(m.matchings->reach, static_cast<TextOffset>(p - src));

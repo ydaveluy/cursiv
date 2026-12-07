@@ -442,7 +442,7 @@ struct Explorer : Reading {
   }
   CURSIV_ALWAYS_INLINE std::uint32_t under(std::uint32_t depth = 0) const {
     if (!depth) return stacks.state(node);
-    const auto below = stacks.down<true>(node, depth, options.routes);
+    const auto below = stacks.down<true>(node, depth, options.routes, options.keepShift);
     return below == kNoStack ? kNoStack : stacks.state(below);
   }
   CURSIV_ALWAYS_INLINE NodeCount here(std::uint32_t production) {
@@ -477,19 +477,6 @@ struct Explorer : Reading {
   // Makes the node of the token taken; `Exit::joined` where what is read on
   // from it is read already.
   CURSIV_NOINLINE Exit shifted();
-  Exit refused(Token held) {
-    tok = held;
-    resume = 2 * under() + 1;
-    return Exit::refused;
-  }
-  [[gnu::cold]] CURSIV_NOINLINE Exit split(Token held, std::uint32_t first, std::uint32_t count,
-                                         std::uint32_t reread = 0) {
-    refused(held);
-    arms = first;
-    armCount = count;
-    rereads = reread;
-    return Exit::split;
-  }
 
   // Where its nodes stand: the text read, past the tokens with no text.
   [[nodiscard]] TextOffset read() const {
