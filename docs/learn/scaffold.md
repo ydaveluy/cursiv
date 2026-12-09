@@ -9,7 +9,7 @@ Download the scaffolder and create a language named `MyLang`. The first build
 also downloads Cursiv and its dependencies.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/ydaveluy/cursiv/main/docs/cursiv-new.cmake
+curl -fsSLO https://ydaveluy.github.io/cursiv/cursiv-new.cmake
 cmake -DNAME=MyLang -P cursiv-new.cmake
 cd mylang
 cmake -B build

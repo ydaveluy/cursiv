@@ -18,7 +18,7 @@ area(2);
 Create a project named `Calc`, as in [Create a project](scaffold.md):
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/ydaveluy/cursiv/main/docs/cursiv-new.cmake
+curl -fsSLO https://ydaveluy.github.io/cursiv/cursiv-new.cmake
 cmake -DNAME=Calc -P cursiv-new.cmake
 cd calc
 ```

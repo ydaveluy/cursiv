@@ -70,7 +70,7 @@ run the [language benchmark](benchmarks/README.md) included in each project.
 With the [required tools](learn/index.md#before-you-start) installed, run:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/ydaveluy/cursiv/main/docs/cursiv-new.cmake
+curl -fsSLO https://ydaveluy.github.io/cursiv/cursiv-new.cmake
 cmake -DNAME=MyLang -P cursiv-new.cmake
 cd mylang
 cmake -B build

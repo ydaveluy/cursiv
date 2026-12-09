@@ -1,18 +1,18 @@
-# Run: cmake -DCURSIV_TAG=<tag> -P cmake/GenerateScaffold.cmake
-# Packs the project templates and shared configuration into docs/cursiv-new.cmake.
+# Run: cmake -DOUT=<path> [-DCURSIV_TAG=<tag>] -P cmake/GenerateScaffold.cmake
+# Packs the project templates and shared configuration into the scaffolder
+# that the documentation site publishes.
 cmake_minimum_required(VERSION 3.14)
 
 if(NOT DEFINED CURSIV_TAG)
   set(CURSIV_TAG "main")
 endif()
 
+if(NOT DEFINED OUT)
+  message(FATAL_ERROR "OUT is required: cmake -DOUT=<path> -P cmake/GenerateScaffold.cmake")
+endif()
+
 set(_root "${CMAKE_CURRENT_LIST_DIR}/..")
 set(_tpl_dir "${_root}/templates/project")
-# -DOUT=<path> writes elsewhere, which is how the freshness lane compares the
-# committed scaffolder against the templates without touching it.
-if(NOT DEFINED OUT)
-  set(OUT "${_root}/docs/cursiv-new.cmake")
-endif()
 
 file(GLOB_RECURSE _files RELATIVE "${_tpl_dir}" "${_tpl_dir}/*")
 
@@ -55,9 +55,7 @@ set(_banner
 # GENERATED FILE -- DO NOT EDIT.
 # Produced by cmake/GenerateScaffold.cmake from cmake/cursiv-new.cmake.in and
 # templates/project/, CMakePresets.json, cmake/wasi.cmake,
-# cmake/wasi-platform.cmake and tools/fetch-wasi-sdk.cmake. Edit those and
-# regenerate:
-#   cmake -DCURSIV_TAG=main -P cmake/GenerateScaffold.cmake
+# cmake/wasi-platform.cmake and tools/fetch-wasi-sdk.cmake.
 # =============================================================================
 ")
 file(WRITE "${OUT}" "${_banner}${_head}\n${_body}\n_cursiv_new_finish()\n")

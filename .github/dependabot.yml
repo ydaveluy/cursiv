@@ -10,13 +10,13 @@ updates:
       actions:
         patterns:
           - "*"
-  # The demo page and the example extensions, each folder's updates grouped in
-  # one pull request a week. The project template is synced by hand, since its
-  # packed copy is generated.
+  # The demo page, the example extensions and the template's extension, each
+  # folder's updates grouped in one pull request a week.
   - package-ecosystem: npm
     directories:
       - /docs/demo
       - /examples/*/vscode
+      - /templates/project/vscode
     schedule:
       interval: weekly
     ignore:

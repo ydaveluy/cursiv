@@ -117,19 +117,6 @@ mkdocs build --strict
 
 Run `mkdocs serve` to preview the site locally.
 
-## Update the scaffolder
-
-After editing `templates/project/`, `CMakePresets.json`, `cmake/wasi.cmake`,
-`cmake/wasi-platform.cmake`, `tools/fetch-wasi-sdk.cmake` or
-`cmake/cursiv-new.cmake.in`, regenerate the distributed script:
-
-```sh
-cmake -DCURSIV_TAG=main -P cmake/GenerateScaffold.cmake
-```
-
-Include the regenerated `docs/cursiv-new.cmake` in the change; do not edit it
-directly.
-
 ## Measure performance
 
 The GCC 16, Clang 22 and threaded WASI release jobs in CI save the

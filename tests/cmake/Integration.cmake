@@ -65,7 +65,7 @@ if(TARGET cursivAllocator)
   endif()
 endif()
 
-# A language made by `docs/cursiv-new.cmake`, then a project outside this tree
+# A language made by the packed scaffolder, then a project outside this tree
 # that fetches Cursiv and joins that build: Cursiv is compiled once for both.
 # Host only: the tests configure other CMake projects.
 if(NOT CMAKE_CROSSCOMPILING)
@@ -77,7 +77,6 @@ if(NOT CMAKE_CROSSCOMPILING)
   # The new language, taken through its README: configure, generate,
   # configure, build, parse. Its build takes every core: it runs alone.
   add_test(NAME scaffold_test COMMAND ${CMAKE_COMMAND}
-      -DSCAFFOLD=${CURSIV_SOURCE_ROOT}/docs/cursiv-new.cmake
       -DGENERATE=${CURSIV_SOURCE_ROOT}/cmake/GenerateScaffold.cmake
       -DWORK=${_scaffold}
       -DCURSIV=${CURSIV_SOURCE_ROOT}

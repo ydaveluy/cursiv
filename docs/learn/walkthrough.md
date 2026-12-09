@@ -6,7 +6,7 @@ references and a validation check. With the
 `Recipe`:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/ydaveluy/cursiv/main/docs/cursiv-new.cmake
+curl -fsSLO https://ydaveluy.github.io/cursiv/cursiv-new.cmake
 cmake -DNAME=Recipe -P cursiv-new.cmake
 cd recipe
 ```

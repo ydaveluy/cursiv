@@ -56,7 +56,7 @@ MSYS2 CLANG64 on Windows, and Apple Clang from Xcode 26.4 or later on macOS.
 Create a language project, build it and parse its sample document:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/ydaveluy/cursiv/main/docs/cursiv-new.cmake
+curl -fsSLO https://ydaveluy.github.io/cursiv/cursiv-new.cmake
 cmake -DNAME=MyLang -P cursiv-new.cmake
 cd mylang
 cmake -B build -DCMAKE_BUILD_TYPE=Release

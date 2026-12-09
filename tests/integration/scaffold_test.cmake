@@ -1,4 +1,4 @@
-# Runs `docs/cursiv-new.cmake`, then configures, builds and tests the project
+# Packs and runs the scaffolder, then configures, builds and tests the project
 # as its README says, from a tree with nothing generated in it, then against
 # the installed package.
 cmake_minimum_required(VERSION 3.30)
@@ -14,19 +14,10 @@ function(_step what)
   endif()
 endfunction()
 
-# The published scaffolder is packed from the templates: this catches a
-# template edited without repacking.
-_step("repacking the scaffolder" ${CMAKE_COMMAND} -DOUT=${WORK}/packed.cmake
-      -P ${GENERATE})
-execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files --ignore-eol
-                        ${WORK}/packed.cmake ${SCAFFOLD} RESULT_VARIABLE _rc)
-if(NOT _rc EQUAL 0)
-  execute_process(COMMAND git diff --no-index -U0 -- ${SCAFFOLD} ${WORK}/packed.cmake
-                  OUTPUT_VARIABLE _diff ERROR_QUIET)
-  string(SUBSTRING "${_diff}" 0 2000 _diff)
-  message(FATAL_ERROR "${SCAFFOLD} is behind templates/project: repack it with "
-                      "cmake -P cmake/GenerateScaffold.cmake\n${_diff}")
-endif()
+# The scaffolder as the documentation site publishes it, packed from the
+# templates.
+set(SCAFFOLD ${WORK}/cursiv-new.cmake)
+_step("packing the scaffolder" ${CMAKE_COMMAND} -DOUT=${SCAFFOLD} -P ${GENERATE})
 
 # A name can be lexically valid yet reserve the generated namespace in C++.
 foreach(_name IN ITEMS Class Foo__Bar _Hidden)
