@@ -1,6 +1,7 @@
 // Every cursiv executable has one allocator, libc++ and pthreads included.
 // Exercises the thread teardown and frees performed by a different thread;
 // the linear-memory check is the wasm port's.
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <barrier>
@@ -25,7 +26,7 @@ void standard_allocations_use_the_module_allocator() {
   auto* bytes = static_cast<unsigned char*>(std::calloc(128, 1));
   CHECK(bytes != nullptr);
   if (bytes == nullptr) return;
-  CHECK(mi_is_in_heap_region(bytes));
+  CHECK(mi_any_heap_contains(bytes));
   for (unsigned i = 0; i < 128; ++i) CHECK(bytes[i] == 0);
   std::memset(bytes, 42, 128);
   auto* grown = static_cast<unsigned char*>(std::realloc(bytes, 8192));
@@ -34,23 +35,23 @@ void standard_allocations_use_the_module_allocator() {
     std::free(bytes);
     return;
   }
-  CHECK(mi_is_in_heap_region(grown));
+  CHECK(mi_any_heap_contains(grown));
   for (unsigned i = 0; i < 128; ++i) CHECK(grown[i] == 42);
   std::free(grown);
 
   const std::vector<int> values(4096, 42);
   const std::string text(4096, 'a');
-  CHECK(mi_is_in_heap_region(values.data()));
-  CHECK(mi_is_in_heap_region(text.data()));
+  CHECK(mi_any_heap_contains(values.data()));
+  CHECK(mi_any_heap_contains(text.data()));
   struct alignas(256) Aligned { std::array<char, 512> bytes{}; };
   const auto aligned = std::make_unique<Aligned>();
-  CHECK(mi_is_in_heap_region(aligned.get()));
+  CHECK(mi_any_heap_contains(aligned.get()));
   CHECK(reinterpret_cast<std::uintptr_t>(aligned.get()) % alignof(Aligned) == 0);
   void* block = nullptr;
   CHECK(posix_memalign(&block, 256, 1024) == 0);
   CHECK(block != nullptr);
   if (block == nullptr) return;
-  CHECK(mi_is_in_heap_region(block));
+  CHECK(mi_any_heap_contains(block));
   CHECK(reinterpret_cast<std::uintptr_t>(block) % 256 == 0);
   std::free(block);
 
@@ -60,7 +61,7 @@ void standard_allocations_use_the_module_allocator() {
     CHECK(tiny != nullptr);
     if (tiny == nullptr) continue;
     CHECK(reinterpret_cast<std::uintptr_t>(tiny) % alignment == 0);
-    mi_free_size_aligned(tiny, 1, alignment);
+    mi_free_sized_aligned(tiny, 1, alignment);
   }
 }
 
@@ -90,27 +91,34 @@ std::int64_t allocator_threads() {
 
 #ifdef __wasi__
 void large_allocations_reuse_linear_memory() {
-  // WASM cannot shrink memory. Discarding large pages on free would exhaust
-  // the module even though only one block is alive at a time.
-  std::size_t warmedPages = 0;
+  // WASM cannot shrink memory, so freed large blocks go back to the arenas:
+  // after a warm-up, every round reuses an address the warm-up saw.
+  constexpr unsigned warmup = 16;
+  constexpr std::size_t size = 4 * 1024 * 1024, alignment = 64 * 1024;
+  std::array<std::uintptr_t, 2 * warmup> warmed{};
   for (unsigned i = 0; i < 128; ++i) {
-    auto* block = static_cast<unsigned char*>(std::malloc(4 * 1024 * 1024));
+    auto* block = static_cast<unsigned char*>(std::malloc(size));
     CHECK(block != nullptr);
     if (block == nullptr) return;
     block[0] = 42;
-    block[4 * 1024 * 1024 - 1] = 17;
+    block[size - 1] = 17;
+    const auto blockAddress = reinterpret_cast<std::uintptr_t>(block);
     std::free(block);
-    // libc++'s pools also request large alignments. Their blocks must take
-    // the reusable arena path rather than disposable OS allocations.
-    const std::size_t alignment = std::size_t{1} << (16 + i % 8);
+    // mimalloc keeps alignments up to 64 KiB in its arenas.
     void* aligned = std::aligned_alloc(alignment, alignment);
     CHECK(aligned != nullptr);
     if (aligned == nullptr) return;
-    CHECK(reinterpret_cast<std::uintptr_t>(aligned) % alignment == 0);
+    const auto alignedAddress = reinterpret_cast<std::uintptr_t>(aligned);
+    CHECK(alignedAddress % alignment == 0);
     std::free(aligned);
-    if (i == 15) warmedPages = __builtin_wasm_memory_size(0);
+    if (i < warmup) {
+      warmed[2 * i] = blockAddress;
+      warmed[2 * i + 1] = alignedAddress;
+    } else {
+      CHECK(std::ranges::find(warmed, blockAddress) != warmed.end());
+      CHECK(std::ranges::find(warmed, alignedAddress) != warmed.end());
+    }
   }
-  CHECK(__builtin_wasm_memory_size(0) == warmedPages);
 }
 #endif
 

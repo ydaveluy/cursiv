@@ -30,7 +30,7 @@ if(_allocator_flags MATCHES "[-/]fsanitize=")
 endif()
 
 include(FetchContent)
-set(_mimalloc_revision 1c842769cd1ef35f044f659804806505b58f0b48) # v3.7.1
+set(_mimalloc_revision d152301e379fd5040408a9a1f60b4b0db9811ab4) # v3.7.2
 set(_mimalloc_dir "cursiv_mimalloc-${_mimalloc_revision}")
 if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
   # A changed WASI patch gets fresh sources, never a tree an older one patched.
@@ -81,7 +81,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
       # Even very large blocks need recyclable arenas: WASM cannot release an
       # OS allocation. mimalloc clamps this KiB limit to its 32-bit arena size.
       MI_DEFAULT_ARENA_MAX_OBJECT_SIZE=2097152)
-  # mimalloc's locks, the one around memory growth included, need pthreads.
+  # Thread exit and the lock around memory growth need pthreads.
   if(CURSIV_WASI_THREADS)
     target_compile_definitions(cursivAllocator PRIVATE MI_USE_PTHREADS=1)
   endif()

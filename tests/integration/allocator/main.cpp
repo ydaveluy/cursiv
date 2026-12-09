@@ -11,7 +11,7 @@ int main() {
       cursiv::TextDocument::create("file:///test", "test", 1, "hello\n");
 #ifdef EXPECT_MIMALLOC
   void* allocation = std::malloc(128);
-  const bool owned = mi_is_in_heap_region(allocation);
+  const bool owned = mi_any_heap_contains(allocation);
   std::free(allocation);
   if (!owned) return 1;
 #endif

@@ -1,5 +1,5 @@
 diff --git a/src/prim/wasi/prim.c b/src/prim/wasi/prim.c
-index 9c9ec5e4..bc0b6a23 100644
+index e1d22e3f..27d44da7 100644
 --- a/src/prim/wasi/prim.c
 +++ b/src/prim/wasi/prim.c
 @@ -67,8 +67,34 @@ int _mi_prim_free(void* addr, size_t size ) {
@@ -38,7 +38,7 @@ index 9c9ec5e4..bc0b6a23 100644
    if (try_alignment <= 1) {
      // `sbrk` is not thread safe in general so try to protect it (we could skip this on WASM but leave it in for now)
      #if MI_USE_PTHREADS
-@@ -304,6 +330,43 @@ bool _mi_prim_random_buf(void* buf, size_t buf_len) {
+@@ -299,6 +325,43 @@ bool _mi_prim_random_buf(void* buf, size_t buf_len) {
  // Thread init/done
  //----------------------------------------------------------------
  
@@ -51,7 +51,7 @@ index 9c9ec5e4..bc0b6a23 100644
 +
 +static void mi_pthread_done(void* value) {
 +  if (value!=NULL) {
-+    _mi_thread_done((mi_theap_t*)value);
++    _mi_thread_done(mi_ptr_signed_from_ptr(mi_theap_t,value));
 +  }
 +}
 +
@@ -70,10 +70,10 @@ index 9c9ec5e4..bc0b6a23 100644
 +  }
 +}
 +
-+void _mi_prim_thread_associate_default_theap(mi_theap_t* theap) {
++void _mi_prim_thread_associate_default_theap(mi_ptr_signed(mi_theap_t) theap) {
 +  pthread_key_t key = mi_atomic_load_relaxed(&_mi_heap_default_key);
 +  if (key != MI_PTHREAD_KEY_INVALID) {  // can happen during recursive invocation on freeBSD
-+    pthread_setspecific(key, theap);
++    pthread_setspecific(key, mi_ptr_signed_as_ptr(void,theap));
 +  }
 +}
 +
@@ -82,7 +82,7 @@ index 9c9ec5e4..bc0b6a23 100644
  void _mi_prim_thread_init_auto_done(void) {
    // nothing
  }
-@@ -316,6 +379,8 @@ void _mi_prim_thread_associate_default_theap(mi_theap_t* theap) {
+@@ -311,6 +374,8 @@ void _mi_prim_thread_associate_default_theap(mi_ptr_signed(mi_theap_t) theap) {
    MI_UNUSED(theap);
  }
  
