@@ -12,6 +12,7 @@
 #include <memory>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -88,6 +89,19 @@ struct Indented {
 
 CURSIV_ALWAYS_INLINE inline unsigned byte_at(const char* p) {
   return static_cast<unsigned char>(*p);
+}
+
+// Whether the `N` bytes at `p`, with the bits of `bits` set, are `lower`.
+template <std::size_t N>
+CURSIV_ALWAYS_INLINE inline bool folded_equal(const char* p, const char* lower, const char* bits) {
+  using Word = std::conditional_t<N == 8, std::uint64_t,
+                                  std::conditional_t<N == 4, std::uint32_t, std::uint16_t>>;
+  static_assert(N == sizeof(Word));
+  Word text, want, set;
+  std::memcpy(&text, p, N);
+  std::memcpy(&want, lower, N);
+  std::memcpy(&set, bits, N);
+  return (text | set) == want;
 }
 
 #if defined(__SSE2__) || defined(__wasm_simd128__)

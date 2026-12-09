@@ -994,14 +994,26 @@ class Emitter {
 
   // The tests that the text at `p` spells `text` past its first byte, which
   // the case read: pieces of a power of two bytes, one load each, the last
-  // one over the end of the one before.
+  // one over the end of the one before. A folded letter is read with its
+  // case bit set.
   static void spells(std::string_view text, bool folded, std::vector<std::string>& tests) {
-    if (!folded && text.size() > 2) {
+    if (text.size() > 2) {
       const auto piece = std::min<std::size_t>(std::bit_floor(text.size() - 1), 8);
       for (std::size_t at = 1; at < text.size(); at += piece) {
         at = std::min(at, text.size() - piece);
-        tests.push_back("::std::memcmp(p + " + std::to_string(at) + ", " +
-                        cpp_literal(text.substr(at, piece)) + ", " + std::to_string(piece) + ") == 0");
+        std::string lower(text.substr(at, piece));
+        std::string bits(piece, '\0');
+        for (std::size_t i = 0; i < piece; ++i) {
+          const unsigned c = static_cast<unsigned char>(lower[i]);
+          if (!folded || (c | 0x20u) - 'a' >= 26u) continue;
+          lower[i] = static_cast<char>(c | 0x20u);
+          bits[i] = 0x20;
+        }
+        tests.push_back(bits.find('\x20') == std::string::npos
+                            ? "::std::memcmp(p + " + std::to_string(at) + ", " + cpp_literal(lower) +
+                                  ", " + std::to_string(piece) + ") == 0"
+                            : "folded_equal<" + std::to_string(piece) + ">(p + " + std::to_string(at) +
+                                  ", " + cpp_literal(lower) + ", " + cpp_literal(bits) + ")");
       }
       return;
     }
