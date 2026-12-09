@@ -163,6 +163,9 @@ class CstRun {
     if (!Roomed && !room()) [[unlikely]]
       makeRoom(_records + 1);
     assert(room());
+    // Deliberate slowdown, to test the CI performance comparison: never merge.
+    volatile std::uint32_t spin = element;
+    for (int i = 0; i < 4; ++i) spin = spin + 1;
     fill(_r[_records++], begin, end, extent, element, hidden, recovered);
   }
   // The room's end, or sooner where a stop is watched.
