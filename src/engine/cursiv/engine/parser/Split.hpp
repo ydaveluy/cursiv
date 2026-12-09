@@ -19,7 +19,7 @@ namespace cursiv::engine {
 
 // The actions a split reads on with: of the `count` from `first`, its
 // ordinary ones where one `takes` the token in hand, else the last
-// `rereads`, its lexical fallbacks.
+// `rereads`, its fallbacks: its implied tokens, then its lexical ones.
 struct Followed {
   std::uint32_t begin, end;
   bool fallback;
@@ -91,7 +91,7 @@ using Owed = std::array<TextOffset, kValidateShifts>;
 
 // Reads ahead from a state that has the `count` actions from `first` on for
 // `tok`, on top of `stack` and the states `above` it, the text read up to
-// `at` at indentation `indented`. The last `rereads` actions are lexical
+// `at` at indentation `indented`. The last `rereads` actions are its
 // fallbacks. `plan` gains the action of each split the elected reading met,
 // in the order it met them: the first is this split's. Where the text refuses
 // every reading, they stop at the split where the furthest parts from one a

@@ -50,6 +50,21 @@ CURSIV_ALWAYS_INLINE inline bool take_result(AstBuilder& b, NodeId at, Result&& 
 template <class T>
 inline constexpr char value_tag = 0;
 
+// What converter `Cv` gives for `text`, record `at`'s. The built-in conversion
+// to an enum also takes the enumerator named in any letter case where each
+// token of the record was read so.
+template <class Cv>
+CURSIV_ALWAYS_INLINE inline auto convert_text(AstBuilder& b, NodeId at, std::string_view text) {
+  auto result = Cv::convert(text);
+  if constexpr (names_enumerator<Cv>()) {
+    using T = typename decltype(result.value)::value_type;
+    if (T named{}; !result && b.folds(at) &&
+                   detail::find_enumerator<T>(text, named, detail::enum_probes{}, &foldedEqual))
+      return decltype(result)::ok(named);
+  }
+  return result;
+}
+
 // The converter `Cv` run on what a record reads, `in`: its parts where it
 // takes them, else their text. False where it answered none.
 template <class Cv, std::size_t N, class Sink>
@@ -59,9 +74,9 @@ bool convert_parts(AstBuilder& b, NodeId id, std::span<const std::string_view, N
   else if constexpr (detail::ConvertsParts<Cv>)
     return take_result(b, id, Cv::convert(in), sink);
   else if constexpr (N == 1 && detail::ConvertsText<Cv>)
-    return take_result(b, id, Cv::convert(in.front()), sink);
+    return take_result(b, id, convert_text<Cv>(b, id, in.front()), sink);
   else if constexpr (detail::ConvertsText<Cv>)
-    return take_result(b, id, Cv::convert(b.join(in)), sink);
+    return take_result(b, id, convert_text<Cv>(b, id, b.join(in)), sink);
   else
     return take_result(b, id, Cv::convert(), sink);
 }
@@ -158,9 +173,7 @@ consteval AstValue value_slot() {
 }
 
 // What `text`, record `at`'s, gives a member of type `H` with no converter of
-// its own: its default conversion, else the string a class is built from. An
-// enum also takes the enumerator named in any letter case where each token of
-// the record was read so.
+// its own: its default conversion, else the string a class is built from.
 template <class H>
 CURSIV_ALWAYS_INLINE inline auto default_value(AstBuilder& b, NodeId at, std::string_view text) {
   if constexpr (!requires { default_converter<H>::convert(std::string_view{}); }) {
@@ -168,13 +181,7 @@ CURSIV_ALWAYS_INLINE inline auto default_value(AstBuilder& b, NodeId at, std::st
                   "a value member has a default conversion or is built from a string");
     return std::string(text);
   } else {
-    auto result = default_converter<H>::convert(text);
-    if constexpr (std::is_enum_v<H> && !detail::written_converter<H>()) {
-      if (H named{}; !result && b.folds(at) &&
-                     detail::find_enumerator<H>(text, named, detail::enum_probes{}, &foldedEqual))
-        return decltype(result)::ok(named);
-    }
-    return result;
+    return convert_text<default_converter<H>>(b, at, text);
   }
 }
 
@@ -201,6 +208,14 @@ CURSIV_ALWAYS_INLINE inline void read_value(AstBuilder& b, NodeId at, Sink&& sin
     if constexpr (reads) {
       if (!leaf.hasMatchedText()) [[unlikely]] return;
     } else if (text.empty() && leaf.isRecovered()) [[unlikely]] return;
+    // A decimal the default conversion reads is read here first.
+    if constexpr (std::is_void_v<Cv> && std::is_same_v<H, double> &&
+                  !detail::written_converter<H>()) {
+      if (double value = 0.0; detail::fast_decimal(text, value)) {
+        sink(value);
+        return;
+      }
+    }
     if constexpr (std::is_void_v<Cv>) {
       if constexpr (view)
         sink(text);
@@ -263,9 +278,7 @@ struct written_as<M, std::variant<As...>, Src> {
 
 // The write of a row that names a member.
 template <class R>
-struct RowWrite {
-  static constexpr AstWrite run = nullptr;
-};
+struct RowWrite;
 template <WriteKind K, class T, auto P, class N, class Src>
 struct RowWrite<Row<K, T, detail::field_tag<P>, N, Src>> {
   using F = detail::field_tag<P>;
@@ -603,12 +616,8 @@ CURSIV_NOINLINE NodeId direct_list(AstBuilder& b, NodeId first, const CstNode* n
   return id;
 }
 
-template <class Rows>
-struct AstWritesOf;
-template <class... Rs>
-struct AstWritesOf<TypeList<Rs...>> {
-  // One more than the rows: no array holds nothing.
-  static constexpr AstWrite kAll[sizeof...(Rs) + 1] = {RowWrite<Rs>::run...};
-};
+// The write of an action whose value never waits for a node of unknown
+// class: it takes nothing.
+inline bool unwritten(AstBuilder&, AstNode*, const Pending&) { return false; }
 
 }  // namespace cursiv::engine

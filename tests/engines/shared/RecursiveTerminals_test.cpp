@@ -290,6 +290,18 @@ void exercise(const cursiv::Parser& parser) {
   check(parser, "ping:", "i");
   check(parser, "ping:", "o");
   check(parser, "ping:", "io", false);
+  // A terminal the matcher reads by several branches is read by the one that reads furthest.
+  for (const auto& [text, read] : std::initializer_list<std::pair<std::string_view, std::string_view>>{
+           {"tagged:tag:()", "tag"}, {"tagged:tag;()", "tag"}, {"banged:b!;", "b!"}, {"banged:b;", "b"},
+           {"switched:off;", "off"}, {"switched:on;", "on"}}) {
+    const std::string source = "rightlinear:" + std::string(text);
+    const auto r = parser.parse(source);
+    const auto* node = r.valueAs<trightlinear::Node>();
+    CHECK((r.accepted && !r.cst().recovered() && r.diagnostics.empty() && node && node->text == read));
+  }
+  // A word of any level is read through the levels before it.
+  for (auto text : {"k0", "l0", "k5", "l7"}) check(parser, "level:", text);
+  check(parser, "level:", "k8", false);
   for (auto text : {"a", "ab", "aab", "aba", "abab", "abaab"})
     check(parser, "ambiguous:", text);
   for (auto text : {"ab!", "abb!", "aabb!", "abab!"})
@@ -317,6 +329,27 @@ void exercise(const cursiv::Parser& parser) {
   for (unsigned i = 0; i < 4000; ++i) many += "ab";
   check(parser, "recapture:", few + "z" + few);
   check(parser, "recapture:", many + "z" + many, false);
+  // Each terminal of the ring reads its own keyword, the other's and the nest.
+  for (auto text : {"ra", "rb", "(())"}) check(parser, "ring:", text);
+  for (auto text : {"rbx", "(()", "q"}) check(parser, "ring:", text, false);
+  // A condition asked again where its terminal is being read does not hold.
+  check(parser, "selfasked:", "on");
+  check(parser, "selfasked:", "a", false);
+  check(parser, "selfread:", "on");
+  check(parser, "selfread:", "onx", false);
+  check(parser, "led:", "aab");
+  check(parser, "asked:", "()q");
+  // Read alone or after another terminal, the same text gets the same answer.
+  check(parser, "torn:", "a!?", false);
+  check(parser, "tornends:", "a!?", false);
+  check(parser, "swapped:", "a!", false);
+  check(parser, "held:", "abc!");
+  check(parser, "selfnested:", "s" + std::string(2000, '(') + std::string(2000, ')'));
+  for (auto prefix : {"opening:", "selflevels:"})
+    check(parser, prefix, std::string(2000, '(') + std::string(2000, ')'));
+  std::string led;
+  for (unsigned i = 0; i < 2000; ++i) led += "ab";
+  check(parser, "pairs:", led + "!");
   for (auto prefix :
        {"run:", "sequence:", "ambiguous:", "alternative:", "reversed:",
         "seqalt:", "unicode:", "counted:", "variable:"})
@@ -331,9 +364,29 @@ void exercise(const cursiv::Parser& parser) {
   for (unsigned i = 0; i < 50000; ++i) pairs += "ab";
   check(parser, "sequence:", pairs);
 }
+
+// Two branches of a terminal that read the same text give a token of that
+// terminal alone.
+void a_terminal_does_not_tie_with_itself() {
+  using namespace cursiv::engine;
+  const auto& t = tlexbackends::generated::Suite::kTables;
+  const std::string source = "rightlinear:banged:b;";
+  cursiv::Cst cst(source);
+  cursiv::CstBuilder builder(cst);
+  Machine m(t, source, builder.stream(), cursiv::kNoCancel);
+  const char* const begin = m.src + std::string_view("rightlinear:banged:").size();
+  m.read_to(begin, t.terminalCount);
+  CHECK(t.drive(m) == Exit::refused);
+  m.read_to(m.src + source.size(), t.terminalCount);
+  const Token token = m.walk<true>(begin, t.stateMode[m.under()], 1, begin);
+  CHECK((token.end == begin + 1 && !token.hasGroup()));
+}
 }  // namespace
 
-void run() { exercise(*tlexbackends::generated::Suite::createParser()); }
+void run() {
+  exercise(*tlexbackends::generated::Suite::createParser());
+  a_terminal_does_not_tie_with_itself();
+}
 
 }  // namespace lex_right_linear_cases
 

@@ -107,22 +107,54 @@ void scanners(const cursiv::Parser& parser) {
   next.clear();
   parser.nextFeaturesAt(prefix.cst(), alternate.find(' '), alternate.size(), next);
   CHECK(std::ranges::any_of(next, [](const auto& f) { return f.property == "items"; }));
+  // Whether completion at `at`, the text resuming at `resume`, offers `word`.
+  const auto offers = [&](const auto& document, std::size_t at, std::size_t resume,
+                          std::string_view word) {
+    next.clear();
+    parser.nextFeaturesAt(document.cst(), at, resume, next);
+    return std::ranges::any_of(next, [&](const auto& f) {
+      const auto words = parser.getGrammar().terminalSpellings(f.feature);
+      return std::ranges::find(words, word) != words.end();
+    });
+  };
   // The parse that reads `a` is offered it in place of `a`; the one that
   // reads `ab` is offered it in place of `ab` where its condition holds.
   for (const std::string_view choice : {"scan:choose:: ab!", "scan:comma::, ab!", "scan:comma::, ab?"}) {
     const auto document = parser.parse(choice);
     CHECK(document.accepted && document.diagnostics.empty());
     const auto at = choice.rfind("ab");
-    const auto offers = [&](std::size_t resume, std::string_view word) {
-      next.clear();
-      parser.nextFeaturesAt(document.cst(), at, resume, next);
-      return std::ranges::any_of(next, [&](const auto& f) {
-        const auto words = parser.getGrammar().terminalSpellings(f.feature);
-        return std::ranges::find(words, word) != words.end();
-      });
-    };
-    CHECK(offers(at + 1, "a"));
-    CHECK(offers(at + 2, "ab") == choice.ends_with('?'));
+    CHECK(offers(document, at, at + 1, "a"));
+    CHECK(offers(document, at, at + 2, "ab") == choice.ends_with('?'));
+  }
+  // A scanner tells `Z` from the other bytes of its class wherever its guard stands.
+  for (const auto& [text, resume] : {std::pair<std::string_view, std::size_t>{"scan:guard:;", 11},
+                                     {"scan:guard:", 11},
+                                     {"scan:after:Z;", 13},
+                                     {"scan:keyed:Z;", 11}}) {
+    check(parser, std::string(text.substr(0, 11)) + "Z;", {"Z"});
+    const auto document = parser.parse(text);
+    next.clear();
+    parser.nextFeaturesAt(document.cst(), 11, resume, next);
+    CHECK(std::ranges::any_of(next, [](const auto& f) { return f.property == "items"; }));
+  }
+  // A scanner whose answer ends before the caret decides the text tried there.
+  for (const auto& [text, at] : {std::pair<std::string_view, std::size_t>{"scan:tie:D1xlong?", 16},
+                                 {"scan:literal:D0?", 15}})
+    CHECK(!offers(parser.parse(text), at, at, "!"));
+  // A scanner leaves open only the check that ran it, or one answered from
+  // what it found; a spelled terminal is offered by its own spellings alone.
+  for (const std::string_view text : {"scan:r", "scan:m"}) {
+    next.clear();
+    parser.nextFeaturesAt(parser.parse(text).cst(), 6, 6, next);
+    CHECK(next.empty());
+  }
+  check(parser, "scan:wide:D1x;!", {"D1x;"});
+  next.clear();
+  parser.nextFeaturesAt(parser.parse("scan:wide:!").cst(), 10, 10, next);
+  CHECK(std::ranges::any_of(next, [](const auto& f) { return f.property == "items"; }));
+  for (const std::string_view text : {"scan:dash:", "scan:dash:!"}) {
+    CHECK(!offers(parser.parse(text), 10, 10, "-b"));
+    CHECK(offers(parser.parse(text), 10, 10, "-") == (text.size() > 10));
   }
   check(parser, "scan:rank:tag:", {"tag"});
   for (const auto prefix : {"scan:pair:tag", "scan:reverse:tag"})

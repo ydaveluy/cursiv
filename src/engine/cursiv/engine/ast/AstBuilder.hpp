@@ -94,8 +94,9 @@ struct AstTables {
   std::uint32_t writeCount = 0;
   std::uint32_t recordCount = 0;
   std::uint32_t elementCount = 0;
-  // Per action, its write, null where it writes no member, and which of its
-  // member's narrowings a reference it writes carries, `kNoNarrow` for none.
+  // Per action, its write into a node of unknown class, one that takes
+  // nothing where no such node can take its value, and which of its member's
+  // narrowings a reference it writes carries, `kNoNarrow` for none.
   const AstWrite* writes = nullptr;
   const std::uint8_t* narrowOf = nullptr;
   // Per element, the conversions of its record's text and the value it

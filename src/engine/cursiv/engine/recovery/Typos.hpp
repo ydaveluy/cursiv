@@ -15,7 +15,7 @@ struct ModeLexer;
 
 // What a word read as a terminal it does not resemble costs: its deletion
 // and the terminal's insertion. What reading text again costs at least, the
-// least any edit does.
+// least any edit does but a deletion at the cost of a span.
 inline constexpr std::uint32_t kReplaceCost = 16;
 inline constexpr std::uint32_t kRereadCost = 4;
 

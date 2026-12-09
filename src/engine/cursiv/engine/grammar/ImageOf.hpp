@@ -36,9 +36,7 @@ inline constexpr const ImageStageDesc* kStageOf = nullptr;
 // on another.
 template <class T>
 constexpr std::string_view dump_type_name() {
-  if constexpr (std::is_same_v<T, bool> || std::is_same_v<T, char>)
-    return type_name<T>();
-  else if constexpr (std::is_integral_v<T>) {
+  if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, char>) {
     constexpr bool s = std::is_signed_v<T>;
     if constexpr (sizeof(T) == 1)
       return s ? "int8" : "uint8";

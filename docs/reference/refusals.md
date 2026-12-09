@@ -126,7 +126,7 @@ for examples.
 | `more LR states than LR_MAX_STATES allows` | Raise the [state limit](cmake.md#cursiv_generate_language), or set it to zero for no cap. |
 | `the grammar has too many nonterminals`, `a production has too many symbols` | Factor repeated expressions into named rules. After lowering, the grammar can hold up to 65535 nonterminals and a production can hold up to 65535 symbols. |
 | `the grammar has too many terminals`, `the grammar has too many sets of terminals`, `the grammar has too many lexer modes` | Reuse terminal definitions and simplify alternatives that expect different sets of tokens. |
-| `the grammar has too many trivia scopes` | Reduce the number of distinct trivia configurations. The limit is 64. |
+| `the grammar has too many trivia scopes` | Reduce the number of distinct trivia configurations. The grammar can hold up to 65535 trivia scopes. |
 | `the terminals are too large for one lexer`, `the terminals need more than 65534 lexer states`, `the terminals end in too many ways for one lexer`, `the automaton has too many transitions` | Simplify overlapping terminal patterns or move choices between tokens into rules. |
 | `the terminals start in too many ways for one lexer` | Reuse terminal definitions and reduce the literals and keywords that begin with different text. |
 | `the grammar has too many ties of terminals` | Reduce the terminals that can read the same text in one place. |

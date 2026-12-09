@@ -94,6 +94,17 @@ void pick(const Entry& entry, std::string_view text, std::string_view literal,
       at);
 }
 
+// The offsets in `text` of the hidden leaves its reading keeps; it reads clean.
+std::vector<std::size_t> hidden(const Entry& entry, std::string_view text) {
+  const std::string source = entry.source(text);
+  const auto r = conformance_test::parser().parse(source);
+  CHECK(clean(r));
+  std::vector<std::size_t> at;
+  for (const cursiv::NodeId leaf : hidden_leaves(r))
+    at.push_back(r.cst()[leaf].begin - entry.prefix.size());
+  return at;
+}
+
 // The steps the states take ahead to read `text`, or to repair it once they
 // refuse it.
 std::uint64_t steps(std::string_view text) {
@@ -871,6 +882,10 @@ int main() {
   expect(mergedLookahead, "a.b: [@c.d e.f]", true);
   const Entry expectedKeyword{"expectedkeyword:"};
   won(expectedKeyword, "REM ; REM junk\nabc", "REM", "abc");
+  won(expectedKeyword, "1REM ; REM junk\nabc", "REM", "abc");
+  won(expectedKeyword, "2REM ; REM junk\nabc", "REM", "abc");
+  won(expectedKeyword, "3REM ; REM junk\nabc", "REM", "abc");
+  won(expectedKeyword, "3? ; abc", "?", "abc");
   // ...beyond ASCII too, where `ÿ` and `Ÿ` start on different bytes.
   const Entry foldedKeyword{"foldedkeyword:"};
   won(foldedKeyword, "HAŸ ; haÿ junk\nabc", "HAŸ", "abc");
@@ -1036,6 +1051,104 @@ int main() {
   });
   tree<ast::Call>(Entry{"opened:"}, "a : ?",
                   [](const ast::Call& n) { return cursiv::ast_cast<ast::Name>(n.callee) != nullptr; });
+  expect(Entry{"opened:"}, "a :", true);
+  const Entry scoped{"scoped:"};
+  expect(scoped, "a : ?!", true);
+  expect(scoped, "a : ? !", false);
+  expect(scoped, "a : .!", true);
+  expect(scoped, "a : . !", false);
+  const Entry closed{"closed:"};
+  expect(closed, "a : ?? !", true);
+  expect(closed, "a : ??. !", true);
+  expect(closed, "a : ?.!", true);
+  expect(closed, "a : ? ?!", false);
+  expect(closed, "a : ? .!", false);
+  tree<ast::Call>(Entry{"unless:"}, "a : ?",
+                  [](const ast::Call& n) { return cursiv::ast_cast<ast::Name>(n.callee) != nullptr; });
+  expect(Entry{"unless:"}, "a :?", true);
+  tree<ast::Call>(Entry{"unlessopt:"}, "a : ?",
+                  [](const ast::Call& n) { return cursiv::ast_cast<ast::Name>(n.callee) != nullptr; });
+  expect(Entry{"unlessopt:"}, "a :", true);
+  for (const Entry reopened : {Entry{"reopened:"}, Entry{"reopenedtwin:"}}) {
+    expect(reopened, "a:$!", true);
+    expect(reopened, "a :$ !", true);
+    expect(reopened, "a:$? !", true);
+    expect(reopened, "a:$ ?!", false);
+  }
+  expect(Entry{"unshared:"}, "a:~", false);
+  expect(Entry{"unshared:"}, "a: ?", true);
+  expect(Entry{"unshared:"}, "a:! #~", true);
+  const Entry sharedRule{"sharedrule:"};
+  expect(sharedRule, "a:", true);
+  expect(sharedRule, "a: #", true);
+  expect(sharedRule, "a:~", false);
+  expect(sharedRule, "a:!$~", true);
+  const Entry sharedToken{"sharedtoken:"};
+  expect(sharedToken, "a:", true);
+  expect(sharedToken, "a:~", true);
+  expect(sharedToken, "a: ~", true);
+  expect(sharedToken, "a:!$~", true);
+  expect(sharedToken, "a:~~", false);
+  const Entry reopenedRule{"reopenedrule:"};
+  expect(reopenedRule, "a:$ .", true);
+  expect(reopenedRule, "a:$# .", true);
+  expect(reopenedRule, "a:$ #.", false);
+  expect(reopenedRule, "a:! #", true);
+  const Entry guardedRule{"guardedrule:"};
+  expect(guardedRule, "a:$ .", true);
+  expect(guardedRule, "a:$# .", true);
+  expect(guardedRule, "a:$ #.", false);
+  const Entry sharedTail{"sharedtail:"};
+  expect(sharedTail, "a:$ ", true);
+  expect(sharedTail, "a:$~", false);
+  expect(sharedTail, "a:!$~", true);
+  expect(sharedTail, "a:!$#~", true);
+  expect(sharedTail, "a:$ #", false);
+  const Entry sharedClose{"sharedclose:"};
+  expect(sharedClose, "a:$~", false);
+  expect(sharedClose, "a:!$~.", true);
+  expect(sharedClose, "a:!$ .", true);
+  const Entry sharedEnd{"sharedend:"};
+  expect(sharedEnd, "a:$~", false);
+  expect(sharedEnd, "a:$ #", true);
+  expect(sharedEnd, "a:!$~", true);
+  expect(sharedEnd, "a:!$ #~", true);
+  const Entry closedEnd{"closedend:"};
+  expect(closedEnd, "a:#", true);
+  expect(closedEnd, "a:# ", true);
+  expect(closedEnd, "a:#~", false);
+  expect(closedEnd, "a:#~ ", false);
+  const Entry endTest{"endtest:"};
+  expect(endTest, "a: .", true);
+  expect(endTest, "a:#~?", true);
+  expect(endTest, "a:~", false);
+  expect(endTest, "a:.~", false);
+  // Trivia the gap before the end does not pass is dropped as a lexer's
+  // fault, and the tree is kept.
+  for (const auto& [entry, text] : {std::pair{closedEnd, "a:#~"}, std::pair{sharedEnd, "a:$~"},
+                                    std::pair{endTest, "a:~"}, std::pair{endTest, "a:.~"}}) {
+    const std::string source = entry.source(text);
+    const auto r = conformance_test::parser().parse(source);
+    const auto* name = exactly<ast::Name>(r);
+    CHECK(r.accepted && name != nullptr && name->name == "a");
+    CHECK(r.diagnostics.size() == 1 &&
+          r.diagnostics[0].kind == cursiv::DiagnosticKind::Deleted &&
+          r.diagnostics[0].begin == source.size() - 1 && r.diagnostics[0].end == source.size());
+  }
+  // Past a scope that reads nothing, the token that comes reads the trivia of
+  // the scope it comes in, kept or dropped.
+  const Entry keptTest{"kepttest:"};
+  expect(keptTest, "a:#!.", false);
+  CHECK(hidden(keptTest, "a:# .").empty());
+  const Entry keptInner{"keptinner:"};
+  expect(keptInner, "a:#!.$", false);
+  CHECK(hidden(keptInner, "a:# !$") == std::vector<std::size_t>{3});
+  CHECK(hidden(keptInner, "a:#! $") == std::vector<std::size_t>{4});
+  const Entry keptEnd{"keptend:"};
+  expect(keptEnd, "a:#!", false);
+  CHECK(hidden(keptEnd, "a:# ") == std::vector<std::size_t>{3});
+  CHECK(hidden(keptEnd, "a:# .") == std::vector<std::size_t>{3});
+  CHECK(hidden(keptEnd, "a:#. ").empty());
   // The argument, the base of the outer fold, reads its own turns first.
   tree<ast::Call>(Entry{"inloop:"}, "@ a b . c", [](const ast::Call& n) {
     const auto* arg = cursiv::ast_cast<ast::Binary>(n.argument);

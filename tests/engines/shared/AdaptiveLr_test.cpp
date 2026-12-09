@@ -4,6 +4,9 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <map>
+#include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -139,7 +142,7 @@ void overlapping_runs_keep_their_own_matcher_entry(bool reversed) {
     const auto t = static_cast<std::uint16_t>(reversed ? cfg.terminals.size() - i : i);
     lexer.add(t, cfg.terminals[t]);
   }
-  const auto dfa = lexer.build(cfg.terminals.size());
+  const auto dfa = std::move(lexer).build(cfg.terminals.size());
   const auto lead = dfa.next[dfa.nclasses + dfa.classOf['a']];
   const auto& branches = dfa.endings(lead);
   CHECK(branches.size() == 2);
@@ -219,7 +222,7 @@ void an_unbounded_condition_is_read_by_one_matcher_thread() {
   const auto cfg = lower(image, kLowerDesc<UnboundedCondition>);
   LexAutomatonBuilder lexer(image);
   for (std::uint16_t t = 1; t < cfg.terminals.size(); ++t) lexer.add(t, cfg.terminals[t]);
-  const auto dfa = lexer.build(cfg.terminals.size());
+  const auto dfa = std::move(lexer).build(cfg.terminals.size());
   CHECK(std::ranges::any_of(dfa.acceptSets, [&](const auto& set) {
     return std::ranges::any_of(set, [&](const auto& a) {
       return a.guard == LexTest::match && cfg.terminals[a.term].name == "Name";
@@ -228,6 +231,49 @@ void an_unbounded_condition_is_read_by_one_matcher_thread() {
   // Each end of the name is weighed where its thread stands: none forks.
   CHECK(std::ranges::all_of(dfa.matcher.exits,
                             [](const auto& e) { return e.action == MatchAction::end; }));
+}
+
+struct ReservedWords : cursiv::GrammarSpec {
+  struct WS : terminal<some(lit<" ">)> {};
+  using ignored = WS;
+  struct Name : terminal<!(kw<"perform"> | kw<"procedure">) + some(cr<"a-z">)> {};
+  struct Root : rule<some(kw<"perform"> | kw<"procedure"> | ref<Name>)> {};
+  using entry = Root;
+};
+
+// A scope is told two bytes past its end, a label ends one byte past it.
+struct LateEnds : cursiv::GrammarSpec {
+  struct WS : terminal<some(lit<" ">)> {};
+  using ignored = WS;
+  struct Scope : terminal<some(cr<"a-z">) + &lit<"::">> {};
+  struct Label : terminal<some(cr<"a-z">) + lit<":">> {};
+  struct Root : rule<some((ref<Scope> + lit<"::">) | ref<Label>)> {};
+  using entry = Root;
+};
+
+// The terminals whose token may stand where terminal `name` reads.
+template <class G>
+std::vector<std::string> taken_where(std::string_view name) {
+  auto image = grammar_image<View<G>>();
+  const auto cfg = lower(image, kLowerDesc<G>);
+  LexAutomatonBuilder lexer(image);
+  for (std::uint16_t t = 1; t < cfg.terminals.size(); ++t) lexer.add(t, cfg.terminals[t]);
+  const auto dfa = std::move(lexer).build(cfg.terminals.size());
+  const auto rivals = lex_rivals(image, cfg, dfa);
+  std::vector<std::string> out;
+  for (std::size_t t = 1; t < cfg.terminals.size(); ++t)
+    if (cfg.terminals[t].name == name)
+      for (const auto& [block, bits] : rivals.takes[t])
+        for (auto left = bits; left; left &= left - 1)
+          out.push_back(cfg.terminals[block * 64u + std::countr_zero(left)].name);
+  return out;
+}
+
+// A name that reads no keyword stands nowhere a keyword could be read on; a
+// token told past its end stands where what ends on the way there reads on.
+void a_token_is_taken_only_by_what_can_read_on_past_it() {
+  CHECK(taken_where<ReservedWords>("Name").empty());
+  CHECK((taken_where<LateEnds>("Scope") == std::vector<std::string>{"Label"}));
 }
 
 // A chain of terminals, each reading the one before, and a terminal that
@@ -256,12 +302,52 @@ void a_chain_of_terminal_calls_is_followed_once() {
   CHECK(image.bare(image.node(docs.back())) == image.node(letter));
   LexAutomatonBuilder lexer(image);
   lexer.add(1, terminal);
-  (void)lexer.build(2);
+  (void)std::move(lexer).build(2);
   const auto spent = std::chrono::steady_clock::now() - start;
   if (spent >= std::chrono::seconds(1))
     std::printf("a chain of %zu terminal calls took %lld ms\n", kLinks,
                 static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(spent).count()));
   CHECK(spent < std::chrono::seconds(1));
+}
+
+// Two terminals on a cycle, each reaching the other by `K` tested arms, beside
+// keywords and a nest only the matcher reads.
+template <std::size_t K>
+struct TestedRing : cursiv::GrammarSpec {
+  struct Nest : terminal<lit<"("> + option(ref<Nest>) + lit<")">> {};
+  template <class To>
+  static constexpr auto arms = []<std::size_t... I>(std::index_sequence<I...>) {
+    return ((!repeat<I + 1>(lit<"q">) + ref<To>) | ...);
+  }(std::make_index_sequence<K>{});
+  struct Second;
+  struct First : terminal<kw<"ka"> | ref<Nest> | arms<Second>> {};
+  struct Second : terminal<kw<"kb"> | arms<First>> {};
+  struct Root : rule<create<Postfix>(ref<First>)> {};
+  using entry = Root;
+};
+
+// A ring of `M` terminals, each a token of its own that names the next behind
+// one test, beside a keyword and a nest only the matcher reads.
+template <std::size_t M>
+struct LinkedRing : cursiv::GrammarSpec {
+  struct Nest : terminal<lit<"("> + option(ref<Nest>) + lit<")">> {};
+  template <std::size_t I>
+  struct Link : terminal<kw<"k"> | ref<Nest> | (!lit<"q"> + ref<Link<(I + 1) % M>>)> {};
+  static constexpr auto links = []<std::size_t... I>(std::index_sequence<I...>) {
+    return ((repeat<I + 1>(lit<"p">) + ref<Link<I>>) | ...);
+  }(std::make_index_sequence<M>{});
+  struct Root : rule<create<Postfix>(links)> {};
+  using entry = Root;
+};
+
+// The matcher's exits for grammar `G`.
+template <class G>
+std::size_t ring_exits() {
+  auto image = grammar_image<View<G>>();
+  const auto cfg = lower(image, kLowerDesc<G>);
+  LexAutomatonBuilder lexer(image);
+  for (std::uint16_t t = 1; t < cfg.terminals.size(); ++t) lexer.add(t, cfg.terminals[t]);
+  return std::move(lexer).build(cfg.terminals.size()).matcher.exits.size();
 }
 
 // Each word terminal calls the one below through two aliases: the words of a
@@ -309,7 +395,7 @@ std::vector<std::uint16_t> closing_table() {
   const auto cfg = lower(image, kLowerDesc<G>);
   LexAutomatonBuilder lexer(image);
   for (std::uint16_t t = 1; t < cfg.terminals.size(); ++t) lexer.add(t, cfg.terminals[t]);
-  return lexer.build(cfg.terminals.size()).next;
+  return std::move(lexer).build(cfg.terminals.size()).next;
 }
 
 struct MarkedSection : cursiv::GrammarSpec {
@@ -458,10 +544,10 @@ Packed plain_tables(GrammarImage& image, Cfg& cfg) {
   optimize(cfg);
   LexAutomatonBuilder lexer(image);
   for (std::uint16_t t = 1; t < cfg.terminals.size(); ++t) lexer.add(t, cfg.terminals[t]);
-  auto dfa = lexer.build(cfg.terminals.size());
+  auto dfa = std::move(lexer).build(cfg.terminals.size());
   const auto rivals = lex_rivals(image, cfg, dfa);
   const auto lr = build_lr1(cfg, rivals.takes, Bits(cfg.terminals.size()));
-  return pack(image, cfg, std::move(dfa), rivals.takes, lr);
+  return pack(cfg, std::move(dfa), rivals, lr);
 }
 
 template <class G>
@@ -482,29 +568,242 @@ struct ScopedShift : cursiv::GrammarSpec {
   using ignored = WS;
 };
 
-// A scope around a repetition that nests: its first turn would read the
-// caller's trivia before it, the others the scope's.
-struct ScopedTurns : tconformance::Nested {
+// Nests in a scope whose first token may come after nothing read in it. Where
+// the token after that could follow either trivia, the grammar is refused.
+template <int Form>
+struct ScopedHead : tconformance::Nested {
   using Call = tconformance::ast::Call;
-  struct Turns : rule<ref<Name> + lit<":"> + tight(many(nest<Call, &Call::callee>(lit<"?">)))> {};
-  using entry = Turns;
+  static constexpr auto read = [] {
+    constexpr auto called = nest<Call, &Call::callee>(lit<"?">);
+    if constexpr (Form == 0) return tight(many(called));
+    else if constexpr (Form == 1) return tight(option(called) + lit<"!">);
+    else if constexpr (Form == 2) return tight((called | option(lit<".">)) + lit<"!">);
+    else if constexpr (Form == 3) return tight(gap::none + option(called) + lit<"!">);
+    else if constexpr (Form == 4)
+      return tight(option(lit<"$">) + skip(ignore<WS>, hide<>, lit<"#"> + many(called)));
+    else if constexpr (Form == 5) return tight(gap::none + called);
+    else if constexpr (Form == 6) return tight(some(called) + option(lit<".">)) + lit<"!">;
+    else if constexpr (Form == 7)
+      return tight(lit<"."> + skip(ignore<WS>, hide<>, option(called))) + lit<"!">;
+    else if constexpr (Form == 8) return tight(!lit<"."> + option(called));
+    else if constexpr (Form == 9) return tight(!lit<"."> + lit<"$"> + called);
+    else if constexpr (Form == 10) return tight(skip(ignore<WS>, hide<>, option(called)) + lit<"!">);
+    else if constexpr (Form == 11) return tight(skip(ignore<WS>, hide<>, called) + lit<"!">);
+    else if constexpr (Form == 12)
+      return tight(!lit<"."> + skip(ignore<WS>, hide<>, option(called)) + lit<"!">);
+    else if constexpr (Form == 13)
+      return tight(option(lit<"#">) + skip(ignore<WS>, hide<>, option(called)) + lit<"!">);
+    else return tight(lit<"$"> + skip(ignore<WS>, hide<>, tight(option(called)) + lit<"!">));
+  }();
+  struct Head : rule<ref<Name> + lit<":"> + read> {};
+  using entry = Head;
 };
+
+// A scope that may read nothing as the whole text.
+struct BlankEntry : tconformance::Nested {
+  struct Root : rule<skip(ignore<>, hide<WS>, tight(!lit<"!">))> {};
+  using entry = Root;
+};
+
+// A scope whose head reads nothing leaves the gap after it to the caller:
+// `G` reads `token`, or the end of the text where it is empty, under the
+// root's scope alone.
+template <class G>
+void read_in_root(std::string_view token) {
+  auto image = grammar_image<View<G>>();
+  auto cfg = lower(image, kLowerDesc<G>);
+  optimize(cfg);
+  const auto lr = build_lr1(cfg, std::vector<RivalRow>(cfg.terminals.size()),
+                            Bits(cfg.terminals.size()));
+  std::size_t reads = 0;
+  const auto root = [&](const Bits& scopes) {
+    ++reads;
+    CHECK(scopes.test(0) && !scopes.any_but(0));
+  };
+  for (const auto& state : lr.states) {
+    for (const auto& [terminal, scopes] : state.governs)
+      if (!token.empty() && cfg.terminals[terminal].text == token) root(scopes);
+    if (token.empty())
+      for (const auto& [production, scopes] : state.behind) root(scopes);
+  }
+  CHECK(reads > 0);
+}
+
+template <class G>
+void refused_before(std::string_view token) {
+  try {
+    (void)plain_tables<G>();
+    CHECK(false);
+  } catch (const Refused& error) {
+    const auto what = "the trivia before " + std::string(token) + " could follow either setting";
+    CHECK(std::string_view(error.what()).find(what) != std::string_view::npos);
+  }
+}
+
+// Rules called again in the scopes that wrap their nests, and a scope that
+// wraps a nest in one alike: a scope that reads as the one it is written in
+// is that scope.
+using tconformance::ast::Call;
+struct Generic : tconformance::Nested {
+  struct Type : rule<tight(ref<Name> + option(nest<Call, &Call::callee>(
+                                           lit<"<"> + assign<&Call::argument>(ref<Type>) + lit<">">)))> {};
+  using entry = Type;
+};
+struct Calls : tconformance::Nested {
+  struct Expr : rule<tight(ref<Name> + many(nest<Call, &Call::callee>(
+                                           lit<"("> + option(assign<&Call::argument>(ref<Expr>)) +
+                                           lit<")">)))> {};
+  using entry = Expr;
+};
+struct Alternate : tconformance::Nested {
+  struct Head
+      : rule<ref<Name> + tight(nest<Call, &Call::callee>(
+                             lit<"?"> + skip(ignore<WS>, hide<>,
+                                             nest<Call, &Call::callee>(
+                                                 lit<"!"> + option(assign<&Call::argument>(ref<Head>))))))> {};
+  using entry = Head;
+};
+struct Twice : tconformance::Nested {
+  struct Head : rule<ref<Name> + tight(lit<"$"> + nest<Call, &Call::callee>(lit<"?">) +
+                                       tight(nest<Call, &Call::callee>(lit<"!">)))> {};
+  using entry = Head;
+};
+
+// `G` makes `regions` trivia scopes, the root's among them.
+template <class G>
+void wrapped_once(std::size_t regions) {
+  auto image = grammar_image<View<G>>();
+  CHECK(lower(image, kLowerDesc<G>).regions.size() == regions);
+  (void)plain_tables<G>();
+}
 
 void a_shared_shift_requires_one_trivia_setting() {
   (void)plain_tables<ScopedShift<false>>();
-  try {
-    (void)plain_tables<ScopedShift<true>>();
-    CHECK(false);
-  } catch (const Refused& error) {
-    CHECK(std::string_view(error.what()).find("the trivia before 'b'") != std::string_view::npos);
-  }
-  try {
-    (void)plain_tables<ScopedTurns>();
-    CHECK(false);
-  } catch (const Refused& error) {
-    CHECK(std::string_view(error.what()).find("in rule Turns could follow either setting") !=
-          std::string_view::npos);
-  }
+  refused_before<ScopedShift<true>>("'b'");
+  refused_before<ScopedHead<0>>("'?'");
+  refused_before<ScopedHead<1>>("'!'");
+  refused_before<ScopedHead<2>>("'!'");
+  refused_before<ScopedHead<3>>("'!'");
+  refused_before<ScopedHead<4>>("'#'");
+  refused_before<ScopedHead<10>>("'!'");
+  refused_before<ScopedHead<12>>("'!'");
+  refused_before<ScopedHead<13>>("'?'");
+  refused_before<ScopedHead<14>>("'!'");
+  (void)plain_tables<ScopedHead<5>>();
+  (void)plain_tables<ScopedHead<6>>();
+  (void)plain_tables<ScopedHead<7>>();
+  (void)plain_tables<ScopedHead<11>>();
+  read_in_root<ScopedHead<8>>("?");
+  read_in_root<ScopedHead<9>>("$");
+  read_in_root<BlankEntry>("");
+  wrapped_once<Generic>(2);
+  wrapped_once<Calls>(2);
+  wrapped_once<Alternate>(3);
+  wrapped_once<Twice>(2);
+}
+
+// More trivia scopes than a word of bits holds: arm `m` drops, between its
+// tokens, the digits of the bits set in `m`.
+struct ManyScopes : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct D0 : terminal<lit<"0">> {};
+  struct D1 : terminal<lit<"1">> {};
+  struct D2 : terminal<lit<"2">> {};
+  struct D3 : terminal<lit<"3">> {};
+  struct D4 : terminal<lit<"4">> {};
+  struct D5 : terminal<lit<"5">> {};
+  struct D6 : terminal<lit<"6">> {};
+  static constexpr std::size_t kArms = 65;
+  template <std::size_t M>
+  static constexpr auto arm = []<std::size_t... B>(std::index_sequence<B...>) {
+    constexpr auto word = [] {
+      const char name[] = {static_cast<char>('A' + M / 26), static_cast<char>('A' + M % 26), '\0'};
+      return cursiv::str(name);
+    }();
+    using Digits = std::tuple<D0, D1, D2, D3, D4, D5, D6>;
+    return skip(
+        ignore<WS, std::conditional_t<((M >> B) & 1) != 0, std::tuple_element_t<B, Digits>, WS>...>,
+        hide<>, lit<word> + lit<"(">);
+  }(std::make_index_sequence<7>{});
+  static constexpr auto arms = []<std::size_t... M>(std::index_sequence<M...>) {
+    return (arm<M + 1> | ...);
+  }(std::make_index_sequence<kArms>{});
+  struct Root : rule<arms> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
+// Each scope, those numbered past a word of bits too, reads its own trivia
+// in its gaps.
+void every_scope_reads_its_own_trivia() {
+  auto image = grammar_image<View<ManyScopes>>();
+  auto cfg = lower(image, kLowerDesc<ManyScopes>);
+  CHECK(cfg.regions.size() > 64);
+  const auto tables = plain_tables(image, cfg);
+  std::vector<std::size_t> masks, expected;
+  for (const auto& state : tables.states)
+    for (const auto& a : state.actions)
+      if (a.kind == PackedAction::Kind::shift && cfg.terminals[a.terminal].text == "(") {
+        std::size_t mask = 0;
+        tables.modeTerminals[state.mode].each([&](std::size_t t) {
+          const auto& name = cfg.terminals[t].name;
+          if (name.size() == 2 && name[0] == 'D') mask |= std::size_t{1} << (name[1] - '0');
+        });
+        masks.push_back(mask);
+      }
+  std::ranges::sort(masks);
+  for (std::size_t m = 1; m <= ManyScopes::kArms; ++m) expected.push_back(m);
+  CHECK(masks == expected);
+}
+
+// A pair of scopes a level over a shared tight body, each ending on its own
+// token, with the next level's choice at the body's end.
+template <int Levels>
+struct ScopeLevels : tconformance::Nested {
+  template <int K>
+  static constexpr auto mark = [] {
+    const char name[] = {static_cast<char>('G' + K), '\0'};
+    return cursiv::str(name);
+  }();
+  template <int K>
+  struct Mark : terminal<lit<mark<K>>> {};
+  template <int J>
+  struct Choice;
+  struct Last : rule<option(lit<"E">) + option(lit<"F">)> {};
+  template <int J>
+  struct Tail
+      : rule<lit<"S"> + option(ref<std::conditional_t<J + 1 < Levels, Choice<J + 1>, Last>>)> {};
+  template <int J>
+  struct Body : rule<tight(lit<"T"> + ref<Tail<J>>)> {};
+  template <int J>
+  struct Plain : rule<ref<Body<J>>> {};
+  template <int J>
+  struct InA : rule<skip(ignore<WS, Mark<2 * J>>, hide<>, ref<Body<J>> + lit<"X">)> {};
+  template <int J>
+  struct InB : rule<skip(ignore<WS, Mark<2 * J + 1>>, hide<>, ref<Body<J>> + lit<"Y">)> {};
+  template <int J>
+  struct Choice : rule<(lit<"A"> + (ref<Plain<J>> | ref<InA<J>>)) |
+                       (lit<"B"> + (ref<Plain<J>> | ref<InB<J>>))> {};
+  struct Root : rule<ref<Name> + lit<":"> + ref<Choice<0>>> {};
+  using entry = Root;
+};
+
+template <int Levels>
+std::size_t scope_level_states() {
+  auto image = grammar_image<View<ScopeLevels<Levels>>>();
+  auto cfg = lower(image, kLowerDesc<ScopeLevels<Levels>>);
+  optimize(cfg);
+  return build_lr1(cfg, std::vector<RivalRow>(cfg.terminals.size()), Bits(cfg.terminals.size()))
+      .states.size();
+}
+
+// The states of nested scopes grow with the levels, not with the ways
+// through them.
+void scope_levels_grow_linearly() {
+  const std::size_t three = scope_level_states<3>(), six = scope_level_states<6>();
+  if (six >= 3 * three)
+    std::printf("six levels of scopes take %zu states, three %zu\n", six, three);
+  CHECK(six < 3 * three);
 }
 
 // `Name` ends with a condition. Its callers are followed by the word `is`
@@ -544,6 +843,15 @@ struct WordPrefixes : cursiv::GrammarSpec {
   using entry = Root;
 };
 
+// The units emitted for `cfg`, each by its name.
+std::map<std::string, std::string, std::less<>> emitted(const Cfg& cfg, const Packed& tables) {
+  std::map<std::string, std::string, std::less<>> units;
+  emit_drive(cfg, tables, {}, [&](std::string_view name, std::initializer_list<std::string_view> text) {
+    for (const auto part : text) units[std::string(name)] += part;
+  });
+  return units;
+}
+
 std::size_t prefix_lexer_size(unsigned count) {
   auto image = grammar_image<View<WordPrefixes>>();
   auto cfg = lower(image, kLowerDesc<WordPrefixes>);
@@ -553,12 +861,25 @@ std::size_t prefix_lexer_size(unsigned count) {
   parts.front() = image.children[start];
   word.body = image.group(ImageKind::seq, parts);
   const auto tables = plain_tables(image, cfg);
-  std::size_t size = 0;
-  emit_drive(cfg, tables, {}, [&](std::string_view name, std::initializer_list<std::string_view> text) {
-    if (name == "ParserStates.hpp")
-      for (const auto part : text) size += part.size();
-  });
-  return size;
+  return emitted(cfg, tables).at("ParserStates.hpp").size();
+}
+
+// The steps only some languages take that the units of `G` write: each is
+// written where a cell names it.
+template <class G>
+std::string written_steps() {
+  auto image = grammar_image<View<G>>();
+  auto cfg = lower(image, kLowerDesc<G>);
+  const auto tables = plain_tables(image, cfg);
+  const auto units = emitted(cfg, tables);
+  std::string written;
+  for (const std::string_view step : {"newline", "dedent_at_end", "tie", "split", "pass", "reread",
+                                      "retry_tie", "tied_arm", "rival_arm"})
+    if (std::ranges::any_of(units, [&](const auto& unit) {
+          return unit.second.find("::template " + std::string(step) + "<M>") != std::string::npos;
+        }))
+      written += std::string(step) + " ";
+  return written;
 }
 
 struct Cycles : cursiv::GrammarSpec {
@@ -614,6 +935,17 @@ void long_unit_chains_share_blocks_and_read_in_order() {
     for (std::uint32_t i = 0; i < depth; ++i)
       CHECK(tables.unitProduction(list, i) == (i == 256 ? site.hops : i + 1));
   }
+}
+
+// A byte that begins no token gives the terminal past the last as a constant.
+void the_lexer_writes_nothing_read_as_a_constant() {
+  auto image = grammar_image<View<UnitChains>>();
+  auto cfg = lower(image, kLowerDesc<UnitChains>);
+  const auto tables = plain_tables(image, cfg);
+  const std::string lexer = emitted(cfg, tables).at("ParserStates.hpp");
+  CHECK(lexer.find("t.terminalCount") == std::string::npos);
+  CHECK(lexer.find("return token(begin, p, " + std::to_string(tables.terminalElement.size()) + ");") !=
+        std::string::npos);
 }
 
 template <auto Word, auto Close = cursiv::GrammarSpec::lit<"ÉND!">>
@@ -897,7 +1229,7 @@ void rebuilding_implied_contexts_preserves_infix_decisions() {
   LexAutomatonBuilder lexer(image);
   for (std::uint16_t t = 1; t < cfg.terminals.size(); ++t)
     lexer.add(t, cfg.terminals[t]);
-  const auto dfa = lexer.build(cfg.terminals.size());
+  const auto dfa = std::move(lexer).build(cfg.terminals.size());
   const auto rivals = lex_rivals(image, cfg, dfa);
   Bits trivia(cfg.terminals.size());
   for (std::size_t t = 1; t < cfg.terminals.size(); ++t)
@@ -1034,11 +1366,17 @@ int main() {
   shared_bracket_choices_keep_each_terminal_once();
   kernel_costs_fit_their_packed_fields();
   a_shared_shift_requires_one_trivia_setting();
+  every_scope_reads_its_own_trivia();
+  scope_levels_grow_linearly();
   a_trailing_condition_keeps_one_state_per_place();
   const auto small = prefix_lexer_size(64), medium = prefix_lexer_size(128);
   // Doubling the prefixes adds twice the code, allowing for wider state numbers.
   CHECK(prefix_lexer_size(256) <= medium + 5 * (medium - small) / 2);
   long_unit_chains_share_blocks_and_read_in_order();
+  CHECK(written_steps<UnitChains>().empty());
+  CHECK(written_steps<tconformance::KeywordTie>() == "tie tied_arm ");
+  CHECK(written_steps<tconformance::AmbiguousList>() == "split ");
+  the_lexer_writes_nothing_read_as_a_constant();
   const auto chains = plain_tables<UnitChains>();
   CHECK(chains.hops.size() == 7);  // Empty chain, two outer rules, four base alternatives.
   CHECK(chains.corners.empty());   // No kept state completes a link of the chain.
@@ -1052,8 +1390,18 @@ int main() {
   overlapping_runs_keep_their_own_matcher_entry(false);
   overlapping_runs_keep_their_own_matcher_entry(true);
   an_unbounded_condition_is_read_by_one_matcher_thread();
+  a_token_is_taken_only_by_what_can_read_on_past_it();
   token_alternatives_keep_their_first_place_among_other_tests();
   a_chain_of_terminal_calls_is_followed_once();
+  // The matcher calls a choice of the cycle where it meets it, and the tokens
+  // of a ring share its cycle: doubling the arms or the tokens doubles the
+  // exits, not the paths round the cycle.
+  const auto ring = ring_exits<TestedRing<12>>(), wider = ring_exits<TestedRing<24>>();
+  if (wider > 2 * ring) std::printf("a ring of 12 arms has %zu exits, of 24 arms %zu\n", ring, wider);
+  CHECK(wider <= 2 * ring);
+  const auto linked = ring_exits<LinkedRing<8>>(), longer = ring_exits<LinkedRing<16>>();
+  if (longer > 2 * linked) std::printf("a ring of 8 tokens has %zu exits, of 16 tokens %zu\n", linked, longer);
+  CHECK(longer <= 2 * linked);
   record_inputs_are_restored_after_a_refusal();
   folding_wrappers_preserves_the_entries_already_on_operands();
   shared_words_are_listed_once();

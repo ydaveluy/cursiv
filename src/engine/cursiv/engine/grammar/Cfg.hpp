@@ -43,9 +43,7 @@ struct Terminal {
   // The alternatives of a terminal made of words, in declaration order.
   std::vector<GrammarWord> words{};
   bool folded = false;
-  // A literal written as a keyword, and whether it is then read only where
-  // no word goes on past it.
-  bool keyword = false;
+  // Whether a literal is read only where no word goes on past it.
   bool word = false;
   Trivia trivia = Trivia::none;
   // Where a trivia scope passes a terminal otherwise than the grammar: the
@@ -193,6 +191,10 @@ struct Region {
   std::vector<std::uint16_t> hidden;
   std::uint16_t end = kEndOfInput;
   std::uint32_t grammar = kNone;
+  // For a scope that wraps a nest, what keeps it apart from the gaps it wraps:
+  // the first scope read as the one it is written in, or the scope of its
+  // first gap where that one would be it; else kNoToken.
+  std::uint16_t apart = kNoToken;
   // The tokens that may read the text of one of its trivia; ascending.
   std::vector<std::uint16_t> shadows;
   friend auto operator<=>(const Region&, const Region&) = default;

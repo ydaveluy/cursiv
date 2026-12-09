@@ -40,12 +40,11 @@ class ParseResultBuilder {
   CURSIV_NOINLINE T* createNode(NodeId id) {
     T* const node = _arena.make<T>();
     node->AstNode::cstNodeId = id;
-    try {
-      CURSIV_INLINE_CALLS _tree.nodes.emplace_back(node);
-    } catch (...) {
-      node->~T();
-      throw;
-    }
+    auto& nodes = _tree.nodes;
+    if (nodes.size() == nodes.capacity()) [[unlikely]]
+      more(node);
+    else
+      CURSIV_INLINE_CALLS nodes.push_back(node);
     return node;
   }
   // `node` spans record `id` from now on, a later one than its own.
@@ -90,6 +89,8 @@ class ParseResultBuilder {
   void finish(AstNode* root, AstBuildError error);
 
  private:
+  // Grows the list to take `node`, which is destroyed where that throws.
+  CURSIV_NOINLINE void more(AstNode* node);
   void prune(AstNode* root);
 
   ParseResult& _out;

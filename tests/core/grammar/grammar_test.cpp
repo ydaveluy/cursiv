@@ -23,6 +23,7 @@
 #include "cursiv/Check.hpp"
 #include "cursiv/engine/generator/GrammarPrinter.hpp"
 #include "cursiv/engine/generator/TextMate.hpp"
+#include "cursiv/engine/grammar/Lower.hpp"
 #include "cursiv/engine/grammar/View.hpp"
 #include "cursiv/engine/lexer/CharClass.hpp"
 #include "cursiv/grammar/DefaultGrammarSource.hpp"
@@ -2668,9 +2669,47 @@ void documented_words(const cursiv::Parser& parser) {
   const auto* const off = exact.valueAs<tdual::Word>();
   expect(off && off->mode == tdual::Mode::off && exact.diagnostics.empty(),
          "the exact alternative converts with its declared case");
-  const auto mismatch = parser.parse("SLOW x");
-  expect(mismatch.accepted && !mismatch.diagnostics.empty(),
-         "an exact alternative preserves the enumerator's case requirement");
+  for (const auto& [text, mode] : {std::pair{"mode SIGNAL x", tdual::Mode::signal},
+                                   std::pair{"mode Slow x", tdual::Mode::slow},
+                                   std::pair{"pace SIGNAL x", tdual::Mode::signal},
+                                   std::pair{"gate SLOW x", tdual::Mode::slow},
+                                   std::pair{"gate off x", tdual::Mode::off},
+                                   std::pair{"loop SLOW x", tdual::Mode::slow},
+                                   std::pair{"cross SLOW x", tdual::Mode::slow},
+                                   std::pair{"bounce SIGNAL x", tdual::Mode::signal},
+                                   std::pair{"bounce sLOW x", tdual::Mode::slow},
+                                   std::pair{"split [SLOW]", tdual::Mode::slow},
+                                   std::pair{"split [OFF]", tdual::Mode::off},
+                                   std::pair{"split [SIGNAL]", tdual::Mode::signal},
+                                   std::pair{"split [ENABLE]", tdual::Mode::enable},
+                                   std::pair{"mixed SLOW x", tdual::Mode::slow},
+                                   std::pair{"marked SLOW x", tdual::Mode::slow},
+                                   std::pair{"version [V1]", tdual::Mode::v1},
+                                   std::pair{"version [t C1]", tdual::Mode::c1},
+                                   std::pair{"version [y B1]", tdual::Mode::b1},
+                                   std::pair{"version [e K1E1]", tdual::Mode::k1e1},
+                                   std::pair{"version [Q1Z]", tdual::Mode::q1z},
+                                   std::pair{"version [a V東]", tdual::Mode::v東},
+                                   std::pair{"version [a vÉ]", tdual::Mode::vÉ},
+                                   std::pair{"version [w D1]", tdual::Mode::d1},
+                                   std::pair{"version [x F1]", tdual::Mode::f1},
+                                   std::pair{"version [u G1]", tdual::Mode::g1}}) {
+    const auto read = parser.parse(text);
+    const auto* const moded = read.valueAs<tdual::Word>();
+    expect(read.diagnostics.empty() && moded && moded->mode == mode,
+           "folded literals name an enumerator in any case, however many a path reads");
+  }
+  for (const auto* const text :
+       {"SLOW x", "bounce SLOW x", "split [UNSET]", "mixed oFF x", "version [y BX]",
+        "version [a VÉ]"}) {
+    const auto mismatch = parser.parse(text);
+    expect(mismatch.accepted && !mismatch.diagnostics.empty(),
+           "a token read but by folded literals names an enumerator in its own case");
+  }
+  const auto named = parser.parse("version [o N1]");
+  const auto* const kept = named.valueAs<tdual::Word>();
+  expect(named.diagnostics.empty() && kept && kept->name == "N1",
+         "a token no enum reads keeps the case it is written in");
   expect(g.spellingDoc(std::string_view("a\0b", 3)) == std::string_view("binary\0literal", 14),
          "a spelling and its documentation keep embedded NULs");
   expect(cursiv::engine::gen::textmate_keyword_match({{"東京"}, {"β"}, {"+"}}, {.scalars = "a-z$"}) ==
@@ -2687,6 +2726,16 @@ void documented_words(const cursiv::Parser& parser) {
              R"({"repositor\u0079":{"keywords":{"\u006datch":"old","name":"keep"}}})", "new") ==
              R"({"repositor\u0079":{"keywords":{"\u006datch":"new","name":"keep"}}})",
          "TextMate updates an escaped path and preserves neighbouring settings");
+  for (const std::string_view broken :
+       {R"({"repository":{"keywords":{"match":"old"}} "name":"x"})", R"({"repository":{"keywords":{"match":"old",}}})",
+        R"({"repository":{"keywords":{"match":"old"}}} x)", R"({"repository":{"keywords":{"match" "old"}}})",
+        R"({"repository":{"keywords":{"match":"old","n":tru}}})",
+        "{\"name\":\"caf\xE9\",\"repository\":{\"keywords\":{\"match\":\"old\"}}}"})
+    expect(!cursiv::engine::gen::with_keyword_match(broken, "new"), "TextMate refuses text that is not JSON");
+  expect(cursiv::engine::gen::with_keyword_match(
+             R"( {"a":[1,-2.5e3,true,null,{}],"repository":{"keywords":{"match":"o\"ld"}}} )", "new") ==
+             R"( {"a":[1,-2.5e3,true,null,{}],"repository":{"keywords":{"match":"new"}}} )",
+         "TextMate reads every kind of JSON value");
   expect(parser.parse("EVENTS x").accepted, "the folded word parses");
   const char bytes[] = {'E', 'V', 'E', 'N', 'T', 'S', ' ', 'x', '!'};
   const std::string_view view(bytes, 8);
@@ -2727,6 +2776,28 @@ void literal_leaves(const cursiv::Parser& parser) {
       !parser.getGrammar().recordIsLiteral(read.cst()[read.cst().entryRoot()]), "a record with children");
 }
 
+// A mixed terminal keeps its folded words and their guards only where a
+// conversion to an enum reads it.
+void only_an_enum_reads_folded_words() {
+  using namespace cursiv::engine;
+  auto image = gen::grammar_image<gen::View<tdual::Versioned>>();
+  const gen::Cfg cfg = gen::lower(image, gen::kLowerDesc<tdual::Versioned>);
+  // The fold mark on the leaf of terminal `name`: 0 for none, 1 for the
+  // whole token, else its set of folded words plus 2.
+  const auto fold = [&](std::string_view name) {
+    for (const gen::Terminal& t : cfg.terminals) {
+      if (t.name != name) continue;
+      for (auto e = t.entry; e != gen::kNone; e = cfg.entries[e].before)
+        if (const RowDesc& row = *cfg.rows[cfg.entries[e].action]; row.kind == WriteKind::fold)
+          return row.fold;
+    }
+    return std::uint16_t{0};
+  };
+  for (const auto* const name : {"Classed", "Anything", "DTok", "FTok", "GTok"})
+    expect(fold(name) >= 2, "an enum reads its token's folded words, however it is reached");
+  expect(fold("Named") == 0, "no enum reads its token's folded words");
+}
+
 }  // namespace
 
 void run() {
@@ -2734,6 +2805,7 @@ void run() {
   documented_words(*parser);
   words_with_a_text_per_use(*parser);
   literal_leaves(*parser);
+  only_an_enum_reads_folded_words();
 }
 
 }  // namespace default_grammar

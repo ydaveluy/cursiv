@@ -69,6 +69,18 @@ void run() {
       CHECK(!result.accepted || result.cst().recovered() ||
             !result.diagnostics.empty());
     }
+    // A line end and the blanks behind it, which no mode on the stack reads,
+    // go in one deletion before the end.
+    const auto blanks = parser->parse("chain:choice: y\n     ");
+    CHECK(blanks.accepted && blanks.diagnostics.size() == 1 &&
+          blanks.diagnostics[0].kind == cursiv::DiagnosticKind::Deleted &&
+          blanks.diagnostics[0].begin == 15 && blanks.diagnostics[0].end == 21);
+    // A keyword misspelt is read again, and the blank the end refuses goes alone.
+    const auto misspelt = parser->parse("chain:choe:# ");
+    CHECK(misspelt.accepted && misspelt.diagnostics.size() == 2 &&
+          misspelt.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
+          misspelt.diagnostics[1].kind == cursiv::DiagnosticKind::Deleted &&
+          misspelt.diagnostics[1].begin == 12 && misspelt.diagnostics[1].end == 13);
   }
   const auto pure = teofregion::generated::PureBase::createParser();
   for (const std::string_view source : {"", " ", "   "}) {

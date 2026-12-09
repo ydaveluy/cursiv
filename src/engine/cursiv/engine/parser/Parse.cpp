@@ -538,7 +538,11 @@ bool Machine::takes_tied(Token tok, std::uint16_t terminal) {
 Token Machine::read_slow(Token x, unsigned mode, bool keep, Reader lex) {
   do {
     const char* p = x.end;
-    if (x.terminal() == kLexStop) {
+    if (x.terminal() == kLexTrivia) {
+      const auto terminal = static_cast<std::uint16_t>(x.head >> 16);
+      if (keep && t.terminalTrivia[terminal] == Trivia::hidden)
+        hide(static_cast<TextOffset>(x.head >> 32), p, t.terminalEntry[terminal]);
+    } else if (x.terminal() == kLexStop) {
       watch(p);
       if (p >= end) return token(static_cast<TextOffset>(end - src), end, ended);
     } else {
@@ -553,7 +557,7 @@ Token Machine::read_slow(Token x, unsigned mode, bool keep, Reader lex) {
       } while (p < dropped);
     }
     x = lex(*this, p, mode);
-  } while (x.terminal() >= kLexStop);
+  } while (x.terminal() >= kLexTrivia);
   return x;
 }
 
@@ -594,12 +598,10 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode, std::uint32_t st
                          const char* q, Held held) {
   const LexBlocks win = t.modes[mode].win;
   const std::uint8_t* const onward = t.modes[mode].onward;
-  // Failed walks sort before the reserved modes, the lowest `kMatched`: none is
-  // noted where the first stretch has a reserved mode.
-  const bool noted = !stretches.empty() && stretches.begin()->first >> 48 < kMatched;
+  const bool vain = noted();
   if constexpr (kMatching) {
     if (matchedOf.empty()) matchedOf.resize(t.terminalCount);
-    for (const Matched& read : matchedHere) matchedOf[read.terminal][read.literal] = 0;
+    for (const Matched& read : matchedHere) matchedOf[read.terminal] = {};
     matchedHere.clear();
   }
   const char* entered = q;
@@ -625,11 +627,13 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode, std::uint32_t st
           return walk_from<true>(begin, mode, state, q, held);
       } else {
         while (r.test == LexTest::match) {
-          // A walk matches each branch rank once, wherever its lead ends.
+          // A walk matches each branch once, wherever its lead ends.
           held.offered = held.quietSince = q;
-          auto& at = matchedOf[r.token][r.literal];
+          auto& at = *std::ranges::find_if(matchedOf[r.token], [&](std::uint32_t i) {
+            return i == 0 || matchedHere[i - 1].entry == r.waits;
+          });
           if (at == 0) {
-            matchedHere.push_back({r.token, r.named, r.keyword, r.literal, match(r.waits, begin), begin});
+            matchedHere.push_back({r.token, r.waits, r.named, r.keyword, r.literal, match(r.waits, begin), begin});
             at = static_cast<std::uint32_t>(matchedHere.size());
           }
           if (Matched& read = matchedHere[at - 1]; read.end == nullptr)
@@ -654,7 +658,7 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode, std::uint32_t st
     ++q;
     entered = q;
     // An earlier walk went on from here and found nothing.
-    if (noted) [[unlikely]] {
+    if (vain) [[unlikely]] {
       const auto offset = static_cast<TextOffset>(q - src);
       const std::uint64_t place = stretch_place(mode, state, offset);
       if (auto it = stretches.upper_bound(place);
@@ -703,7 +707,8 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode, std::uint32_t st
       const Offer result = offer(held, {.token = read.terminal, .keyword = read.keyword,
                                         .named = read.named, .literal = read.literal}, read.end);
       if (result == Offer::better) alike.clear();
-      if (result == Offer::tied) {
+      // Two branches of one terminal are no tie.
+      if (result == Offer::tied && previous != read.terminal) {
         if (alike.empty()) alike.push_back(previous);
         alike.push_back(read.terminal);
       }

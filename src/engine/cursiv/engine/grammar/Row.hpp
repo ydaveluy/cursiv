@@ -148,6 +148,28 @@ consteval Converts converts() {
   }
 }
 
+// Whether converter `Cv` is the built-in one of an enum, which reads an
+// enumerator's name.
+template <class Cv>
+consteval bool names_enumerator() {
+  if constexpr (std::is_base_of_v<detail::BuiltInConverter, Cv>)
+    return std::is_enum_v<typename decltype(Cv::convert(std::string_view{}).value)::value_type>;
+  else
+    return false;
+}
+
+// Whether a member holding `X` takes an enumerator's name: an enum by its
+// default conversion, or a variant with such an alternative.
+template <class X>
+inline constexpr bool takes_enumerator = [] {
+  if constexpr (std::is_enum_v<X>)
+    return names_enumerator<default_converter<X>>();
+  else
+    return false;
+}();
+template <class... As>
+inline constexpr bool takes_enumerator<std::variant<As...>> = (takes_enumerator<As> || ...);
+
 // A row as data: what the generator reads of it.
 template <class R>
 consteval RowDesc make_row() {
@@ -164,11 +186,16 @@ consteval RowDesc make_row() {
     d.terminal = cursiv::kIsTerminalRule<typename R::type>;
     d.dataRule = detail::is_data_rule<typename R::type>;
     d.converts = converts<typename R::source>();
+    d.namesEnumerator = names_enumerator<detail::converter_rule_t<typename R::source>>();
   }
   using F = typename R::field;
   if constexpr (!std::is_void_v<F>) {
     d.member = &kMember<F::ptr>;
     d.node = R::node;
+    // The member converts the text where the rule read gives no value of its own.
+    if constexpr (!std::is_void_v<typename R::source>)
+      d.namesEnumerator = takes_enumerator<typename F::held> &&
+                          converts<typename R::source::rule>() == Converts::nothing;
     if constexpr (!std::is_void_v<typename R::narrow>)
       d.narrow = &kAstTypeTag<typename R::narrow>;
   }

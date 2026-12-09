@@ -557,6 +557,32 @@ void refused_readings_keep_the_preferred_derivation() {
   CHECK(arm(m) == 2);
 }
 
+// A refused reading keeps the split it took after its last node, read from
+// its path, or from the forest once the other arm makes that node too.
+void a_refused_reading_keeps_the_split_past_its_last_node() {
+  static bool forest;
+  Lexer lexer;
+  constexpr std::uint32_t empty[]{0, 0}, order[]{0, 8};
+  lexer.tables.productionSize = empty;
+  lexer.tables.productionOrder = order;
+  lexer.tables.explore = [](Explorer& x) {
+    if (x.resume == 2) {
+      x.push(1, 0, x.tok);
+      return split_on(x, x.tok, 4, 2);
+    }
+    if (x.resume == 3 && forest) x.push(1, 1, x.tok);
+    return x.resume == 4 ? refused(x, x.tok) : Exit::joined;
+  };
+  for (const bool made : {false, true}) {
+    forest = made;
+    Reading reading(lexer.tables, "a");
+    auto& m = reading.machine;
+    split_on(m, token(0, m.end, 1), 2, 2);
+    CHECK(arm(m) == 2);
+    CHECK((m.plan == std::vector<std::uint32_t>{2, 4}));
+  }
+}
+
 void consecutive_splits_survive_a_forest_election() {
   Lexer lexer;
   constexpr std::uint32_t empty[]{0, 0, 0}, order[]{0, 8, 16};
@@ -1004,6 +1030,7 @@ int main() {
   a_lexical_fallback_cannot_elect_its_own_cycle();
   a_split_keeps_the_bytes_consumed_by_a_repair();
   refused_readings_keep_the_preferred_derivation();
+  a_refused_reading_keeps_the_split_past_its_last_node();
   consecutive_splits_survive_a_forest_election();
   an_election_compares_each_ambiguous_child_before_the_last_decides();
   lexical_probes_charge_their_actions_and_keep_all_fallbacks();

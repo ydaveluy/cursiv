@@ -161,6 +161,24 @@ struct Base : cursiv::GrammarSpec {
   struct GapCache : rule<create<Document>(
       (skip(ignore<A>, hide<>, ref<P1> + ref<Space>) + gate + lit<"b">) |
       (ref<P2> + ref<A> + gate + append<&Document::items>(lit<"b">)))> {};
+  // A comment to the line end that only this rule reads: elsewhere it is no trivia.
+  struct HASH : terminal<lit<"#"> + many(cr<"^\n">)> {};
+  struct Hashed : rule<skip(ignore<WS>, hide<NOTE, HASH>, create<Document>(
+      lit<"hash:"> + tight(lit<"["> + some(item)) + lit<"]"> + lit<".">))> {};
+  // A comment this rule hides, which opens on a token its region reads.
+  struct SLASHES : terminal<lit<"//"> + many(cr<"^\n">)> {};
+  struct Slashed : rule<skip(ignore<WS>, hide<NOTE, SLASHES>, create<Document>(
+      lit<"slash:"> + tight(lit<"["> + some(item | lit<"/">)) + lit<"]"> + lit<".">))> {};
+  // A keyword in a region with no blanks.
+  struct Worded : rule<create<Document>(
+      lit<"word:"> + tight(lit<"["> + some(item | kw<"ab">)) + lit<"]"> + lit<".">)> {};
+  // Items, then a run of them in parentheses.
+  struct Nested : rule<create<Document>(
+      lit<"nest:"> + tight(lit<"["> + some(item) + option(lit<"("> + many(item) + lit<")">)) +
+      lit<"]"> + lit<".">)> {};
+  // Quotes among items: a quote reads no line end.
+  struct Quoted : rule<create<Document>(
+      lit<"quote:"> + many(tight(lit<"'"> + many(item) + lit<"'">) | item) + lit<".">)> {};
   struct Root
       : rule<(lit<"gap-cache:"> + ref<GapCache>) |
              (lit<"section:"> + section<Words>(lit<"[">, lit<"]">)) |
@@ -172,7 +190,8 @@ struct Base : cursiv::GrammarSpec {
              ref<Same> | ref<SameHead> | ref<PatternHead> | ref<ShortItem> |
              ref<LongItem> | ref<NestHead> | ref<CommitTail> | ref<CommitNote> |
              ref<LeadingRuns> | ref<SkipHas> | ref<SkipNot> | ref<SkipNested> |
-             ref<SkipRecord> | ref<Lines>> {};
+             ref<SkipRecord> | ref<Lines> | ref<Hashed> | ref<Slashed> | ref<Worded> |
+             ref<Nested> | ref<Quoted>> {};
   using entry = Root;
   using ignored = WS;
   using hidden = NOTE;

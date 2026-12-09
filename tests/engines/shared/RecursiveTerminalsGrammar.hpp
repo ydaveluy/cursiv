@@ -209,11 +209,97 @@ struct Base : cursiv::GrammarSpec {
   struct Guarded : terminal<lit<"g", !lit<"x">> + option(ref<Guarded>)> {};
   struct EndGuarded : terminal<lit<"q", eof> + option(ref<EndGuarded>)> {};
   struct Nested : terminal<lit<"("> + option(ref<Nested>) + lit<")">> {};
+  // A keyword and another literal, each with a test only the matcher reads:
+  // the matcher reads every branch.
+  struct Tagged : terminal<(kw<"tag"> + &(lit<":"> + ref<Nested>)) |
+                           (lit<"tag"> + &(lit<";"> + ref<Nested>))> {};
+  // A keyword and other literals only the matcher reads: the keyword is a prefix
+  // of one and reads the same text as the other.
+  struct Banged
+      : terminal<(kw<"b"> + !ref<Nested>) | (lit<"b!"> + !ref<Nested>) | (lit<"b"> + !ref<Nested>)> {};
+  // Another literal, and a keyword read only through a cycle of two calls,
+  // beside a word that reads the same text.
+  struct Switch;
+  struct Switched : terminal<lit<"on"> | (!lit<"x"> + ref<Switch>)> {};
+  struct Switch : terminal<kw<"off"> | (!lit<"y"> + ref<Switched>)> {};
+  struct Word : terminal<some(cr<"a-z">)> {};
+  // A cycle of levels, each naming the next behind any of four tests: a
+  // level's first bytes are built once, not once per path to it.
+  template <class T>
+  static constexpr auto Next =
+      (!lit<"w"> + ref<T>) | (!lit<"x"> + ref<T>) | (!lit<"y"> + ref<T>) | (!lit<"z"> + ref<T>);
+  struct Level0;
+  struct Level7 : terminal<kw<"k7"> | lit<"l7"> | Next<Level0>> {};
+  struct Level6 : terminal<kw<"k6"> | lit<"l6"> | Next<Level7>> {};
+  struct Level5 : terminal<kw<"k5"> | lit<"l5"> | Next<Level6>> {};
+  struct Level4 : terminal<kw<"k4"> | lit<"l4"> | Next<Level5>> {};
+  struct Level3 : terminal<kw<"k3"> | lit<"l3"> | Next<Level4>> {};
+  struct Level2 : terminal<kw<"k2"> | lit<"l2"> | Next<Level3>> {};
+  struct Level1 : terminal<kw<"k1"> | lit<"l1"> | Next<Level2>> {};
+  struct Level0 : terminal<kw<"k0"> | lit<"l0"> | Next<Level1>> {};
   // Each call ends at every second place of a run of `a`.
   struct Odd : terminal<lit<"a"> + option(ref<Odd> + lit<"a">)> {};
   // Each end of the capture reads the rest of the text again.
   struct Recaptured
       : terminal<mark<Capture>(many(cr<"ab">)) + many(lit<"ab">) + lit<"z"> + same<Capture>> {};
+  // Two terminals on a cycle, each naming the other behind any of three tests,
+  // beside keywords and a nest only the matcher reads.
+  template <class T>
+  static constexpr auto Round = (!lit<"q"> + ref<T>) | (!lit<"r"> + ref<T>) | (!lit<"s"> + ref<T>);
+  struct Ringed;
+  struct Ring : terminal<kw<"ra"> | ref<Nested> | Round<Ringed>> {};
+  struct Ringed : terminal<kw<"rb"> | Round<Ring>> {};
+  // A condition that asks for a terminal where it is being read does not hold
+  // there: its other arms read it, or nothing does.
+  struct SelfAsked : terminal<kw<"on"> | (&ref<SelfAsked> + lit<"a">)> {};
+  struct SelfRead : terminal<kw<"on"> | (&ref<SelfRead> + ref<SelfRead>)> {};
+  struct Led : terminal<(&ref<Led> + ref<Run> + lit<"b">) | ref<Run>> {};
+  // Conditions that ask for each other: what one taken not to hold finds is
+  // not kept for the reads that follow.
+  struct Asking;
+  struct Asked : terminal<(&(ref<Asking> + any) + ref<Nested> + lit<"q">) | ref<Nested>> {};
+  struct Asking : terminal<&ref<Asked> + any> {};
+  struct AskedLater : terminal<&ref<Asking> + ref<Asked>> {};
+  struct TornAny;
+  struct TornBang;
+  struct Torn : terminal<(!ref<TornAny> + lit<"a">) | (&ref<TornBang> + lit<"a">) |
+                         (lit<"("> + ref<Torn> + lit<")">)> {};
+  struct TornAny : terminal<ref<Torn> + any> {};
+  struct TornBang : terminal<ref<Torn> + cr<"!">> {};
+  struct TornEnd : terminal<ref<Torn> + lit<"!">> {};
+  struct TornEnds : terminal<ref<Torn> + lit<"!"> + option(lit<"?">)> {};
+  struct SwappedAny;
+  struct SwappedBang;
+  struct Swapped : terminal<(&ref<SwappedBang> + lit<"a">) | (!ref<SwappedAny> + lit<"a">) |
+                            (lit<"("> + ref<Swapped> + lit<")">)> {};
+  struct SwappedAny : terminal<ref<Swapped> + any> {};
+  struct SwappedBang : terminal<ref<Swapped> + cr<"!">> {};
+  struct SwappedEnd : terminal<ref<Swapped> + lit<"!">> {};
+  // A call that asks a condition again inside its search takes it not to hold:
+  // what the call's callers find there is not kept for the reads that follow.
+  struct Held;
+  struct HeldShy : terminal<(!ref<Held> + lit<"ab">) | lit<"a">> {};
+  struct HeldPair : terminal<ref<HeldShy> + cr<"bc">> {};
+  struct Held : terminal<ref<HeldPair> + lit<"c">> {};
+  struct HeldAfter : terminal<&ref<Held> + !(ref<HeldPair> + lit<"!">) + some(any)> {};
+  // Nests whose levels ask for themselves, where they stand or before: each
+  // level keeps what the levels it reads find.
+  struct Paired : terminal<lit<"("> + option(&ref<Paired> + ref<Paired>) + lit<")">> {};
+  struct SelfNested : terminal<(&ref<SelfNested> + lit<"s"> + ref<Paired> + lit<"z">) |
+                               (lit<"s"> + ref<Paired>)> {};
+  struct Opened;
+  struct Opening : terminal<lit<"("> + option(ref<Opened> | ref<Opening>) + lit<")">> {};
+  struct Opened : terminal<(&ref<Opened> + lit<"("> + lit<"z">) | (ref<Opening> + lit<"!">)> {};
+  struct SelfLevels : terminal<(&ref<SelfLevels> + lit<"("> + lit<"x">) |
+                               (lit<"("> + option(ref<SelfLevels>) + lit<")">)> {};
+  // A condition that asks for its terminal where it stands and reads on to the
+  // end: what it reads past that place is kept.
+  struct Halt : terminal<lit<"!"> | (lit<"("> + ref<Halt> + lit<")">)> {};
+  struct Onward;
+  struct Lead : terminal<(!ref<Onward> + lit<"a">) | (lit<"("> + ref<Lead> + lit<")">)> {};
+  struct Onward : terminal<(ref<Lead> + lit<"x">) |
+                           (lit<"a"> + lit<"b"> + many(lit<"ab">) + !ref<Halt> + lit<"!">)> {};
+  struct Pairs : terminal<some(ref<Lead> + lit<"b">) + lit<"!">> {};
 
   template <class T>
   static constexpr auto Read = assign<&Node::text>(ref<T>);
@@ -228,6 +314,10 @@ struct Base : cursiv::GrammarSpec {
                                   (lit<"variable:"> + Read<Variable>) |
                                   (lit<"bigcount:"> + Read<BigCount>) |
                                   (lit<"ping:"> + Read<Ping>) |
+                                  (lit<"tagged:"> + Read<Tagged> + (lit<":"> | lit<";">) + ref<Nested>) |
+                                  (lit<"banged:"> + Read<Banged> + lit<";">) |
+                                  (lit<"switched:"> + (ref<Word> | Read<Switched>) + lit<";">) |
+                                  (lit<"level:"> + Read<Level0>) |
                                   (lit<"suffix:"> + Read<Suffix>) |
                                   (lit<"ambsuffix:"> + Read<AmbiguousSuffix>) |
                                   (lit<"wrapped:"> + Read<Wrapped>) |
@@ -236,7 +326,20 @@ struct Base : cursiv::GrammarSpec {
                                   (lit<"end:"> + Read<EndGuarded>) |
                                   (lit<"nested:"> + Read<Nested>) |
                                   (lit<"odd:"> + Read<Odd>) |
-                                  (lit<"recapture:"> + Read<Recaptured>))> {};
+                                  (lit<"recapture:"> + Read<Recaptured>) |
+                                  (lit<"ring:"> + Read<Ring>) |
+                                  (lit<"selfasked:"> + Read<SelfAsked>) |
+                                  (lit<"selfread:"> + Read<SelfRead>) |
+                                  (lit<"led:"> + Read<Led>) |
+                                  (lit<"asked:"> + Read<AskedLater>) |
+                                  (lit<"selfnested:"> + Read<SelfNested>) |
+                                  (lit<"opening:"> + Read<Opening>) |
+                                  (lit<"selflevels:"> + Read<SelfLevels>) |
+                                  (lit<"pairs:"> + Read<Pairs>) |
+                                  (lit<"torn:"> + (Read<TornEnd> | Read<TornEnds>)) |
+                                  (lit<"tornends:"> + Read<TornEnds>) |
+                                  (lit<"swapped:"> + Read<SwappedEnd>) |
+                                  (lit<"held:"> + Read<HeldAfter>))> {};
   using entry = Root;
 };
 }  // namespace trightlinear

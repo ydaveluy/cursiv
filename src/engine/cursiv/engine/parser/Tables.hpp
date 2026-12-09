@@ -43,8 +43,10 @@ struct LexAccept {
   LexTest guard = LexTest::none;
   // The pending conditions of a waits guard or the entry of a matcher branch.
   std::uint16_t waits = 0;
-  // It ends a branch of its terminal that reads one literal.
+  // It ends a branch of its terminal that reads one literal, and whether that
+  // literal is a keyword.
   bool literal = false;
+  bool keyword = false;
   friend auto operator<=>(const LexAccept&, const LexAccept&) = default;
 };
 
@@ -62,8 +64,8 @@ struct LexResolution {
   std::uint16_t otherwise = kWinNone;
   std::uint8_t back = 0;
   LexTest test = LexTest::none;
-  // `token` is a keyword: once read, no trivia that begins with it and reads
-  // on replaces it. Only tests name `token` in the mode: it replaces no
+  // `token` is a keyword: no trivia that begins with it and reads on
+  // replaces it. Only tests name `token` in the mode: it replaces no
   // trivia, and gives way to any token that ends where it does.
   bool keyword : 1 = false;
   bool named : 1 = false;
@@ -177,8 +179,10 @@ enum class Exit : std::uint8_t { accepted, refused, shifted, split, joined };
 
 // The token a state of `mode` reads at `p`: the first past the trivia there.
 // A reader that reads none ends at a watched stop, or where the walk reads
-// on: over as many dropped bytes as the high half of the head counts.
+// on: over as many dropped bytes as the high half of the head counts. One
+// that reads a trivia it does not drop hands it back, its terminal above.
 using Reader = Token (*)(Machine&, const char* p, std::uint32_t mode);
+inline constexpr std::uint16_t kLexTrivia = 0xFFFD;
 inline constexpr std::uint16_t kLexStop = 0xFFFE;
 inline constexpr std::uint16_t kLexWalk = 0xFFFF;
 
@@ -360,9 +364,10 @@ struct Take {
 };
 inline constexpr std::size_t kMostTakes = 4;
 
-// A reduction as its step reads it: `production` of `size` symbols, its
-// nonterminal's goto column `column`, its record `records` and fuse row `fuse`,
-// or with `bySite` where its records by site begin, each with its fuse row.
+// A reduction as its step reads it: `production` of `size` symbols, which the
+// machine never reads, its nonterminal's goto column `column`, its record
+// `records` and fuse row `fuse`, or with `bySite` where its records by site
+// begin, each with its fuse row.
 struct Reduction {
   std::uint32_t production;
   std::uint32_t column;

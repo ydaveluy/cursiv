@@ -219,7 +219,7 @@ Cactus::Pushed Cactus::push(std::uint32_t state, std::uint32_t parent, Place pla
     throw;
   }
   _front[slot] = _frontBase + count;
-  if (first == kNoStack) return {_base + count, false, false};
+  if (first == kNoStack) return {_base + count, false};
   // It stands with the first: what readings went down the first for is read
   // again down it.
   Node& head = _nodes[first];
@@ -232,7 +232,7 @@ Cactus::Pushed Cactus::push(std::uint32_t state, std::uint32_t parent, Place pla
   }
   node.tag |= kWith;
   node.last = _base + first;
-  return {_base + count, false, true};
+  return {_base + count, true};
 }
 
 void Cactus::grow_alternatives() {
@@ -249,7 +249,7 @@ void Cactus::grow_alternatives() {
 }
 
 Cactus::Pushed Cactus::add_way(std::uint32_t node, Derivation made, std::size_t count) {
-  const Pushed pushed{node, true, true};
+  const Pushed pushed{node, true};
   auto& head = _nodes[node - _base].first;
   const auto children = kids(made, count);
   const auto same = [&](std::uint32_t at) {
@@ -539,8 +539,8 @@ bool Explorer::parted(State<Explorer>* again, const char* p, NodeCount cell, con
 namespace {
 
 // The readings one reading forks into as it takes its token, by their places,
-// the one opened last read first. A lexical fallback is read until it leaves
-// its split or returns to the same stack and token without advancing.
+// the one opened last read first. A fallback is read until it leaves its
+// split or returns to the same stack and token without advancing.
 struct Forks {
   static constexpr std::uint32_t kLeave = ~std::uint32_t{0};
   std::vector<std::uint32_t> open;
@@ -669,7 +669,7 @@ class Election {
   // matching the plan from `from`, and where those of its stack do from the
   // first, each with whether all of them match. Then the nodes being
   // compared, each with where it began and the children done; the nodes of a
-  // stack not compared yet; and the actions of one way.
+  // stack not compared yet; and the actions of one list of choices.
   struct Compared {
     struct Node {
       std::uint32_t from = 0, to = 0, stack = 0;
@@ -681,13 +681,15 @@ class Election {
     std::vector<std::uint32_t> spine, listed;
   };
 
-  // How many of the first actions of `plan` the reading that stands on `top`
-  // took too, up to the first that differs or to its last. `found` serves one
-  // plan, which may only shorten between two calls.
-  [[gnu::cold]] CURSIV_NOINLINE std::size_t shared(std::uint32_t top,
+  // How many of the first actions of `plan` the reading of `trace` took too,
+  // as `plan(trace)` lists them, up to the first that differs or to its last.
+  // `found` serves one plan, which may only shorten between two calls.
+  [[gnu::cold]] CURSIV_NOINLINE std::size_t shared(const Ahead::Trace& trace,
                                                    std::span<const std::uint32_t> plan,
                                                    Compared& found) {
-    std::uint32_t node = top;
+    if (trace.path != kNoStack && stacks.revision() == 0)
+      return along(trace.path, false, 0, plan, found).first;
+    std::uint32_t node = trace.node;
     for (; node != kNoStack && node >= stacks.base() && !compared(found, node).stackKnown;
          node = stacks.parent(node))
       found.spine.push_back(node);
@@ -709,7 +711,7 @@ class Election {
       kept.stack = at;
       kept.stackWhole = whole;
     }
-    return at;
+    return whole ? along(trace.arm, true, at, plan, found).first : at;
   }
 
   // Compare the symbols reached over the same parent, in the state above them.
@@ -773,15 +775,7 @@ class Election {
       }
       if (opened) continue;
       if (at >= end) whole = false;
-      if (whole && made.arm != kNoStack) {
-        found.listed.clear();
-        stacks.append_reverse(found.listed, made.arm, true);
-        for (const std::uint32_t action : found.listed | std::views::reverse) {
-          whole = at < end && plan[at] == action;
-          if (!whole) break;
-          ++at;
-        }
-      }
+      if (whole) std::tie(at, whole) = along(made.arm, true, at, plan, found);
       Compared::Node& kept = compared(found, node);
       kept.known = true;
       kept.from = found.open.back().from;
@@ -790,6 +784,21 @@ class Election {
       found.open.pop_back();
     }
     return {at, whole};
+  }
+
+  // Where the choices listed from `choice`, back to its last node when
+  // `pending`, stop matching `plan` read from `at` oldest first, and whether
+  // all of them match.
+  std::pair<std::uint32_t, bool> along(std::uint32_t choice, bool pending, std::uint32_t at,
+                                       std::span<const std::uint32_t> plan, Compared& found) const {
+    if (choice == kNoStack) return {at, true};
+    found.listed.clear();
+    stacks.append_reverse(found.listed, choice, pending);
+    for (const std::uint32_t action : found.listed | std::views::reverse) {
+      if (at >= plan.size() || plan[at] != action) return {at, false};
+      ++at;
+    }
+    return {at, true};
   }
 
   // The way of `root` the grammar prefers, the only one the node keeps. The
@@ -1236,7 +1245,6 @@ struct Machine::Lookahead {
   // The readings that fell in each of the last real token positions; the
   // nodes they stood on still to walk, and per node the last walk that met it.
   std::array<std::vector<Ahead::Trace>, kValidateShifts> falls;
-  std::vector<std::uint32_t> fellPlan;
   std::vector<std::uint32_t> stood;
   std::vector<std::uint32_t> walked;
   std::uint32_t walk = 0;
@@ -1273,8 +1281,8 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
              Owed* owed) {
   const Tables& t = text.t;
   if (text.lookahead == nullptr) text.lookahead = new Machine::Lookahead(text);
-  auto& [stacks, election, readings, live, next, spare, forks, routes, tokens, took, falls, fellPlan,
-         stood, walked, walk, furthest] = *text.lookahead;
+  auto& [stacks, election, readings, live, next, spare, forks, routes, tokens, took, falls, stood,
+         walked, walk, furthest] = *text.lookahead;
   stacks.clear(stack, above);
   const std::uint32_t top = stacks.base() - 1;
   if (rereads) {
@@ -1483,9 +1491,7 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
       for (std::size_t i = 1; i <= falls.size(); ++i)
         for (const Ahead::Trace& fallen : falls[(round + i) % falls.size()]) {
           if (plan.empty()) break;
-          fellPlan.clear();
-          election.plan(fallen, fellPlan);
-          plan.erase(std::ranges::mismatch(plan, fellPlan).in1, plan.end());
+          plan.resize(std::min(plan.size(), election.shared(fallen, plan, compared)));
           stood.assign(1, fallen.node);
           while (!stood.empty() && !plan.empty()) {
             std::uint32_t node = stood.back();
@@ -1493,7 +1499,8 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
             for (; node != kNoStack && node >= stacks.base() && !met(node);
                  node = stacks.parent(node))
               stacks.others(node, [&](std::uint32_t other) {
-                plan.resize(std::min(plan.size(), election.shared(other, plan, compared)));
+                const Ahead::Trace stands{other, kNoStack, kNoStack};
+                plan.resize(std::min(plan.size(), election.shared(stands, plan, compared)));
                 stood.push_back(other);
               });
           }
@@ -1842,8 +1849,9 @@ bool takes(Machine& text, Cactus& stacks, const Reading& from,
       }
     }
     if (exit != Exit::split || !q.walk.first(x)) continue;
-    // Re-lexing excludes the held token: only ordinary actions can establish
-    // this answer. Otherwise a query of its own tells whether they take it.
+    // Only ordinary actions establish this answer: a fallback reads the held
+    // token again or inserts one before it. Otherwise a query of its own
+    // tells whether they take it.
     if (!x.rereads || (q.terminal == kNoToken && same(x.tok))) {
       branch(x, true);
       continue;

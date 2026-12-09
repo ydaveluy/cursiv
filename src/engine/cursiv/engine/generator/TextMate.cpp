@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <compare>
 #include <cstddef>
@@ -23,6 +24,7 @@
 #include "cursiv/text/unicode/UnicodeRanges.hpp"
 #include "cursiv/utils/CaseFold.hpp"
 #include "cursiv/utils/JsonValue.hpp"
+#include "cursiv/utils/Utf8.hpp"
 
 namespace cursiv::engine::gen {
 
@@ -170,42 +172,100 @@ std::optional<std::string> with_keyword_match(std::string_view json,
                                               std::string_view match) {
   constexpr std::array<std::string_view, 3> kPath = {"repository", "keywords",
                                                      "match"};
+  if (!detail::utf8_well_formed(json)) return std::nullopt;
+  std::size_t at = 0;
+  // The end of the string that begins at `at`, past its closing quote.
+  const auto string_end = [&]() -> std::optional<std::size_t> {
+    for (std::size_t end = at + 1; end < json.size(); ++end) {
+      const auto c = static_cast<unsigned char>(json[end]);
+      if (c == '"') return end + 1;
+      if (c < 0x20) return std::nullopt;
+      if (c != '\\' || ++end == json.size()) continue;
+      if (json[end] != 'u') {
+        if (std::string_view(R"("\/bfnrt)").find(json[end]) == std::string_view::npos) return std::nullopt;
+      } else if (json.size() - end < 5 ||
+                 !std::ranges::all_of(json.substr(end + 1, 4), [](char x) {
+                   return std::isxdigit(static_cast<unsigned char>(x)) != 0;
+                 })) {
+        return std::nullopt;
+      } else {
+        end += 4;
+      }
+    }
+    return std::nullopt;
+  };
+  // The end of the number or word that begins at `at`.
+  const auto scalar_end = [&]() -> std::optional<std::size_t> {
+    for (const std::string_view word : {"true", "false", "null"})
+      if (json.substr(at).starts_with(word)) return at + word.size();
+    std::size_t end = at + (json[at] == '-' ? 1 : 0);
+    const auto digits = [&] {
+      const std::size_t from = end;
+      while (end < json.size() && json[end] >= '0' && json[end] <= '9') ++end;
+      return end != from;
+    };
+    if (end < json.size() && json[end] == '0') ++end;
+    else if (!digits()) return std::nullopt;
+    if (end < json.size() && json[end] == '.' && (++end, !digits())) return std::nullopt;
+    if (end < json.size() && (json[end] == 'e' || json[end] == 'E')) {
+      if (++end < json.size() && (json[end] == '+' || json[end] == '-')) ++end;
+      if (!digits()) return std::nullopt;
+    }
+    return end;
+  };
   // Each object or array still open: its closing byte, and whether it lies on
-  // `kPath`. A string followed by a colon is the key of the next value.
+  // `kPath`. `key` names the member being read. What comes next is a value, a
+  // key, the colon after it, or a comma or closing byte; right after an
+  // opening byte, its closing one.
   std::vector<std::pair<char, bool>> open;
   std::string_view key;
   std::optional<std::pair<std::size_t, std::size_t>> found;
-  for (std::size_t at = 0; at < json.size(); ++at) {
+  enum class Want : std::uint8_t { value, key, colon, next } want = Want::value;
+  bool opened = false;
+  while ((at = json.find_first_not_of(" \t\n\r", at)) != std::string_view::npos) {
     const char c = json[at];
-    if (c == '{' || c == '[') {
-      open.emplace_back(
-          c == '{' ? '}' : ']',
-          c == '{' && (open.empty() ||
-                       (open.size() < kPath.size() && open.back().second &&
-                        key_names(key, kPath[open.size() - 1]))));
-    } else if (c == '}' || c == ']') {
-      if (open.empty() || open.back().first != c) return std::nullopt;
-      open.pop_back();
-    } else if (c == '"') {
-      std::size_t end = at + 1;
-      while (end < json.size() && json[end] != '"')
-        end += json[end] == '\\' ? 2 : 1;
-      if (end >= json.size()) return std::nullopt;
-      if (const std::size_t next = json.find_first_not_of(" \t\n\r", end + 1);
-          next < json.size() && json[next] == ':') {
-        key = json.substr(at + 1, end - at - 1);
-        // A key that repeats on the path hides what the earlier one held.
-        if (!open.empty() && open.size() <= kPath.size() &&
-            open.back().second && key_names(key, kPath[open.size() - 1]))
-          found.reset();
-      } else if (open.size() == kPath.size() && open.back().second &&
-                 key_names(key, kPath.back())) {
-        found = {at, end + 1};
+    const bool first = std::exchange(opened, false);
+    if (want == Want::colon) {
+      if (c != ':') return std::nullopt;
+      want = Want::value;
+      ++at;
+    } else if (want == Want::next || (first && c == open.back().first)) {
+      if (open.empty()) return std::nullopt;
+      if (c == ',' && !first) {
+        want = open.back().first == '}' ? Want::key : Want::value;
+      } else if (c == open.back().first) {
+        open.pop_back();
+        want = Want::next;
+      } else {
+        return std::nullopt;
       }
-      at = end;
+      ++at;
+    } else if (want == Want::key) {
+      const auto end = c == '"' ? string_end() : std::nullopt;
+      if (!end) return std::nullopt;
+      key = json.substr(at + 1, *end - at - 2);
+      // A key that repeats on the path hides what the earlier one held.
+      if (open.size() <= kPath.size() && open.back().second && key_names(key, kPath[open.size() - 1]))
+        found.reset();
+      want = Want::colon;
+      at = *end;
+    } else if (c == '{' || c == '[') {
+      open.emplace_back(c == '{' ? '}' : ']',
+                        c == '{' && (open.empty() || (open.size() < kPath.size() && open.back().second &&
+                                                      key_names(key, kPath[open.size() - 1]))));
+      want = c == '{' ? Want::key : Want::value;
+      opened = true;
+      ++at;
+    } else {
+      const auto end = c == '"' ? string_end() : scalar_end();
+      if (!end) return std::nullopt;
+      if (c == '"' && open.size() == kPath.size() && open.back().second && key_names(key, kPath.back()))
+        found = {at, *end};
+      want = Want::next;
+      at = *end;
     }
   }
-  if (!open.empty() || !found) return std::nullopt;
+  if (!open.empty() || want != Want::next || !found) return std::nullopt;
   std::string out(json.substr(0, found->first));
   out += JsonValue(match).toJsonString();
   out += json.substr(found->second);

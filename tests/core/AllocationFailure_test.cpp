@@ -1108,7 +1108,7 @@ void a_refused_forest_derivation_can_be_retried() {
         CHECK(graph.size() == 1 && graph.revision() == 0 && graph.grown().empty());
         CHECK(graph.ways(first) == original);
         const auto retried = push(sibling, 2);
-        CHECK(retried.shared == !sibling && retried.met);
+        CHECK((retried.node == first) != sibling && retried.met);
         CHECK(graph.way(graph.ways(retried.node)).production == 2);
         CHECK(push(sibling, 2).node == retried.node);
         CHECK(graph.size() == (sibling ? 2u : 1u) && graph.revision() == (sibling ? 0u : 1u));

@@ -7,6 +7,7 @@
 #include "engines/shared/Checks.hpp"
 #include "engines/shared/CstAudit.hpp"
 #include "engines/shared/TriviaGrammar.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -97,6 +98,43 @@ void an_implied_condition_reads_the_trivia_of_its_place(
     const cursiv::ParseResult r = parser.parse(text);
     CHECK(r.accepted && r.diagnostics.empty());
   }
+}
+
+// An implied token takes the trivia that a tight token, or a region of blanks,
+// refuses beside it, however the pair is written; a token they take blocks it.
+// A rule that a tight and a spaced token both follow reads each of them.
+void a_tight_shift_leaves_a_spaced_token_implied(const cursiv::Parser& parser) {
+  const struct {
+    std::string_view text, name, rule;
+  } cases[] = {{"xy", "x", "xy"}, {"x y", "y", "y"}, {"x;y", "y", "y"}, {"x ; y", "y", "y"}};
+  const auto check = [&](const std::string& source, std::string_view name) {
+    const cursiv::ParseResult r = parser.parse(source);
+    const auto* pair = r.valueAs<ttrivia::ast::Node>();
+    if (pair != nullptr && pair->body.size() == 1) pair = pair->body.front();
+    const bool ok = r.accepted && r.diagnostics.empty() && pair != nullptr &&
+                    pair->name == name;
+    if (!ok) std::printf("  %s\n", source.c_str());
+    CHECK(ok);
+  };
+  for (const auto& sample : cases) {
+    for (const std::string_view mode : {"tightfirst:", "spacedfirst:"})
+      check(std::string(mode) + std::string(sample.text), sample.name);
+    check("rules:" + std::string(sample.text), sample.rule);
+    for (const std::string_view end : {" !", " ?"})
+      check("ahead:a " + std::string(sample.text) + std::string(end), sample.name);
+  }
+  for (const auto& [text, name] : {std::pair<std::string_view, std::string_view>{"qxy", "y"},
+                                   {"qx z", "z"}, {"qxz", "z"}, {"qx;y!", "!"}})
+    check("shared:" + std::string(text), name);
+  for (const auto& [text, name] : {std::pair<std::string_view, std::string_view>{"xy", "x"},
+                                   {"x y", "x"}, {"x\ny", "y"}, {"x\n;y", "y"}})
+    check("lineend:" + std::string(text), name);
+  for (const auto& [text, name] : {std::pair<std::string_view, std::string_view>{"xy", "x"},
+                                   {"xy ?", "?"}, {"x y", "y"}, {"x;y", "y"}})
+    check("twins:" + std::string(text), name);
+  for (const auto& [text, name] : {std::pair<std::string_view, std::string_view>{"xy", "x"},
+                                   {"x y", "y"}, {"x y !", "!"}, {"x,y !", "!"}})
+    check("implieds:" + std::string(text), name);
 }
 
 void empty_rules_keep_hidden_trivia_once(const cursiv::Parser& parser) {
@@ -294,9 +332,17 @@ void a_region_end_leaves_the_blank_to_its_caller(const cursiv::Parser& parser) {
     CHECK(clean);
     if (!clean) std::printf("  %s\n", std::string(text).c_str());
   }
-  // A blank inside the region is still none of its own.
+  // A blank inside the region is still none of its own: each is dropped, and
+  // the closer written stays.
   const cursiv::ParseResult inside = parser.parse("ending:opt ! ? ;");
   CHECK(!inside.accepted || !inside.diagnostics.empty());
+  constexpr std::string_view blanks = "ending:rep ! ? ? ? ;";
+  const cursiv::ParseResult r = parser.parse(blanks);
+  CHECK(r.accepted && r.diagnostics.size() == 3 &&
+        std::ranges::all_of(r.diagnostics, [&](const cursiv::ParseDiagnostic& d) {
+          return d.kind == cursiv::DiagnosticKind::Deleted && d.end == d.begin + 1 &&
+                 blanks[d.begin] == ' ';
+        }));
 }
 
 // Each comment left open is skipped as the trivia it would be, however many
@@ -326,6 +372,7 @@ void run() {
   a_region_head_is_its_callers(*parser);
   a_region_end_leaves_the_blank_to_its_caller(*parser);
   an_implied_condition_reads_the_trivia_of_its_place(*parser);
+  a_tight_shift_leaves_a_spaced_token_implied(*parser);
   empty_rules_keep_hidden_trivia_once(*parser);
 }
 

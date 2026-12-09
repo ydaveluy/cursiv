@@ -389,7 +389,10 @@ struct Scanners : cursiv::GrammarSpec {
   struct Tag : terminal<lit<"tag"> + &scan<colon>> {};
   struct OtherTag : terminal<lit<"tag"> + !scan<colon>> {};
   struct Mixed : terminal<ref<Tag> | (some(cr<"a-z">) + !scan<colon>)> {};
+  static constexpr auto zed = [](std::string_view text) -> std::size_t { return text.starts_with('Z'); };
   struct Key : terminal<some(cr<"A-Za-z0-9">)> {};
+  struct Wide : terminal<some(cr<"A-Za-z0-9;">)> {};
+  static constexpr auto one = [](std::string_view text) -> std::size_t { return text.empty() ? 0 : 1; };
   static constexpr auto oversize = [](std::string_view) { return std::numeric_limits<std::size_t>::max(); };
   struct Invalid : terminal<scan<oversize>> {};
   template<class T> static constexpr auto item = append<&Document::items>(ref<T>);
@@ -415,6 +418,11 @@ struct Scanners : cursiv::GrammarSpec {
       (lit<"direct:"> + ((&scan<read_counted<'Z'>> + item<ID>) |
                          (!scan<read_counted<'Z'>> + ref<ID>))) |
       (lit<"suffix:"> + item<Suffix>) |
+      (lit<"guard:"> + &scan<zed> + item<ID> + lit<";">) |
+      (lit<"after:", &scan<zed>> + item<ID> + lit<";">) |
+      (lit<"keyed:", &scan<zed>> + &ref<Key> + item<ID> + lit<";">) |
+      (lit<"wide:"> + &ref<Suffix> + item<Wide> + lit<"!">) |
+      (lit<"dash:"> + &(scan<one> + lit<"!">) + (lit<"-b"> | lit<"-">) + lit<"!">) |
       (lit<"retry:"> + some(append<&Document::items>(ref<Run> | ref<Data<'D'>>))) |
       (lit<"either:"> + some(item<terminal<ref<Run> | ref<Data<'D'>>>>)) |
       (lit<"loop:"> + some(item<terminal<ref<PrefixedRun> | ref<Data<'D'>>>>)) |

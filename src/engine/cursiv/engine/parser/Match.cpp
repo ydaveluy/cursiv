@@ -127,12 +127,18 @@ CURSIV_ALWAYS_INLINE inline std::size_t Matching::scanned(Machine& m, const Matc
                                                           const MatchExit& e, const char* at) {
   m.observe_end(true);
   auto* const matchings = m.matchings.get();
+  std::size_t matched = 0;
   if (matchings && matchings->scan.begin == at && matchings->scan.end == m.end &&
-      matchings->scan.index == e.arg) return matchings->scan.length;
-  const std::string_view input(at, m.end);
-  const std::size_t length = a.scans[e.arg](input);
-  const auto matched = length <= input.size() ? length : 0;
-  if (matchings) matchings->scan = {at, m.end, e.arg, matched};
+      matchings->scan.index == e.arg) {
+    matched = matchings->scan.length;
+  } else {
+    const std::string_view input(at, m.end);
+    const std::size_t length = a.scans[e.arg](input);
+    matched = length <= input.size() ? length : 0;
+    if (matchings) matchings->scan = {at, m.end, e.arg, matched};
+  }
+  const auto reach = static_cast<TextOffset>((matched ? at + matched : m.end) - m.src);
+  m.scanReach = std::max(m.scanReach, reach);
   return matched;
 }
 
@@ -265,12 +271,16 @@ bool Matching::alone(Machine& m, std::uint32_t entry, const char* begin, const c
       if (found == nullptr || at > found) found = at;
     }
     if (here.row == kNoRow) break;
-    if (here.run != 0 || p >= limit) {
+    if (p >= limit) {
       stopped.state = state;
       stopped.at = static_cast<TextOffset>(p - m.src);
       return false;
     }
-    state = a.next.at(here.row, a.byteClass[byte_at(p++)]);
+    const std::uint32_t next = a.next.at(here.row, a.byteClass[byte_at(p++)]);
+    // A run that goes on is read by its set of bytes.
+    if (next == state && here.run != 0)
+      p = scan_run(m.t.runSets + (here.run - 1u) * 256u, p, limit);
+    state = next;
   }
   return true;
 }
@@ -370,13 +380,31 @@ bool Matching::propagate(Machine& m) {
 }
 
 void Matching::remember(Machine& m) {
+  // Calls assume only in a search that took a condition not to hold.
+  if (assumed != std::numeric_limits<std::size_t>::max()) {
+    std::vector<std::uint32_t> assuming;
+    for (std::uint32_t k = 0; k < _calls.size(); ++k)
+      if (_calls[k].assumes) assuming.push_back(k);
+    while (!assuming.empty()) {
+      const std::uint32_t callee = assuming.back();
+      assuming.pop_back();
+      for (auto k = _calls[callee].callers; k != kNoLink; k = _callers[k].next) {
+        watch();
+        Call& caller = _calls[_callers[k].then.call];
+        if (caller.assumes) continue;
+        caller.assumes = true;
+        assuming.push_back(_callers[k].then.call);
+      }
+    }
+  }
   const bool atCut = m.endReads != _endReads;
   const bool whole = !_any || !found();
   for (std::size_t k = _any || found() ? 1u : 0u; k < _calls.size(); ++k) {
     watch();
+    if (_calls[k].assumes) continue;
     const Place p = _calls[k].called;
     const std::uint64_t key = stretch_place(kUnmatched, p.entry, p.at);
-    if (whole && _calls[k].ends.empty()) m.stretches.try_emplace(key, p.at, atCut);
+    if (whole && _calls[k].ends.empty()) m.stretches.try_emplace(key, p.at, atCut, m.scanReach);
     if (!_any || (!whole && _calls[k].ends.empty())) continue;
     Machine::Matchings::Known& known = m.matchings->known[key];
     known.whole = known.whole || whole;
@@ -387,12 +415,13 @@ void Matching::remember(Machine& m) {
   for (const auto key : _passed) {
     watch();
     const auto at = static_cast<TextOffset>(key);
+    if (_calls.front().assumes && at == _calls.front().called.at) continue;
     // A DFA checkpoint can still accept behind it after scanning a lexical condition.
     constexpr auto rewind = std::numeric_limits<decltype(LexResolution::back)>::max();
     if (!found() || (at > _furthest && at - _furthest > rewind))
-      m.stretches.try_emplace(key, at, atCut);
+      m.stretches.try_emplace(key, at, atCut, m.scanReach);
     else if (!_any && _made == 1 && !_jumped && _furthest > at)
-      m.stretches.try_emplace(key, _furthest, atCut);
+      m.stretches.try_emplace(key, _furthest, atCut, m.scanReach);
   }
 }
 
@@ -409,8 +438,7 @@ const char* Machine::match(std::uint32_t entry, const char* begin, const char* e
   if (unmatched(place)) return nullptr;
   if (!exact) {
     if (const auto known = stretches.find(stretch_place(kMatched, entry, from)); known != stretches.end()) {
-      observe_end(known->second.atCut);
-      return src + known->second.end;
+      return src + recall(known->second).end;
     }
   }
   if (!matchings) matchings = {new Matchings, [](Matchings* gone) { delete gone; }};
@@ -427,10 +455,26 @@ const char* Machine::match(std::uint32_t entry, const char* begin, const char* e
   first.call = exact ? Matching::kExactRoot : 0;
   searches[0].start(*this, first, exact != nullptr, exact ? static_cast<TextOffset>(exact - src) : kNoMark);
   if (!exact) searches[0].read_on(stopped, reads);
-  // A condition's search goes on top of the one that asked it, and its answer
-  // goes back once it is done; asked with no mark, it answers from what the
-  // token's searches know of it.
+  // A condition's search goes on top of the one that asked it and answers once
+  // done. Asked with no mark, it answers from what the token's searches know;
+  // asked again while its search is under way, it does not hold.
   std::size_t top = 0;
+  // The level of the search under way that asks what `asked` asks, else 0. Each
+  // search starts at or past the start of the one below, so those at one place
+  // are on top. The searches compared count against the budget.
+  const auto under_way = [&](const Matching::Asked& asked) {
+    std::size_t found = 0, level = top;
+    for (; level > 0; --level) {
+      const Matching::Asked& below = searches[level - 1].asked.back();
+      if (below.then.at != asked.then.at) break;
+      if (below.entry == asked.entry && below.then.marks == asked.then.marks) {
+        found = level;
+        break;
+      }
+    }
+    searches[top].watch(static_cast<std::uint32_t>(top - level + 1));
+    return found;
+  };
   Matching* s = &searches[0];
   for (;;) {
     s->run(*this);
@@ -442,7 +486,12 @@ const char* Machine::match(std::uint32_t entry, const char* begin, const char* e
       const auto known = asked.then.marks == decltype(asked.then.marks){}
                              ? matchings->known.find(key)
                              : matchings->known.end();
-      if (known == matchings->known.end()) {
+      if (known != matchings->known.end()) {
+        holds = !known->second.ends.empty();
+        observe_end(endReads != matchings->reads);
+      } else if (const std::size_t level = under_way(asked); level != 0) {
+        s->assume(level, asked.then.call);
+      } else {
         if (searches.size() == ++top) searches.emplace_back();
         MatchThread read = asked.then;
         read.entry = asked.entry;
@@ -451,16 +500,17 @@ const char* Machine::match(std::uint32_t entry, const char* begin, const char* e
         s = &searches[top];
         continue;
       }
-      holds = !known->second.ends.empty();
-      observe_end(endReads != matchings->reads);
     } else {
       if (top == 0) break;
       holds = s->found();
-      s->remember(*this);
+      const std::size_t assumed = s->assumed;
+      const bool remembers = assumed >= top;
+      if (remembers) s->remember(*this);
       const TextOffset furthest = s->furthest();
       s = &searches[--top];
       const Matching::Asked& asked = s->asked.back();
-      if (asked.then.marks == decltype(asked.then.marks){}) {
+      if (!remembers) s->assume(assumed, asked.then.call);
+      if (remembers && asked.then.marks == decltype(asked.then.marks){}) {
         auto& known = matchings->known[stretch_place(kUnmatched, asked.entry, asked.then.at)];
         if (!holds)
           known.whole = true;
@@ -475,13 +525,14 @@ const char* Machine::match(std::uint32_t entry, const char* begin, const char* e
   if (exact) return s->found() ? src + s->furthest() : nullptr;
   s->remember(*this);
   if (!s->found()) return nullptr;
-  stretches.try_emplace(stretch_place(kMatched, entry, from), s->furthest(), endReads != reads);
+  stretches.try_emplace(stretch_place(kMatched, entry, from), s->furthest(), endReads != reads, scanReach);
   return src + s->furthest();
 } catch (const Overspent&) {
   if (exact) return nullptr;
   // Read no further, the terminal is not read at this place again.
   const auto from = static_cast<TextOffset>(begin - src);
-  stretches.try_emplace(stretch_place(kUnmatched, entry, from), from, endReads != matchings->reads);
+  stretches.try_emplace(stretch_place(kUnmatched, entry, from), from, endReads != matchings->reads,
+                        scanReach);
   return nullptr;
 }
 

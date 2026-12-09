@@ -18,7 +18,8 @@ void the_first_shift_has_a_derivation_before_clear() {
   Cactus stacks;
   const auto leaf = stacks.push(1, kNoStack, {1}, 1, 1, {}, 0);
   const auto& way = stacks.way(stacks.ways(leaf.node));
-  CHECK(!leaf.shared && way.production == kNoProduction && way.arm == kNoStack && way.next == kNoStack);
+  CHECK(leaf.node == stacks.base() && stacks.size() == 1);
+  CHECK(way.production == kNoProduction && way.arm == kNoStack && way.next == kNoStack);
 }
 
 void a_node_stands_for_its_state_parent_place_and_token() {
@@ -94,15 +95,13 @@ void adjacent_children_and_their_siblings_keep_their_ids() {
     const auto last = parent;
     for (unsigned i = 0; i < 256; ++i) {
       const auto sibling = graph.push(7, top + i, {i}, 3, i + 2, {}, 0);
-      CHECK(!sibling.shared && sibling.node > last);
+      CHECK(sibling.node == last + i + 1 && graph.size() == 256 + i + 1);
     }
     for (unsigned i = 0; i < 256; ++i) {
       const auto child = graph.push(7, top + i, {i}, 3, i + 1, {}, 0);
       const auto sibling = graph.push(7, top + i, {i}, 3, i + 2, {}, 0);
-      CHECK(child.shared && child.node == top + i + 1);
-      CHECK(sibling.shared && sibling.node == last + i + 1);
+      CHECK(child.node == top + i + 1 && sibling.node == last + i + 1 && graph.size() == 512);
     }
-    CHECK(graph.size() == 512);
   }
 }
 
@@ -137,7 +136,8 @@ void a_node_keeps_each_distinct_way_once() {
   CHECK(count == 2);
   const auto chosen = graph.ways(node);
   graph.settle(node, chosen);
-  CHECK(graph.push(5, 0, {4}, 0, Cactus::kNoHeldEnd, {.production = 1}, 0).shared);
+  CHECK(graph.push(5, 0, {4}, 0, Cactus::kNoHeldEnd, {.production = 1}, 0).node == node);
+  CHECK(graph.size() == 1);
   CHECK(graph.way(graph.ways(node)).next == chosen);
 }
 
@@ -158,7 +158,8 @@ void settling_one_node_preserves_the_other_nodes_ways() {
         const auto arm = graph.choose(32 * node + production, kNoStack, kNoStack);
         const auto made = push(node, production, arm);
         if (production == 0) nodes[node] = made.node;
-        CHECK(made.node == nodes[node] && made.shared == (production != 0));
+        CHECK(made.node == nodes[node]);
+        CHECK(graph.size() == (production == 0 ? node + 1 : nodes.size()));
         ways[node][production] = graph.ways(made.node);
         arms[node][production] = arm;
       }
@@ -168,7 +169,7 @@ void settling_one_node_preserves_the_other_nodes_ways() {
     for (unsigned production = 0; production < 32; ++production)
       for (unsigned node = 0; node < nodes.size(); ++node) {
         const auto duplicate = push(node, production, duplicateArm);
-        CHECK(duplicate.node == nodes[node] && duplicate.shared);
+        CHECK(duplicate.node == nodes[node] && graph.size() == nodes.size());
         CHECK(graph.ways(nodes[node]) == ways[node].back());
         CHECK(graph.way(ways[node][production]).arm == arms[node][production]);
       }
@@ -178,7 +179,8 @@ void settling_one_node_preserves_the_other_nodes_ways() {
     graph.settle(nodes[0], chosen);
     CHECK(graph.ways(nodes[0]) == chosen && graph.way(chosen).next == kNoStack);
     const auto neighbor = push(1, 15, duplicateArm);
-    CHECK(neighbor.node == nodes[1] && neighbor.shared && graph.revision() == revision);
+    CHECK(neighbor.node == nodes[1] && graph.size() == nodes.size());
+    CHECK(graph.revision() == revision);
     CHECK(graph.ways(nodes[1]) == ways[1].back());
     for (unsigned production = 0; production < 32; ++production) {
       const auto& way = graph.way(ways[1][production]);
@@ -189,12 +191,13 @@ void settling_one_node_preserves_the_other_nodes_ways() {
     const auto revivedArm = graph.choose(2000, kNoStack, kNoStack);
     const auto revived = push(0, 15, revivedArm);
     const auto head = graph.ways(nodes[0]);
-    CHECK(revived.node == nodes[0] && revived.shared && graph.revision() == revision + 1);
+    CHECK(revived.node == nodes[0] && graph.size() == nodes.size() &&
+          graph.revision() == revision + 1);
     CHECK(head != ways[0][15] && graph.way(head).production == 16 &&
           graph.way(head).arm == revivedArm && graph.way(head).next == chosen);
     for (const unsigned production : {0u, 15u}) {
       const auto duplicate = push(0, production, duplicateArm);
-      CHECK(duplicate.node == nodes[0] && duplicate.shared);
+      CHECK(duplicate.node == nodes[0] && graph.size() == nodes.size());
     }
     CHECK(graph.revision() == revision + 1 && graph.ways(nodes[0]) == head);
     CHECK(graph.way(head).arm == revivedArm && graph.way(head).next == chosen);
@@ -263,13 +266,14 @@ void nodes_alike_stand_with_the_first_made() {
   };
   const auto a = push(0), b = push(1), c = push(2);
   CHECK(!a.met && !graph.forks(b.node));
-  CHECK(b.met && !b.shared && c.met && !c.shared && graph.parent(c.node) == 2);
+  CHECK(b.met && c.met && graph.size() == 3);
+  CHECK(graph.parent(b.node) == 1 && graph.parent(c.node) == 2);
   CHECK(graph.forks(a.node) && graph.branched());
   std::vector<std::uint32_t> with;
   graph.others(a.node, [&](auto node) { with.push_back(node); });
   CHECK(with == (std::vector<std::uint32_t>{b.node, c.node}));
   const auto again = push(1);
-  CHECK(again.node == b.node && again.shared && again.met);
+  CHECK(again.node == b.node && again.met && graph.size() == 3);
   // A reading that took other tokens of no text, or stands elsewhere in the
   // indentation, stands on a node of its own.
   const auto invented = push(1, {4, 1}), indented = push(1, {4, 0, {3, 0}});

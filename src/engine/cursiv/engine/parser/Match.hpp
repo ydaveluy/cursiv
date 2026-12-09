@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <type_traits>
 #include <utility>
@@ -49,6 +50,9 @@ class Matching {
     bool unless = false;
     MatchThread then;
   };
+  // The lowest search under way that this one or a condition it asked took
+  // not to hold: a search keeps what it finds unless that lies below it.
+  std::size_t assumed = 0;
 
   // An exact-span search needs one specified end of its root, even if a longer one exists.
   static constexpr std::uint32_t kExactRoot = ~std::uint32_t{0};
@@ -64,11 +68,13 @@ class Matching {
     _seen.clear();
     _calls.resize(1);
     _calls.front().called = {first.entry, first.at};
+    _calls.front().assumes = false;
     _callOf.clear();
     _callers.clear();
     _pending.clear();
     _passed.clear();
     asked.clear();
+    assumed = std::numeric_limits<std::size_t>::max();
     _alone.state = 0;
     go(first);
   }
@@ -96,6 +102,10 @@ class Matching {
   [[nodiscard]] bool found() const { return _furthest != kNoMark; }
   [[nodiscard]] TextOffset furthest() const { return _furthest; }
 
+  // Counts `steps` against the token's budget.
+  void watch(std::uint32_t steps = 1) {
+    if ((_steps += steps) >= 0x400) charge();
+  }
   MatchThread take() {
     watch();
     const MatchThread th = _todo.back();
@@ -125,6 +135,11 @@ class Matching {
   [[nodiscard]] bool echoes(Machine& m, MatchMark mark, TextOffset at);
   void ask(std::uint32_t entry, bool unless, const MatchThread& then) {
     asked.push_back({entry, unless, then});
+  }
+  // Takes the search at `level` not to hold where a thread of `call` asked it.
+  void assume(std::size_t level, std::uint32_t call) {
+    assumed = std::min(assumed, level);
+    _calls[call].assumes = true;
   }
   // `then` calls `callee` where it stands, and goes on past each end, and
   // past one byte of `suffix` after it where given.
@@ -157,7 +172,7 @@ class Matching {
     const auto key = stretch_place(kMatchState, state, at);
     const auto it = m.stretches.find(key);
     if (it != m.stretches.end() && (it->second.end == at || th.call == 0)) {
-      m.observe_end(it->second.atCut);
+      m.recall(it->second);
       if (it->second.end != at) end(0, it->second.end);
       return false;
     }
@@ -182,6 +197,9 @@ class Matching {
     Place called;
     std::uint32_t callers = kNoLink;
     Ranges ends{};
+    // Whether what it finds reads a search taken not to hold: one of its
+    // threads asked one, or it goes on from a call that did. It is not kept.
+    bool assumes = false;
   };
   struct Caller {
     MatchThread then;
@@ -189,9 +207,6 @@ class Matching {
     std::uint32_t next;
     Ranges pending{};
   };
-  void watch(std::uint32_t steps = 1) {
-    if ((_steps += steps) >= 0x400) charge();
-  }
   // Reads the stop, and charges the token read the steps counted since the
   // last charge.
   void charge();

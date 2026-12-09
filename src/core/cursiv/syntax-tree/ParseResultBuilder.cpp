@@ -24,6 +24,15 @@ void ParseResultBuilder::reserve(std::size_t nodes, std::size_t references) {
   if (_handles != nullptr) _handles->reserve(references);
 }
 
+void ParseResultBuilder::more(AstNode* node) {
+  try {
+    _tree.nodes.push_back(node);
+  } catch (...) {
+    node->~AstNode();
+    throw;
+  }
+}
+
 // A node is kept where its parents lead to the root, whatever order the
 // nodes were made in. Each path walked is cut short for the next: a node on
 // it points to the root, or to nothing where it is not kept, and the links

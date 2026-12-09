@@ -8,6 +8,7 @@
 namespace cursiv::engine {
 
 struct FoldedWord {
+  // Empty in a set of this word alone, whose guard reads the whole token.
   std::string_view text;
   // A plain spelling, the root word boundary, a pending guard, or a matcher entry.
   std::uint32_t guard;

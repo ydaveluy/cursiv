@@ -516,8 +516,9 @@ void write_keywords(Outputs& files, const fs::path& path, const std::string& mat
   throw std::runtime_error(path.string() + " must be JSON with a string at repository.keywords.match");
 }
 
-// Children precede their expressions in the image. Rule calls use LR nullability,
-// including recursive calls and the virtual tokens made by indentation.
+// Nodes come after their parts, but for the side nodes of a cycle, which no flag
+// reaches. Rule calls use LR nullability, including recursive calls and the
+// virtual tokens made by indentation.
 void warn_nullable_flags(const std::string& who, GrammarImage& image, const Cfg& cfg,
                          const Packed& packed) {
   if (cfg.flags.empty()) return;
@@ -740,7 +741,7 @@ int generate(GrammarImage& image, const LowerDesc& desc, const LanguageNames& na
         for (auto& set : cfg.foldedSets)
           for (auto& word : set)
             if (word.guard < FoldedWord::kWord) word.guard = lexer.fold_guard(word.guard);
-        return lexer.build(nterms);
+        return std::move(lexer).build(nterms);
       }();
       Bits always(nterms);
       for (std::size_t t = 1; t < nterms; ++t)
@@ -749,7 +750,7 @@ int generate(GrammarImage& image, const LowerDesc& desc, const LanguageNames& na
       const LexRivals rivals = lex_rivals(image, cfg, dfa);
       shadow_tests(cfg, rivals.reads);
       const LrAutomaton automaton = build_lr1(cfg, rivals.takes, always, maxStates);
-      return pack(image, cfg, std::move(dfa), rivals.takes, automaton);
+      return pack(cfg, std::move(dfa), rivals, automaton);
     }();
     for (const std::string& warning : packed.warnings)
       std::fprintf(stderr, "%s: warning: %s\n", who.c_str(), warning.c_str());

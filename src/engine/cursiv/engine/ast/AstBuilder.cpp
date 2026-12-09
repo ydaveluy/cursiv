@@ -10,6 +10,7 @@
 #include "cursiv/engine/parser/Machine.hpp"
 #include "cursiv/syntax-tree/AstBuildError.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
+#include "cursiv/utils/CaseFold.hpp"
 
 namespace cursiv::engine {
 
@@ -274,15 +275,19 @@ bool AstBuilder::folds(NodeId id) {
     const CstNode& node = cst[at];
     if (node.subtreeSize != 1 || node.element() >= kSkippedElement || node.begin == node.end)
       continue;
+    // A token with no letter case reads the same in any case.
+    const auto text = cst.text(at);
+    if (!cursiv::detail::has_cased_letter(text)) continue;
     const ElementFacts* const facts = g.element(node.element());
     const auto fold = facts != nullptr ? facts->fold : std::uint16_t{0};
     if (!fold) return false;
     if (fold > 1) {
-      const auto text = cst.text(at);
-      const auto words = std::ranges::equal_range(g.foldedSets[fold - 2], GrammarWord::key(text),
-          {}, [](const FoldedWord& word) { return GrammarWord::key(word.text); });
+      // A set's one word with no text reads any token by its guard.
+      const std::span<const FoldedWord> set = g.foldedSets[fold - 2];
+      const auto words = set.front().text.empty() ? set : std::span(std::ranges::equal_range(set,
+          GrammarWord::key(text), {}, [](const FoldedWord& word) { return GrammarWord::key(word.text); }));
       if (std::ranges::none_of(words, [&](const FoldedWord& word) {
-            if (!foldedEqual(word.text, text)) return false;
+            if (!word.text.empty() && !foldedEqual(word.text, text)) return false;
             if (word.guard == FoldedWord::kPlain) return true;
             if (word.guard == FoldedWord::kNever) return false;
             const auto end = cst.text().data() + node.end;
@@ -291,7 +296,7 @@ bool AstBuilder::folds(NodeId id) {
             if (!_reading) _reading = std::make_unique<Reading>(*g.lexer, cst.text(), stop);
             auto& m = _reading->machine;
             if (word.guard & FoldedWord::kMatcher)
-              return m.match(word.guard ^ FoldedWord::kMatcher, m.src + node.begin) == end;
+              return m.match(word.guard ^ FoldedWord::kMatcher, m.src + node.begin, end) == end;
             return m.settles(word.guard, end);
           })) return false;
     }

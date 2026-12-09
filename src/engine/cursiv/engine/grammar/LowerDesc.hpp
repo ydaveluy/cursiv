@@ -70,6 +70,8 @@ struct RowDesc {
   Converts converts = Converts::nothing;
   bool node = false;
   std::uint16_t fold = 0;
+  // Whether the built-in conversion may read the text as an enumerator's name.
+  bool namesEnumerator = false;
 };
 
 struct LowerDesc {

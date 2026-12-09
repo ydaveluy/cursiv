@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string_view>
 #include <tuple>
@@ -101,12 +102,14 @@ class LexAutomatonBuilder {
   // begins with `anywhere`: a place among the automaton's monitors. Throws
   // `Refused` where it is not regular.
   std::uint32_t pattern(ImageId body, bool anywhere);
-  // The lexical guard the AST reads for a folded literal of a mixed terminal.
-  std::uint32_t fold_guard(ImageId literal);
+  // The guard the AST reads for a folded branch of a mixed terminal: the
+  // branch read again with letter case read by its folded literals alone, or
+  // a literal's own guard.
+  std::uint32_t fold_guard(ImageId branch);
 
   // The automaton of the terminals added, `nterms` being how many the
-  // grammar has.
-  [[nodiscard]] LexDfa build(std::size_t nterms) const;
+  // grammar has, made from the builder's own tables, which it takes.
+  [[nodiscard]] LexDfa build(std::size_t nterms) &&;
 
  private:
   struct Edge {
@@ -127,6 +130,10 @@ class LexAutomatonBuilder {
     std::vector<Edge> edges;
     std::vector<std::uint32_t> eps;
     std::vector<Test> tests;
+    // At or past an end of a token: that end with the tests that wait, as
+    // `_endedOf` numbers them, and the bytes read past it.
+    std::uint32_t ended = 0;
+    std::uint8_t past = 0;
   };
   // A test that waits for its monitor: the monitor, whether it must not
   // match, and the monitor's state.
@@ -144,6 +151,8 @@ class LexAutomatonBuilder {
   void edge(std::uint32_t from, const ByteSet& on, std::uint32_t to,
             std::uint8_t claim = 0);
   void eps(std::uint32_t from, std::uint32_t to);
+  // `_term` ending as the branch being added reads.
+  [[nodiscard]] LexAccept ending(std::uint8_t back, LexTest guard, std::uint16_t waits) const;
   void accept(std::uint32_t at, std::uint8_t back, LexTest guard, std::uint16_t waits = 0);
   void test(std::uint32_t from, std::uint32_t to, std::uint32_t monitor, bool unless);
   // The monitor of what condition body `body` reads, read `how`; of one
@@ -183,6 +192,9 @@ class LexAutomatonBuilder {
   bool add_lead(ImageId body, LexTest guard);
   // Starts a body: no test met, no rule being inlined.
   void begin_body();
+  // Opens `id` for reading inside itself; false where it is open already.
+  bool enter(ImageId id);
+  void leave();
   // Adds one regular terminal body to the automaton.
   bool add_body(std::uint16_t term, ImageId body, bool tail);
   struct Run {
@@ -192,20 +204,20 @@ class LexAutomatonBuilder {
   };
   void consider(std::size_t first, std::size_t ends, std::size_t root, bool ignored);
   void factor(const Run& run);
-  // The branches of `body` that rank apart, each with whether it is one
-  // literal.
-  [[nodiscard]] std::vector<std::pair<ImageId, bool>> branches(ImageId body) const;
+  // What a branch of a terminal reads: one keyword or other literal with
+  // tests around it, or a pattern.
+  enum class Reads : std::uint8_t { keyword, literal, pattern };
   // Features of a body that affect its matcher program or its DFA prefix.
   enum : std::uint8_t { kCalls = 1, kEchoes = 2, kMarks = 4, kScanner = 8, kLoop = 16 };
   std::uint8_t needs(ImageId id);
   // The walk of a body keeps its calls on the heap: a grammar's depth costs no
   // native stack. The matcher's own constructs are exits where `_matching`.
   detail::Descent<Frag> compile(ImageId id, bool tail);
-  // The first bytes of `id`, which the automaton reads, up to the
-  // constructs only the matcher reads: their fragment, whose out is where
-  // reading goes on past `id`, none where only the matcher does. Where a
-  // path stops, `stop` notes the state in `_leads`.
-  detail::Descent<Frag> lead(ImageId id, std::uint8_t stops);
+  // The first bytes of `id` up to the constructs only the matcher reads: their
+  // fragment, whose out is where reading goes on past `id`, none where only the
+  // matcher does. `fresh` where no byte is read before `id`; `arm`, the state
+  // of the choice `id` ends an arm of. A stop's state goes to `_leads`.
+  detail::Descent<Frag> lead(ImageId id, std::uint8_t stops, std::uint32_t arm, bool fresh);
   void stop(std::uint32_t at);
   // `id` as the automaton reads it; none where it cannot, and nothing added.
   detail::Descent<std::optional<Frag>> attempt(ImageId id);
@@ -221,9 +233,10 @@ class LexAutomatonBuilder {
   // The entry the matcher reads from at NFA state `state`.
   std::uint32_t entry(std::uint32_t state);
   // The entry of the matcher's reading of `body`, which `programs` reads;
-  // with `most`, of `least` to `most` copies of it.
-  std::uint32_t program(ImageId body, std::uint32_t family = kOwnFamily, std::uint64_t least = 0,
-                        std::uint64_t most = 0);
+  // with `most`, of `least` to `most` copies of it; with `foldedOnly`, as a
+  // fold guard reads it.
+  std::uint32_t program(ImageId body, bool foldedOnly, std::uint32_t family = kOwnFamily,
+                        std::uint64_t least = 0, std::uint64_t most = 0);
   // The tag of a mark or an echo.
   std::uint32_t tag(std::string_view name);
   // Reads the bodies `program` asked for, terminal `name` being added.
@@ -241,12 +254,13 @@ class LexAutomatonBuilder {
   std::vector<State> _states{State{}};
   // Per accepting state, what ends there.
   std::vector<std::pair<std::uint32_t, LexAccept>> _accepts;
-  // The terminal rules being inlined, and a flag per rule: one met again is
-  // a recursion.
-  std::vector<std::uint32_t> _inlining;
+  // The nodes being read inside themselves, the bodies of the terminals
+  // inlined and the side nodes on a cycle, and a flag per node: one met again
+  // is a recursion.
+  std::vector<ImageId> _inlining;
   std::vector<bool> _inlined;
   std::uint16_t _term = 0;
-  bool _literal = false;
+  Reads _reads = Reads::pattern;
   // The monitors made, by the condition body each reads; the word class's.
   std::vector<LexMonitor> _monitors;
   // By the body read and how: from where it stands, wherever it begins, or
@@ -273,16 +287,24 @@ class LexAutomatonBuilder {
     std::uint32_t family = 0;
     std::uint64_t least = 0;
     std::uint64_t most = 0;
+    bool foldedOnly = false;
   };
-  std::map<std::tuple<ImageId, std::uint32_t, std::uint64_t, std::uint64_t>, std::uint32_t>
+  std::map<std::tuple<ImageId, std::uint32_t, std::uint64_t, std::uint64_t, bool>, std::uint32_t>
       _programOf;
   std::vector<ToRead> _toRead;
   std::uint32_t _family = 0;
+  // Whether the body being read is a fold guard's: one where only its folded
+  // literals read a scalar that has another case.
+  bool _foldedOnly = false;
   std::map<std::pair<std::uint32_t, std::string_view>, std::uint32_t> _tags;
   std::map<std::uint32_t, std::uint32_t> _tagCount;
   // Whether the lead being added passed a condition only the matcher reads.
   bool _passed = false;
   std::vector<std::uint32_t> _leads;
+  // The states the lead reaches with no byte read, and its fragments by node,
+  // choice and freshness: a node that ends arms of one choice is read once.
+  std::set<std::uint32_t> _empty;
+  std::map<std::tuple<ImageId, std::uint32_t, bool>, Frag> _led;
   // Features per expression, or its local graph index while computing them.
   std::unordered_map<ImageId, std::uint32_t> _needs;
   // The monitors read at run time, by a gap test or a list of conditions:
@@ -291,6 +313,8 @@ class LexAutomatonBuilder {
   // The lists of conditions left to be read at run time, each numbered once.
   std::vector<Waits> _waits;
   std::map<Waits, std::uint32_t> _waitOf;
+  // Each end of a token with the tests that wait at it, numbered from 1.
+  std::map<std::pair<LexAccept, Waits>, std::uint32_t> _endedOf;
   // First bytes seen among all branching repetitions and among the ignored ones.
   ByteSet _loopLeads, _ignoredLeads;
   std::vector<Run> _isolated;

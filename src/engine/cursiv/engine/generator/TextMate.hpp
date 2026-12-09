@@ -24,8 +24,8 @@ std::vector<GrammarWord> textmate_keywords(const Cfg& cfg, const Packed& packed)
 std::string textmate_keyword_match(std::vector<GrammarWord> keywords, const ImageClassDesc& bound);
 
 // `json` with its string at `repository.keywords.match` replaced by `match`,
-// every other byte unchanged. Nothing where it has no such string or its
-// brackets do not match; the rest of the JSON is not checked.
+// every other byte unchanged. Nothing where it is not JSON in UTF-8 or has
+// no such string.
 std::optional<std::string> with_keyword_match(std::string_view json,
                                               std::string_view match);
 

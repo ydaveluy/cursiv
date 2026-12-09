@@ -22,7 +22,8 @@
 namespace cursiv::engine {
 
 // The steps over the tables of language `L`. Its first `kAsks` steps, in
-// order, are `newline`, `dedent_at_end` and `tie`.
+// order, are `newline`, `dedent_at_end` and `tie`, or `refuse` where no cell
+// names them.
 template <class L>
 struct Drive {
   // The cell row `row` acts on `terminal` with; `act` gives its step too. The
@@ -73,9 +74,35 @@ struct Drive {
     return static_cast<std::uint16_t>(L::operands[at] >> 16);
   }
 
+  // `tok` where the text from `p` to it reads as the gap of cell `at`; else
+  // the first token the gap reads there, text no terminal reads where it has
+  // no trivia.
+  template <class M>
+  CURSIV_ALWAYS_INLINE static Token gapped(M& m, const char* p, std::uint32_t at, Token tok) {
+    Machine& x = m.lexing();
+    const std::uint16_t gap = extra(at);
+    if (gap == kAnyGap || p == x.src + tok.begin(x)) return tok;
+    const Token read = gap == kNoGap ? token(static_cast<TextOffset>(p - x.src), p, x.t.terminalCount)
+                                     : x.t.modes[gap].read(x, p, gap);
+    return read.begin(x) == tok.begin(x) ? tok : read;
+  }
+
+  // The end of the text accepted where an end test settled the text before
+  // it, or that text reads as the cell's gap. Elsewhere what the gap reads
+  // first is refused, for a repair to drop as a lexer's fault.
   template <class M>
   [[gnu::cold]] CURSIV_NOINLINE CURSIV_PRESERVE_NONE static Exit accepted(
-      M& m, const char*, NodeCount, const char*, std::uint64_t) {
+      M& m, const char* p, NodeCount at, const char* tokenEnd, std::uint64_t tokenHead) {
+    if ((tokenHead & kTold) == 0)
+      if (const Token read = gapped(m, p, at, {tokenEnd, tokenHead}); read.head != tokenHead)
+        CURSIV_MUSTTAIL return refuse<M>(m, p, at, read.end, read.head);
+    m.accept();
+    return Exit::accepted;
+  }
+  // A condition read whole, accepted with no token read.
+  template <class M>
+  CURSIV_PRESERVE_NONE static Exit accepted_whole(M& m, const char*, NodeCount, const char*,
+                                                  std::uint64_t) {
     m.accept();
     return Exit::accepted;
   }
@@ -117,6 +144,27 @@ struct Drive {
     CURSIV_MUSTTAIL return L::template steps<M>[next.step](m, p, next.at, tok.end, tok.head);
   }
 
+  // A step as the language writes it, with all it knows of its state: the
+  // machine takes it so, a machine that steps the one for its form alone.
+  template <class M, bool Indents, std::uint32_t... Written>
+  static constexpr State<M>* read_step() {
+    if constexpr (M::kSteps) return &read<M, Indents>;
+    else return &read<M, Indents, Written...>;
+  }
+  template <class M, bool Gapped, Nesting Nest, std::uint32_t... Written>
+  static constexpr State<M>* shift_step() {
+    if constexpr (M::kSteps) return &shift<M, Gapped, Nest>;
+    else return &shift<M, Gapped, Nest, Written...>;
+  }
+  template <class M, bool Held, unsigned Form, unsigned Shapes, auto Holds, const Reduction* R,
+            int... Prefix>
+  static constexpr State<M>* reduce_step() {
+    if constexpr (M::kSteps)
+      return &reduce<M, Held, Form & ~unsigned{kStays | kMayStay}, Shapes, Holds, nullptr, Prefix...>;
+    else
+      return &reduce<M, Held, Form, Shapes, Holds, R, Prefix...>;
+  }
+
   // The state on top entered with no token: it acts on the token its mode
   // reads, or on the indentation of a line that does not keep its level.
   // Written for a `Mode`, the `Base` of a state's row and the `Cells` of a
@@ -148,7 +196,7 @@ struct Drive {
     if constexpr (!M::kSteps && !Indents && !L::linesIn && Mode != kNoStack &&
                   requires { L::template lexMode<Mode>; }) {
       tok = L::template lexMode<Mode>(m, p, Mode);
-      if (tok.terminal() >= kLexStop) [[unlikely]] {
+      if (tok.terminal() >= kLexTrivia) [[unlikely]] {
         const auto base = Base == kNoStack ? L::rows[m.under()] : Base;
         CURSIV_MUSTTAIL return read_slow<M, Mode>(m, p, base, tok.end, tok.head);
       }
@@ -202,13 +250,9 @@ struct Drive {
   CURSIV_PRESERVE_NONE static Exit shift(M& m, const char* p, NodeCount at, const char* tokenEnd,
                                          std::uint64_t tokenHead) {
     const Token tok{tokenEnd, tokenHead};
-    if constexpr (Gapped) {
-      const std::uint16_t gap = extra(at);
-      if (gap != kAnyGap && p != m.lexing().src + tok.begin(m.lexing()) &&
-          (gap == kNoGap || m.lexing().t.modes[gap].read(m.lexing(), p, gap).begin(m.lexing()) !=
-                                tok.begin(m.lexing())))
-        CURSIV_MUSTTAIL return refuse<M>(m, p, at, tokenEnd, tokenHead);
-    }
+    if constexpr (Gapped)
+      if (const Token read = gapped(m, p, at, tok); read.head != tokenHead)
+        CURSIV_MUSTTAIL return refuse<M>(m, p, at, read.end, read.head);
     if (!m.roomy(true, true) || (L::hides && !m.flushed())) [[unlikely]]
       CURSIV_MUSTTAIL return room_then<M, L::hides, &retake<M>>(m, p, at, tokenEnd, tokenHead);
     const std::uint32_t entry = Element == kNoStack ? element(at) : Element;
@@ -248,6 +292,17 @@ struct Drive {
     if (follows(m.under(), Token{tokenEnd, tokenHead}.terminal()))
       CURSIV_MUSTTAIL return Next(m, p, at, tokenEnd, tokenHead);
     CURSIV_MUSTTAIL return refuse<M>(m, p, at, tokenEnd, tokenHead);
+  }
+
+  // An action beside implied tokens: `Next` where the text before the token
+  // in hand reads as the cell's gap, else cell `Otherwise`, which takes them.
+  template <class M, auto Next, std::uint32_t Otherwise>
+  CURSIV_PRESERVE_NONE static Exit implied(M& m, const char* p, NodeCount at,
+                                           const char* tokenEnd, std::uint64_t tokenHead) {
+    if (gapped(m, p, at, {tokenEnd, tokenHead}).head == tokenHead)
+      CURSIV_MUSTTAIL return Next(m, p, at, tokenEnd, tokenHead);
+    CURSIV_MUSTTAIL return L::template steps<M>[L::cells[Otherwise].step](m, p, Otherwise, tokenEnd,
+                                                                          tokenHead);
   }
 
   // A token the state has several actions for: the run stops, and goes on
@@ -413,9 +468,9 @@ struct Drive {
                                                                         tok.head);
   }
 
-  // Where the tests of a reduction refuse the token in hand, the state on
-  // top reads its text again without the terminals it reads only for such
-  // reductions; elsewhere, or for a token with no width, it is refused.
+  // Where the tests of a reduction refuse the token in hand, the state on top reads its text
+  // again without the terminals it reads only for such reductions; elsewhere, or for a token
+  // with no width, what the cell's gap reads first is refused.
   template <class M>
   CURSIV_PRESERVE_NONE static Exit again(M& m, const char* p, NodeCount at, const char* tokenEnd,
                                          std::uint64_t tokenHead) {
@@ -434,7 +489,8 @@ struct Drive {
                                                                          tok.head);
       }
     }
-    CURSIV_MUSTTAIL return refuse<M>(m, p, at, tokenEnd, tokenHead);
+    const Token read = gapped(m, p, at, tok);
+    CURSIV_MUSTTAIL return refuse<M>(m, p, at, read.end, read.head);
   }
 
   // What the entry of a lone record becomes under the fuse of row `row`: the
@@ -462,6 +518,9 @@ struct Drive {
   CURSIV_PRESERVE_NONE static Exit reduce(M& m, const char* p, NodeCount at, const char* tokenEnd,
                                           std::uint64_t tokenHead) {
     constexpr bool nothing = (Form & kReadsNothing) != 0;
+    // The machine stays in the state of a list where a turn of it ends: it
+    // never enters the state its goto reaches.
+    constexpr bool stays = !M::kSteps && (Form & kStays) != 0;
     Token tok = Held ? Token{tokenEnd, tokenHead} : Token{nullptr, 0};
     // Written for reduction `R`, the step knows it where it is written.
     const Reduction& r =
@@ -528,8 +587,7 @@ struct Drive {
         !Held || ((!M::kSteps || (tok.head & kReplaced) == 0) &&
                   ((Form & kGivesBack) != 0 ||
                    ((to.site & GotoCell::kRereads) != 0 && tok.terminal() != kEndOfInput)));
-    // The machine leaves the state of a list where a turn of it ends.
-    if constexpr (!M::kSteps && (Form & kStays) != 0) {
+    if constexpr (stays) {
       m.top -= to.back - 1;
       if (to.target == kNoStack) {
         to.enter = L::enters[m.under()];
@@ -551,7 +609,7 @@ struct Drive {
       if constexpr (Held) m.forget(p);
       CURSIV_MUSTTAIL return L::template steps<M>[to.enter](m, p, open, tok.end, tok.head);
     }
-    if constexpr ((Form & kThenReduces) != 0)
+    if constexpr ((Form & kThenReduces) != 0 && !stays)
       CURSIV_MUSTTAIL return L::template steps<M>[r.then](m, p, r.next, tok.end, tok.head);
     const Act next = act_at(to.row, tok.terminal());
     CURSIV_MUSTTAIL return L::template steps<M>[next.step](m, p, next.at, tok.end, tok.head);

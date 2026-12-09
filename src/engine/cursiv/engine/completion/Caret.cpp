@@ -389,7 +389,7 @@ class Stand : private Machine::CaretTests {
       const auto state = _stacks.state(root.node);
       const auto reader = t.readMode(state, root.indented.muted());
       auto [it, added] = modes.try_emplace(reader, reader);
-      if (added && reader != kNoToken) {
+      if (added && reader != kNoToken && (!replaced.empty() || _gap < _cut)) {
         Mode& mode = it->second;
         Machine source(t, text, _builder.stream(), _stop);
         source.ended = t.terminalCount;
@@ -601,19 +601,35 @@ class Stand : private Machine::CaretTests {
     return {begin, static_cast<std::size_t>(size)};
   }
 
-  bool holds(Machine& m, std::uint32_t tests, std::size_t length) {
+  // How a spelling fares, from worst to best: refused, undecided, refused by
+  // the tests at the caret or the text before, left open by a scanner that
+  // one of them ran past the caret, or read.
+  enum class Fit : std::uint8_t { refused, opaque, elected, open, fits };
+
+  // One check of a spelling: passed, refused, or open where a scanner it ran
+  // read past the caret.
+  template <class Check>
+  Fit judged(Machine& m, Check&& check) {
+    m.scanReach = 0;
+    if (check()) return Fit::fits;
+    return m.scanReach > _cut ? Fit::open : Fit::refused;
+  }
+
+  Fit holds(Machine& m, std::uint32_t tests, std::size_t length) {
     unsigned checked = 0;
-    for (; tests; tests = _tests[tests - 1].prior) {
+    Fit held = Fit::fits;
+    for (; tests && held != Fit::refused; tests = _tests[tests - 1].prior) {
       if ((checked++ & 1023) == 0) throwIfCancelled(_stop);
       const auto& test = _tests[tests - 1];
       Token tok = test.token;
       tok.end = m.src + (tok.end - _m.src);
       if (tok.begin(m) == _cut && tok.end == m.src + _cut) tok.end += length;
-      if (!test.predicate(m, m.src + (test.at - _m.src), m.src + (test.gap - _m.src), tok,
-                          test.indent))
-        return false;
+      held = std::min(held, judged(m, [&] {
+        return test.predicate(m, m.src + (test.at - _m.src), m.src + (test.gap - _m.src), tok,
+                              test.indent);
+      }));
     }
-    return true;
+    return held;
   }
 
   // A stack left at the caret, by its top, with where its last token ends;
@@ -686,20 +702,24 @@ class Stand : private Machine::CaretTests {
 
   // The candidate's opening must leave the tokens read on to it, and the token or
   // trivia to its left, intact.
-  bool keeps_before(Machine& m, std::string_view word, const Mode& site, const Root& root) {
+  Fit keeps_before(Machine& m, std::string_view word, const Mode& site, const Root& root) {
     unsigned checked = 0;
-    for (auto k = root.held; k != kNoStack; k = _readers[k].prior) {
+    Fit kept = Fit::fits;
+    for (auto k = root.held; k != kNoStack && kept != Fit::refused; k = _readers[k].prior) {
       if ((checked++ & 1023) == 0) throwIfCancelled(_stop);
-      if (!keeps_held(m, _readers[k])) return false;
+      kept = std::min(kept, judged(m, [&] { return keeps_held(m, _readers[k]); }));
     }
-    if (site.trivia.end) {
-      return (site.trivia.end != _before.text().data() + _cut &&
-              !t.word_width(word.data(), word.data() + word.size())) ||
-             trivia_at(m, site.trivia.begin, _cut, site.mode).end == m.src + _cut;
-    }
-    const char* start = m.src + _held;
-    return !_loose || _held == _cut ||
-           m.walk(start, t.modeFault[site.mode], 1, start).end <= m.src + _cut;
+    if (kept == Fit::refused) return kept;
+    return std::min(kept, judged(m, [&] {
+      if (site.trivia.end) {
+        return (site.trivia.end != _before.text().data() + _cut &&
+                !t.word_width(word.data(), word.data() + word.size())) ||
+               trivia_at(m, site.trivia.begin, _cut, site.mode).end == m.src + _cut;
+      }
+      const char* start = m.src + _held;
+      return !_loose || _held == _cut ||
+             m.walk(start, t.modeFault[site.mode], 1, start).end <= m.src + _cut;
+    }));
   }
 
   // A pending test can read the token in any mode.
@@ -722,8 +742,6 @@ class Stand : private Machine::CaretTests {
            (reached.contains(span(_m, tok)) ||
             (reader(begin, mode, tests) == kNoToken && _atCut(begin) != 0));
   }
-
-  enum class Fit : std::uint8_t { refused, opaque, elected, fits };
 
   // Shared byte prefixes retain one validation result per spelling and policy.
   class Spellings {
@@ -783,27 +801,31 @@ class Stand : private Machine::CaretTests {
       Machine m(t, current ? _before.text() : splice(word), _builder.stream(), _stop);
       m.matchTies = _m.matchTies;
       m.levels.base = &_m.levels;
-      if (matcher && !keeps_before(m, word, site, root)) return Fit::refused;
+      const Fit before = matcher ? keeps_before(m, word, site, root) : Fit::fits;
+      if (before == Fit::refused) return Fit::refused;
       const char* begin = m.src + _cut;
-      Token tok = current && site.replaced.terminal == terminal
-                      ? token(_cut, begin + site.replaced.length, terminal)
-                      : m.walk(begin, mode, 1, begin);
-      if (tok.terminal() != terminal &&
-          (tok.terminal() >= t.terminalCount ||
-           !takes(m, _stacks, {root.node, 0, m.src + (root.at - _m.src), tok, root.indented},
-                  2 * _stacks.state(root.node) + 1, 1, terminal, &tok)))
-        return matcher ? Fit::opaque : Fit::refused;
+      Token tok;
+      const Fit read = judged(m, [&] {
+        tok = current && site.replaced.terminal == terminal
+                  ? token(_cut, begin + site.replaced.length, terminal)
+                  : m.walk(begin, mode, 1, begin);
+        return tok.terminal() == terminal ||
+               (tok.terminal() < t.terminalCount &&
+                takes(m, _stacks, {root.node, 0, m.src + (root.at - _m.src), tok, root.indented},
+                      2 * _stacks.state(root.node) + 1, 1, terminal, &tok));
+      });
+      if (read != Fit::fits) return matcher || read == Fit::open ? Fit::opaque : Fit::refused;
       const auto length = static_cast<std::size_t>(tok.end - begin);
-      if ((current && length != word.size()) || !holds(m, tests, length) ||
-          (!matcher && !keeps_before(m, word, site, root)))
-        return Fit::elected;
-      return Fit::fits;
+      if (current && length != word.size()) return Fit::elected;
+      Fit fit = std::min(before, holds(m, tests, length));
+      if (fit != Fit::refused && !matcher) fit = std::min(fit, keeps_before(m, word, site, root));
+      return fit == Fit::refused ? Fit::elected : fit;
     };
     if (!replaced.empty() && fits(replaced, false, true) == Fit::fits) return true;
-    const auto words = _language.grammar.terminals[terminal].spellings;
-    if (!words.empty()) return std::ranges::any_of(words, [&](std::string_view word) {
-      return fits(word) == Fit::fits;
-    });
+    // The terminal's own spellings first, then any text its lexer reads.
+    if (std::ranges::any_of(_language.grammar.terminals[terminal].spellings,
+                            [&](std::string_view word) { return fits(word) == Fit::fits; }))
+      return true;
     Spellings spelled(_stop);
     std::vector<std::uint32_t> room;
     bool opaque = false, elected = false;
@@ -814,7 +836,7 @@ class Stand : private Machine::CaretTests {
     Machine m(t, splice({}), _builder.stream(), _stop);
     m.matchTies = _m.matchTies;
     m.levels.base = &_m.levels;
-    return holds(m, tests, 0);
+    return holds(m, tests, 0) != Fit::refused;
   }
 
   // The trivia covering the last byte before the cut, when the whole gap is trivia.
@@ -878,7 +900,8 @@ class Stand : private Machine::CaretTests {
       const auto result = spelled.test(word, matcher, fits);
       opaque |= result == Fit::opaque;
       elected |= result == Fit::elected;
-      return result == Fit::fits;
+      return result == Fit::fits ||
+             (result == Fit::open && _language.grammar.terminals[terminal].spellings.empty());
     };
     // Keep paths that extend the text before the caret differently in any mode,
     // its token's mode telling the last acceptance. Where that mode alone reads
@@ -994,7 +1017,7 @@ class Stand : private Machine::CaretTests {
         if (!letters && !left && s == 1) {
           Machine m(t, splice({&b, 1}), _builder.stream(), _stop);
           m.levels.base = &_m.levels;
-          if (!keeps_before(m, {&b, 1}, site, root)) continue;
+          if (keeps_before(m, {&b, 1}, site, root) == Fit::refused) continue;
         }
         if (!first) _reached[to] = _queue.size() + 1;
         const auto word = spelled.add(_queue[next].word, b);

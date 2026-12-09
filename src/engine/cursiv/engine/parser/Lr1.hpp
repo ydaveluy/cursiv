@@ -31,12 +31,12 @@ struct LrState {
   // Whether a bar stands in it: it reads the token that comes, whatever it
   // does with it.
   bool barred = false;
-  // The trivia scopes its tokens are read under, a bit a scope; per terminal
-  // it shifts, those of that token; per production it reduces, those of the
+  // The set of trivia scopes its tokens are read under; per terminal it
+  // shifts, those of that token; per production it reduces, those of the
   // token after it, ascending.
-  std::uint64_t scopes = 1;
-  std::vector<std::pair<std::uint16_t, std::uint64_t>> governs;
-  std::vector<std::pair<std::uint32_t, std::uint64_t>> behind;
+  Bits scopes;
+  std::vector<std::pair<std::uint16_t, Bits>> governs;
+  std::vector<std::pair<std::uint32_t, Bits>> behind;
   // The terminals a merge of contexts may have given it, which may stand
   // where a terminal it reads does: its stack may not take them. Ascending.
   std::vector<std::uint16_t> doubted;
@@ -65,9 +65,8 @@ void split_leads(Cfg& cfg);
 // `Test::shadows`. `reads` as `lex_rivals` gives it.
 void shadow_tests(Cfg& cfg, const std::vector<RivalRow>& reads);
 
-// The tokens that may read the text of a trivia passed under `scopes`, a bit
-// a scope.
-Bits trivia_shadows(const Cfg& cfg, std::uint64_t scopes);
+// The tokens that may read the text of a trivia passed under the set `scopes`.
+Bits trivia_shadows(const Cfg& cfg, const Bits& scopes);
 
 // The production a state reduces whatever token comes, kNone where the token
 // decides: its one action, no bar in it, no test but conditions, which read

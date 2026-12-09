@@ -68,7 +68,7 @@ class Emitter {
     _out += "}  // namespace\n\n"
             "constinit const ::cursiv::engine::AstTables kAst = {\n    kDeferred, kRecords, " + std::to_string(_packed.deferred) + ", " +
             std::to_string(_recordCount) + ", " + std::to_string(_packed.elements.size()) +
-            ", ::cursiv::engine::AstWritesOf<Rows>::kAll, kNarrowOf, " +
+            ", kWrites, kNarrowOf, " +
             (_texts ? "{kTexts}" : "{}") + ", " + (_values ? "{kValues}" : "{}") +
             ", &kMeta, &kGrammar, kMemberOf, kCaretOf, kCaretAt, kCaretWord, kCaretSets, " +
             (_direct ? "read_direct" : "nullptr") + "};\n\n}  // namespace ";
@@ -87,6 +87,13 @@ class Emitter {
   };
 
   static std::string row(std::size_t action) { return "A[" + std::to_string(action) + "]"; }
+
+  // Whether an action makes the node its record holds.
+  [[nodiscard]] bool makes(std::size_t action) const {
+    const WriteKind kind = _rows[action]->kind;
+    return kind == WriteKind::create || kind == WriteKind::climb || kind == WriteKind::close ||
+           kind == WriteKind::nest;
+  }
 
   // What a completion reads of a state: the terminals it shifts whose leaf
   // carries a write; the rules begun there whose call carries one, each with
@@ -221,7 +228,7 @@ class Emitter {
     const auto set_of = [&](std::uint32_t nt) {
       terminals.clear();
       for (const auto p : own[nt]) begins(_cfg.productions[p], terminals);
-      return sets.number(terminals.words()) - 1;
+      return sets.number({terminals.words().begin(), terminals.words().end()}) - 1;
     };
     std::vector<std::vector<std::uint32_t>> read(_packed.states.size());
     // A step also takes the unit productions it was fused with: their
@@ -474,11 +481,6 @@ class Emitter {
   // The tree actions kept and the writes and creations seen by completion,
   // each entry extending the facts of its predecessor.
   void records() {
-    const auto makes = [&](std::size_t action) {
-      const WriteKind kind = _rows[action]->kind;
-      return kind == WriteKind::create || kind == WriteKind::climb || kind == WriteKind::close ||
-             kind == WriteKind::nest;
-    };
     _entries.resize(_cfg.entries.size());
     for (std::uint32_t e = 0; e < _cfg.entries.size(); ++e) {
       const Cfg::Entry& entry = _cfg.entries[e];
@@ -562,8 +564,122 @@ class Emitter {
     table("::cursiv::engine::AstRecord", "kRecords", all, "{}");
     direct_writes(sites);
     conversions();
+    unknown_writes(used);
     table("::std::uint8_t", "kNarrowOf", _narrowOf, "255");
     _out += "\n";
+  }
+
+  // Marks the member writes a record of `entry` leaves waiting: those after
+  // the last node it makes. True where it makes one, which takes what waits
+  // inside it.
+  bool leaves(std::uint32_t entry, std::vector<bool>& out) const {
+    for (auto at = entry == kNone ? kNone : _entries[entry].last; at != kNone; at = _entries[at].before) {
+      const std::uint16_t action = _cfg.entries[at].action;
+      if (makes(action)) return true;
+      if (_rows[action]->member != nullptr) out[action] = true;
+    }
+    return false;
+  }
+
+  // Per action, whether a value of it can wait inside a record whose entry
+  // runs an action `sink` picks: one written there, or left by a record
+  // under it.
+  template <class Sink>
+  std::vector<bool> waiting(Sink sink) const {
+    std::vector<bool> out(_rows.size()), seen(_cfg.nonterminals);
+    std::vector<std::uint32_t> open;
+    // A symbol read under the record, its own record taking over `take`.
+    const auto read = [&](Symbol s, std::uint32_t take) {
+      if (leaves(take, out)) return;
+      if (is_terminal(s)) {
+        leaves(_cfg.terminals[s].entry, out);
+      } else if (!seen[index_of(s)]) {
+        seen[index_of(s)] = true;
+        open.push_back(index_of(s));
+      }
+    };
+    const auto children = [&](const Production& p) {
+      for (std::size_t at = 0; at < p.rhs.size(); ++at)
+        read(p.rhs[at], p.takes.empty() ? kNone : p.takes[at]);
+    };
+    // Whether the record of `entry` runs a sink; its own writes then wait in it too.
+    const auto sinks = [&](std::uint32_t entry) {
+      const auto first = entry == kNone ? kNone : _entries[entry].last;
+      bool found = false;
+      for (auto at = first; at != kNone && !found; at = _entries[at].before)
+        found = sink(_cfg.entries[at].action);
+      for (auto at = found ? first : kNone; at != kNone; at = _entries[at].before)
+        if (const auto action = _cfg.entries[at].action; _rows[action]->member != nullptr && !makes(action))
+          out[action] = true;
+      return found;
+    };
+    for (const Production& p : _cfg.productions) {
+      if (sinks(p.entry)) children(p);
+      for (std::size_t at = 0; at < p.takes.size(); ++at)
+        if (sinks(p.takes[at])) read(p.rhs[at], kNone);
+    }
+    while (!open.empty()) {
+      const std::uint32_t nt = open.back();
+      open.pop_back();
+      for (const std::uint32_t q : _cfg.productionsOf[nt])
+        if (!leaves(_cfg.productions[q].entry, out)) children(_cfg.productions[q]);
+    }
+    return out;
+  }
+
+  // Per action, its checked write where a node of unknown class can take a
+  // value of it: the node a nest wraps, or one a close adopts whose fill
+  // does not write the member. Elsewhere, a write that takes nothing.
+  void unknown_writes(const std::vector<bool>& used) {
+    const auto wrapped = waiting([&](std::uint16_t a) { return _rows[a]->kind == WriteKind::nest; });
+    const auto adopted =
+        waiting([&](std::uint16_t a) { return _rows[a]->kind == WriteKind::close && used[a]; });
+    // The owners a node adopted under a closed class can have beyond that
+    // class and its bases: each class a made class is or derives from, unless
+    // all the topmost closed classes over the made class are or derive from it.
+    const std::size_t ntypes = _types.size();
+    std::vector<bool> closed(ntypes), made(ntypes);
+    for (std::size_t a = 0; a < _rows.size(); ++a)
+      if (used[a] && makes(a))
+        (_rows[a]->kind == WriteKind::close ? closed : made)[_typeNumber.at(_rows[a]->type)] = true;
+    std::vector<bool> topmost(ntypes);
+    for (std::size_t t = 0; t < ntypes; ++t)
+      topmost[t] =
+          closed[t] && std::ranges::none_of(_bases[t], [&](std::uint16_t b) { return closed[b]; });
+    // Visits a class, then each of its bases.
+    const auto up = [&](std::size_t t, const auto& visit) {
+      visit(t);
+      for (const std::uint16_t base : _bases[t]) visit(base);
+    };
+    // Per class, how many topmost closed classes over the made class are or derive from it.
+    std::vector<std::uint32_t> covers(ntypes);
+    Bits owners(ntypes);
+    for (std::size_t type = 0; type < ntypes; ++type) {
+      if (!made[type]) continue;
+      std::uint32_t tops = 0;
+      up(type, [&](std::size_t c) {
+        if (!topmost[c]) return;
+        ++tops;
+        up(c, [&](std::size_t base) { ++covers[base]; });
+      });
+      up(type, [&](std::size_t t) {
+        if (covers[t] < tops) owners.set(t);
+        covers[t] = 0;
+      });
+    }
+    std::vector<std::string> writes;
+    bool checked = false;
+    for (std::size_t a = 0; a < _rows.size(); ++a) {
+      const bool kept =
+          wrapped[a] || (adopted[a] && owners.test(_typeNumber.at(_rows[a]->member->owner)));
+      writes.push_back(kept ? "W<" + std::to_string(a) + ">" : "U");
+      checked = checked || kept;
+    }
+    _out += "constexpr ::cursiv::engine::AstWrite U = &::cursiv::engine::unwritten;\n";
+    if (checked)
+      _out += "template <::std::uint16_t I>\nconstexpr ::cursiv::engine::AstWrite W =\n"
+              "    &::cursiv::engine::RowWrite<::cursiv::detail::tl_at_t<I, Rows>>::run;\n";
+    table("::cursiv::engine::AstWrite", "kWrites", writes, "U");
   }
 
   // Per element, what converts its record's text and the value it gives.
@@ -645,6 +761,8 @@ class Emitter {
       std::ranges::reverse(out);
       return out;
     };
+    // Only a write that reads a data rule reads a value.
+    const bool read = !_cfg.dataRules.empty();
     std::vector<std::string> texts, values;
     for (const std::uint32_t entry : _packed.elements) {
       const Told& t = told[entry];
@@ -652,7 +770,7 @@ class Emitter {
       // reads its tokens as they stand.
       const auto rule = ruleOf.find(static_cast<std::uint16_t>(t.rule));
       const bool text = t.lastText != kNone || (t.rule != kNone && rule != ruleOf.end() && below[rule->second]);
-      const bool value = t.value != kNone;
+      const bool value = read && t.value != kNone;
       texts.push_back(text ? slot('T', actions(t.lastText)) : "{}");
       values.push_back(value ? slot('V', actions(t.textsBeforeValue, t.value)) : "{}");
       _texts |= text;

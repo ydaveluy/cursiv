@@ -1,10 +1,11 @@
 // What the shared cases check a reading with: a text against the one a case
-// expects, shown with the engine and the input where they differ, and a value
-// of exactly one class.
+// expects, shown with the engine and the input where they differ, a value of
+// exactly one class, and the trivia leaves it keeps.
 #pragma once
 
 #include <cstdio>
 #include <string_view>
+#include <vector>
 
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
@@ -25,4 +26,12 @@ const T* exactly(const cursiv::ParseResult& r) {
   return r.value != nullptr && r.value->type == &cursiv::kAstTypeTag<T>
              ? static_cast<const T*>(r.value)
              : nullptr;
+}
+
+// The hidden leaves of a reading's tree, in text order.
+inline std::vector<cursiv::NodeId> hidden_leaves(const cursiv::ParseResult& r) {
+  std::vector<cursiv::NodeId> leaves;
+  for (cursiv::NodeId id = 0; id < r.cst().size(); ++id)
+    if (r.cst()[id].isHidden() && r.cst()[id].subtreeSize == 1) leaves.push_back(id);
+  return leaves;
 }

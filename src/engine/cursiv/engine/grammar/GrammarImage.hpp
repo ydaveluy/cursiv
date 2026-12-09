@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <span>
 #include <string_view>
 #include <unordered_map>
@@ -58,6 +60,9 @@ inline constexpr std::uint8_t kLitGuardExpr = 4;
 inline constexpr std::uint8_t kLitKeyword = 8;
 inline constexpr std::uint8_t kCpNot = 1;
 inline constexpr std::uint8_t kGapLine = 1;
+// A choice or sequence `paths` made on a cycle that no terminal call breaks:
+// a reader stops where it goes round the cycle again.
+inline constexpr std::uint8_t kSideCycle = 1;
 
 enum class ImageRuleKind : std::uint8_t {
   terminal,
@@ -220,9 +225,19 @@ struct GrammarImage {
   // `id` past the comments written on it and the calls to terminals that
   // read nothing else, each chain followed once.
   ImageId bare(ImageId id);
+  // The one part of sequence `seq` that reads, the others only testing the
+  // text around it; `seq.count` where none or several do.
+  std::uint32_t reading_part(const ImageNode& seq);
+  // The paths of `body` through its choices and past the parts that only test,
+  // on three sides by the node each ends at: one keyword, one other literal,
+  // anything else. A side is one node, none where no path takes it; where its
+  // paths go round, a cycle of `kSideCycle` nodes, made once for all bodies.
+  std::array<ImageId, 3> paths(ImageId body);
 
  private:
   std::vector<ImageId> _bare;
+  // The nodes of the cycles `paths` made, by the node and side each stands for.
+  std::map<std::pair<ImageId, std::uint8_t>, ImageId> _cycles;
 
   std::unordered_map<const ImageDesc*, ImageId> _nodes;
   std::unordered_map<const ImageDesc*, ImageId> _foldedNodes;

@@ -152,6 +152,18 @@ void run() {
         pair->leaf->name == "x");
   CHECK(read(adopted) && adopted.nodes().size() == 2);
 
+  const auto subclassed = parser->parse("subclassed:var v = 7");
+  var = exactly<ast::Var>(subclassed);
+  CHECK(read(subclassed) && var != nullptr && var->name == "v" && var->value == 7);
+  const auto sibling = parser->parse("subclassed:fn f");
+  fn = exactly<ast::Fn>(sibling);
+  CHECK(read(sibling) && fn != nullptr && fn->name == "f");
+
+  const auto wrapped = parser->parse("wrapped:let a = 5;");
+  module = exactly<ast::Module>(wrapped);
+  CHECK(read(wrapped) && module != nullptr && module->variables.size() == 1 &&
+        module->variables[0]->name == "a" && module->variables[0]->value == 5);
+
   const auto chained = parser->parse("chained:a.b c");
   const auto* block = exactly<ast::Block>(chained);
   CHECK(read(chained) && block != nullptr && block->atoms.size() == 2);

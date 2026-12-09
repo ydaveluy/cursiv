@@ -6,6 +6,7 @@
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
 #include "cursiv/Check.hpp"
+#include "engines/shared/Checks.hpp"
 #include "engines/shared/RegionBoundaryGrammar.hpp"
 #include "regionboundarylr/generated/Suite/Module.hpp"
 
@@ -51,13 +52,11 @@ void accepts(const Reading& reading, std::string_view source,
     if (source[at] == '~')
       expected.push_back(static_cast<cursiv::TextOffset>(at));
   std::vector<cursiv::TextOffset> actual;
-  for (cursiv::NodeId id = 0; id < result.cst().size(); ++id) {
+  for (const cursiv::NodeId id : hidden_leaves(result)) {
     const auto& node = result.cst()[id];
-    if (node.isHidden() && node.subtreeSize == 1) {
-      CHECK(result.cst().text(id) == "~");
-      CHECK(node.end == node.begin + 1);
-      actual.push_back(node.begin);
-    }
+    CHECK(result.cst().text(id) == "~");
+    CHECK(node.end == node.begin + 1);
+    actual.push_back(node.begin);
   }
   CHECK(actual == expected);
 }

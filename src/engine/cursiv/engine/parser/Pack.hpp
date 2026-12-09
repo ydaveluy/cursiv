@@ -18,6 +18,7 @@
 #include "cursiv/engine/grammar/GrammarImage.hpp"
 #include "cursiv/engine/parser/Bits.hpp"
 #include "cursiv/engine/lexer/ByteSet.hpp"
+#include "cursiv/engine/lexer/CharClass.hpp"
 #include "cursiv/engine/grammar/Cfg.hpp"
 #include "cursiv/engine/grammar/Worklist.hpp"
 #include "cursiv/engine/lexer/LexAutomaton.hpp"
@@ -33,6 +34,10 @@ namespace cursiv::engine::gen {
 struct LexRivals {
   std::vector<RivalRow> reads;
   std::vector<RivalRow> takes;
+  // Per terminal that can tie at a guarded end, the terminals it ties with.
+  std::map<std::uint16_t, Bits> guarded;
+  // The grammar's word class.
+  CharClass word;
 };
 LexRivals lex_rivals(const GrammarImage& image, const Cfg& cfg, const LexDfa& dfa);
 
@@ -57,7 +62,8 @@ struct WordPath {
   std::uint16_t terminal = 0;
   std::uint16_t first = 0;
   std::uint32_t run = 0;
-  bool wide = false;
+  // The bytes the run stops before where the walk reads the token.
+  ByteSet walked;
   std::vector<Spelling> spelled;
   auto operator<=>(const WordPath&) const = default;
 };
@@ -75,9 +81,9 @@ struct PackedAction {
   // Where it shifts, the unit productions its step takes: a list of
   // `Packed::hops`.
   std::uint32_t hops = 0;
-  // Where it shifts, what the text before the token must read as: anything
-  // the lexer passed, nothing, or the trivia of mode `gap` alone, which also
-  // reads the token.
+  // What the text before the token reads as where it shifts, accepts, reduces
+  // beside an implied token, or tests the end of the text: anything the lexer
+  // passed, nothing, or the trivia of mode `gap` alone, which reads the token too.
   std::uint16_t gap = kAnyGap;
 
   // Other doubtful terminals the fallback lexer removed along with this one.
@@ -98,6 +104,8 @@ struct PackedState {
   bool indents = false;
   // The production it reduces without reading a token, if any.
   std::uint32_t reduce = kNone;
+  // It accepts a condition whatever token follows, without reading one.
+  bool whole = false;
   // Ascending terminals.
   std::vector<PackedAction> actions;
   // The terminals a repair may have to insert in it, and its kernel as the
@@ -133,8 +141,8 @@ struct PackedState {
   // As `LrState::doubted` and `LrState::through`.
   std::vector<std::uint16_t> doubted;
   std::vector<std::uint16_t> through;
-  // The trivia scopes its tokens are read under, a bit a scope.
-  std::uint64_t scopes = 1;
+  // The set of trivia scopes its tokens are read under.
+  Bits scopes;
   // What a symbol read into it over the left operand of a left recursion
   // begins, as `Tables::turnOf` and `Tables::turnVia` tell it.
   std::uint32_t turn = kNoProduction;
@@ -379,10 +387,12 @@ struct PrefixPredictions {
   // A cell's plan by the state `depth` frames down: `fallback`, but where
   // `contexts` holds another; kNone for none.
   struct Decision {
+    std::uint32_t depth = 0;
     std::uint32_t fallback = kNone;
     std::map<std::uint32_t, std::uint32_t> contexts;
+    auto operator<=>(const Decision&) const = default;
   };
-  std::map<std::pair<std::uint32_t, std::uint32_t>, Decision> cells;
+  std::map<std::uint32_t, Decision> cells;
 };
 
 // The plan of the cell whose arms are `actions`; with `tied`, each arm takes
@@ -390,9 +400,8 @@ struct PrefixPredictions {
 void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& packed,
     std::uint32_t state, std::uint32_t cell, std::span<const PackedAction> actions, bool tied);
 
-// `cfg` gains the entries the transitions compose; `takes` as `lex_rivals`
+// `cfg` gains the entries the transitions compose; `rivals` as `lex_rivals`
 // gives it. Throws `Refused` for what the engine does not read.
-Packed pack(const GrammarImage& image, Cfg& cfg, LexDfa dfa, const std::vector<RivalRow>& takes,
-            const LrAutomaton& automaton);
+Packed pack(Cfg& cfg, LexDfa dfa, const LexRivals& rivals, const LrAutomaton& automaton);
 
 }  // namespace cursiv::engine::gen

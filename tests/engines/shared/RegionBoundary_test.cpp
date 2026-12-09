@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstdio>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -8,6 +9,8 @@
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
 #include "cursiv/Check.hpp"
+#include "cursiv/ParseHelper.hpp"
+#include "engines/shared/Checks.hpp"
 #include "engines/shared/RegionBoundaryGrammar.hpp"
 #include "regionboundarylr/generated/Suite/Module.hpp"
 
@@ -139,15 +142,9 @@ void hidden_trivia_is_kept_only_outside_the_region(const Reading& parser) {
   const auto* doc = result.valueAs<Document>();
   CHECK(doc && doc->items.size() == 2 && result.nodes().size() == 1);
   CHECK(result.cst().text() == source);
-  unsigned notes = 0;
-  for (cursiv::NodeId id = 0; id < result.cst().size(); ++id) {
-    const auto& node = result.cst()[id];
-    if (node.isHidden() && node.subtreeSize == 1) {
-      CHECK(result.cst().text(id) == "~");
-      ++notes;
-    }
-  }
-  CHECK(notes == 3);
+  const auto notes = hidden_leaves(result);
+  for (const cursiv::NodeId id : notes) CHECK(result.cst().text(id) == "~");
+  CHECK(notes.size() == 3);
   for (const std::string_view text : {"required:[~x].", "required:[x~x]."})
     rejects(parser, text);
 }
@@ -262,6 +259,86 @@ std::vector<std::string> offered(const Reading& reading, std::string text) {
   return out;
 }
 
+// A gap the region refuses is deleted in one edit, however long, with the text
+// its fault drops: the items on both sides stay, the tree is whole, and a caret
+// past them is offered what follows.
+void a_refused_gap_is_deleted_alone(const Reading& parser) {
+  const struct {
+    std::string_view text;
+    cursiv::TextOffset begin, end;
+  } cases[] = {
+      {"required:[x x].", 11, 12},     {"some:[x x].", 7, 8},
+      {"called:[x x].", 9, 10},        {"required:[x~x].", 11, 12},
+      {"commit-note:[,x~,x;", 15, 16}, {"some:[x ~ x].", 7, 10},
+      {"called:[x \n~ x].", 9, 13},   {"nest:[(~)x].", 6, 9},
+      {"fixed:[x ~ x].", 8, 11},       {"required:[ c x].", 10, 13},
+      {"some:[x c x].", 7, 10},        {"called:[ ~ c x].", 8, 13},
+      {"commit-note:[,x~~~~~~~~,x;", 15, 23}, {"called-many:[ !\nx].", 13, 16},
+      {"commit-note:[,x~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ,x;", 15, 63},
+  };
+  for (const auto& sample : cases) {
+    const auto result = parser.parse(sample.text);
+    const auto* doc = result.valueAs<Document>();
+    CHECK(result.accepted && result.diagnostics.size() == 1 &&
+          result.diagnostics[0].kind == cursiv::DiagnosticKind::Deleted &&
+          result.diagnostics[0].begin == sample.begin && result.diagnostics[0].end == sample.end);
+    const auto items = std::ranges::count(sample.text.substr(sample.text.find(':')), 'x');
+    CHECK(doc && doc->items.size() == static_cast<std::size_t>(items));
+    cursiv::test::expectValidTree(parser.parser, sample.text);
+  }
+  // However many gaps the region refuses, each blank goes alone and the closers written stay.
+  std::string many = "called-many:[x";
+  for (int i = 0; i < 10000; ++i) many += " !";
+  many += "].";
+  for (const std::string_view text : {std::string_view("called-many:[x ! ! !]."),
+                                      std::string_view("called-many:[x ! ! !]"),
+                                      std::string_view(many)}) {
+    const auto result = parser.parse(text);
+    std::size_t gaps = 0, closing = 0;
+    for (const cursiv::ParseDiagnostic& d : result.diagnostics) {
+      gaps += d.kind == cursiv::DiagnosticKind::Deleted && d.end == d.begin + 1 &&
+              text[d.begin] == ' ';
+      closing += d.kind == cursiv::DiagnosticKind::Inserted && d.begin == text.size();
+    }
+    CHECK(result.accepted && gaps == static_cast<std::size_t>(std::ranges::count(text, '!')) &&
+          gaps + closing == result.diagnostics.size());
+  }
+  // A comment only another region reads is no comment here: the item in it stays.
+  // A comment the caller hides goes whole, though it opens on a token the region reads.
+  for (const std::string_view text :
+       {"some:[ ~~ x#x \n x].", "slash:[x//c\nx//c\nx//c\nx].", "slash:[x//c\n\r\nxxx//c\nx]."}) {
+    const auto result = parser.parse(text);
+    const auto* doc = result.valueAs<Document>();
+    CHECK(result.accepted && doc &&
+          doc->items.size() == static_cast<std::size_t>(std::ranges::count(text, 'x')));
+    cursiv::test::expectValidTree(parser.parser, text);
+  }
+  // A blank between words goes alone: the words around it stay.
+  for (const std::string_view text : {"word:[ab x].", "word:[x ab x].", "word:[ab ab]."}) {
+    const auto result = parser.parse(text);
+    const auto* doc = result.valueAs<Document>();
+    CHECK(result.accepted && doc &&
+          doc->items.size() == static_cast<std::size_t>(std::ranges::count(text, 'x')) &&
+          std::ranges::all_of(result.diagnostics, [&](const cursiv::ParseDiagnostic& d) {
+            return d.kind == cursiv::DiagnosticKind::Deleted && d.end == d.begin + 1 &&
+                   text[d.begin] == ' ';
+          }));
+  }
+  // A quote left open ends at its line end: its closer is written there and no line end goes.
+  {
+    const std::string_view text = "quote:'x\n x\n x'.";
+    const auto result = parser.parse(text);
+    CHECK(result.accepted && !result.diagnostics.empty() &&
+          result.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted &&
+          result.diagnostics[0].begin == 8 &&
+          std::ranges::none_of(result.diagnostics, [&](const cursiv::ParseDiagnostic& d) {
+            return text.substr(d.begin, d.end - d.begin).find('\n') != std::string_view::npos;
+          }));
+  }
+  CHECK(offered(parser, "called-many:[x ! ! !]<|>") == std::vector<std::string>{"."});
+  CHECK(offered(parser, "some:[x ~ x]<|>") == std::vector<std::string>{"."});
+}
+
 // Each candidate crosses the whole gap in front of it under its own alphabet,
 // the comments in it included: a region's token does not cross its caller's
 // comment, and the caller's closer does.
@@ -328,6 +405,7 @@ int main() {
           typo.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
           typo.diagnostics[0].begin == 9 && typo.diagnostics[0].end == 13);
     required_tail_keeps_the_callers_boundary(parser);
+    a_refused_gap_is_deleted_alone(parser);
     the_written_closing_token_decides_trivia(parser);
     an_empty_tail_keeps_the_callers_boundary(parser);
     a_called_first_item_keeps_the_callers_gap(parser);

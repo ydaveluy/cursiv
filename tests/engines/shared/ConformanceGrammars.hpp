@@ -434,7 +434,15 @@ struct ExpectedKeyword : cursiv::GrammarSpec {
   struct REMARK
       : terminal<ikw<"REM"> + some(cr<R"( \t)">) + many(cr<R"(^\r\n)">)> {};
   struct NAME : terminal<!ikw<"REM"> + some(cr<"a-zA-Z">)> {};
-  struct Root : rule<create<ast::Won>(assign<&ast::Won::token>(ikw<"REM">) +
+  // Named terminals a keyword reads: a choice of keywords, one a test
+  // follows, and a keyword beside another literal.
+  struct CHOSEN : terminal<ikw<"REM"> | ikw<"END">> {};
+  struct TESTED : terminal<ikw<"REM"> + &lit<" ;">> {};
+  struct MIXED : terminal<ikw<"REM"> | lit<"?">> {};
+  struct Root : rule<create<ast::Won>((assign<&ast::Won::token>(ikw<"REM">) |
+                                       (lit<"1"> + assign<&ast::Won::token>(ref<CHOSEN>)) |
+                                       (lit<"2"> + assign<&ast::Won::token>(ref<TESTED>)) |
+                                       (lit<"3"> + assign<&ast::Won::token>(ref<MIXED>))) +
                                       lit<";"> +
                                       assign<&ast::Won::name>(ref<NAME>))> {};
   using entry = Root;
@@ -575,6 +583,20 @@ struct Nested : cursiv::GrammarSpec {
   // A scope around such an option leaves the gap before it to the caller.
   struct Opened : rule<ref<Name> + lit<":"> +
                        tight(option(nest<ast::Call, &ast::Call::callee>(lit<"?">)))> {};
+  // What follows a nest in a scope reads the scope's trivia.
+  struct Scoped : rule<ref<Name> + lit<":"> +
+                       tight((some(nest<ast::Call, &ast::Call::callee>(lit<"?">)) | lit<".">) +
+                             lit<"!">)> {};
+  // What follows the scope reads the caller's, whatever the scope read last.
+  struct Closed : rule<ref<Name> + lit<":"> +
+                       tight(some(nest<ast::Call, &ast::Call::callee>(lit<"?">)) + option(lit<".">)) +
+                       lit<"!">> {};
+  // A condition at the head of a scope leaves the gap after it to the caller.
+  struct Unless : rule<ref<Name> + lit<":"> +
+                       tight(!lit<"."> + nest<ast::Call, &ast::Call::callee>(lit<"?">))> {};
+  struct UnlessOption
+      : rule<ref<Name> + lit<":"> +
+             tight(!lit<"."> + option(nest<ast::Call, &ast::Call::callee>(lit<"?">)))> {};
   // An option that nests within a turn of a left recursion, whose fold holds it.
   struct Primary;
   struct Postfix
@@ -1339,6 +1361,98 @@ struct LineBreaks : cursiv::GrammarSpec {
 // Hidden-terminal policies are scoped to their own tagged cases.
 struct Suite : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
+  // A scope with the caller's trivia in one without: what follows them reads
+  // the caller's, though the inner scope read nothing.
+  struct Reopened
+      : rule<ref<Nested::Name> + lit<":"> +
+             tight(lit<"$"> + skip(ignore<WS>, hide<>,
+                                   option(nest<ast::Call, &ast::Call::callee>(lit<"?">)))) +
+             lit<"!">> {};
+  struct ReopenedTwin : rule<ref<Nested::Name> + lit<":"> +
+                             tight(lit<"$"> + skip(ignore<WS>, hide<>, option(lit<"?">))) +
+                             lit<"!">> {};
+  struct TILDE : terminal<lit<"~">> {};
+  // Two scopes alike that may read nothing: the trivia that may end the
+  // second stay out of the gap after the first.
+  struct Unshared
+      : rule<ref<Nested::Name> + lit<":"> +
+             (skip(ignore<WS, TILDE>, hide<>,
+                   option(nest<ast::Call, &ast::Call::callee>(lit<"?">))) |
+              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>,
+                               option(nest<ast::Call, &ast::Call::callee>(lit<"#">)) + eof)))> {};
+  // A rule that may read nothing, called in two scopes alike: the trivia that
+  // may end the second call stay out of the gap after the first, where the
+  // tilde may also be read as a token.
+  struct OptionalHash : rule<option(lit<"#">)> {};
+  struct SharedRule
+      : rule<ref<Nested::Name> + lit<":"> +
+             (skip(ignore<WS, TILDE>, hide<>, ref<OptionalHash>) |
+              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>, lit<"$"> + ref<OptionalHash> + eof)))> {};
+  struct SharedToken
+      : rule<ref<Nested::Name> + lit<":"> +
+             (skip(ignore<WS, TILDE>, hide<>, ref<OptionalHash>) | ref<TILDE> |
+              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>, lit<"$"> + ref<OptionalHash> + eof)))> {};
+  // A rule whose scope has the caller's trivia and may read nothing, called in
+  // a scope without them: what follows that scope reads the caller's.
+  struct SpacedHash : rule<skip(ignore<WS>, hide<>, option(lit<"#">))> {};
+  struct ReopenedRule : rule<ref<Nested::Name> + lit<":"> +
+                             ((tight(lit<"$"> + ref<SpacedHash>) + lit<".">) |
+                              (lit<"!"> + ref<SpacedHash>))> {};
+  // The same where tests stand before what that scope may read.
+  struct GuardedHash
+      : rule<skip(ignore<WS>, hide<>, !lit<"x"> + !lit<"y"> + option(lit<"#">))> {};
+  struct GuardedRule
+      : rule<ref<Nested::Name> + lit<":"> + tight(lit<"$"> + ref<GuardedHash>) + lit<".">> {};
+  // A rule that may end on what reads nothing, past a token, called where a
+  // scope closes and where one with more trivia does: what follows reads the
+  // trivia of the scope it is called in.
+  struct HashTail : rule<lit<"$"> + ref<SpacedHash>> {};
+  struct SharedTail
+      : rule<ref<Nested::Name> + lit<":"> +
+             (tight(ref<HashTail>) |
+              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>, tight(ref<HashTail>) + eof)))> {};
+  // The same where the scope the rule may end on passes the tilde too: what
+  // follows the tight scope still reads the trivia of the scope that calls it.
+  struct TildeHash : rule<skip(ignore<WS, TILDE>, hide<>, option(lit<"#">))> {};
+  struct TildeTail : rule<lit<"$"> + ref<TildeHash>> {};
+  struct SharedClose
+      : rule<ref<Nested::Name> + lit<":"> +
+             (tight(ref<TildeTail>) |
+              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>, tight(ref<TildeTail>) + lit<".">)))> {};
+  struct DollarHash : rule<lit<"$"> + option(lit<"#">)> {};
+  struct SharedEnd
+      : rule<ref<Nested::Name> + lit<":"> +
+             (ref<DollarHash> |
+              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>,
+                               skip(ignore<WS>, hide<>, ref<DollarHash>) + eof)))> {};
+  // A scope that ends on one that reads nothing: the text after it, the gap
+  // before the end, is the caller's.
+  struct ClosedEnd : rule<ref<Nested::Name> + lit<":"> +
+                          skip(ignore<WS, TILDE>, hide<>, lit<"#"> + tight(!lit<"!">))> {};
+  // A scope that reads nothing, last in another: the token after them reads
+  // the trivia of the scope it comes in, kept or dropped.
+  struct KeptTest
+      : rule<ref<Nested::Name> + lit<":"> +
+             skip(ignore<>, hide<WS>, lit<"#"> + tight(!lit<"!">)) + lit<".">> {};
+  struct KeptInner
+      : rule<ref<Nested::Name> + lit<":"> +
+             skip(ignore<>, hide<WS>,
+                  lit<"#"> + skip(ignore<WS>, hide<>, lit<"!"> + tight(!lit<".">)) +
+                  lit<"$">)> {};
+  // A rule called where a scope with more trivia goes on past it, and where
+  // the end of the text is tested past it in a scope with less.
+  struct EndHash : rule<skip(ignore<WS>, hide<>,
+                             option(lit<".">) + skip(ignore<WS, TILDE>, hide<>, option(lit<"#">)))> {};
+  struct EndBody : rule<skip(ignore<WS, TILDE>, hide<>, ref<EndHash>)> {};
+  struct EndTest
+      : rule<ref<Nested::Name> + lit<":"> +
+             (skip(ignore<WS, TILDE>, hide<>, lit<"#"> + ref<EndBody> + lit<"?">) |
+              skip(ignore<WS>, hide<>, ref<EndBody> + eof))> {};
+  // A scope that reads nothing, then a choice whose empty way tests the end:
+  // the end is read in the scope that holds them, kept or dropped.
+  struct KeptEnd
+      : rule<ref<Nested::Name> + lit<":"> +
+             skip(ignore<>, hide<WS>, lit<"#"> + tight(!lit<"!">) + (eof | lit<".">))> {};
   struct Root
       : rule<(lit<"keyword:"> + ref<Keyword::Root>) |
              (lit<"decls:"> + ref<Declarations::Root>) |
@@ -1366,6 +1480,25 @@ struct Suite : cursiv::GrammarSpec {
              (lit<"inloop:"> + ref<Nested::Postfix>) |
              (lit<"merged:"> + ref<Nested::Merged>) |
              (lit<"opened:"> + ref<Nested::Opened>) |
+             (lit<"scoped:"> + ref<Nested::Scoped>) |
+             (lit<"closed:"> + ref<Nested::Closed>) |
+             (lit<"unless:"> + ref<Nested::Unless>) |
+             (lit<"unlessopt:"> + ref<Nested::UnlessOption>) |
+             (lit<"reopened:"> + ref<Reopened>) |
+             (lit<"reopenedtwin:"> + ref<ReopenedTwin>) |
+             (lit<"unshared:"> + ref<Unshared>) |
+             (lit<"sharedrule:"> + ref<SharedRule>) |
+             (lit<"sharedtoken:"> + ref<SharedToken>) |
+             (lit<"reopenedrule:"> + ref<ReopenedRule>) |
+             (lit<"guardedrule:"> + ref<GuardedRule>) |
+             (lit<"sharedtail:"> + ref<SharedTail>) |
+             (lit<"sharedclose:"> + ref<SharedClose>) |
+             (lit<"sharedend:"> + ref<SharedEnd>) |
+             (lit<"closedend:"> + ref<ClosedEnd>) |
+             (lit<"kepttest:"> + ref<KeptTest>) |
+             (lit<"keptinner:"> + ref<KeptInner>) |
+             (lit<"endtest:"> + ref<EndTest>) |
+             (lit<"keptend:"> + ref<KeptEnd>) |
              (lit<"chosen:"> + ref<Nested::ChosenRoot>) |
              (lit<"ordered:"> + ref<Nested::Ended<Nested::Ordered>>) |
              (lit<"inner:"> + ref<Nested::Ended<Nested::Inner>>) |

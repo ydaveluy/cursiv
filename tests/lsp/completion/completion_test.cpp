@@ -971,6 +971,11 @@ void the_replaced_token_is_a_spelling_only_over_its_whole_span() {
   };
   CHECK(offers_name(11));
   CHECK(!offers_name(7));
+  // `active` reads as the literal `active:` there; `ACTIVE` is the name.
+  const auto empty = parser->parse("case::");
+  std::vector<cursiv::NextFeature> features;
+  parser->nextFeaturesAt(empty.cst(), 5, 5, features);
+  CHECK(std::ranges::any_of(features, [](const auto& f) { return f.property == "name"; }));
 }
 
 // A token is still typed where its last unit is a whole letter: a stray

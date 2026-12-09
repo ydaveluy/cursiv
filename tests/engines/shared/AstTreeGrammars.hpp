@@ -174,6 +174,24 @@ struct Adopted : Base {
                     ref<LeafRule> + assign<&ast::Leaf::name>(ref<ID>))> {};
 };
 
+// The rule closes `Decl`; the `Var` it adopts takes a member of its own.
+struct Subclassed : Base {
+  struct VarRule : rule<create<ast::Var>(kw<"var"> + assign<&ast::Decl::name>(ref<ID>))> {};
+  struct FnRule : rule<create<ast::Fn>(kw<"fn"> + assign<&ast::Decl::name>(ref<ID>))> {};
+  struct Root : rule<(ref<VarRule> + lit<"="> + assign<&ast::Var::value>(ref<NUM>)) |
+                     ref<FnRule>> {};
+};
+
+// The `Variable` a nest wraps takes the value written between its rule and
+// the nest.
+struct Wrapped : Base {
+  struct VariableRule
+      : rule<create<ast::Variable>(kw<"let"> + assign<&ast::Variable::name>(ref<ID>))> {};
+  struct Root
+      : rule<ref<VariableRule> + option(lit<"="> + assign<&ast::Variable::value>(ref<NUM>)) +
+             nest<&ast::Module::variables>(lit<";">)> {};
+};
+
 struct Chained : Base {
   struct NameRule : rule<assign<&ast::Name::name>(ref<ID>)> {};
   struct Root
@@ -196,6 +214,8 @@ struct Suite : Base {
                      (lit<"absent:"> + ref<Absent::Root>) |
                      (lit<"nested:"> + ref<Nested::Root>) |
                      (lit<"adopted:"> + ref<Adopted::Root>) |
+                     (lit<"subclassed:"> + ref<Subclassed::Root>) |
+                     (lit<"wrapped:"> + ref<Wrapped::Root>) |
                      (lit<"chained:"> + ref<Chained::Root>)> {};
   using entry = Root;
 };

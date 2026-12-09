@@ -299,6 +299,58 @@ struct ImpliedTwice : cursiv::GrammarSpec {
   using ignored = WS;
 };
 
+// A tight pair beside a spaced one with an implied `;`, in either order: the
+// tight `y` refuses a space, so the `;` is implied in front of a spaced `y`.
+struct TightOrImplied : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  static constexpr auto tightPair =
+      tight(assign<&ast::Node::name>(lit<"x">) + lit<"y">);
+  static constexpr auto spacedPair = lit<"x"> + implied(lit<";">, &lit<"y">) +
+                                     assign<&ast::Node::name>(lit<"y">);
+  struct Root : rule<create<ast::Node>(tightPair | spacedPair)> {};
+  struct Swapped : rule<create<ast::Node>(spacedPair | tightPair)> {};
+  // The tight pair as a rule of its own: its `y` is shifted beside the `;`.
+  struct TightRule : rule<tight(lit<"x"> + lit<"y">)> {};
+  struct Rules
+      : rule<create<ast::Node>(assign<&ast::Node::name>(ref<TightRule>) | spacedPair)> {};
+  // A choice the last token makes, read ahead across the pair.
+  struct One : rule<lit<"a">> {};
+  struct Two : rule<lit<"a">> {};
+  struct Ahead
+      : rule<create<ast::Node>(
+            (ref<One> + append<&ast::Node::body>(ref<Swapped>) + lit<"!">) |
+            (ref<Two> + append<&ast::Node::body>(ref<Swapped>) + lit<"?">))> {};
+  // A rule a tight `y` follows in one region and a spaced `z` past another.
+  struct Head : rule<lit<"x">> {};
+  struct Shared
+      : rule<create<ast::Node>(
+            tight(lit<"q"> + ref<Head> + assign<&ast::Node::name>(lit<"y">)) |
+            (tight(lit<"q"> + ref<Head>) + assign<&ast::Node::name>(lit<"z">)) |
+            tight(lit<"q"> + lit<"x"> + implied(lit<";">, &lit<"y">) + lit<"y"> +
+                  assign<&ast::Node::name>(lit<"!">)))> {};
+  // The spaced pair written before two tight readings: one that takes `y`
+  // blocks the `;`.
+  struct Twin : rule<lit<"x">> {};
+  struct Other : rule<lit<"x">> {};
+  struct Twins
+      : rule<create<ast::Node>(
+            spacedPair | tight(assign<&ast::Node::name>(ref<Twin>) + lit<"y">) |
+            (tight(ref<Other> + lit<"y">) + assign<&ast::Node::name>(lit<"?">)))> {};
+  // Two implied tokens beside the tight pair: the text after `y` tells them apart.
+  struct Implieds
+      : rule<create<ast::Node>(tightPair | spacedPair |
+                               (lit<"x"> + implied(lit<",">, &lit<"y">) + lit<"y"> +
+                                assign<&ast::Node::name>(lit<"!">)))> {};
+  // Blanks inside the pair, and a `;` implied at a line end.
+  struct HWS : terminal<some(cr<" \t">)> {};
+  struct Lines
+      : rule<create<ast::Node>(
+            skip(ignore<HWS>, hide<>, assign<&ast::Node::name>(lit<"x">) + lit<"y">) |
+            (lit<"x"> + implied(lit<";">, gap::line) + assign<&ast::Node::name>(lit<"y">)))> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
 // Blanks that read on: a line splice inside the run, whose first byte is also a
 // token of its own, and a continuation that begins as a run and ends in a word's
 // first byte. `Forked` asks across such a gap before it reduces.
@@ -438,7 +490,23 @@ struct Suite : cursiv::GrammarSpec {
              (lit<"lines:"> + skip(ignore<tunary::Lines::WS, tunary::Lines::NL>,
                                    hide<>, ref<tunary::Lines::Root> + eof)) |
              (lit<"twice:"> + skip(ignore<ImpliedTwice::WS>, hide<>,
-                                   ref<ImpliedTwice::Root> + eof))> {};
+                                   ref<ImpliedTwice::Root> + eof)) |
+             (lit<"tightfirst:"> + skip(ignore<TightOrImplied::WS>, hide<>,
+                                        ref<TightOrImplied::Root> + eof)) |
+             (lit<"spacedfirst:"> + skip(ignore<TightOrImplied::WS>, hide<>,
+                                         ref<TightOrImplied::Swapped> + eof)) |
+             (lit<"ahead:"> + skip(ignore<TightOrImplied::WS>, hide<>,
+                                   ref<TightOrImplied::Ahead> + eof)) |
+             (lit<"rules:"> + skip(ignore<TightOrImplied::WS>, hide<>,
+                                   ref<TightOrImplied::Rules> + eof)) |
+             (lit<"shared:"> + skip(ignore<TightOrImplied::WS>, hide<>,
+                                    ref<TightOrImplied::Shared> + eof)) |
+             (lit<"twins:"> + skip(ignore<TightOrImplied::WS>, hide<>,
+                                   ref<TightOrImplied::Twins> + eof)) |
+             (lit<"implieds:"> + skip(ignore<TightOrImplied::WS>, hide<>,
+                                      ref<TightOrImplied::Implieds> + eof)) |
+             (lit<"lineend:"> + skip(ignore<TightOrImplied::WS>, hide<>,
+                                     ref<TightOrImplied::Lines> + eof))> {};
   using entry = Entry;
   static constexpr auto indent_open = lit<"(">;
   static constexpr auto indent_close = lit<")">;

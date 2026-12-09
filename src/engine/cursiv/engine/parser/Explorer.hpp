@@ -118,11 +118,10 @@ class Cactus {
   std::uint32_t probe(std::uint32_t state, std::uint32_t parent) {
     return intern_node(state, parent, 0, kNoToken);
   }
-  // The node made, whether it was made before, and whether what is read on
-  // from it is read already: it was made before, or it stands with another.
+  // The node made and whether what is read on from it is read already: it
+  // was made before, or it stands with another.
   struct Pushed {
     std::uint32_t node;
-    bool shared;
     bool met;
   };
   // Intern a forest node and its derivation over the last `count` children.
@@ -502,7 +501,7 @@ struct Explorer : Reading {
   Token taken{nullptr, 0};
   TextOffset invented = 0;
 
-  // The actions of the split and the number of trailing lexical fallbacks.
+  // The actions of the split and the number of trailing fallbacks.
   std::uint32_t arms = 0;
   std::uint32_t armCount = 0;
   std::uint32_t rereads = 0;
