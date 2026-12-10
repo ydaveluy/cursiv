@@ -278,15 +278,38 @@ def cell(c, metric):
     return f"{icon}**{text}**" if icon else text
 
 
-def report(results, work, failures, info, confidence, *, measure_rss):
-    keys = sorted(results)
-    changes = sorted(((key, metric, c) for key in keys
+def verdict(results):
+    """The significant changes, slowest first, and the counts they sum to."""
+    changes = sorted(((key, metric, c) for key in sorted(results)
                       for metric, c in results[key].items()
                       if c is not None and c["verdict"] in ("worse", "better")),
                      key=lambda change: -change[2]["delta"])
     compared = sum(c is not None for r in results.values() for c in r.values())
     worse = sum(c["verdict"] == "worse" for _, _, c in changes)
-    better = len(changes) - worse
+    return changes, compared, worse, len(changes) - worse
+
+
+def brief(results, work, failures):
+    """The report in one line, for a pull request comment."""
+    changes, compared, worse, better = verdict(results)
+    if changes:
+        key, metric, c = changes[0] if worse else changes[-1]
+        line = (f"{'🔴' if worse else '🟢'} {worse} slower, {better} faster of "
+                f"{compared}; {'worst' if worse else 'best'}: "
+                f"{SUITES[key[0]].split(' (')[0].lower()}, {mark(key, work)} "
+                f"({metric}) {percent(c['delta'], metric)} %")
+    else:
+        line = f"⚪ no significant change in {compared} comparisons"
+    if failures:
+        line += f"; ⚠ {len(failures)} failed"
+    if any(differs(key, work) for key in results):
+        line += "; ⚠ the builds produced different output"
+    return line + "\n"
+
+
+def report(results, work, failures, info, confidence, *, measure_rss):
+    keys = sorted(results)
+    changes, compared, worse, better = verdict(results)
     level = f"{confidence * 100:g} %"
     lines = [f"## Benchmarks: base {info['base']} → head {info['head']}", ""]
     if changes:
@@ -407,6 +430,8 @@ def main():
     parser.add_argument("--head-label", default="")
     parser.add_argument("--summary", type=Path,
                         help="append the Markdown report to this file")
+    parser.add_argument("--brief", type=Path,
+                        help="write the report in one line to this file")
     args = parser.parse_args()
     if confidence_rank(args.rounds, args.confidence) == 0:
         parser.error(f"{args.rounds} rounds give no {args.confidence:g} "
@@ -521,6 +546,8 @@ def main():
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as out:
             out.write(text)
+    if args.brief:
+        args.brief.write_text(brief(results, work, failures), encoding="utf-8")
 
 
 if __name__ == "__main__":
