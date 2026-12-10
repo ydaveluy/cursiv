@@ -72,6 +72,7 @@ runs:
         PRESET: ${{ inputs.preset }}
         BENCH_DIR: ${{ inputs.bench-dir }}
         BASE_SHA: ${{ steps.baseline.outputs.base }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       run: |
         base_dir="$RUNNER_TEMP/perf-base"
         chmod +x "$base_dir/language_bench" "$base_dir/recover_bench"
@@ -82,7 +83,7 @@ runs:
           set -- --wasi-runner "$PWD/tools/wasi-run.mjs"
         fi
         python3 tools/bench_compare.py "$base_dir" "$BENCH_DIR" \
-          --base-label "$BASE_SHA" --head-label "$(git rev-parse --short HEAD)" \
+          --base-label "${BASE_SHA:0:8}" --head-label "${HEAD_SHA:0:8}" \
           --summary "$GITHUB_STEP_SUMMARY" --brief "$RUNNER_TEMP/perf-brief.md" "$@"
 
     - name: Keep the verdict for the pull request comment

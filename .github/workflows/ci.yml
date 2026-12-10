@@ -19,6 +19,29 @@ env:
   CTEST_PARALLEL_LEVEL: "4"
 
 jobs:
+  # The workflows, checked by actionlint and the runner's shellcheck.
+  workflows:
+    name: Workflows
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $archive" | sha256sum --check --quiet
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          shellcheck --version | sed -n 2p
+          # This release predates the ubuntu-26.04 runners.
+          "$RUNNER_TEMP/actionlint" -color -ignore 'label "ubuntu-26\.04" is unknown'
+
   gcc:
     name: Linux (GCC, ${{ matrix.config }})
     runs-on: ubuntu-26.04
@@ -47,8 +70,10 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: cache compilation
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: ./.github/actions/merge-main
+      - name: restore the compilation cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-v1-ubuntu26-gcc16-${{ matrix.preset }}-${{ github.sha }}
@@ -67,6 +92,12 @@ jobs:
       - name: build recovery benchmark
         if: matrix.preset == 'gcc-release' && github.event_name != 'workflow_dispatch'
         run: cmake --build --preset gcc-release --target recover_bench
+      - name: save the compilation cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: compare performance
@@ -102,10 +133,12 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - uses: ./.github/actions/merge-main
       - name: tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ccache
-      - name: cache compilation
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: restore the compilation cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-v1-ubuntu26-clang22-${{ matrix.preset }}-${{ github.sha }}
@@ -124,6 +157,12 @@ jobs:
       - name: build recovery benchmark
         if: matrix.preset == 'clang-release' && github.event_name != 'workflow_dispatch'
         run: cmake --build --preset clang-release --target recover_bench
+      - name: save the compilation cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: compare performance
@@ -160,13 +199,17 @@ jobs:
           - {preset: gcc-asan, config: ASan + UBSan}
           - {preset: gcc-tsan, config: TSan}
     steps:
+      - name: tools
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends ccache cmake git ninja-build
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: tools
-        run: apt-get update && apt-get install -y --no-install-recommends ccache cmake git ninja-build
-      - name: cache compilation
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: ./.github/actions/merge-main
+      - name: restore the compilation cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-v1-ubuntu26-gcc16-${{ matrix.preset }}-${{ github.sha }}
@@ -179,6 +222,12 @@ jobs:
           df -h .
           ccache --zero-stats
           cmake --build --preset ${{ matrix.preset }}
+      - name: save the compilation cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: compilation cache statistics
@@ -203,6 +252,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/merge-main
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -240,6 +290,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/merge-main
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: CLANG64
@@ -250,8 +301,9 @@ jobs:
             mingw-w64-clang-x86_64-cmake
             mingw-w64-clang-x86_64-clang
             mingw-w64-clang-x86_64-ninja
-      - name: cache compilation
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: restore the compilation cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-v1-windows2025-clang64-${{ matrix.preset }}-${{ github.sha }}
@@ -272,6 +324,12 @@ jobs:
             }' windows-build.log
             exit 1
           fi
+      - name: save the compilation cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: compilation cache statistics
@@ -305,12 +363,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/merge-main
       - name: tools
         run: |
           brew install ccache
           clang++ --version
-      - name: cache compilation
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: restore the compilation cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-v1-macos26-appleclang-${{ matrix.preset }}-${{ github.sha }}
@@ -325,6 +385,12 @@ jobs:
           df -h .
           ccache --zero-stats
           cmake --build --preset ${{ matrix.preset }}
+      - name: save the compilation cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: compilation cache statistics
@@ -360,14 +426,16 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - uses: ./.github/actions/merge-main
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # V8 in Node 24 exhausts memory optimizing large Unicode lexers.
           node-version: 26
       - name: Install compilation cache
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ccache
-      - name: cache compilation
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: restore the compilation cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-v1-ubuntu26-wasi-sdk34-hostclang22-${{ matrix.preset }}-${{ github.sha }}
@@ -397,6 +465,12 @@ jobs:
       - name: build recovery benchmark
         if: matrix.preset == 'wasi-release' && github.event_name != 'workflow_dispatch'
         run: cmake --build --preset wasi-release --target recover_bench
+      - name: save the compilation cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: compare performance
@@ -509,13 +583,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.ref }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           marker='<!-- cursiv-performance -->'
           {
             echo "$marker"
-            echo "**Performance** against \`${BASE:0:8}\` ([details]($RUN))"
+            echo "**Performance** of \`${HEAD:0:8}\` merged into $BASE ([details]($RUN))"
             echo
             for build in gcc-release:GCC clang-release:Clang wasi-release:WASI; do
               file="briefs/perf-brief-${build%%:*}/perf-brief.md"
