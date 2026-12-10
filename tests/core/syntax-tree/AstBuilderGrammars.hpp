@@ -360,6 +360,7 @@ struct N : cursiv::Extends<cursiv::AstNode> {
   string_view viewed;
   int64 annotated = 0;
   string built;
+  optional<string> name;
 };
 
 }  // namespace tab::textlaw
@@ -667,10 +668,13 @@ struct All : cursiv::GrammarSpec {
   struct TextOWNS : terminal<as<text_owns_conv>(some(cr<"A-Z">))> {};
   // A target type, no converter function.
   struct TextNUM : terminal<as<std::int64_t>(some(d))> {};
+  struct TextName : rule<ref<TextID> + lit<"."> + ref<TextID>> {};
   struct TextRoot : rule<assign<&textlaw::N::slice>(ref<TextID>) +
                          assign<&textlaw::N::viewed>(ref<TextQUOTED>) +
                          assign<&textlaw::N::annotated>(ref<TextNUM>) +
-                         assign<&textlaw::N::built>(ref<TextLOWER>)> {};
+                         assign<&textlaw::N::built>(ref<TextLOWER>) +
+                         option(lit<":"> + assign<&textlaw::N::name>(
+                             ref<TextID> | ref<TextName> | ref<TextLOWER>))> {};
 
   struct OwnPCT : terminal<as<own::Percent>(some(d))> {};
   struct OwnRoot

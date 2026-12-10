@@ -1404,6 +1404,20 @@ void the_law_leaves_the_safe_combinations_alone() {
   CHECK(inside(n->slice) && inside(n->viewed));
 }
 
+void optional_strings_own_raw_and_converted_text() {
+  for (const auto& [input, expected] : {std::pair{"a", "a"},
+                                        std::pair{"another . spelling", "another.spelling"},
+                                        std::pair{"UPPER", "upper"}}) {
+    std::string source = "$text abc 'xy' 42 A:";
+    source += input;
+    const auto parsed = engine().parse(source);
+    CHECK(parsed.accepted && parsed.diagnostics.empty());
+    const N* const node = parsed.valueAs<N>();
+    std::ranges::fill(source, '?');
+    CHECK(node && node->name == expected);
+  }
+}
+
 }  // namespace textlaw
 
 // `default_converter<T>` carrying a `convert` is the conversion, so every
@@ -1677,6 +1691,7 @@ void run() {
   held::the_collapse_repro_builds_a_correct_ast();
   spell::a_spelling_the_member_reads_still_converts();
   textlaw::the_law_leaves_the_safe_combinations_alone();
+  textlaw::optional_strings_own_raw_and_converted_text();
   own::a_specialised_converter_reaches_its_own_target();
   own::a_member_of_that_type_is_converted_by_it();
   own::its_refusal_is_a_diagnostic_and_not_a_crash();
