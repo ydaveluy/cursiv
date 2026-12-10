@@ -24,9 +24,7 @@ InsertOrder::InsertOrder(const Cfg& cfg, const LrAutomaton& automaton, const Clo
   for (const Production& p : prods) {
     for (const Symbol y : p.rhs)
       if (is_terminal(y)) _read.set(y);
-    std::size_t from = p.rhs.size();
-    while (from > 0 && !is_terminal(p.rhs[from - 1]) && _needs.nullable[index_of(p.rhs[from - 1])]) --from;
-    _nullFrom.push_back(static_cast<std::uint32_t>(from));
+    _nullFrom.push_back(p.nullableSuffix(_needs.nullable));
     _base.push_back(_base.back() + static_cast<std::uint32_t>(p.rhs.size()) + 1);
   }
   _preds.resize(automaton.states.size());
