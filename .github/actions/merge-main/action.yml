@@ -1,0 +1,24 @@
+name: Merge into the base branch
+description: On a pull request, check out its head merged into the base branch as it is now, so HEAD^1 is that tip
+runs:
+  using: composite
+  steps:
+    - if: github.event_name == 'pull_request'
+      shell: bash
+      env:
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -euo pipefail
+        unshallow=
+        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+          unshallow=--unshallow
+        fi
+        git fetch --quiet --no-tags ${unshallow:+"$unshallow"} origin \
+          "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF" "$HEAD_SHA"
+        git checkout --quiet --detach "origin/$BASE_REF"
+        if ! git -c user.name=ci -c user.email=ci@localhost merge --quiet --no-ff --no-edit "$HEAD_SHA"; then
+          echo "::error::The pull request conflicts with $BASE_REF: rebase it."
+          exit 1
+        fi
+        git log --oneline -3

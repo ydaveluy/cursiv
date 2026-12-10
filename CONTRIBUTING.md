@@ -120,10 +120,11 @@ Run `mkdocs serve` to preview the site locally.
 ## Measure performance
 
 The GCC 16, Clang 22 and threaded WASI release jobs in CI save the
-`language_bench` and `recover_bench` binaries on pushes. On pull requests
-and pushes to `main`, each job compares its binaries with the saved binaries
-of the first parent of the tested commit. When the exact parent artifact is
-unavailable, the job records the skip in its summary.
+`language_bench` and `recover_bench` binaries on pushes. CI tests a pull
+request merged into the current tip of its base branch, and each job compares
+its binaries with those saved for that tip; a push to `main` compares with its
+first parent. When those binaries are unavailable, the job records the skip in
+its summary.
 
 Both builds run in alternation on one corpus. The summary reports deltas
 in time and, for native builds, peak memory and any available processor
