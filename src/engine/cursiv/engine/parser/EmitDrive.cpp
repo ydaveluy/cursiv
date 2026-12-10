@@ -364,8 +364,10 @@ class Emitter {
     const std::string head = take();
     visibility("pop");
     line("}  // namespace ", ns);
-    // The tables, most of this unit, are written where they are.
-    write("Transitions.cpp", {head, _tables, take()});
+    std::vector<std::string_view> parts{head};
+    parts.insert(parts.end(), _tables.begin(), _tables.end());
+    parts.push_back(_out);
+    write("Transitions.cpp", parts);
   }
 
  private:
@@ -535,8 +537,11 @@ class Emitter {
   template <class Values>
   void table(std::string_view type, std::string_view name, const Values& values,
              std::size_t perLine = 24, std::string_view filler = "0") {
-    _tables += "extern ";
-    emit_array(_tables, type, name, values, perLine, filler);
+    constexpr std::size_t kChunkBytes = 64 * 1024;
+    if (_tables.empty() || _tables.back().size() >= kChunkBytes) _tables.emplace_back();
+    auto& chunk = _tables.back();
+    chunk += "extern ";
+    emit_array(chunk, type, name, values, perLine, filler);
     _declared += "extern const " + std::string(type) + " " + std::string(name) + "[" +
                  std::to_string(std::max<std::size_t>(std::ranges::size(values), 1)) + "];\n";
   }
@@ -2236,24 +2241,18 @@ class Emitter {
   // The tables of the steps, with the goto columns read directly.
   std::vector<std::uint32_t> transitions() {
     const std::size_t nterms = _cfg.terminals.size();
-    std::vector<std::uint64_t> words;
-    std::vector<std::uint32_t> operands;
-    for (const Cell& cell : _cells) {
-      words.push_back(cell_word(cell.value, cell.terminal, cell.step));
-      operands.push_back(cell.wide());
-    }
-    table("::std::uint64_t", "kLrCells", words, 12);
-    table("::std::uint32_t", "kLrOperands", operands);
+    const auto word = [](const Cell& cell) { return cell_word(cell.value, cell.terminal, cell.step); };
+    table("::std::uint64_t", "kLrCells", std::views::transform(_cells, word), 12);
+    table("::std::uint32_t", "kLrOperands", std::views::transform(_cells, &Cell::wide));
     std::vector<std::string> values;
     table("::std::uint32_t", "kLrRows", _bases);
     table("::std::uint16_t", "kLrEnters", _enters);
     // Per state that only reduces, its reduction.
-    std::vector<std::uint16_t> reductionOf;
-    for (const PackedState& state : _p.states)
-      reductionOf.push_back(state.reduce == kNone || _reduced[state.reduce].number == kNone
-                                ? 0
-                                : static_cast<std::uint16_t>(_reduced[state.reduce].number));
-    table("::std::uint16_t", "kLrReductionOf", reductionOf);
+    const auto reductionOf = [&](const PackedState& state) {
+      return state.reduce == kNone || _reduced[state.reduce].number == kNone
+                 ? 0 : static_cast<std::uint16_t>(_reduced[state.reduce].number);
+    };
+    table("::std::uint16_t", "kLrReductionOf", std::views::transform(_p.states, reductionOf));
 
     // Per nonterminal, where it leads from each state it is reduced over.
     using Lead = std::pair<std::uint32_t, std::array<std::uint64_t, 2>>;
@@ -2312,7 +2311,7 @@ class Emitter {
         for (const auto& [column, cell] : leads[s]) columns[s].push_back(column);
     }
     const std::vector<std::uint32_t> gotoBases = comb(columns, width);
-    words.assign(2 * std::max<std::size_t>(width, 1), 0);
+    std::vector<std::uint64_t> words(2 * std::max<std::size_t>(width, 1));
     for (std::uint32_t s = 0; s < leads.size(); ++s)
       if (like[s] == s)
         for (const auto& [column, cell] : leads[s])
@@ -2710,7 +2709,7 @@ class Emitter {
   std::map<std::uint32_t, std::string> _holds;
   std::string _out;
   // The plain tables, defined in a unit of their own, and their declarations.
-  std::string _tables;
+  std::vector<std::string> _tables;
   std::string _declared;
   // The steps asked for, each an expression of a function over machine `M`;
   // and the reductions in the order they were first reached, with and

@@ -926,7 +926,7 @@ struct WordPrefixes : cursiv::GrammarSpec {
 // The units emitted for `cfg`, each by its name.
 std::map<std::string, std::string, std::less<>> emitted(const Cfg& cfg, const Packed& tables) {
   std::map<std::string, std::string, std::less<>> units;
-  emit_drive(cfg, tables, {}, [&](std::string_view name, std::initializer_list<std::string_view> text) {
+  emit_drive(cfg, tables, {}, [&](std::string_view name, const std::vector<std::string_view>& text) {
     for (const auto part : text) units[std::string(name)] += part;
   });
   return units;
