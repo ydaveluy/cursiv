@@ -213,6 +213,8 @@ struct Packed {
   // per nonterminal its targets.
   std::vector<PackedState> states;
   std::vector<std::vector<PackedGoto>> gotos;
+  // The distinct record entries added at call sites of each nonterminal, in ascending order.
+  std::vector<std::vector<std::uint32_t>> siteEntries;
   // Per condition of the grammar, the state what it reads is read from.
   std::vector<std::uint32_t> conditions;
   // Each unit extends its outer chain with one production; chain 0 is empty.

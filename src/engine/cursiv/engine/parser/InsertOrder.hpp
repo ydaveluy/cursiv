@@ -60,7 +60,7 @@ class InsertOrder {
   std::deque<Listed> _lists;
   VisitMarks _seen, _met, _walked, _placed, _under;
   std::vector<std::uint32_t> _level, _next;
-  std::vector<Item> _picked, _todo;
+  std::vector<Item> _todo;
 };
 
 }  // namespace cursiv::engine::gen

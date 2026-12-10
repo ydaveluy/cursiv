@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <compare>
 #include <functional>
 #include <map>
 #include <optional>
@@ -61,6 +62,7 @@ struct Cell {
   std::uint16_t step = 0;
   std::uint16_t element = 0;
   std::uint16_t extra = 0;
+  auto operator<=>(const Cell&) const = default;
   [[nodiscard]] std::uint32_t wide() const { return element | std::uint32_t{extra} << 16; }
 };
 
@@ -1686,9 +1688,8 @@ class Emitter {
   }
   // Whether a production closes a record at some call site.
   bool recorded(const Production& prod) const {
-    return std::ranges::any_of(_p.gotos[prod.lhs], [&](const PackedGoto& site) {
-      return _p.closed(prod.entry, site.entry) != kNone;
-    });
+    const auto& entries = _p.siteEntries[prod.lhs];
+    return !entries.empty() && (prod.entry != kNone || entries.front() != kNone);
   }
   // Where state `s` only reduces a turn of a list, `L -> L ..`, with no
   // record, no test and no entry given: the frames it drops plus one.
@@ -1737,7 +1738,7 @@ class Emitter {
       const Row& row = _rows[s];
       read += ", " + std::to_string(_bases[s]);
       if (row.cells.size() <= kFewCells) {
-        read += ", " + std::to_string(_loose[row.otherwise].step);
+        read += ", " + std::to_string(_cells[row.otherwise].step);
         for (const Cell& cell : row.cells)
           read += ", " + std::to_string(cell.terminal) + ", " + std::to_string(cell.step);
       }
@@ -1748,10 +1749,8 @@ class Emitter {
   // A cell no row holds, written once: its place among the cells.
   std::uint32_t loose(Cell cell) {
     cell.terminal = kNoToken;
-    const auto [at, fresh] = _looseOf.try_emplace(
-        std::tuple(cell.value, cell.step, cell.element, cell.extra),
-        static_cast<std::uint32_t>(_loose.size()));
-    if (fresh) _loose.push_back(cell);
+    const auto [at, fresh] = _looseOf.try_emplace(cell, static_cast<std::uint32_t>(_cells.size()));
+    if (fresh) _cells.push_back(cell);
     return at->second;
   }
 
@@ -2062,10 +2061,12 @@ class Emitter {
     for (const PackedState& state : _p.states)
       for (const PackedAction& action : state.actions)
         if (action.kind == PackedAction::Kind::shift) enter(action.value, false);
+    std::vector<std::array<std::array<bool, 2>, 2>> followed(_p.gotos.size());
     for (std::size_t r = 0; r < _reduces.size(); ++r) {
       const auto [production, held] = _reduces[r];
       const Production& prod = _cfg.productions[production];
       const bool gives = !held || gives_back(production);
+      if (std::exchange(followed[prod.lhs][held][gives], true)) continue;
       for (const PackedGoto& site : _p.gotos[prod.lhs]) {
         if (gives || _p.states[site.target].rereads()) enter(site.target, false);
         if (held) enter(site.target, true);
@@ -2078,19 +2079,6 @@ class Emitter {
       if (_reduced[lone].reached[false]) _enters[s] = reduce_cell(lone, ReduceAs::noToken).step;
       if (_reduced[lone].reached[true]) _rows[s].otherwise = loose(reduce_cell(lone, ReduceAs::held));
     }
-  }
-
-  // The entries the call sites of nonterminal `nt` add, each once, ascending:
-  // a site is told by the place of its entry.
-  const std::vector<std::uint32_t>& sites_of(std::uint32_t nt) {
-    const auto [it, fresh] = _sites.try_emplace(nt);
-    if (fresh) {
-      for (const PackedGoto& site : _p.gotos[nt]) it->second.push_back(site.entry);
-      sort_unique(it->second);
-      if (it->second.size() >= GotoCell::kRereads)
-        throw Refused("a rule is called from too many kinds of places");
-    }
-    return it->second;
   }
 
   // Rows of ascending columns laid over one array, no two on one slot: per
@@ -2154,31 +2142,31 @@ class Emitter {
   // holds its `otherwise` at its base and the cell of terminal `t` after `t`
   // more; rows that act alike share slots, and a slot no row takes refuses.
   void pack() {
+    _looseOf.clear();
     const std::size_t nterms = _cfg.terminals.size();
-    std::map<std::vector<std::array<std::uint32_t, 3>>, std::uint32_t> known;
+    const auto key = [&](std::uint32_t row) { return std::tie(_rows[row].otherwise, _rows[row].cells); };
+    const auto before = [&](std::uint32_t a, std::uint32_t b) { return key(a) < key(b); };
+    std::set<std::uint32_t, decltype(before)> known(before);
     std::vector<std::uint32_t> same(_rows.size());
     std::vector<std::vector<std::uint32_t>> columns(_rows.size());
     for (std::uint32_t r = 0; r < _rows.size(); ++r) {
-      std::vector<std::array<std::uint32_t, 3>> key{{_rows[r].otherwise, 0, 0}};
-      for (const Cell& cell : _rows[r].cells)
-        key.push_back({cell.value, std::uint32_t{cell.terminal} << 16 | cell.step, cell.wide()});
-      same[r] = known.try_emplace(std::move(key), r).first->second;
+      same[r] = *known.insert(r).first;
       if (same[r] != r) continue;
       columns[r].push_back(0);
       for (const Cell& cell : _rows[r].cells) columns[r].push_back(cell.terminal + 1u);
     }
     std::size_t width = 0;
     const std::vector<std::uint32_t> bases = comb(columns, width);
-    _cells = _loose;
     const std::size_t rowsAt = _cells.size();
-    _cells.resize(rowsAt + width + nterms + 2, Cell{.step = kRefuse});
+    _armsAt = rowsAt + width + nterms + 2;
+    _cells.reserve(_armsAt + _arms.size());
+    _cells.resize(_armsAt, Cell{.step = kRefuse});
     for (std::uint32_t r = 0; r < _rows.size(); ++r) {
       _bases.push_back(static_cast<std::uint32_t>(rowsAt + bases[same[r]]));
       if (same[r] != r) continue;
-      _cells[_bases[r]] = _loose[_rows[r].otherwise];
+      _cells[_bases[r]] = _cells[_rows[r].otherwise];
       for (const Cell& cell : _rows[r].cells) _cells[_bases[r] + 1 + cell.terminal] = cell;
     }
-    _armsAt = _cells.size();
     _cells.insert(_cells.end(), _arms.begin(), _arms.end());
     std::array<bool, kRivalArm + 1> named{};
     for (const Cell& cell : _cells)
@@ -2272,7 +2260,7 @@ class Emitter {
     std::vector<std::vector<Lead>> ledFrom(_p.gotos.size());
     for (std::uint32_t nt = 0; nt < _p.gotos.size(); ++nt) {
       if (_single[nt]) continue;
-      const std::vector<std::uint32_t>& sites = sites_of(nt);
+      const std::vector<std::uint32_t>& sites = _p.siteEntries[nt];
       for (const PackedGoto& site : _p.gotos[nt]) {
         const auto id = static_cast<std::uint16_t>(std::ranges::lower_bound(sites, site.entry) - sites.begin());
         const Turn turn = turn_at(site.from, site.target);
@@ -2375,11 +2363,10 @@ class Emitter {
     for (std::size_t reduction = 0; reduction < closes.size(); ++reduction) {
       const std::uint32_t production = _reductionProductions[reduction];
       const Production& prod = _cfg.productions[production];
-      for (const std::uint32_t site : sites_of(prod.lhs)) {
+      for (const std::uint32_t site : _p.siteEntries[prod.lhs]) {
         const std::uint32_t entry = _p.closed(prod.entry, site);
         const bool lone = entry != kNone && (_p.shapes[production] & kRecordLone) != 0;
-        closes[reduction].push_back({entry == kNone ? std::uint32_t{kNoElement} : _p.element(entry),
-                                     lone ? std::uint32_t{fuse_of(entry)} : 0});
+        closes[reduction].push_back({_p.element(entry), lone ? std::uint32_t{fuse_of(entry)} : 0});
       }
       for (const std::uint32_t take : prod.takes)
         if (take != kNone) fuse_of(take);
@@ -2743,9 +2730,7 @@ class Emitter {
     std::uint32_t mutedRow = 0;
   };
   std::vector<Row> _rows;
-  std::vector<Cell> _loose;
-  std::map<std::tuple<std::uint32_t, std::uint16_t, std::uint16_t, std::uint16_t>, std::uint32_t>
-      _looseOf;
+  std::map<Cell, std::uint32_t> _looseOf;
   std::vector<Cell> _arms;
   // The cells as packed: per row its base, and where the arms begin.
   std::vector<Cell> _cells;
@@ -2760,7 +2745,6 @@ class Emitter {
   std::vector<std::uint16_t> _words;
   Interned<std::vector<std::uint16_t>> _lists{_words};
   std::vector<ReadAgain> _agains;
-  std::map<std::uint32_t, std::vector<std::uint32_t>> _sites;
   // The terminals of the arms that read a token the matcher read alike.
   std::set<std::uint16_t> _matchTied;
   // The entries closed over a lone child, each with its number from 1.

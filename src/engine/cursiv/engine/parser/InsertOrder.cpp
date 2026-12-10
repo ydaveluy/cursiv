@@ -1,8 +1,9 @@
 #include "cursiv/engine/parser/InsertOrder.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <functional>
 #include <ranges>
-
 
 namespace cursiv::engine::gen {
 
@@ -86,11 +87,9 @@ const InsertOrder::Listed& InsertOrder::filled(std::uint32_t id) {
   return _lists[id];
 }
 
-// Reads `_picked` in order: a terminal of `row` is met, a nonterminal opens
-// its alternatives depth first, once, and one that may read nothing lets the
-// item go on.
+// Read the items depth first, opening each nonterminal once and continuing
+// past nullable symbols.
 void InsertOrder::read(const Bits& row, std::size_t want, std::vector<std::uint16_t>& out) {
-  _todo.assign(_picked.rbegin(), _picked.rend());
   while (!_todo.empty() && out.size() < want) {
     auto [p, j] = _todo.back();
     _todo.pop_back();
@@ -143,7 +142,8 @@ std::uint32_t InsertOrder::returns(std::uint32_t state) {
 void InsertOrder::of(std::uint32_t state, const Bits& row, std::vector<std::uint16_t>& out) {
   out.clear();
   std::size_t want = 0;
-  row.each([&](std::size_t terminal) { want += _read.test(terminal); });
+  for (std::size_t i = 0; i < row.words().size(); ++i)
+    want += std::popcount(row.words()[i] & _read.words()[i]);
   _seen.next();
   _met.next();
   _walked.next();
@@ -151,16 +151,16 @@ void InsertOrder::of(std::uint32_t state, const Bits& row, std::vector<std::uint
   _walked.first(_level[0]);
   while (!_level.empty() && out.size() < want) {
     _placed.next();
-    _picked.clear();
+    _todo.clear();
     _next.clear();
     for (const std::uint32_t id : _level) {
       const Listed& list = filled(id);
       for (const auto& item : list.items)
-        if (_placed.first(_base[item.first] + item.second)) _picked.push_back(item);
+        if (_placed.first(_base[item.first] + item.second)) _todo.push_back(item);
       for (const std::uint32_t to : list.returns)
         if (_walked.first(to)) _next.push_back(to);
     }
-    std::ranges::sort(_picked, {}, [&](const Item& item) {
+    std::ranges::sort(_todo, std::greater{}, [&](const Item& item) {
       return std::pair{item.second, _rank[item.first]};
     });
     read(row, want, out);
