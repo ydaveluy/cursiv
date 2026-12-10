@@ -313,7 +313,7 @@ class Stand : private Machine::CaretTests {
         if (exit == Exit::split) {
           if (splits.emplace(x.site(x.arms), context(o.context), routes.last()).second) {
             const Followed arms = followed(m, _stacks, x, x.arms, x.armCount, x.rereads);
-            Reading r = x;
+            Reading r = x.reading();
             for (std::uint32_t arm = arms.begin; arm != arms.end; ++arm) {
               r.resume = arm;
               made.push_back({r, x.invented, {.pin = routes.last()}, o.context});

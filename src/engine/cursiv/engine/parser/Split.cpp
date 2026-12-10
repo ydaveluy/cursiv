@@ -1387,7 +1387,7 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
           }
         } else if (exit == Exit::split) {
           // A split met on the way: a reading goes on from each action.
-          const Reading from = r;
+          const Reading from = r.reading();
           const std::uint32_t path = stacks.revision() ? kNoStack : r.path;
           const std::uint32_t pending = r.arm;
           const TextOffset invented = r.invented;
