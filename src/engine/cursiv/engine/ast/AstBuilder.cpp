@@ -176,9 +176,8 @@ bool AstBuilder::parts(NodeId id, std::span<const std::string_view>& out, bool f
       const std::size_t base = at.base;
       const std::span<const std::string_view> own = std::span(_parts).subspan(base);
       std::string_view text;
-      if (const AstText convert = texts ? texts[element(cst[record])] : AstText{};
-          convert.convert != nullptr) {
-        if (!convert.convert(*this, record, own, text)) return false;
+      if (at.grouped) {
+        if (!texts[element(cst[record])].convert(*this, record, own, text)) return false;
       } else {
         text = join(own);
       }

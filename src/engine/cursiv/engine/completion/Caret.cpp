@@ -456,7 +456,7 @@ class Stand : private Machine::CaretTests {
               fit->second = written(terminal, mode, root, tests, replaced, suffix);
             return fit->second;
           };
-          if (!fits_text(root.tests)) continue;
+          if (!written(terminal, mode, root, root.tests, replaced, suffix)) continue;
           closure.context = std::uint64_t{mode.mode} << 32 | root.held;
           paths.clear();
           routes.pins.clear();
@@ -924,6 +924,7 @@ class Stand : private Machine::CaretTests {
       }
       if (leftMode == kNoToken) left = 0;
     }
+    if (!letters && left && sample == _samples[true]) return false;
     // Keep every distinct reading begun at a held token before the adjacent
     // one: its reader, the last end its reader takes, and its DFA state.
     using States = std::vector<std::uint64_t>;
@@ -1040,7 +1041,7 @@ class Stand : private Machine::CaretTests {
         const auto* list = t.lexLeads + t.lexLeadAt[here.state];
         if (here.next != *list) {
           const auto to = list[1 + here.next++];
-          if (!to || !reachable(to)) continue;
+          if (!reachable(to)) continue;
           if (!room[to]) {
             --here.next;
             room[to] = active;
@@ -1193,6 +1194,7 @@ void next_features(const Language& language, const Cst& cst, TextOffset at, Text
       stand.offer(text, resume, out);
       return;
     }
+    if (from == cut) return;
     break;
   }
   if (Stand plain(language, text, cut, held, gap, cut, true, atCut, cancelToken); plain.stands())

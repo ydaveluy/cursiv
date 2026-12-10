@@ -2535,7 +2535,8 @@ std::vector<std::uint32_t> Packed::unitWords(std::vector<std::uint32_t>& number)
   // Each round packs one block per full prefix or required end. The
   // next round indexes these blocks through the same outer prefixes.
   std::vector<std::uint32_t> units{0};
-  auto level = hops;
+  std::vector<Packed::Unit> owned;
+  std::span<const Packed::Unit> level = hops;
   const auto deepest = std::ranges::max(depth);
   for (unsigned shift = 0;; shift += Tables::unitBits) {
     const bool last = ((deepest - 1) >> shift) < width;
@@ -2559,7 +2560,8 @@ std::vector<std::uint32_t> Packed::unitWords(std::vector<std::uint32_t>& number)
       units[0] = shift;
       break;
     }
-    level.swap(next);
+    owned = std::move(next);
+    level = owned;
   }
   return units;
 }

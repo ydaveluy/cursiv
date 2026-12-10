@@ -57,7 +57,7 @@ struct overrides_rule_of
 template <class G, class R>
 inline constexpr bool overrides_rule = overrides_rule_of<G, R>::value;
 
-// The nearest declaration: it carries the slot and the converter.
+// The grammar that owns the nearest replacement.
 template <class G, class R, bool Here = HasOverride<G, R>>
 struct override_decl;
 
@@ -130,50 +130,6 @@ struct plug<B, Choice<Es...>, TypeList<Es...>> {
   using type = flat_of_t<Choice, plug_t<B, Es>...>;
 };
 
-template <class G, class R, bool Has = HasOverride<G, R>>
-struct eff_body;
-template <class G, class R>
-using eff_body_t = typename eff_body<G, R>::type;
-
-// What the parents made effective; the declared body at the root.
-template <class R, class W>
-struct parent_body {
-  using type = std::remove_cv_t<decltype(R::body)>;
-};
-template <class R, class P>
-struct parent_body<R, TypeList<P>> {
-  using type = eff_body_t<P, R>;
-};
-
-// Not overridden here: the parents' effective body applies.
-template <class G, class R, bool Has>
-struct eff_body {
-  using type = typename parent_body<R, standing_t<R, G>>::type;
-};
-// What `super` stands for in `G`'s override: read only where one is spelled,
-// so a body without it needs no choice between two parents.
-template <class G, class R>
-struct super_body {
-  static_assert(tl_size<winners_t<R, G>>::value <= 1,
-                "two parent grammars override this rule, so `super` in the "
-                "override here names neither: write the body without it");
-  using type = typename parent_body<R, winners_t<R, G>>::type;
-};
-// Overridden: the override's body, with `super` replaced by the previous body.
-template <class G, class R>
-struct eff_body<G, R, true> {
-  using O = local_override<G, R>;
-  static auto substituted() {
-    if constexpr (requires { typename O::expression; }) {
-      using E = plug_t<super_body<G, R>, typename O::expression>;
-      return Rule<E{}>::body;
-    } else {
-      return plug_t<super_body<G, R>, std::remove_cv_t<decltype(O::body)>>{};
-    }
-  }
-  using type = decltype(substituted());
-};
-
 template <class W, class R>
 struct override_decl_up;
 template <class P, class R>
@@ -182,7 +138,6 @@ template <class G, class R, bool Here>
 struct override_decl : override_decl_up<standing_t<R, G>, R> {};
 template <class G, class R>
 struct override_decl<G, R, true> {
-  using type = local_override<G, R>;
   using owner = G;
 };
 
@@ -203,31 +158,48 @@ template <class G, class R, bool Ov = overrides_rule<G, R>>
 struct eff_rule {
   using type = R;
 };
-// What the parents of the declaring grammar made effective.
+// What the parents made effective; the first parent's rule where several
+// override, with matching converters required where the child states none.
 template <class R, class W>
 struct parent_rule {
   using type = R;
 };
-template <class R, class P>
-struct parent_rule<R, TypeList<P>> {
+template <class R, class P, class... Ps>
+struct parent_rule<R, TypeList<P, Ps...>> {
   using type = typename eff_rule<P, R>::type;
 };
-// Overridden over several parents, it replaces the first one's rule, whose
-// converter must match the others' where the override states none.
-template <class R, class P, class Q, class... Ps>
-struct parent_rule<R, TypeList<P, Q, Ps...>> {
-  using type = typename eff_rule<P, R>::type;
+// What `super` stands for in `G`'s override: read only where one is spelled,
+// so a body without it needs no choice between two parents.
+template <class G, class R>
+struct super_body {
+  static_assert(tl_size<winners_t<R, G>>::value <= 1,
+                "two parent grammars override this rule, so `super` in the "
+                "override here names neither: write the body without it");
+  using type = std::remove_cv_t<
+      decltype(parent_rule<R, winners_t<R, G>>::type::body)>;
 };
 template <class R, class Ws>
 struct slots_agree;
+// An inherited override reuses the parent's effective rule.
 template <class G, class R>
+struct eff_rule<G, R, true> : parent_rule<R, standing_t<R, G>> {};
+template <class G, class R>
+  requires HasOverride<G, R>
 struct eff_rule<G, R, true> {
-  using D = override_decl<G, R>;
-  using W = winners_t<R, typename D::owner>;
-  static_assert(!slot_empty<typename D::type> || slots_agree<R, W>::value,
+  using O = local_override<G, R>;
+  using W = winners_t<R, G>;
+  static_assert(!slot_empty<O> || slots_agree<R, W>::value,
                 "two parent grammars give this rule different converters: "
                 "state one in the override here");
-  using type = Overridden<R, typename D::type, eff_body_t<G, R>{},
+  static auto substituted() {
+    if constexpr (requires { typename O::expression; }) {
+      using E = plug_t<super_body<G, R>, typename O::expression>;
+      return Rule<E{}>::body;
+    } else {
+      return plug_t<super_body<G, R>, std::remove_cv_t<decltype(O::body)>>{};
+    }
+  }
+  using type = Overridden<R, O, decltype(substituted()){},
                           typename parent_rule<R, W>::type>;
 };
 

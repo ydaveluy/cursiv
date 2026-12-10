@@ -366,6 +366,25 @@ int main() {
       return firsts == 4 && at->first == nullptr && at->second == nullptr;
     });
     CHECK(steps(levels.source(deep(16))) < 5 * steps(levels.source(deep(8))));
+    // A missing innermost level completes through the open stack.
+    std::string open = deep(128);
+    open.resize(open.size() - 4);
+    const std::string source = levels.source(open);
+    const auto repaired = conformance_test::parser().parse(source);
+    const ast::Level* last = exactly<ast::Level>(repaired);
+    int depth = 0;
+    for (; last && last->next; last = last->next) ++depth;
+    CHECK(repaired.accepted && depth == 128 && last && last->first == nullptr &&
+          last->second == nullptr && !repaired.diagnostics.empty() &&
+          repaired.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted &&
+          repaired.diagnostics[0].begin == source.size() &&
+          repaired.diagnostics[0].end == source.size());
+    std::size_t invented = 0;
+    repaired.cst().visitLeaves([&](const cursiv::CstLeaf& leaf) {
+      invented += leaf.recovered && leaf.begin == source.size() &&
+                  leaf.end == source.size();
+    });
+    CHECK(invented == 2);
   }
   {
     const Entry split{"splitline:"};

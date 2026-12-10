@@ -116,7 +116,7 @@ class Matching {
     if (_made < kUnchecked) {
       ++_made;
     } else {
-      if (!_seen.try_emplace(next, true).second) return;
+      if (!_seen.try_emplace(next, {}).second) return;
       if (next.call == 0 && next.marks == decltype(next.marks){}) {
         const auto key = stretch_place(kUnmatched, next.entry, next.at);
         if (_machine->unmatched(key)) return;
@@ -223,6 +223,7 @@ class Matching {
   void ended(std::uint32_t call, TextOffset first, TextOffset last);
   void resume(std::uint32_t caller, TextOffset first, TextOffset last);
 
+  struct Seen {};
   // Keys found again by their hash, each with a value: emptied at once, the
   // table keeps its room for the next search.
   template <class Key, class Value>
@@ -252,7 +253,7 @@ class Matching {
     static_assert(std::has_unique_object_representations_v<Key> && sizeof(Key) % 4 == 0);
     struct Slot {
       Key key{};
-      Value value{};
+      [[no_unique_address]] Value value{};
       std::uint32_t stamp = 0;
     };
     static std::size_t hash(const Key& key) {
@@ -295,7 +296,7 @@ class Matching {
   Alone _alone{};
   std::uint32_t _steps = 0;
   std::vector<MatchThread> _todo;
-  Table<MatchThread, bool> _seen;
+  Table<MatchThread, Seen> _seen;
   std::vector<Call> _calls;
   Table<Place, std::uint32_t> _callOf;
   std::vector<Caller> _callers;

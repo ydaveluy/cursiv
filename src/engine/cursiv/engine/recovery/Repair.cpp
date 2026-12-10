@@ -539,10 +539,16 @@ class Repair {
 
   // Where the searches at the end of the text stop, once one has begun.
   std::uint64_t _endLimit = 0;
-  // Per node, and per node with a nonterminal read on it, the fewest tokens
-  // that complete its stack; and the values a computation still waits for.
+  // Per node, with or without a nonterminal read on it, the least completion
+  // cost; each pending frame keeps its next item, minimum and child's cost.
   std::unordered_map<std::uint64_t, std::uint64_t> _completions;
-  std::vector<std::pair<std::uint32_t, std::uint16_t>> _asked;
+  struct CompletionFrame {
+    std::uint64_t key;
+    std::uint32_t cursor;
+    std::uint32_t pending = 0;
+    std::uint64_t least = kNoCompletion;
+  };
+  std::vector<CompletionFrame> _completionFrames;
 
   // One search: the stacks, the readings, the paths and the queue.
   Cactus _stacks;
@@ -633,62 +639,60 @@ void Repair::queue(std::uint32_t f, const Candidate& r, std::uint32_t at, Work w
   std::ranges::push_heap(_heap, kEntryAfter);
 }
 
-// The fewest tokens that complete the stack of `node`, with nonterminal
-// `symbol` read on it unless it is `kNone`: through the item of its kernel
-// that completes cheapest, each item's own nonterminal then read on the stack
-// it began on, down to the start. Each value is read once a search.
+// The fewest tokens completing `node`, with `symbol` read unless it is `kNone`.
+// An item's non-accepting lhs always descends at least one stack node.
 std::uint64_t Repair::completion(std::uint32_t node, std::uint16_t symbol) {
   const auto key = [](std::uint32_t n, std::uint16_t s) { return std::uint64_t{n} << 16 | s; };
   if (const auto hit = _completions.find(key(node, symbol)); hit != _completions.end())
     return hit->second;
-  _asked.assign(1, {node, symbol});
-  while (!_asked.empty()) {
+  _completionFrames.assign(1, {key(node, symbol), t.kernelAt[t.kernelOf[_stacks.state(node)]]});
+  while (!_completionFrames.empty()) {
     throwIfCancelled(m.stop);
-    const auto [at, read] = _asked.back();
-    if (_completions.contains(key(at, read))) {
-      _asked.pop_back();
+    CompletionFrame& frame = _completionFrames.back();
+    const auto at = static_cast<std::uint32_t>(frame.key >> 16);
+    if (frame.cursor == t.kernelAt[t.kernelOf[_stacks.state(at)] + 1]) {
+      const auto least = frame.least;
+      _completions.emplace(frame.key, least);
+      ++_work;
+      _completionFrames.pop_back();
+      if (!_completionFrames.empty() && least != kNoCompletion) {
+        CompletionFrame& parent = _completionFrames.back();
+        parent.least = std::min(parent.least, least + parent.pending);
+      }
       continue;
     }
-    const std::uint32_t state = _stacks.state(at);
-    std::uint64_t least = kNoCompletion;
-    bool known = true;
-    const std::uint16_t list = t.kernelOf[state];
-    for (std::uint32_t k = t.kernelAt[list]; k != t.kernelAt[list + 1]; ++k) {
-      const KernelCost item = KernelCost::of(t.kernels[k]);
-      if (item.tail == KernelCost::kNever) continue;
-      std::uint32_t prefix = 0;
-      if (read != item.symbol) {
-        if (item.symbol == KernelCost::kNone) continue;
-        if (read == KernelCost::kNone) {
-          prefix = t.yields[item.symbol];
-        } else {
-          const std::uint32_t* first = t.corners + t.cornerAt[item.symbol];
-          const std::uint32_t* last = t.corners + t.cornerAt[item.symbol + 1];
-          const std::uint32_t* corner = std::lower_bound(
-              first, last, read, [](std::uint32_t c, std::uint16_t s) { return (c & 0xFFFF) < s; });
-          if (corner == last || (*corner & 0xFFFF) != read) continue;
-          prefix = *corner >> 16;
-        }
-        if (prefix == KernelCost::kNever) continue;
+    const KernelCost item = KernelCost::of(t.kernels[frame.cursor++]);
+    if (item.tail == KernelCost::kNever) continue;
+    const auto read = static_cast<std::uint16_t>(frame.key);
+    std::uint32_t prefix = 0;
+    if (read != item.symbol) {
+      if (item.symbol == KernelCost::kNone) continue;
+      if (read == KernelCost::kNone) {
+        prefix = t.yields[item.symbol];
+      } else {
+        const std::uint32_t* first = t.corners + t.cornerAt[item.symbol];
+        const std::uint32_t* last = t.corners + t.cornerAt[item.symbol + 1];
+        const std::uint32_t* corner = std::lower_bound(
+            first, last, read, [](std::uint32_t c, std::uint16_t s) { return (c & 0xFFFF) < s; });
+        if (corner == last || (*corner & 0xFFFF) != read) continue;
+        prefix = *corner >> 16;
       }
-      std::uint64_t below = 0;
-      if (item.lhs != KernelCost::kAccept) {
-        const auto start = _stacks.down<true>(at, item.dot, nullptr);
-        if (start == kNoStack) continue;
-        const auto hit = _completions.find(key(start, item.lhs));
-        if (hit == _completions.end()) {
-          _asked.emplace_back(start, item.lhs);
-          known = false;
-          continue;
-        }
-        below = hit->second;
-      }
-      if (below != kNoCompletion) least = std::min(least, below + prefix + item.tail);
+      if (prefix == KernelCost::kNever) continue;
     }
-    if (!known) continue;
-    _completions.emplace(key(at, read), least);
-    ++_work;
-    _asked.pop_back();
+    std::uint64_t below = 0;
+    if (item.lhs != KernelCost::kAccept) {
+      const auto start = _stacks.down<true>(at, item.dot, nullptr);
+      if (start == kNoStack) continue;
+      const auto hit = _completions.find(key(start, item.lhs));
+      if (hit == _completions.end()) {
+        frame.pending = prefix + item.tail;
+        _completionFrames.push_back({key(start, item.lhs),
+                                     t.kernelAt[t.kernelOf[_stacks.state(start)]]});
+        continue;
+      }
+      below = hit->second;
+    }
+    if (below != kNoCompletion) frame.least = std::min(frame.least, below + prefix + item.tail);
   }
   return _completions.at(key(node, symbol));
 }

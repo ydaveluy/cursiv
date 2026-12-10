@@ -141,15 +141,12 @@ const cursiv::detail::FieldDesc& desc_of(
   return f == cursiv::detail::kNoIndex ? kNone : refl.metaData().fields[f];
 }
 
-// A member claims columns the table knows: it names an owner the type table
-// has, and a target when it points at anything at all.
+// A member names a known owner and known targets when it points at anything.
 bool fields_are_coherent(const cursiv::DefaultAstReflection& refl) {
   const cursiv::detail::AstMetaData& m = refl.metaData();
   for (std::uint16_t f = 0; f < m.fieldCount; ++f) {
     const cursiv::detail::FieldDesc& d = m.fields[f];
     if (d.owner >= m.typeCount) return false;
-    if (d.target != cursiv::detail::kNoIndex && d.target >= m.typeCount)
-      return false;
     for (std::uint16_t i = 0; i < d.target_count; ++i)
       if (d.targets[i] >= m.typeCount) return false;
   }
@@ -241,15 +238,14 @@ void the_tables_read_back() {
   CHECK(name.name == "name");
   CHECK(target.name == "target");
 
-  // The two type columns the interpreter checks before it hands a node to a
-  // writer: what the member accepts, and who declares it.
-  CHECK(items.target == r.typeIndexOf(kTag<Base>));
+  // A member records its target types and the class that declares it.
+  CHECK(items.target_count == 1 && items.targets[0] == r.typeIndexOf(kTag<Base>));
   CHECK(items.owner == r.typeIndexOf(kTag<Holder>));
-  CHECK(target.target == r.typeIndexOf(kTag<Mid>));
+  CHECK(target.target_count == 1 && target.targets[0] == r.typeIndexOf(kTag<Mid>));
   // A value member points at nothing; its owner is a class the grammar never
   // builds and never points at, which is why owners are a type source of their
   // own.
-  CHECK(name.target == cursiv::detail::kNoIndex);
+  CHECK(name.target_count == 0);
   CHECK(name.owner == r.typeIndexOf(kTag<Base>));
 
   // Built types and the pointee of a node member, each once.
@@ -356,7 +352,8 @@ void the_nest_names_a_node_member() {
   const cursiv::DefaultAstReflection& r = refl();
   CHECK(desc_of(r, kTag<Wrap>, "inner").content ==
         cursiv::detail::FieldContent::node);
-  CHECK(desc_of(r, kTag<Wrap>, "inner").target == r.typeIndexOf(kTag<Node>));
+  const auto& inner = desc_of(r, kTag<Wrap>, "inner");
+  CHECK(inner.target_count == 1 && inner.targets[0] == r.typeIndexOf(kTag<Node>));
 }
 
 // Adoption: `Root` names no type, its head is the node `Inner`'s region
@@ -1021,7 +1018,6 @@ void both_families_are_reachable() {
   CHECK(v.target_count == 2);
   CHECK(v.targets[0] == r.typeIndexOf(kTag<A>));
   CHECK(v.targets[1] == r.typeIndexOf(kTag<B>));
-  CHECK(v.target == r.typeIndexOf(kTag<A>));  // the head, for a node member
 }
 
 void both_node_alternatives_build() {

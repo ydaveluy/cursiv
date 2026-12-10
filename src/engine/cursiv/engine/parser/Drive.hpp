@@ -82,8 +82,8 @@ struct Drive {
     Machine& x = m.lexing();
     const std::uint16_t gap = extra(at);
     if (gap == kAnyGap || p == x.src + tok.begin(x)) return tok;
-    const Token read = gap == kNoGap ? token(static_cast<TextOffset>(p - x.src), p, x.t.terminalCount)
-                                     : x.t.modes[gap].read(x, p, gap);
+    if (gap == kNoGap) return token(static_cast<TextOffset>(p - x.src), p, x.t.terminalCount);
+    const Token read = x.t.modes[gap].read(x, p, gap);
     return read.begin(x) == tok.begin(x) ? tok : read;
   }
 
@@ -253,7 +253,7 @@ struct Drive {
     if constexpr (Gapped)
       if (const Token read = gapped(m, p, at, tok); read.head != tokenHead)
         CURSIV_MUSTTAIL return refuse<M>(m, p, at, read.end, read.head);
-    if (!m.roomy(true, true) || (L::hides && !m.flushed())) [[unlikely]]
+    if (!m.roomy(To != kInPlace, true) || (L::hides && !m.flushed())) [[unlikely]]
       CURSIV_MUSTTAIL return room_then<M, L::hides, &retake<M>>(m, p, at, tokenEnd, tokenHead);
     const std::uint32_t entry = Element == kNoStack ? element(at) : Element;
     if constexpr (To == kInPlace) {

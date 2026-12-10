@@ -52,8 +52,8 @@ Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work, LexVisits&
   std::uint16_t body = 0;
   const auto walk = [&](std::uint16_t s, TextOffset i, bool resets) {
     Walked w{kNoToken, i, i};
+    visits.add(s);
     for (;;) {
-      visits.add(s);
       if (src + i >= mode.m.mark) mode.m.watch(src + i);
       bool ended = false;
       const auto e = mode.ending(s, i, work, [&](const LexResolution& r) {

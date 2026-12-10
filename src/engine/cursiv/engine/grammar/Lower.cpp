@@ -777,8 +777,8 @@ class Lowering {
     if (const auto action = _action.find(stage->convertRow);
         action != _action.end() && (!made || _cfg.rows[action->second]->converts != Converts::nothing))
       t.entry = entry_of(stage->convertRow);
-    // A leaf folds whole where only folded words read it. Else, where a
-    // conversion to an enum reads it, it folds where it spells a folded word.
+    // A leaf folds whole when it reads a folded word and no exact cased
+    // word. An enum conversion otherwise folds its folded words individually.
     std::uint16_t fold = 0;
     if (whole) {
       fold = 1;
@@ -901,9 +901,8 @@ class Lowering {
     return known;
   }
 
-  // What `t` is said to be from its body, past its comments and the terminals
-  // it calls: a literal where that is one spelling. True where folded
-  // literals alone read it.
+  // Describe `t` past comments and terminal calls, and whether its leaf
+  // folds whole.
   bool spelled(Terminal& t, std::vector<FoldedWord>* folded = nullptr) {
     ImageId id = t.body;
     if (_image.nodes[id].kind == ImageKind::doc) {
@@ -914,19 +913,26 @@ class Lowering {
     const ImageNode& n = _image.nodes[id];
     if (n.kind != ImageKind::lit) {
       t.name = "a token";
-      words(id, t, folded);
-      return spelling(id) == (kRead | kFolded);
+      if (words(id, t, folded)) {
+        bool hasFolded = false;
+        for (const GrammarWord& word : t.words) {
+          if (!word.folded && detail::has_cased_letter(word.text)) return false;
+          hasFolded |= word.folded;
+        }
+        return hasFolded;
+      }
+      return spelling(id) == kFolded;
     }
     t.name = "'" + std::string(n.text) + "'";
     t.text = n.text;
     t.folded = (n.flags & kLitFolded) != 0;
     t.word = word_guarded(_image, n);
-    return spelling(id) == (kRead | kFolded);
+    return t.folded;
   }
 
-  // What reads `id`, past the parts that only test: literals, folded or of
-  // one letter case, and other nodes. Known per node once its walk ends.
-  enum : std::uint8_t { kRead = 1, kFolded = 2, kExact = 4, kOther = 8 };
+  // What reads `id`, past parts that only test: folded or exact cased
+  // literals, and other nodes. Known per node once its walk ends.
+  enum : std::uint8_t { kFolded = 1, kExact = 2, kOther = 4 };
   std::uint8_t spelling(ImageId root) {
     constexpr std::uint32_t kReady = 1u << 31;
     std::vector<std::pair<ImageId, std::uint8_t>> nodes;
@@ -947,11 +953,10 @@ class Lowering {
       std::uint8_t own = 0;
       switch (n.kind) {
         case ImageKind::lit:
-          own = kRead;
           if (n.flags & kLitFolded)
-            own |= kFolded;
+            own = kFolded;
           else if (detail::has_cased_letter(n.text))
-            own |= kExact;
+            own = kExact;
           break;
         case ImageKind::through:
           own = kOther;
@@ -988,11 +993,9 @@ class Lowering {
     return flags;
   }
 
-  // Only an exhaustive choice publishes spellings. The folded literals its
-  // choices reach are the case-insensitive words of an ordinary terminal,
-  // with their guards; where one stands elsewhere, one word with no text
-  // guards the whole body.
-  void words(ImageId id, Terminal& terminal, std::vector<FoldedWord>* folded) {
+  // Exhaustive choices publish their spellings; a visited choice has offered
+  // every arm. Enum folds also keep their guards.
+  bool words(ImageId id, Terminal& terminal, std::vector<FoldedWord>* folded) {
     bool exhaustive = true;
     bool elsewhere = false;
     // A node several calls reach gives its words once.
@@ -1029,6 +1032,7 @@ class Lowering {
     }
     if (elsewhere) *folded = {{"", id}};
     if (!exhaustive) terminal.words.clear();
+    return !terminal.words.empty();
   }
 
   // The nonterminal kept in `symbols` for `id`, and whether this call made
@@ -1627,6 +1631,7 @@ class Lowering {
   Descent<void> nesting(ImageNode n, Alternative& out) {
     const ImageId item = _image.children[n.first];
     for (std::uint64_t i = 0; i < n.m; ++i) co_await emit(item, out);
+    if (n.n <= n.m) co_return;
     if (n.n == kUnboundedCount) {
       const std::uint32_t list = _cfg.nonterminals++;
       produce(list, std::move(out));
@@ -1638,10 +1643,10 @@ class Lowering {
     }
     // `x` up to k times after `a` is `a` or (`a x`, then `x` up to k - 1): a
     // fold over `a`.
-    const auto outer = n.n > n.m ? fold_over(out) : _fold;
+    const auto outer = fold_over(out);
     const bool folds = turn_of(out) != Production::PrefixTurn::none;
     std::vector<std::size_t> absent;
-    for (std::uint64_t left = n.n > n.m ? n.n - n.m : 0; left != 0; --left) {
+    for (std::uint64_t left = n.n - n.m; left != 0; --left) {
       produce(_cfg.nonterminals++, Alternative(out), kNone, 1);
       absent.push_back(_cfg.productions.size() - 1);
       co_await emit(item, out);
