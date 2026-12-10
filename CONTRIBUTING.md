@@ -129,7 +129,8 @@ Both builds run in alternation on one corpus. The summary reports deltas
 in time and, for native builds, peak memory and any available processor
 counters. WASI uses timings measured inside the benchmarks under Node.js.
 A change is listed when it passes the metric's threshold and its 99 %
-interval excludes zero.
+interval excludes zero. On a pull request, one comment gives each job's
+verdict in a line and links to the summaries.
 
 To compare two local Release builds, give the runs a set of idle cores:
 
