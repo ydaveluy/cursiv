@@ -34,7 +34,6 @@ InsertOrder::InsertOrder(const Cfg& cfg, const LrAutomaton& automaton, const Clo
     for (const auto& [terminal, to] : automaton.states[s].shifts) _preds[to].push_back(s);
     for (const auto& [nt, to] : automaton.states[s].gotos) _preds[to].push_back(s);
   }
-  for (auto& preds : _preds) preds.erase(std::unique(preds.begin(), preds.end()), preds.end());
   rank_productions();
 }
 
@@ -61,10 +60,10 @@ void InsertOrder::rank_productions() {
       break;
     }
   }
-  for (std::uint32_t p = 0; p < prods.size(); ++p)
+  for (std::uint32_t p = 0; p < prods.size(); ++p) {
     if (_rank[p] == kUnread) _rank[p] = count++;
-  for (std::uint32_t p = 0; p < prods.size(); ++p)
     if (!_needs.turns[p]) _rank[p] |= kStays;
+  }
 }
 
 std::uint32_t InsertOrder::list_of(std::vector<std::uint32_t> states) {

@@ -17,6 +17,7 @@
 #include "cursiv/engine/grammar/Lower.hpp"
 #include "cursiv/engine/grammar/Optimize.hpp"
 #include "cursiv/engine/grammar/View.hpp"
+#include "cursiv/engine/grammar/Worklist.hpp"
 #include "cursiv/engine/grammar/WritesOnce.hpp"
 #include "cursiv/engine/parser/Closers.hpp"
 #include "cursiv/engine/parser/EmitDrive.hpp"
@@ -25,6 +26,30 @@
 namespace {
 
 using namespace cursiv::engine::gen;
+
+template <class T>
+void interned_lists_keep_their_first_place(const T& first, const T& second) {
+  std::vector<T> words{second};
+  Interned<std::vector<T>> known(words);
+  CHECK(known.size() == 0);
+  CHECK(known.offsets() == std::vector<std::uint32_t>({1}));
+  CHECK(known.number({first, second}) == 1);
+  CHECK(known.number({}) == 2);
+  CHECK(known.number({first}) == 3);
+  CHECK(known.at({first, second}) == 1);
+  CHECK(known.at({}) == 3);
+  CHECK(known.at({first}) == 3);
+  words.reserve(words.capacity() + 1);
+  words.push_back(second);
+  CHECK(known.number({first}) == 3);
+  CHECK(known.number({}) == 2);
+  CHECK(known.number({first, second}) == 1);
+  CHECK(known.number({second}) == 4);
+  CHECK(known.at({second}) == 5);
+  CHECK(known.size() == 4);
+  CHECK(known.offsets() == std::vector<std::uint32_t>({1, 3, 3, 5, 6}));
+  CHECK(words == std::vector<T>({second, first, second, first, second, second}));
+}
 
 void kernel_costs_fit_their_packed_fields() {
   using cursiv::engine::KernelCost;
@@ -538,6 +563,40 @@ void folding_wrappers_preserves_the_entries_already_on_operands() {
   const auto both = cfg.fuse(inner, outer);
   CHECK((user.rhs == std::vector<Symbol>{item, wrapper, item, item, item}));
   CHECK((user.takes == std::vector<std::uint32_t>{both, kNone, both, both, both}));
+}
+
+// A nullable wrapper folds only where the call and the next gap use its
+// production's trivia.
+void scoped_wrappers_keep_foreign_gaps() {
+  Cfg cfg;
+  cfg.nonterminals = 4;
+  cfg.terminals.resize(4);
+  cfg.regions.resize(2);
+  const auto base = cfg.extended(kNone, 1);
+  const auto turn = cfg.extended(kNone, 2);
+  const auto wrap = cfg.extended(kNone, 3);
+  const Symbol item = nonterminal(1), wrapper = nonterminal(2);
+  const auto add = [&](std::uint32_t lhs, std::vector<Symbol> rhs,
+                       std::uint32_t entry = kNone) {
+    Production& p = cfg.productions.emplace_back();
+    p.lhs = lhs;
+    p.rhs = std::move(rhs);
+    p.entry = entry;
+  };
+  add(0, {nonterminal(3)});
+  add(1, {}, base);
+  add(1, {item, 1}, turn);
+  add(2, {item}, wrap);
+  add(3, {wrapper, 2, wrapper, 3, wrapper, wrapper});
+  cfg.productions.back().scopes = {0, 1, 0, 0, 1, 0};
+  cfg.productionsOf = {{0}, {1, 2}, {3}, {4}};
+  CHECK(cfg.nullable()[1] && cfg.nullable()[2]);
+  optimize(cfg);
+  CHECK(cfg.nullable()[1] && cfg.nullable()[2]);
+  const Production& user = cfg.productions.back();
+  CHECK((user.scopes == std::vector<std::uint16_t>{0, 1, 0, 0, 1, 0}));
+  CHECK((user.rhs == std::vector<Symbol>{wrapper, 2, item, 3, wrapper, item}));
+  CHECK((user.takes == std::vector<std::uint32_t>{kNone, kNone, wrap, kNone, kNone, wrap}));
 }
 
 Packed plain_tables(GrammarImage& image, Cfg& cfg) {
@@ -1363,6 +1422,9 @@ bool refuses_too_many_actions(std::size_t rows) {
 }  // namespace
 
 int main() {
+  interned_lists_keep_their_first_place<std::uint16_t>(7, 3);
+  interned_lists_keep_their_first_place(std::string("a"), std::string("b"));
+  interned_lists_keep_their_first_place(std::string(64, 'a') + "x", std::string(64, 'a') + "y");
   shared_bracket_choices_keep_each_terminal_once();
   kernel_costs_fit_their_packed_fields();
   a_shared_shift_requires_one_trivia_setting();
@@ -1404,6 +1466,7 @@ int main() {
   CHECK(longer <= 2 * linked);
   record_inputs_are_restored_after_a_refusal();
   folding_wrappers_preserves_the_entries_already_on_operands();
+  scoped_wrappers_keep_foreign_gaps();
   shared_words_are_listed_once();
   using N = NamedClosers;
   // A closer behind a doc or a terminal's name is read as its literal is.

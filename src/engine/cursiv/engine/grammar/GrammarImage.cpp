@@ -120,12 +120,12 @@ std::array<ImageId, 3> GrammarImage::paths(ImageId body) {
   // The nodes a path reads through from `body`, numbered as met, with their
   // edges in rows: a choice leads to its arms and a sequence to the part it
   // reads. Reading a terminal a node calls may grow the image.
-  constexpr std::uint8_t kNoPath = 3, kInner = 4;
   std::vector<ImageId> found{bare(body)};
   std::unordered_map<ImageId, std::uint32_t> number{{found.front(), 0}};
   std::vector<std::uint32_t> starts, edges, readAt;
-  // Per node with no edge, the side of its paths, or kNoPath.
-  std::vector<std::uint8_t> leaf;
+  // Each node's reachable sides, seeded at the leaves.
+  std::vector<std::uint8_t> sides;
+  std::uint8_t all = 0;
   for (std::uint32_t v = 0; v < found.size(); ++v) {
     starts.push_back(static_cast<std::uint32_t>(edges.size()));
     const ImageNode n = nodes[found[v]];
@@ -140,51 +140,30 @@ std::array<ImageId, 3> GrammarImage::paths(ImageId body) {
     else if (n.kind == ImageKind::seq && read != n.count)
       lead(children[n.first + read]);
     readAt.push_back(read);
-    leaf.push_back(starts.back() != edges.size()  ? kInner
-                   : n.kind == ImageKind::choice   ? kNoPath
-                   : n.kind != ImageKind::lit      ? 2
-                   : (n.flags & kLitKeyword) != 0 ? 0
-                                                   : 1);
+    sides.push_back(starts.back() != edges.size() || n.kind == ImageKind::choice ? 0
+                    : n.kind != ImageKind::lit ? 4
+                    : (n.flags & kLitKeyword) != 0 ? 1 : 2);
+    all |= sides.back();
   }
   const std::size_t count = found.size();
   starts.push_back(static_cast<std::uint32_t>(edges.size()));
-  std::vector<std::uint32_t> back(count + 1), from(edges.size());
-  for (const std::uint32_t w : edges) ++back[w + 1];
-  for (std::size_t v = 0; v < count; ++v) back[v + 1] += back[v];
-  std::vector<std::uint32_t> at(back.begin(), back.end() - 1);
-  for (std::uint32_t v = 0; v < count; ++v)
-    for (std::uint32_t e = starts[v]; e < starts[v + 1]; ++e) from[at[edges[e]]++] = v;
-  // Per node, the sides its paths go to.
-  std::vector<std::uint8_t> sides(count);
-  std::vector<std::uint32_t> work;
-  for (std::uint8_t k = 0; k < 3; ++k) {
-    const auto bit = static_cast<std::uint8_t>(1u << k);
-    for (std::uint32_t v = 0; v < count; ++v)
-      if (leaf[v] == k) {
-        sides[v] |= bit;
-        work.push_back(v);
-      }
-    while (!work.empty()) {
-      const std::uint32_t w = work.back();
-      work.pop_back();
-      for (std::uint32_t i = back[w]; i < back[w + 1]; ++i)
-        if ((sides[from[i]] & bit) == 0) {
-          sides[from[i]] |= bit;
-          work.push_back(from[i]);
-        }
-    }
-  }
   const auto mixed = [&](std::uint32_t v) { return std::popcount(sides[v]) > 1; };
   // A body whose paths go to one side or none is that side's node.
-  if (!mixed(0)) {
+  if (std::popcount(all) <= 1) {
     std::array<ImageId, 3> whole{kNoImage, kNoImage, kNoImage};
-    if (sides[0] != 0) whole[std::countr_zero(sides[0])] = found[0];
+    if (all != 0) whole[std::countr_zero(all)] = found[0];
     return whole;
   }
   // The components, each after those it leads to, and whether one goes round.
   std::vector<std::uint32_t> order, begins;
   std::vector<bool> round;
   strong_components(starts, edges, [&](std::span<const std::uint32_t> members) {
+    std::uint8_t joined = 0;
+    for (const auto v : members) {
+      joined |= sides[v];
+      for (auto e = starts[v]; e < starts[v + 1]; ++e) joined |= sides[edges[e]];
+    }
+    for (const auto v : members) sides[v] = joined;
     const std::uint32_t v = members.front();
     begins.push_back(static_cast<std::uint32_t>(order.size()));
     round.push_back(members.size() > 1 ||
@@ -196,7 +175,7 @@ std::array<ImageId, 3> GrammarImage::paths(ImageId body) {
   // The nodes whose paths go to several sides that the sides of `body` are made of.
   std::vector<bool> used(count);
   used[0] = true;
-  work.push_back(0);
+  std::vector<std::uint32_t> work{0};
   while (!work.empty()) {
     const std::uint32_t v = work.back();
     work.pop_back();

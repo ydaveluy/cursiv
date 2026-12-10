@@ -205,7 +205,7 @@ CURSIV_ALWAYS_INLINE inline void Matching::leave(Machine& m, const MatchTables& 
 }
 
 void Matching::run(Machine& m) {
-  const MatchTables a = *m.t.match;
+  const MatchTables& a = *m.t.match;
   const char* const src = m.src;
   const char* const end = m.end;
   while (runs()) {

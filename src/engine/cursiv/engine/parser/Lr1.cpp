@@ -244,15 +244,14 @@ struct Items {
     // The trivia scopes a token is read under: per item those of the symbol at
     // its dot, per nonterminal those of the token after it. That token follows
     // the gap past the last token read, or the caller's where none was read.
+    const bool scoped = cfg.regions.size() > 1;
     const Bits none(cfg.regions.size());
     Bits outermost = none;
     outermost.set(0);
-    under.assign(prod.size(), outermost);
-    follows.assign(nnts, outermost);
-    begins.assign(nnts, outermost);
-    if (cfg.regions.size() > 1) {
-      begins.assign(nnts, none);
-      follows.assign(nnts, none);
+    under.assign(scoped ? prod.size() : 0, outermost);
+    follows.assign(nnts, scoped ? none : outermost);
+    begins = follows;
+    if (scoped) {
       begins[0] = follows[0] = outermost;
       for (const std::uint32_t condition : cfg.conditions) {
         const Production& reads = cfg.productions[condition];
@@ -519,6 +518,7 @@ class Closure {
   template <class Take>
   void close(std::span<const Position> kernel, std::span<const Bits> la, Take&& take) {
     const auto under = [&](std::size_t k) -> const Bits& {
+      if (_it.under.empty()) return _it.begins[0];
       return _it.blank_before(kernel[k].item) ? kernel[k].lead : _it.under[kernel[k].item];
     };
     for (std::size_t k = 0; k < kernel.size(); ++k)
@@ -1046,11 +1046,11 @@ std::optional<Graph> split(const std::vector<Core>& cores, const Nodes& perCore,
   return g;
 }
 
-// What a state does, its kernel closed with its lookaheads: what it reduces
-// and on what, the terminals its tests name, and the scopes its tokens are
-// read under.
+// Close the kernel under its lookaheads. A second closure through token
+// gates needs only the reductions.
 LrState facts(const Items& it, Closure& closure, std::span<const Position> kernel,
-              std::span<const Bits> lookahead) {
+              std::span<const Bits> lookahead, bool reductionsOnly = false) {
+  LrState state;
   const Cfg& cfg = it.cfg;
   if (cfg.turnContexts && kernel.size() == 1 &&
       it.dot[kernel.front().item] == 0) {
@@ -1058,39 +1058,42 @@ LrState facts(const Items& it, Closure& closure, std::span<const Position> kerne
     const auto& readers = cfg.turnContexts->readers;
     const auto gate = std::ranges::lower_bound(
         readers, root, {}, [](const LrState& s) { return s.kernel.front().first; });
-    if (gate != readers.end() && gate->kernel.front().first == root) return *gate;
+    if (gate != readers.end() && gate->kernel.front().first == root) {
+      if (reductionsOnly) state.reduces = gate->reduces;
+      else state = *gate;
+      return state;
+    }
   }
-  LrState state;
-  const Bits none(cfg.regions.size());
-  state.scopes = none;
+  if (!reductionsOnly) state.scopes = Bits(cfg.regions.size());
   // Per item before a terminal, the terminal and the scopes it is read under.
   std::vector<std::pair<std::uint16_t, const Bits*>> reads;
   closure.close(kernel, lookahead, [&](std::uint32_t item, const Bits& la, const Bits& at,
                                        const Bits&, const Bits& tail, const Closure::Gated*) {
     // The token that comes where a bar stands is read as one it refuses.
-    if (const auto* bar = find_key(cfg.productions[it.prod[item]].bars, it.dot[item])) {
-      state.barred = true;
-      for (const std::uint16_t t : *bar)
-        if (t != kEndOfInput) state.named.push_back(t);
+    if (!reductionsOnly) {
+      if (const auto* bar = find_key(cfg.productions[it.prod[item]].bars, it.dot[item])) {
+        state.barred = true;
+        for (const std::uint16_t t : *bar)
+          if (t != kEndOfInput) state.named.push_back(t);
+      }
     }
     if (!it.complete(item)) {
-      if (is_terminal(it.symbol(item)))
+      if (!reductionsOnly && is_terminal(it.symbol(item)))
         reads.emplace_back(static_cast<std::uint16_t>(it.symbol(item)), &at);
       return;
     }
-    // Behind symbols that read nothing at a scope's head, its end is read
-    // where the head's first token is, another token past the head. An end
-    // written first in its scope stands behind its own.
     const Production& p = cfg.productions[it.prod[item]];
-    const bool head =
-        it.blank_before(item) && at.any_but(p.region) && !(p.rhs.empty() && it.ends(it.prod[item]));
-    Bits& then = state.behind.emplace_back(it.prod[item], none).second;
-    it.behind(then, it.prod[item], head ? &at : nullptr, head ? &tail : nullptr);
-    // A production that tests the token that comes is reduced on those the
-    // test lets through: the tokens it names, which the state reached reads
-    // again as its own, or all that may follow but those. The state reads
-    // what follows and what the test names: the token that comes is the one
-    // the parse reads there.
+    if (!reductionsOnly) {
+      // Behind symbols that read nothing at a scope's head, its end is read
+      // where the head's first token is, another token past the head. An end
+      // written first in its scope stands behind its own.
+      const bool head =
+          it.blank_before(item) && at.any_but(p.region) && !(p.rhs.empty() && it.ends(it.prod[item]));
+      Bits& then = state.behind.emplace_back(it.prod[item], state.scopes).second;
+      it.behind(then, it.prod[item], head ? &at : nullptr, head ? &tail : nullptr);
+    }
+    // Tests reduce on the tokens they name or all that may follow but those.
+    // The state reads both what follows and what the test names.
     if (p.tests.empty()) {
       state.reduces.emplace_back(it.prod[item], la);
       return;
@@ -1100,21 +1103,23 @@ LrState facts(const Items& it, Closure& closure, std::span<const Position> kerne
     for (const Test& test : p.tests) {
       through.clear();
       if (test.unless || test.ahead.empty()) through = la;
-      if (test.condition != 0)
-        it.first[cfg.productions[cfg.conditions[test.condition - 1]].lhs].each(
-            [&](std::size_t t) { state.named.push_back(static_cast<std::uint16_t>(t)); });
-      else if (!test.unless && std::ranges::any_of(test.ahead, [&](std::uint16_t t) {
-                 return t != kEndOfInput && t != cfg.regions[p.region].end;
-               }))
-        la.each([&](std::size_t t) {
-          if (t != kEndOfInput) state.follow.push_back(static_cast<std::uint16_t>(t));
-        });
+      if (!reductionsOnly) {
+        if (test.condition != 0)
+          it.first[cfg.productions[cfg.conditions[test.condition - 1]].lhs].each(
+              [&](std::size_t t) { state.named.push_back(static_cast<std::uint16_t>(t)); });
+        else if (!test.unless && std::ranges::any_of(test.ahead, [&](std::uint16_t t) {
+                   return t != kEndOfInput && t != cfg.regions[p.region].end;
+                 }))
+          la.each([&](std::size_t t) {
+            if (t != kEndOfInput) state.follow.push_back(static_cast<std::uint16_t>(t));
+          });
+      }
       for (const std::uint16_t t : test.ahead) {
         if (test.unless)
           through.reset(t);
         else if (t != kEndOfInput || la.test(t))
           through.set(t);
-        if (t != kEndOfInput) state.named.push_back(t);
+        if (!reductionsOnly && t != kEndOfInput) state.named.push_back(t);
       }
       // A shadow may satisfy a positive test. A held end can also fail a
       // negative test's spelling check when another scope skipped its gap.
@@ -1125,6 +1130,7 @@ LrState facts(const Items& it, Closure& closure, std::span<const Position> kerne
     if (on.any()) state.reduces.emplace_back(it.prod[item], std::move(on));
   });
   std::ranges::sort(state.reduces, {}, [](const auto& r) { return r.first; });
+  if (reductionsOnly) return state;
   std::ranges::sort(state.behind);
   std::ranges::sort(reads, {}, [](const auto& read) { return read.first; });
   for (const auto& [terminal, at] : reads)
@@ -1900,10 +1906,10 @@ static std::uint32_t target(const LrState& state, Symbol x) {
 }
 
 // Adds the tokens gates let through to the reductions of `states` where one
-// may be in hand, and to a state's `through` those it does not read. `gated`
-// holds each state closed with them, or none where they add nothing.
+// may be in hand, and to a state's `through` those it does not read.
+// `gated` holds the reductions closed with them, or none where they add nothing.
 static void reduce_through_gates(const Items& it, std::vector<LrState>& states,
-                                 const std::vector<LrState>& gated) {
+                                 const std::vector<decltype(LrState::reduces)>& gated) {
   const Cfg& cfg = it.cfg;
   Bits let(it.nterms);
   for (const Bits& gate : it.gates) let.merge(gate);
@@ -1936,7 +1942,7 @@ static void reduce_through_gates(const Items& it, std::vector<LrState>& states,
   while (!work.empty()) {
     const std::uint32_t s = work.take();
     for (auto& [prod, on] : states[s].reduces) {
-      if (const auto* also = find_key(gated[s].reduces, prod)) {
+      if (const auto* also = find_key(gated[s], prod)) {
         more = *also;
         more.remove(on);
         more &= held[s];
@@ -2071,23 +2077,23 @@ static LrAutomaton automaton_of(const Cfg& cfg,
   std::vector<Bits> through;
   if (!it.gates.empty()) through = lookaheads(it, cores, g, nodes, starts, startStates, true);
   Closure closure(it);
-  std::vector<LrState> states, gated;
+  std::vector<LrState> states;
+  std::vector<decltype(LrState::reduces)> gated(through.empty() ? 0 : g.coreOf.size());
   states.reserve(g.coreOf.size());
   for (std::uint32_t s = 0; s < g.coreOf.size(); ++s) {
     const Core& core = cores[g.coreOf[s]];
     const auto lookahead = std::span(la).subspan(nodes.first[s], core.kernel.size());
-    states.push_back(facts(it, closure, core.kernel, lookahead));
+    auto& state = states.emplace_back(facts(it, closure, core.kernel, lookahead));
     for (std::size_t e = 0; e < core.edges.size(); ++e) {
       const Symbol symbol = core.edges[e].first;
       if (is_terminal(symbol))
-        states.back().shifts.emplace_back(static_cast<std::uint16_t>(symbol), g.to[s][e]);
+        state.shifts.emplace_back(static_cast<std::uint16_t>(symbol), g.to[s][e]);
       else
-        states.back().gotos.emplace_back(index_of(symbol), g.to[s][e]);
+        state.gotos.emplace_back(index_of(symbol), g.to[s][e]);
     }
     if (through.empty()) continue;
     const auto in = std::span(through).subspan(nodes.first[s], core.kernel.size());
-    gated.push_back(std::ranges::equal(in, lookahead) ? LrState{}
-                                                      : facts(it, closure, core.kernel, in));
+    if (!std::ranges::equal(in, lookahead)) gated[s] = facts(it, closure, core.kernel, in, true).reduces;
   }
   if (!through.empty()) reduce_through_gates(it, states, gated);
   pass_trivia(it, states);

@@ -816,8 +816,7 @@ class Emitter {
       const std::string list = "kTargets" + std::to_string(m);
       if (!targets.empty()) table("::std::uint16_t", list, targets, "0");
       fields.push_back("{" + a + ".name, " + a + ".content, " + a + ".storage, " +
-                       std::to_string(targets.empty() ? detail::kNoIndex : targets.front()) +
-                       ", " + std::to_string(_typeNumber.at(member.owner)) + ", " +
+                       std::to_string(_typeNumber.at(member.owner)) + ", " +
                        (targets.empty() ? "nullptr" : list) + ", " +
                        std::to_string(targets.size()) + "}");
       yields.push_back(holds_nodes(member) ? a + ".yield" : "nullptr");
@@ -862,8 +861,10 @@ class Emitter {
     std::vector<std::string> properties, references, nodes, makes(ntypes, "nullptr");
     for (std::size_t action = 0; action < _rows.size(); ++action) {
       const WriteKind kind = _rows[action]->kind;
-      if (kind == WriteKind::create || kind == WriteKind::climb || kind == WriteKind::nest)
-        makes[_typeNumber.at(_rows[action]->type)] = row(action) + ".make";
+      if (kind == WriteKind::create || kind == WriteKind::climb || kind == WriteKind::nest) {
+        std::string& make = makes[_typeNumber.at(_rows[action]->type)];
+        if (make == "nullptr") make = row(action) + ".make";
+      }
     }
     const auto rows_of = [&](std::string_view prefix, std::size_t type,
                              const std::vector<std::uint16_t>& members) -> std::string {

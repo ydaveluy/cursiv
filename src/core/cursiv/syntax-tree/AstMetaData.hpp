@@ -19,13 +19,11 @@ namespace cursiv::detail {
 // 0xFFFF reads "no entry" in every column of the registries.
 inline constexpr std::uint16_t kNoIndex = 0xFFFF;
 
-// One member. `targets` lists every type the member accepts, in declaration
-// order, and `target` is the first.
+// One member. `targets` lists every type the member accepts, in declaration order.
 struct FieldDesc {
   std::string_view name;
   FieldContent content = FieldContent::value;
   FieldStorage storage = FieldStorage::direct;
-  std::uint16_t target = kNoIndex;
   std::uint16_t owner = kNoIndex;
   const std::uint16_t* targets = nullptr;
   std::uint16_t target_count = 0;

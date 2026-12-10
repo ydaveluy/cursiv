@@ -106,12 +106,13 @@ void fold_wrappers(Cfg& cfg) {
     return read != nt && recursive[read] && single[read];
   };
   for (Production& user : cfg.productions) {
-    if (!user.scopes.empty()) continue;
     auto taken = user.takes.size() - std::ranges::count(user.takes, kNone);
     for (std::size_t at = 0; at < user.rhs.size(); ++at) {
       if (is_terminal(user.rhs[at]) || !folds(index_of(user.rhs[at]))) continue;
       const Production& wrapper = cfg.productions[cfg.productionsOf[index_of(user.rhs[at])].front()];
-      if (wrapper.region != user.region) continue;
+      if (wrapper.region != user.region || user.scope_at(at) != user.region ||
+          (at + 1 < user.rhs.size() && user.scope_at(at + 1) != user.region))
+        continue;
       const auto outer = user.takes.empty() ? kNone : user.takes[at];
       if (outer == kNone && taken == kMostTakes) continue;
       user.rhs[at] = wrapper.rhs[0];

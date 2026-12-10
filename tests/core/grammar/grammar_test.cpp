@@ -1214,6 +1214,9 @@ struct Quiet : extends<Thrice> {};
 static_assert(detail::ResolveOverride<Quiet>::overrides<Shapes::SeqT>);
 static_assert(
     std::same_as<eff<Quiet, Shapes::SeqT>, eff<Thrice, Shapes::SeqT>>);
+static_assert(
+    std::same_as<detail::ResolveOverride<Quiet>::rule<Shapes::SeqT>,
+                 detail::ResolveOverride<Thrice>::rule<Shapes::SeqT>>);
 
 // A diamond is legal while only one side restates the rule; the other's
 // silence is not a competing answer. Two would be refused where they join.
@@ -1225,6 +1228,9 @@ struct Merged : extends<CatSeqT, Untouched> {};
 static_assert(detail::ResolveOverride<Merged>::overrides<Shapes::SeqT>);
 static_assert(
     std::same_as<eff<Merged, Shapes::SeqT>, eff<CatSeqT, Shapes::SeqT>>);
+static_assert(
+    std::same_as<detail::ResolveOverride<Merged>::rule<Shapes::SeqT>,
+                 detail::ResolveOverride<CatSeqT>::rule<Shapes::SeqT>>);
 static_assert(std::same_as<detail::ResolveOverride<Merged>::rule<Shapes::AltR>,
                            Shapes::AltR>);
 
@@ -1237,6 +1243,9 @@ struct Joined : extends<Left, Right> {};
 static_assert(detail::ResolveOverride<Joined>::overrides<Shapes::SeqT>);
 static_assert(
     std::same_as<eff<Joined, Shapes::SeqT>, eff<Thrice, Shapes::SeqT>>);
+static_assert(
+    std::same_as<detail::ResolveOverride<Joined>::rule<Shapes::SeqT>,
+                 detail::ResolveOverride<Thrice>::rule<Shapes::SeqT>>);
 
 // `Overridden` takes the override's declaration: what the override states of
 // itself -- its slot, and the converter the slot carries -- is what the rule
@@ -2776,15 +2785,26 @@ void literal_leaves(const cursiv::Parser& parser) {
       !parser.getGrammar().recordIsLiteral(read.cst()[read.cst().entryRoot()]), "a record with children");
 }
 
-// A mixed terminal keeps its folded words and their guards only where a
-// conversion to an enum reads it.
-void only_an_enum_reads_folded_words() {
+struct FoldedChoices : cursiv::GrammarSpec {
+  struct One : terminal<ikw<"one">> {};
+  struct Either : terminal<ikw<"two"> | ikw<"three">> {};
+  struct Mixed : terminal<ikw<"fold"> | kw<"Exact">> {};
+  struct Punct : terminal<ikw<"word"> | lit<"!">> {};
+  struct Plain : terminal<lit<"!"> | lit<"?">> {};
+  struct Cycled : terminal<ikw<"loop"> | ref<Cycled>> {};
+  struct Root : rule<ref<One> | ref<Either> | ref<Mixed> | ref<Punct> | ref<Plain> | ref<Cycled>> {};
+  using entry = Root;
+};
+
+// Folded words fold whole unless an exact word has cased letters; mixed
+// terminals keep guarded words only where an enum reads them.
+void terminal_fold_marks() {
   using namespace cursiv::engine;
   auto image = gen::grammar_image<gen::View<tdual::Versioned>>();
   const gen::Cfg cfg = gen::lower(image, gen::kLowerDesc<tdual::Versioned>);
   // The fold mark on the leaf of terminal `name`: 0 for none, 1 for the
   // whole token, else its set of folded words plus 2.
-  const auto fold = [&](std::string_view name) {
+  const auto fold = [](const gen::Cfg& cfg, std::string_view name) {
     for (const gen::Terminal& t : cfg.terminals) {
       if (t.name != name) continue;
       for (auto e = t.entry; e != gen::kNone; e = cfg.entries[e].before)
@@ -2794,8 +2814,17 @@ void only_an_enum_reads_folded_words() {
     return std::uint16_t{0};
   };
   for (const auto* const name : {"Classed", "Anything", "DTok", "FTok", "GTok"})
-    expect(fold(name) >= 2, "an enum reads its token's folded words, however it is reached");
-  expect(fold("Named") == 0, "no enum reads its token's folded words");
+    expect(fold(cfg, name) >= 2, "an enum reads its token's folded words, however it is reached");
+  expect(fold(cfg, "Named") == 0, "no enum reads its token's folded words");
+
+  auto choicesImage = gen::grammar_image<gen::View<FoldedChoices>>();
+  const gen::Cfg choices = gen::lower(choicesImage, gen::kLowerDesc<FoldedChoices>);
+  expect(fold(choices, "One") == 1, "an isolated folded word folds whole");
+  expect(fold(choices, "Either") == 1, "an exhaustive folded choice folds whole");
+  expect(fold(choices, "Mixed") == 0, "an exact cased alternative prevents whole folding");
+  expect(fold(choices, "Punct") == 1, "an uncased exact alternative preserves whole folding");
+  expect(fold(choices, "Plain") == 0, "exact uncased alternatives alone do not fold");
+  expect(fold(choices, "Cycled") == 1, "folded literals reached through a cycle fold whole");
 }
 
 }  // namespace
@@ -2805,7 +2834,7 @@ void run() {
   documented_words(*parser);
   words_with_a_text_per_use(*parser);
   literal_leaves(*parser);
-  only_an_enum_reads_folded_words();
+  terminal_fold_marks();
 }
 
 }  // namespace default_grammar

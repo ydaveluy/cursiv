@@ -247,10 +247,8 @@ std::string grammar_facts(const Cfg& cfg, const Packed& packed, std::string_view
   // The names are whole only now: the elements asked for them.
   out += docs + "constexpr ::std::string_view kNames[] = {";
   for (const std::string& n : names) out += "\n    " + cpp_literal(std::string_view(n)) + ",";
-  out += "\n};\nconstexpr ::std::uint16_t kMembers[] = {";
-  for (std::size_t at = 0; at < members.size(); ++at)
-    out += (at % 16 == 0 ? "\n    " : " ") + std::to_string(members[at]) + ",";
-  out += "\n    0,\n};\n";
+  out += "\n};\n";
+  emit_array(out, "::std::uint16_t", "kMembers", members, 16);
   emit_array(out, "ElementFacts", "kElements", elements, 1, "{}");
   emit_array(out, "::std::uint16_t", "kElementOf", elementOf, 24);
   out += spellings + "constexpr TerminalFacts kTerminals[] = {" + terminals +
@@ -755,7 +753,6 @@ int generate(GrammarImage& image, const LowerDesc& desc, const LanguageNames& na
     for (const std::string& warning : packed.warnings)
       std::fprintf(stderr, "%s: warning: %s\n", who.c_str(), warning.c_str());
     warn_nullable_flags(who, image, cfg, packed);
-    const std::string ns(names.ns);
     const GrammarDump dump = GrammarPrinter(image).render();
     if (std::getenv("CURSIV_CONFLICTS") != nullptr) report_conflicts(who, image, dump, cfg, packed);
     const std::string wrapped = dump_wrapped(dump.text);
@@ -765,9 +762,9 @@ int generate(GrammarImage& image, const LowerDesc& desc, const LanguageNames& na
     };
     emit_drive(cfg, packed, names, write);
     write("Ast.cpp", {cfg.withRecordInputs([&] {
-      return emit_ast(cfg, packed, ns, names.header, names.grammar);
+      return emit_ast(cfg, packed, names.ns, names.header, names.grammar);
     })});
-    write("Grammar.cpp", {grammar_facts(cfg, packed, ns)});
+    write("Grammar.cpp", {grammar_facts(cfg, packed, names.ns)});
     write("GrammarSource.hpp", {grammar_source(names, dump, wrapped)});
     write("GRAMMAR.txt", {wrapped});
     write("Module.hpp", {module_header(names)});
