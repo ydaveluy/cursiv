@@ -39,7 +39,8 @@ jobs:
           echo "$ACTIONLINT_SHA256  $archive" | sha256sum --check --quiet
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           shellcheck --version | sed -n 2p
-          "$RUNNER_TEMP/actionlint" -color
+          # This release predates the ubuntu-26.04 runners.
+          "$RUNNER_TEMP/actionlint" -color -ignore 'label "ubuntu-26\.04" is unknown'
 
   gcc:
     name: Linux (GCC, ${{ matrix.config }})
