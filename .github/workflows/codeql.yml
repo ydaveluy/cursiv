@@ -12,10 +12,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CMAKE_BUILD_PARALLEL_LEVEL: "4"
   CCACHE_DISABLE: "1"

@@ -8,12 +8,6 @@ on:
 permissions:
   contents: read
 
-# A newer push cancels the run of a branch or pull request. Each commit of main
-# keeps its own run: its saved benchmarks are what pull requests compare with.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
-  cancel-in-progress: true
-
 env:
   CMAKE_BUILD_PARALLEL_LEVEL: "4"
   CTEST_PARALLEL_LEVEL: "4"
@@ -548,6 +542,10 @@ jobs:
   deploy-docs:
     needs: docs
     runs-on: ubuntu-26.04
+    # One deployment at a time; a newer one replaces one still waiting.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     timeout-minutes: 10
     permissions:
       pages: write
@@ -587,6 +585,10 @@ jobs:
           BASE: ${{ github.event.pull_request.base.ref }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          # The run of an older commit leaves the comment to the newer one.
+          if [ "$(gh pr view "$PR" --json headRefOid --jq .headRefOid)" != "$HEAD" ]; then
+            exit 0
+          fi
           marker='<!-- cursiv-performance -->'
           {
             echo "$marker"
