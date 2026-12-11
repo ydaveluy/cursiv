@@ -2042,21 +2042,19 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     // States reached with a held token or, past the state count, by reading one.
     std::vector<std::uint32_t> made;
     // Past the frames it knows: how deep it went, and on what.
-    std::uint32_t below = 0, missing = 0, lhs = 0;
+    std::uint32_t below = 0, missing = 0;
     std::uint8_t steps = 0;
     // Whether it stopped on a state that neither acts on its token nor reads
     // it again.
     bool refused = false;
 
-    // Begins anew over `from` in context `context` at `depth`, `under`
-    // frames of the context below it.
-    void begin(std::uint32_t at, std::uint32_t context, std::span<const std::uint32_t> from,
-               std::uint32_t under) {
+    // Begins over `from`, with `context` available at depth `at`.
+    void begin(std::uint32_t at, std::uint32_t context, std::span<const std::uint32_t> from) {
       depth = at;
       previous = context;
       stack.assign(from.begin(), from.end());
       made.clear();
-      below = under;
+      below = 0;
       missing = 0;
       steps = 0;
       refused = false;
@@ -2066,7 +2064,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     bool go(std::uint32_t nonterminal, bool held) {
       const auto site = predictions.cache.sites.find(std::uint64_t{nonterminal} << 32 | stack.back());
       if (site == predictions.cache.sites.end()) return false;
-      const auto target = site->second.target;
+      const auto target = site->second;
       if (held && p.states[target].rereads()) return false;
       const auto node = target + (held ? 0 : static_cast<std::uint32_t>(p.states.size()));
       if (std::ranges::find(made, node) != made.end()) return false;
@@ -2083,7 +2081,6 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         const auto wanted = below + rule.rhs.size() + 1 - stack.size();
         if (wanted != depth) {
           missing = static_cast<std::uint32_t>(wanted);
-          lhs = rule.lhs;
           return false;
         }
         stack.assign(1, previous);
@@ -2137,107 +2134,34 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     }
   };
   Walk w{cfg, p, out, 0, 0, {}, {}};
-  // A target that reduces at once climbs alike on every token where the walk
-  // stops on its production or pops it past the site's two frames.
-  const auto alike = [&](const PackedState& target) {
-    const Production& rule = cfg.productions[target.reduce];
-    return rule.rhs.size() >= 2 || rule.tested() || rule.start || rule.implied;
-  };
-  // The walks from state `from` on `nonterminal` by token held, none where
-  // it has no goto.
-  const auto walks = [&](std::uint32_t from, std::uint32_t nonterminal) -> PrefixPredictions::Site* {
-    const auto site = out.cache.sites.find(std::uint64_t{nonterminal} << 32 | from);
-    if (site == out.cache.sites.end() || p.states[site->second.target].rereads()) return nullptr;
-    PrefixPredictions::Site& at = site->second;
-    if (at.columns == nullptr && at.climbs.empty()) {
-      const PackedState& target = p.states[at.target];
-      if (target.reduce == kNone) {
-        at.columns = one_actions(out.cache, cfg, p, at.target).data();
-        at.climbs.resize(target.actions.size());
-      } else {
-        at.climbs.resize(alike(target) ? 1 : cfg.terminals.size() + 1);
-      }
-    }
-    return &at;
-  };
-  const auto climb = [&](PrefixPredictions::Site* site, std::uint32_t from, std::uint16_t t) {
-    if (!site) return PrefixPredictions::Climb{0, 0, 0, false};
-    const std::uint32_t column = site->columns != nullptr ? site->columns[t]
-                                 : site->climbs.size() == 1 ? 0
-                                                            : t;
-    // A target that reads the token and takes no one action on it stops at once.
-    if (column >= kUncertain) return PrefixPredictions::Climb{0, 0, 1, false};
-    auto& walk = site->climbs[column];
-    if (walk.steps == PrefixPredictions::kUnread) {
-      w.begin(0, 0, std::span(&from, 1), 0);
-      w.stack.push_back(site->target);
-      w.made.push_back(site->target);
-      w.steps = 1;
-      PackedAction action;
-      const bool shifted = w.on(t, action) && w.shift(t, action);
-      const bool under = !shifted && w.missing != 0 && w.missing <= 0xFFFF;
-      walk = {under ? w.lhs : 0, static_cast<std::uint16_t>(under ? w.missing : 0), w.steps, shifted};
-    }
-    return walk;
-  };
-  // The stack reached by one arm, its cached row and any shifts refined by its context.
   struct Arm {
     std::vector<std::uint32_t> stack;
-    std::uint32_t below = 0;
     PrefixPredictions::Row* row = nullptr;
-    std::vector<std::uint8_t> refined;
-    const std::vector<std::uint8_t>* shifts = nullptr;
-    std::uint16_t mode = 0;
   };
-  std::vector<std::uint32_t> key;
   std::vector<std::uint8_t> rowShifts;
-  std::vector<PrefixPredictions::Under> rowUnder;
-  // Whether a reader shifts each next token, the walks that go under its
-  // stack apart: they go down one goto site at a time, read once.
-  const auto row_of = [&](const Arm& r) -> PrefixPredictions::Row& {
-    key.assign(r.stack.begin(), r.stack.end());
-    key.push_back(r.below);
-    const auto [at, fresh] = out.cache.rows.try_emplace(key);
-    if (!fresh) return at->second;
-    rowUnder.clear();
-    const PackedState& next = p.states[r.stack.back()];
-    const auto& columns = one_actions(out.cache, cfg, p, r.stack.back());
+  const auto row_of = [&](const Arm& arm) -> PrefixPredictions::Row& {
+    auto [at, fresh] = out.cache.rows.try_emplace(arm.stack);
+    auto& row = at->second;
+    if (!fresh) return row;
+    const auto reader = arm.stack.back();
+    const auto& actions = p.states[reader].actions;
+    const auto& columns = one_actions(out.cache, cfg, p, reader);
     rowShifts.assign(cfg.terminals.size() + 1, 0);
-    // Bracket depth after the predicted shifts belongs to the full dispatch.
     if (cfg.newline) rowShifts[cfg.newline] = 1;
-    for (std::size_t i = 0; i < next.actions.size(); ++i) {
-      const PackedAction& action = next.actions[i];
-      const std::uint16_t t = action.terminal;
-      // A reread, which stands last, is taken only where the token is not.
+    for (std::size_t i = 0; i < actions.size(); ++i) {
+      const auto& action = actions[i];
       if (action.kind == PackedAction::Kind::reread) continue;
-      rowShifts[t] = 1;
-      if (t == kEndOfInput || t == cfg.newline || columns[t] != i) continue;
-      if (action.kind == PackedAction::Kind::shift) {
-        if (action.gap == kAnyGap) rowShifts[t] = 2;
-        continue;
+      const auto t = action.terminal;
+      if (t == kEndOfInput || t == cfg.newline) {
+        rowShifts[t] = 1;
+      } else {
+        rowShifts[t] = 2;
+        row.tentative |= columns[t] != i || action.kind != PackedAction::Kind::shift ||
+                         action.gap != kAnyGap;
       }
-      if (action.kind != PackedAction::Kind::reduce) continue;
-      const Production& rule = cfg.productions[action.value];
-      if (rule.tested() || rule.start || rule.implied) continue;
-      auto top = static_cast<std::ptrdiff_t>(r.stack.size()) - 1 - static_cast<std::ptrdiff_t>(rule.rhs.size());
-      std::uint32_t lhs = rule.lhs, steps = 0;
-      while (top >= 0) {
-        const auto c = climb(walks(r.stack[top], lhs), r.stack[top], t);
-        steps += c.steps;
-        if (c.shifted && steps <= kWalkSteps) rowShifts[t] = 2;
-        if (c.missing == 0 || steps > kWalkSteps) break;
-        top -= c.missing;
-        lhs = c.lhs;
-      }
-      if (top < 0)
-        rowUnder.push_back({t, static_cast<std::uint8_t>(steps),
-                            static_cast<std::uint32_t>(r.below - top), lhs});
     }
-    const std::uint32_t deeper = rowUnder.empty() ? 0 : rowUnder.front().depth;
-    std::ranges::stable_sort(rowUnder, {}, &PrefixPredictions::Under::lhs);
-    at->second = {&*out.cache.shifts.insert(rowShifts).first,
-                  &*out.cache.under.insert(rowUnder).first, deeper};
-    return at->second;
+    row.shifts = &*out.cache.shifts.insert(rowShifts).first;
+    return row;
   };
   std::vector<std::uint32_t> contexts{0}, chose;
   std::uint32_t depth = 0;
@@ -2252,14 +2176,14 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
   const auto loops_of = [&](PrefixPredictions::Row& row, const std::vector<std::uint32_t>& stack) {
     if (row.loops) return;
     row.loops = row.shifts;
-    if (stack.size() < 2 || std::ranges::find(*row.shifts, 1) != row.shifts->end()) return;
+    if (row.tentative || stack.size() < 2 || std::ranges::find(*row.shifts, 1) != row.shifts->end()) return;
     rowShifts = *row.shifts;
     std::uint32_t nextMode = kNone;
     bool repeats = false;
     for (const auto& action : p.states[stack.back()].actions) {
       const auto t = action.terminal;
       if (rowShifts[t] != 2) continue;
-      w.begin(0, 0, stack, 0);
+      w.begin(0, 0, stack);
       PackedAction step;
       const bool known = cfg.nesting(t) == Nesting::none && w.on(t, step) && w.shift(t, step) &&
                          w.reader() && w.reads_once();
@@ -2276,45 +2200,46 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       row.exitMode = static_cast<std::uint16_t>(nextMode);
     }
   };
-  const auto mode_of = [&](std::size_t arm) { return arms[arm].mode; };
+  const auto mode_of = [&](std::size_t arm) { return p.states[arms[arm].stack.back()].mode; };
   std::vector<std::size_t> byMode;
   std::vector<std::array<std::uint32_t, 3>> refs;
-  const auto plan_of = [&](bool repeats) {
+  const auto plan_of = [&](bool repeats, bool hasPath = false) {
+    const bool direct = std::ranges::any_of(arms, [&](const Arm& arm) {
+      const auto& row = p.states[arm.stack.back()].actions;
+      return std::ranges::find(row, PackedAction::Kind::shift, &PackedAction::kind) != row.end();
+    });
+    for (auto& arm : arms) arm.row = &row_of(arm);
     byMode.resize(arms.size());
     std::iota(byMode.begin(), byMode.end(), std::size_t{0});
     std::ranges::sort(byMode, {}, mode_of);
     bool winner = false;
-    for (std::size_t first = 0; first < byMode.size();) {
-      auto end = first + 1;
+    for (std::size_t first = 0; first < byMode.size() && !winner;) {
+      auto end = direct ? first + 1 : byMode.size();
       while (end < byMode.size() && mode_of(byMode[end]) == mode_of(byMode[first])) ++end;
-      // Arms sharing a reader see one column. A 1 blocks it, and two 2s tie.
-      bool known = false;
-      for (std::size_t t = 0; t < arms.front().shifts->size() && !(known && winner); ++t) {
-        unsigned shifts = 0;
-        for (auto i = first; i < end; ++i) {
-          const auto value = (*arms[byMode[i]].shifts)[t];
-          if (value == 1) {
-            shifts = kNone;
-            break;
-          }
-          shifts += value == 2;
-        }
-        known |= shifts != kNone;
-        winner |= shifts == 1;
+      // Readers in one mode share a token. Before reductions, probe only when
+      // more terminals distinguish one arm than leave several arms in play.
+      unsigned unique = 0, shared = 0;
+      for (std::size_t t = 1; t < arms.front().row->shifts->size() && !(direct && unique); ++t) {
+        unsigned possible = 0;
+        for (auto i = first; i < end; ++i) possible += (*arms[byMode[i]].row->shifts)[t] == 2;
+        unique += possible == 1;
+        shared += possible > 1;
       }
-      if (!known) return kNone;
+      winner = direct ? unique != 0 : unique > shared;
       first = end;
     }
     if (!winner) return kNone;
     for (const auto& arm : arms) {
       if (!repeats) break;
-      if (arm.row->under->empty()) loops_of(*arm.row, arm.stack);
+      loops_of(*arm.row, arm.stack);
       repeats = arm.row->exitMode != kNoMode;
     }
     refs.clear();
+    bool replay = repeats;
     for (std::size_t i = 0; i < arms.size(); ++i) {
       const auto& arm = arms[i];
-      const auto& shifts = repeats ? *arm.row->loops : *arm.shifts;
+      replay |= arm.row->tentative;
+      const auto& shifts = repeats ? *arm.row->loops : *arm.row->shifts;
       const auto row = out.shifts.try_emplace(shifts, out.shifts.size()).first->second;
       std::uint32_t mode = mode_of(i);
       if (repeats)
@@ -2323,8 +2248,8 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       refs.push_back({mode, row, tied ? actions[i].terminal : kNoToken});
     }
     const auto plan = out.plans.try_emplace(std::move(refs), out.plans.size()).first->second;
-    if (!repeats) return plan;
-    // A decision past a repetition is replayed from the split before repair.
+    if (hasPath || !replay) return plan;
+    // Replay a tentative shift or a repeated prefix from the split before repair.
     return kPlanRoute | out.paths.try_emplace(PrefixPredictions::Path{kNone, plan, {}},
                                               out.paths.size()).first->second;
   };
@@ -2345,7 +2270,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     };
     const auto advance = [&](Pair& pair, std::uint16_t t, std::span<const PackedAction> first) {
       for (std::size_t i = 0; i < pair.stacks.size(); ++i) {
-        w.begin(0, 0, pair.stacks[i], 0);
+        w.begin(0, 0, pair.stacks[i]);
         PackedAction action;
         if (!first.empty()) action = first[i];
         else if (!w.on(t, action) || action.kind != PackedAction::Kind::shift) return false;
@@ -2369,12 +2294,8 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         };
         if (!plain(left) || !plain(right)) continue;
         if (out.cache.readerOf[left] != out.cache.readerOf[right]) {
-          for (std::size_t i = 0; i < arms.size(); ++i) {
-            arms[i].stack = pair.stacks[i];
-            arms[i].shifts = row_of(arms[i]).shifts;
-            arms[i].mode = p.states[arms[i].stack.back()].mode;
-          }
-          if (const auto plan = plan_of(false); plan != kNone) {
+          for (std::size_t i = 0; i < arms.size(); ++i) arms[i].stack = std::move(pair.stacks[i]);
+          if (const auto plan = plan_of(false, true); plan != kNone) {
             const auto context = out.stacks.try_emplace(std::move(stack), out.stacks.size()).first->second;
             PrefixPredictions::Path path{context, plan, std::move(pair.prefix)};
             out.cells[cell].fallback = kPlanRoute |
@@ -2403,7 +2324,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       std::uint32_t taker = kNone;
       bool told = true;
       for (std::uint32_t a = 0; a + 1 < actions.size(); ++a) {
-        w.begin(depth, contexts[context], std::span(&state, 1), 0);
+        w.begin(depth, contexts[context], std::span(&state, 1));
         if (w.shift(terminal, actions[a])) {
           told = told && taker == kNone;
           taker = a;
@@ -2427,7 +2348,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     std::size_t advanced = 0;
     bool repeatable = !tied && !cfg.newline;
     for (const PackedAction& action : actions) {
-      w.begin(depth, contexts[context], std::span(&state, 1), 0);
+      w.begin(depth, contexts[context], std::span(&state, 1));
       bool walked = w.shift(action.terminal, action) && w.reader();
       if (walked) {
         for (const auto node : w.made) {
@@ -2442,50 +2363,20 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         needed = w.missing;
         break;
       }
-      auto& reach = arms[advanced++];
-      reach.stack = w.stack;
-      reach.below = w.below;
+      arms[advanced++].stack = w.stack;
     }
     if (advanced != actions.size()) {
       // A walk that stops above the frames it knows stops in every context.
       if (depth != 0) continue;
       if (needed == 0) return;
-    } else {
-      // Readers alike in mode and in the terminals they act on tell nothing
-      // apart by the next token, whatever stands below.
-      const auto reader = out.cache.readerOf[arms.front().stack.back()];
-      if (std::ranges::all_of(arms, [&](const Arm& r) {
-            return out.cache.readerOf[r.stack.back()] == reader;
-          })) {
-        if (depth == 0) return;
-        continue;
-      }
-      for (auto& arm : arms) {
-        auto& row = row_of(arm);
-        arm.row = &row;
-        arm.shifts = row.shifts;
-        arm.mode = p.states[arm.stack.back()].mode;
-        if (row.under->empty()) continue;
-        if (needed == 0) needed = row.deeper;
-        // The walks under the stack go on from the context's frame.
-        PrefixPredictions::Site* known = nullptr;
-        std::uint32_t knownOf = kNone;
-        for (const auto& u : *row.under) {
-          if (u.depth != depth) continue;
-          if (u.lhs != knownOf) known = walks(contexts[context], knownOf = u.lhs);
-          const auto c = climb(known, contexts[context], u.terminal);
-          if (c.shifted && u.steps + c.steps <= kWalkSteps) {
-            if (arm.shifts == row.shifts) {
-              arm.refined = *row.shifts;
-              arm.shifts = &arm.refined;
-            }
-            arm.refined[u.terminal] = 2;
-          }
-        }
-      }
-    }
-    if (depth == 0 && needed != 0) {
       deepen(needed);
+      continue;
+    }
+    const auto reader = out.cache.readerOf[arms.front().stack.back()];
+    if (std::ranges::all_of(arms, [&](const Arm& r) {
+          return out.cache.readerOf[r.stack.back()] == reader;
+        })) {
+      if (depth == 0) return;
       continue;
     }
     chose.back() = plan_of(repeatable);
