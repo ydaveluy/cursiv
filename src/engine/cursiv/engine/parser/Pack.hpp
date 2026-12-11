@@ -187,6 +187,8 @@ struct Packed {
   std::vector<std::uint64_t> terminalSets;
   std::vector<std::uint16_t> lexReachOf;
   std::vector<std::uint16_t> followOf;
+  // The byte classes that can start each terminal of a grammar with matcher ties.
+  std::vector<Bits> firstClasses;
   // The sets of the line's terminal and its copies, and of the trivia whose
   // line ends end a line.
   std::uint16_t lines = 0, newlineIn = 0;

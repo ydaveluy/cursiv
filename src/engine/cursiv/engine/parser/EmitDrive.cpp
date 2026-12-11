@@ -2021,10 +2021,35 @@ class Emitter {
           made.kind = TieCheck::ranked;
           made.test = rank;
         }
-        const auto at = check(made);
+        std::map<std::uint32_t, std::size_t> checks;
         for (const std::uint16_t terminal : alike) {
+          TieCheck tied = made;
+          // A wide split needs a second list only if disjoint first bytes eliminate half its arms.
+          if (made.rereads == 0 && made.count > 64) {
+            std::vector<std::uint16_t> peers;
+            std::size_t refused = 0, skipped = 0;
+            for (const auto other : alike) {
+              if (_p.solo[other] != kNoMode && !_p.firstClasses[terminal].intersects(_p.firstClasses[other])) {
+                const auto n = on(state, other).size();
+                // Two refusals preserve the first rejected choice and its common prefix for recovery.
+                if (refused >= 2) {
+                  skipped += n;
+                  continue;
+                }
+                refused += n;
+              }
+              peers.push_back(other);
+            }
+            if (2 * skipped >= made.count) {
+              const auto split = branch(peers, false);
+              tied.first = split.first;
+              tied.count = split.count;
+            }
+          }
+          const auto [it, fresh] = checks.try_emplace(tied.first, _ties.size());
+          if (fresh) check(tied);
           _matchTied.insert(terminal);
-          ask(terminal, kTie, at);
+          ask(terminal, kTie, it->second);
         }
       }
       for (const auto& [id, later] : ties.dfa | std::views::reverse) {
