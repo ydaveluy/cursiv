@@ -208,7 +208,7 @@ void settling_one_node_preserves_the_other_nodes_ways() {
 // Nodes alike stand together whatever their parents.
 void unit_productions_are_read_from_each_nodes_parent() {
   const std::array<Frame, 3> frames{{{0, 0}, {1, 0}, {2, 0}}};
-  const std::uint32_t sizes[] = {0}, symbols[] = {91};
+  const std::uint32_t sizes[] = {0, 0}, symbols[] = {91, kNoProduction};
   const std::uint32_t rows[] = {1, 2, 3}, offsets[] = {0, 2, 4, 7};
   const auto entry = [](unsigned symbol, unsigned hops) { return std::uint64_t{symbol} << 32 | hops; };
   const std::uint64_t words[] = {entry(7, 1), entry(91, 3), entry(7, 2), entry(91, 4),
@@ -228,13 +228,14 @@ void unit_productions_are_read_from_each_nodes_parent() {
     const auto first = push(0), different = push(1), alike = push(2);
     CHECK(push(0) == first && graph.way(graph.ways(first)).next == kNoStack);
     CHECK(graph.key(first) == graph.key(alike) && graph.key(first) == graph.key(different));
-    CHECK(graph.hops(t, first, graph.way(graph.ways(first))) ==
-          graph.hops(t, alike, graph.way(graph.ways(alike))));
-    CHECK(graph.hops(t, first, graph.way(graph.ways(first))) !=
-          graph.hops(t, different, graph.way(graph.ways(different))));
-    CHECK(graph.hops(t, first, graph.way(graph.ways(first))) == (production == kNoProduction ? 1u : 3u));
+    CHECK(graph.hops(t, first, production) == graph.hops(t, alike, production));
+    CHECK(graph.hops(t, first, production) != graph.hops(t, different, production));
+    CHECK(graph.hops(t, first, production) == (production == kNoProduction ? 1u : 3u));
+    CHECK(graph.hops(t, first, 1) == 0);
     CHECK(graph.forks(first));
   }
+  CHECK(graph.hops(t, 0, 0) == 0);
+  CHECK(graph.hops(t, 2, 0) == 4);
 }
 
 void clearing_switches_between_graphs_and_canonical_stacks() {

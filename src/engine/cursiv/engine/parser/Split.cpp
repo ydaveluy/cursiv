@@ -904,10 +904,9 @@ class Election {
       way = stacks.ways(node);
       if (way != kNoStack && stacks.way(way).next != kNoStack) _need = node;
     }
-    if (way != kNoStack) return {node, way, 0, stacks.hops(t, node, stacks.way(way))};
+    if (way != kNoStack) return {node, way, 0, stacks.hops(t, node, stacks.way(way).production)};
     const std::uint32_t made = sole(node);
-    const std::uint32_t under = made == kNoProduction ? kNoStack : stacks.parent(node);
-    return {node, way, 0, under == kNoStack ? 0 : t.derivation(stacks.state(under), made, 0)};
+    return {node, way, 0, made == kNoProduction ? 0 : stacks.hops(t, node, made)};
   }
   // The one production that made a frame, where its state tells it.
   [[nodiscard]] std::uint32_t sole(std::uint32_t node) const {
@@ -1368,11 +1367,11 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
           for (std::uint32_t arm = arms.end; arm-- > arms.begin;) {
             const auto choice = stacks.choose(arm, path, x.arm);
             x.resume = arm;
-            routes.entries.push_back({x, choice, x.invented, {.pin = routes.last()},
+            routes.entries.push_back({x.reading(), choice, x.invented, {.pin = routes.last()},
                                       path != kNoStack ? choice : kNoStack});
           }
         } else if (exit != Exit::joined) {
-          auto& r = next.emplace_back(Ahead{x, x.arm, path, x.invented, exit == Exit::accepted});
+          auto& r = next.emplace_back(Ahead{x.reading(), x.arm, path, x.invented, exit == Exit::accepted});
           const Token taken = x.taken;
           // Tokens taken apart from one place are the lexer's to choose between.
           if (!r.done && taken.end != text.src + taken.begin(text)) {
