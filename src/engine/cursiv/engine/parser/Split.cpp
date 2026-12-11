@@ -1687,63 +1687,31 @@ bool Machine::reads(std::uint32_t state, const char* from, Token tok, Indented i
   }
 }
 
-Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms, const PrefixPath* path) {
-  const char* at = m.tok.end;
-  if (path) {
-    if (path->stack.size() > static_cast<std::size_t>(m.top - m.frames) ||
-        !std::equal(path->stack.begin(), path->stack.end(), m.top - path->stack.size(),
-                    [](std::uint32_t state, Frame f) { return state == f.state; })) return {};
-    for (const auto& [mode, terminal] : path->tokens) {
-      const Token tok = m.t.modes[mode].read(m, at, mode);
-      if (tok.hasGroup() || tok.terminal() != terminal || tok.end <= m.src + tok.begin(m)) return {};
-      at = tok.end;
-    }
-  }
+Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms, const std::uint8_t* rows,
+                          const char* at, bool sole) {
   // Only the arms of tied terminals tell a token several terminals read.
   if (m.tok.hasGroup() && arms.front().terminal == kNoToken) return {};
   std::uint32_t chosen = kNoStack;
   Token token{nullptr, 0};
-  bool sole = !path;
-  for (std::size_t i = 0; i < arms.size(); ++i) {
-    const Token next = m.t.modes[arms[i].mode].read(m, at, arms[i].mode);
-    if (next.hasGroup()) return {};
-    const unsigned shifts = arms[i].shifts[next.terminal()];
+  Token next{};
+  for (const PrefixArm& arm : arms) {
+    if (arm.mode != kNoPlan) {
+      next = m.t.modes[arm.mode].read(m, at, arm.mode);
+      if (next.hasGroup()) return {};
+    }
+    const unsigned shifts = rows[arm.shifts + next.terminal()];
     if (shifts == 0) {
       sole &= next.terminal() == m.t.terminalCount;
       continue;
     }
-    if (arms[i].terminal != kNoToken && !m.takes_tied(m.tok, arms[i].terminal)) continue;
+    if (arm.terminal != kNoToken && !m.takes_tied(m.tok, arm.terminal)) continue;
     // Each arm reads its own token: two that shift leave the text to tell.
     if (shifts == 1 || next.end <= m.src + next.begin(m) || token.end) return {};
     token = next;
-    chosen = static_cast<std::uint32_t>(i);
+    chosen = arm.arm;
   }
   if (chosen == kNoStack) return {};
   return {m.arms + chosen, sole ? static_cast<TextOffset>(token.end - m.src) : 0};
-}
-
-Prediction predict_cell(Machine& m, const PrefixTable& table) {
-  const std::size_t cell = m.arms - table.first;
-  if (cell >= table.wayOf.size() || table.wayOf[cell] == 0) return {};
-  const PrefixWay& way = table.ways[table.wayOf[cell] - 1];
-  if (way.depth != 0 && static_cast<std::size_t>(m.top - m.frames) <= way.depth) return {};
-  std::uint32_t plan = way.fallback;
-  if (way.count != 0) {
-    const std::span states{table.states + way.contexts, way.count};
-    const std::uint32_t state = m.top[-static_cast<std::ptrdiff_t>(way.depth) - 1].state;
-    const auto found = std::ranges::lower_bound(states, state);
-    if (found != states.end() && *found == state)
-      plan = table.plans[way.contexts + (found - states.begin())];
-  }
-  if (plan == kNoPlan) return {};
-  if ((plan & kPlanArm) != 0) return {m.arms + (plan & ~kPlanArm)};
-  const PrefixPath* path = nullptr;
-  if ((plan & kPlanRoute) != 0) {
-    const PrefixRoute& route = table.routes[plan & ~kPlanRoute];
-    plan = route.plan;
-    path = route.path;
-  }
-  return predict_prefix(m, {table.arms + table.planAt[plan], table.arms + table.planAt[plan + 1]}, path);
 }
 
 std::uint32_t arm(Machine& m, Prediction* prediction, Owed* owed) {

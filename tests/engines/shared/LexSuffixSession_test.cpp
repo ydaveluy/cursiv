@@ -645,24 +645,34 @@ void prefix_predictions_require_a_unique_shift() {
   Reading input(lexer.tables, "a");
   auto& m = input.machine;
   split_on(m, token(0, m.end, 1), 2, 2);
-  const Reader read = [](Machine& m, const char*, std::uint32_t) { return m.tok; };
+  static unsigned reads;
+  const Reader read = [](Machine& m, const char*, std::uint32_t) {
+    ++reads;
+    return m.tok;
+  };
   const Reader grouped = [](Machine& m, const char*, std::uint32_t) { return m.grouped(m.tok, {1, 2}); };
   lexer.modes[1].read = read;
   lexer.modes[2].read = grouped;
-  const std::uint8_t absent[]{0, 0}, unknown[]{0, 1}, shifts[]{0, 2};
-  PrefixArm arms[]{{1, unknown}, {1, absent}};
-  CHECK(predict_prefix(m, arms).arm == kNoStack);
+  static constexpr std::uint8_t rows[]{0, 0, 0, 1, 0, 2};
+  constexpr unsigned absent = 0, unknown = 2, shifts = 4;
+  PrefixArm arms[]{{1, unknown, 0}, {kNoPlan, absent, 1}};
+  const auto predict = [&] { return predict_prefix(m, arms, rows, m.tok.end, true); };
+  CHECK(predict().arm == kNoStack);
   arms[0].shifts = absent;
-  CHECK(predict_prefix(m, arms).arm == kNoStack);
+  CHECK(predict().arm == kNoStack);
   arms[1].shifts = shifts;
-  CHECK(predict_prefix(m, arms).arm == 3);
+  reads = 0;
+  CHECK(predict().arm == 3 && reads == 1);
   arms[0].mode = 2;
-  CHECK(predict_prefix(m, arms).arm == kNoStack);
-  arms[0].mode = 1;
+  CHECK(predict().arm == kNoStack);
   lexer.modes[0].read = grouped;
-  const std::array<std::uint16_t, 2> through[]{{0, 1}};
-  const PrefixPath path{{}, through};
-  CHECK(predict_prefix(m, arms, &path).arm == kNoStack);
+  static constexpr std::array<std::uint16_t, 2> through[]{{0, 1}};
+  static constexpr PrefixRoute route{0, {}, through};
+  static constexpr std::uint16_t wayOf[]{1};
+  static constexpr PrefixWay way{0, kPlanRoute, 0, 0};
+  static constexpr PrefixArm routed[]{{1, absent, 0}, {kNoPlan, shifts, 1}};
+  static constexpr PrefixTable table{2, wayOf, &way, nullptr, nullptr, rows, routed, &route};
+  CHECK(predict_cell<table>(m).arm == kNoStack);
 
   Reading longer(lexer.tables, "abc");
   auto& many = longer.machine;
@@ -671,13 +681,14 @@ void prefix_predictions_require_a_unique_shift() {
   lexer.modes[2].read = [](Machine& m, const char*, std::uint32_t) { return token(0, m.end, 1); };
   // Arms that each shift the token they read leave the text to tell, the
   // longer token as the shorter.
-  PrefixArm rivals[]{{1, shifts}, {1, absent}, {2, shifts}};
-  CHECK(predict_prefix(many, rivals).arm == kNoStack);
+  PrefixArm rivals[]{{1, shifts, 0}, {kNoPlan, absent, 2}, {2, shifts, 1}};
+  const auto choose = [&] { return predict_prefix(many, rivals, rows, many.tok.end, true); };
+  CHECK(choose().arm == kNoStack);
   rivals[0].shifts = absent;
-  CHECK(predict_prefix(many, rivals).arm == 9);
+  CHECK(choose().arm == 8);
   rivals[0].shifts = shifts;
   rivals[2].shifts = absent;
-  CHECK(predict_prefix(many, rivals).arm == 7);
+  CHECK(choose().arm == 7);
 }
 
 void a_repeated_prefix_needs_one_surviving_arm() {
@@ -699,13 +710,12 @@ void a_repeated_prefix_needs_one_surviving_arm() {
   modes[3].read = modes[4].read = [](Machine& m, const char* p, std::uint32_t mode) {
     return read_prefix(m, p, mode - 2, shifts, 0);
   };
-  const PrefixArm arms[]{{3, shifts}, {4, shifts}};
-  const PrefixPath path{};
+  const PrefixArm arms[]{{3, 0, 0}, {4, 0, 1}};
   const auto arm = [&](std::string_view text) {
     Reading input(lexer.tables, text);
     auto& m = input.machine;
     split_on(m, token(0, m.src + 1, 1), 2, 2);
-    const auto predicted = predict_prefix(m, arms, &path);
+    const auto predicted = predict_prefix(m, arms, shifts, m.tok.end, false);
     CHECK(predicted.soleEnd == 0);
     return predicted.arm;
   };
@@ -777,8 +787,8 @@ void lexical_refusals_expire_only_after_real_shifts() {
   lexer.modes[2].read = [](Machine& m, const char* p, std::uint32_t) { return token(p - m.src, p + 1, 1); };
   lexer.tables.predict = [](Machine& m) {
     static constexpr std::uint8_t shifts[]{0, 2, 0, 0};
-    const PrefixArm arms[]{{1, shifts}, {2, shifts}};
-    return predict_prefix(m, arms);
+    const PrefixArm arms[]{{1, 0, 0}, {2, 0, 1}};
+    return predict_prefix(m, arms, shifts, m.tok.end, true);
   };
   lexer.tables.drive = [](Machine& m) {
     if (!m.resume) return split_on(m, token(0, m.src + 1, 1), 2, 2);
@@ -859,8 +869,8 @@ void only_divergent_predictions_restart_before_repair() {
     ++predictions[(m.arms - 2) / 2];
     if (m.arms == 4) {
       constexpr std::uint8_t unknown[]{0, 1};
-      const PrefixArm arm{1, unknown};
-      return predict_prefix(m, {&arm, 1});
+      const PrefixArm arm{1, 0, 0};
+      return predict_prefix(m, {&arm, 1}, unknown, m.tok.end, true);
     }
     const bool diverges = m.arms == 2 ? *m.src == 'b' : *m.src == 'c';
     return Prediction{m.arms + !diverges};

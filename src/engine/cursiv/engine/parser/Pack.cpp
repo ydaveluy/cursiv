@@ -2017,6 +2017,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       for (auto tie : p.modeTies[mode])
         for (auto t : p.ties[tie].terminals) out.cache.tied[mode].set(t);
     out.cache.actions.resize(p.states.size());
+    out.cache.rows.resize(p.states.size());
     out.cache.plain.resize(2 * p.states.size());
     std::map<std::vector<std::uint16_t>, std::uint32_t> readers;
     std::vector<std::uint16_t> signature;
@@ -2137,13 +2138,13 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
   struct Arm {
     std::vector<std::uint32_t> stack;
     PrefixPredictions::Row* row = nullptr;
+    PrefixPredictions::Loop* loop = nullptr;
   };
   std::vector<std::uint8_t> rowShifts;
   const auto row_of = [&](const Arm& arm) -> PrefixPredictions::Row& {
-    auto [at, fresh] = out.cache.rows.try_emplace(arm.stack);
-    auto& row = at->second;
-    if (!fresh) return row;
     const auto reader = arm.stack.back();
+    auto& row = out.cache.rows[reader];
+    if (row.shifts) return row;
     const auto& actions = p.states[reader].actions;
     const auto& columns = one_actions(out.cache, cfg, p, reader);
     rowShifts.assign(cfg.terminals.size() + 1, 0);
@@ -2151,6 +2152,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     for (std::size_t i = 0; i < actions.size(); ++i) {
       const auto& action = actions[i];
       if (action.kind == PackedAction::Kind::reread) continue;
+      row.direct |= action.kind == PackedAction::Kind::shift;
       const auto t = action.terminal;
       if (t == kEndOfInput || t == cfg.newline) {
         rowShifts[t] = 1;
@@ -2160,7 +2162,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
                          action.gap != kAnyGap;
       }
     }
-    row.shifts = &*out.cache.shifts.insert(rowShifts).first;
+    row.shifts = &*out.cache.shifts.try_emplace(rowShifts, kNone).first;
     return row;
   };
   std::vector<std::uint32_t> contexts{0}, chose;
@@ -2173,11 +2175,15 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
   };
   std::vector<Arm> arms(actions.size());
   // Certify unchanged stacks and the common reader of their exits once per completed row.
-  const auto loops_of = [&](PrefixPredictions::Row& row, const std::vector<std::uint32_t>& stack) {
-    if (row.loops) return;
-    row.loops = row.shifts;
-    if (row.tentative || stack.size() < 2 || std::ranges::find(*row.shifts, 1) != row.shifts->end()) return;
-    rowShifts = *row.shifts;
+  const auto loops_of = [&](Arm& arm) {
+    const auto& stack = arm.stack;
+    const auto& shifts = arm.row->shifts->first;
+    if (arm.row->tentative || stack.size() < 2) return false;
+    auto [it, fresh] = out.cache.loops.try_emplace(stack);
+    arm.loop = &it->second;
+    if (!fresh) return arm.loop->shifts != nullptr;
+    if (std::ranges::find(shifts, 1) != shifts.end()) return false;
+    rowShifts = shifts;
     std::uint32_t nextMode = kNone;
     bool repeats = false;
     for (const auto& action : p.states[stack.back()].actions) {
@@ -2196,19 +2202,20 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       }
     }
     if (repeats && nextMode < kNoMode) {
-      row.loops = &*out.cache.shifts.insert(rowShifts).first;
-      row.exitMode = static_cast<std::uint16_t>(nextMode);
+      arm.loop->shifts = &*out.cache.shifts.try_emplace(rowShifts, kNone).first;
+      arm.loop->exitMode = static_cast<std::uint16_t>(nextMode);
     }
+    return arm.loop->shifts != nullptr;
   };
   const auto mode_of = [&](std::size_t arm) { return p.states[arms[arm].stack.back()].mode; };
   std::vector<std::size_t> byMode;
   std::vector<std::array<std::uint32_t, 3>> refs;
-  const auto plan_of = [&](bool repeats, bool hasPath = false) {
-    const bool direct = std::ranges::any_of(arms, [&](const Arm& arm) {
-      const auto& row = p.states[arm.stack.back()].actions;
-      return std::ranges::find(row, PackedAction::Kind::shift, &PackedAction::kind) != row.end();
-    });
-    for (auto& arm : arms) arm.row = &row_of(arm);
+  const auto plan_of = [&](bool repeats) {
+    bool direct = false;
+    for (auto& arm : arms) {
+      arm.row = &row_of(arm);
+      direct |= arm.row->direct;
+    }
     byMode.resize(arms.size());
     std::iota(byMode.begin(), byMode.end(), std::size_t{0});
     std::ranges::sort(byMode, {}, mode_of);
@@ -2219,9 +2226,9 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       // Readers in one mode share a token. Before reductions, probe only when
       // more terminals distinguish one arm than leave several arms in play.
       unsigned unique = 0, shared = 0;
-      for (std::size_t t = 1; t < arms.front().row->shifts->size() && !(direct && unique); ++t) {
+      for (std::size_t t = 1; t < arms.front().row->shifts->first.size() && !(direct && unique); ++t) {
         unsigned possible = 0;
-        for (auto i = first; i < end; ++i) possible += (*arms[byMode[i]].row->shifts)[t] == 2;
+        for (auto i = first; i < end; ++i) possible += arms[byMode[i]].row->shifts->first[t] == 2;
         unique += possible == 1;
         shared += possible > 1;
       }
@@ -2229,29 +2236,30 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       first = end;
     }
     if (!winner) return kNone;
-    for (const auto& arm : arms) {
-      if (!repeats) break;
-      loops_of(*arm.row, arm.stack);
-      repeats = arm.row->exitMode != kNoMode;
-    }
+    repeats = repeats && std::ranges::all_of(arms, loops_of);
     refs.clear();
     bool replay = repeats;
     for (std::size_t i = 0; i < arms.size(); ++i) {
       const auto& arm = arms[i];
       replay |= arm.row->tentative;
-      const auto& shifts = repeats ? *arm.row->loops : *arm.row->shifts;
-      const auto row = out.shifts.try_emplace(shifts, out.shifts.size()).first->second;
+      auto& [shifts, row] = *(repeats ? arm.loop->shifts : arm.row->shifts);
+      if (row == kNone) {
+        if (shifts.size() > kNone - out.shifts.size()) throw Refused("too many prediction shifts");
+        row = static_cast<std::uint32_t>(out.shifts.size());
+        out.shifts.insert(out.shifts.end(), shifts.begin(), shifts.end());
+      }
       std::uint32_t mode = mode_of(i);
       if (repeats)
-        mode = p.modeCount + out.readers.try_emplace({mode, row, arm.row->exitMode},
+        mode = p.modeCount + out.readers.try_emplace({mode, row, arm.loop->exitMode},
                                                      out.readers.size()).first->second;
       refs.push_back({mode, row, tied ? actions[i].terminal : kNoToken});
     }
-    const auto plan = out.plans.try_emplace(std::move(refs), out.plans.size()).first->second;
-    if (hasPath || !replay) return plan;
-    // Replay a tentative shift or a repeated prefix from the split before repair.
-    return kPlanRoute | out.paths.try_emplace(PrefixPredictions::Path{kNone, plan, {}},
-                                              out.paths.size()).first->second;
+    const auto [it, fresh] = out.plans.try_emplace(std::move(refs), out.armCount);
+    if (fresh) {
+      if (arms.size() > kPlanReplay - out.armCount) throw Refused("too many prediction arms");
+      out.armCount += static_cast<std::uint32_t>(arms.size());
+    }
+    return it->second | (replay ? kPlanReplay : 0u);
   };
   // Two reductions can shift through the same readers over different stacks.
   // Follow their common tokens until the readers distinguish the stacks.
@@ -2295,7 +2303,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         if (!plain(left) || !plain(right)) continue;
         if (out.cache.readerOf[left] != out.cache.readerOf[right]) {
           for (std::size_t i = 0; i < arms.size(); ++i) arms[i].stack = std::move(pair.stacks[i]);
-          if (const auto plan = plan_of(false, true); plan != kNone) {
+          if (const auto plan = plan_of(false); plan != kNone) {
             const auto context = out.stacks.try_emplace(std::move(stack), out.stacks.size()).first->second;
             PrefixPredictions::Path path{context, plan, std::move(pair.prefix)};
             out.cells[cell].fallback = kPlanRoute |

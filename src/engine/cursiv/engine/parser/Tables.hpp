@@ -118,33 +118,24 @@ struct Prediction {
   // End of the predicted token when every other reader fails to lex one.
   TextOffset soleEnd = 0;
 };
-// What predicts a cell's arm: the plan of arms it numbers; with `kPlanArm`,
-// the arm it numbers, taken with no token read; with `kPlanRoute`, the route
-// it numbers; `kNoPlan` for nothing.
+// A plan is an offset in the arm table, a direct arm, or a stack and token route.
+// kPlanReplay requires a full election before repairing a failed prediction.
 inline constexpr std::uint32_t kNoPlan = ~std::uint32_t{0};
 inline constexpr std::uint32_t kPlanArm = std::uint32_t{1} << 31;
 inline constexpr std::uint32_t kPlanRoute = kPlanArm >> 1;
+inline constexpr std::uint32_t kPlanReplay = kPlanRoute >> 1;
 
-// One arm's reader mode and token choices. A 0 refuses, a 1 leaves the split
-// open, and a 2 marks a candidate. Tentative choices use a verification route.
-// An arm of tied terminals names the terminal it takes the held token as.
+// Arms with the same reader follow its first arm with mode kNoPlan.
+// Their shift rows refuse (0), defer (1), or admit the original arm.
 struct PrefixArm {
-  std::uint32_t mode;
-  const std::uint8_t* shifts;
-  std::uint16_t terminal = kNoToken;
+  std::uint32_t mode, shifts;
+  std::uint16_t arm, terminal = kNoToken;
 };
 
-// The states a stack ends with, top last, and the tokens read after it, each
-// in its mode.
-struct PrefixPath {
-  std::span<const std::uint32_t> stack;
-  std::span<const std::array<std::uint16_t, 2>> tokens;
-};
-
-// A plan of arms read after the stack and the text followed `path`.
 struct PrefixRoute {
   std::uint32_t plan;
-  const PrefixPath* path;
+  std::span<const std::uint32_t> stack;
+  std::span<const std::array<std::uint16_t, 2>> tokens;
 };
 
 // How cells are predicted by the state `depth` frames down: the plan of that
@@ -158,14 +149,14 @@ struct PrefixWay {
 
 // A language's proved prefixes: per cell from `first` on, its way plus one,
 // zero for none; per context of a way, its state, ascending, and its plan;
-// the arms of plan `k` from `planAt[k]` to `planAt[k + 1]`.
+// each lookahead plan has one entry per arm in the split.
 struct PrefixTable {
   std::uint32_t first;
   std::span<const std::uint16_t> wayOf;
   const PrefixWay* ways;
   const std::uint32_t* states;
   const std::uint32_t* plans;
-  const std::uint32_t* planAt;
+  const std::uint8_t* shifts;
   const PrefixArm* arms;
   const PrefixRoute* routes;
 };
