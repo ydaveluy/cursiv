@@ -327,11 +327,14 @@ struct PrefixPredictions {
   };
   // Token choices for a reader stack. A tentative row includes reductions
   // or guarded shifts that the lookahead alone cannot prove.
+  using ShiftRows = std::map<std::vector<std::uint8_t>, std::uint32_t, BytesLess>;
   struct Row {
-    const std::vector<std::uint8_t>* shifts = nullptr;
-    const std::vector<std::uint8_t>* loops = nullptr;
+    ShiftRows::value_type* shifts = nullptr;
+    bool tentative = false, direct = false;
+  };
+  struct Loop {
+    ShiftRows::value_type* shifts = nullptr;
     std::uint16_t exitMode = kNoMode;
-    bool tentative = false;
   };
   // The walks every cell's prediction shares, dropped once the cells are
   // predicted.
@@ -342,15 +345,16 @@ struct PrefixPredictions {
     VisitMarks visited;
     std::vector<bool> plain;
     std::vector<std::vector<std::uint32_t>> actions;
-    // One row per reader stack, with shared token choices.
-    std::map<std::vector<std::uint32_t>, Row> rows;
-    std::set<std::vector<std::uint8_t>, BytesLess> shifts;
+    std::vector<Row> rows;
+    std::map<std::vector<std::uint32_t>, Loop> loops;
+    ShiftRows shifts;
   };
   Cache cache;
-  std::map<std::vector<std::uint8_t>, std::uint32_t, BytesLess> shifts;
+  std::vector<std::uint8_t> shifts;
   // Repetition readers follow the lexical modes: entry mode, shift row and exit mode.
   std::map<std::array<std::uint32_t, 3>, std::uint32_t> readers;
   std::map<std::vector<std::array<std::uint32_t, 3>>, std::uint32_t> plans;
+  std::uint32_t armCount = 0;
   std::map<std::vector<std::uint32_t>, std::uint32_t> stacks;
   struct Path {
     std::uint32_t stack, plan;

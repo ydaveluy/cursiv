@@ -1372,24 +1372,25 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
     prefix_predictions(out, cfg, p, 0, 8, p.states[0].actions, false);
     return out;
   };
-  CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanRoute) == 0);
+  CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanReplay) == 0);
   p.states[2].actions[0].gap = cursiv::engine::kNoGap;
   const auto guarded = predict();
-  CHECK(guarded.plans.size() == 1 && (guarded.cells.at(8).fallback & cursiv::engine::kPlanRoute) != 0);
+  CHECK(guarded.plans.size() == 1 && (guarded.cells.at(8).fallback & cursiv::engine::kPlanReplay) != 0);
   cfg.newline = 2;
   const auto tied = predict();
   CHECK(tied.cells.empty() && tied.plans.empty() && tied.shifts.empty());
   p.states[1].actions.push_back({4, shift, 3});
   const auto apart = predict();
-  CHECK(apart.plans.size() == 1 && apart.shifts.size() == 2);
-  for (const auto& [row, id] : apart.shifts) CHECK(row[cfg.newline] == 1);
+  CHECK(apart.plans.size() == 1 && apart.shifts.size() == 2 * (cfg.terminals.size() + 1));
+  for (std::size_t i = cfg.newline; i < apart.shifts.size(); i += cfg.terminals.size() + 1)
+    CHECK(apart.shifts[i] == 1);
 
   cfg.productions.emplace_back();
   for (auto state : {1, 2})
     for (auto& a : p.states[state].actions) a = {a.terminal, reduce, 0};
   CHECK(predict().cells.empty());
   cfg.newline = 0;
-  CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanRoute) != 0);
+  CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanReplay) != 0);
 }
 
 void a_repeating_prefix_requires_a_complete_row_on_every_arm() {
@@ -1414,9 +1415,9 @@ void a_repeating_prefix_requires_a_complete_row_on_every_arm() {
   const auto check = [&](unsigned shift) {
     PrefixPredictions out(p);
     prefix_predictions(out, cfg, p, 0, 8, p.states[0].actions, false);
-    CHECK(out.shifts.size() == 2);
+    CHECK(out.shifts.size() == 2 * (cfg.terminals.size() + 1));
     CHECK(out.readers.size() == (shift == 3 ? 2u : 0u));
-    for (const auto& [row, id] : out.shifts) CHECK(row[3] == shift);
+    for (std::size_t i = 3; i < out.shifts.size(); i += cfg.terminals.size() + 1) CHECK(out.shifts[i] == shift);
   };
   check(3);
   cfg.productions.back().opening = 1;
