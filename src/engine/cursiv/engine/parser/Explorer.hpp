@@ -51,22 +51,17 @@ class Cactus {
   // are then nodes too, each by its place: a reading stands on that stack
   // with none of its frames copied.
   void clear(std::span<const Frame> stack = {}, std::span<const std::uint32_t> above = {}) {
-    _slotBase += static_cast<std::uint32_t>(_nodes.size());
-    if (_slotBase >= kSlotWrap) [[unlikely]] {
-      std::ranges::fill(_slots, 0u);
-      _slotBase = 1;
-    }
-    forget();
+    forget(_slots, _slotBase, _nodes.size());
+    forget(_front, _frontBase, _nodes.size());
     _waited.clear();
     _kept = 0;
     _nodes.clear();
-    _ways.resize(1);
+    for (const auto slot : _indexed) _alternatives[slot].pair = 0;
+    _indexed.clear();
+    _pairs.clear();
+    _ways.truncate(1);
     _choices.clear();
     _kids.clear();
-    _alternatives.clear();
-    _entries.clear();
-    _entryBase += static_cast<std::uint32_t>(_entrySlots.size());
-    if (_entryBase == 0) std::ranges::fill(_entrySlots, kNoStack);
     _joined = 0;
     _forks.clear();
     _late.clear();
@@ -174,7 +169,7 @@ class Cactus {
   // The readings take a token each from here: the nodes made from now on are
   // those a node may still come to stand with.
   void round() {
-    forget();
+    forget(_front, _frontBase, _nodes.size());
     _waited.clear();
     _fresh = _base + static_cast<std::uint32_t>(_nodes.size());
     _seen.clear();
@@ -280,8 +275,6 @@ class Cactus {
   void settle(std::uint32_t node, std::uint32_t elected) {
     _nodes[node - _base].first = elected;
     _ways[elected].next = kNoStack;
-    if (const auto at = node - _base; at < _alternatives.size())
-      _alternatives[at] = {kNoStack, static_cast<std::uint32_t>(_ways.size())};
   }
 
  private:
@@ -313,12 +306,12 @@ class Cactus {
   [[nodiscard]] static std::uint32_t place_of(const Node& n);
   [[nodiscard]] static std::uint32_t place_with(std::uint32_t first, std::uint32_t parent);
   [[gnu::cold]] CURSIV_NOINLINE void grow(bool front, std::size_t size);
-  // Empties `_front`.
-  void forget() {
-    _frontBase += static_cast<std::uint32_t>(_nodes.size());
-    if (_frontBase >= kSlotWrap) [[unlikely]] {
-      std::ranges::fill(_front, 0u);
-      _frontBase = 1;
+  // Advance the origin past all entries from the previous search or round.
+  static void forget(std::vector<std::uint32_t>& slots, std::uint32_t& base, std::size_t count) {
+    if (count < kSlotWrap - base) [[likely]] base += static_cast<std::uint32_t>(count);
+    else {
+      std::ranges::fill(slots, 0u);
+      base = 1;
     }
   }
   std::uint32_t intern_node(std::uint32_t state, std::uint32_t parent, std::uint32_t depth,
@@ -346,7 +339,29 @@ class Cactus {
   std::uint32_t _slotBase = 1, _frontBase = 1;
   std::uint32_t _kept = 0;
   std::vector<std::uint32_t> _waited;
-  std::vector<Derivation> _ways{Derivation{}};
+  // Completed pages stay in place as the forest grows. The first page grows
+  // with small searches and later searches reuse the pages already built.
+  class Ways {
+   public:
+    Ways() { _pages.emplace_back(1); }
+    const Derivation& operator[](std::size_t i) const { return _pages[i / kPage][i % kPage]; }
+    Derivation& operator[](std::size_t i) { return _pages[i / kPage][i % kPage]; }
+    std::size_t size() const { return _size; }
+    void truncate(std::size_t size) { _size = size; }
+    void push_back(Derivation way) {
+      const auto page = _size / kPage, at = _size % kPage;
+      if (page == _pages.size()) _pages.emplace_back().reserve(kPage);
+      auto& ways = _pages[page];
+      if (at == ways.size()) ways.push_back(way);
+      else ways[at] = way;
+      ++_size;
+    }
+
+   private:
+    static constexpr std::size_t kPage = 256;
+    std::vector<std::vector<Derivation>> _pages;
+    std::size_t _size = 1;
+  } _ways;
   std::vector<std::uint32_t> _kids;
   // The stack stood on.
   const Frame* _frames = nullptr;
@@ -356,16 +371,16 @@ class Cactus {
   std::uint32_t _revision = 0;
   struct Choice { std::uint32_t arm, path, pending; };
   std::vector<Choice> _choices;
-  // A settled node retires its indexed ways before floor; its winner stays first.
-  struct Alternatives {
-    std::uint32_t first = kNoStack, floor = 0;
+  // The second way identifies a node's current list. After an election
+  // the next pair gets a fresh id. Only later ways need hash slots.
+  struct Alternative {
+    std::uint64_t hash = 0;
+    std::uint32_t pair = 0, way = 0;
   };
-  std::vector<Alternatives> _alternatives;
-  struct Alternative { std::uint64_t hash; std::uint32_t node, way; };
-  std::vector<Alternative> _entries;
-  std::vector<std::uint32_t> _entrySlots = std::vector<std::uint32_t>(64, kNoStack);
-  std::uint32_t _entryBase = 0;
-  [[gnu::cold]] CURSIV_NOINLINE void grow_alternatives();
+  std::vector<std::uint32_t> _pairs;
+  std::vector<std::size_t> _indexed;
+  std::vector<Alternative> _alternatives;
+  void grow_alternatives();
   // How many nodes came to stand with another, doubled; and per node what
   // `forks` found at that count, in bit zero.
   std::uint32_t _joined = 0;
