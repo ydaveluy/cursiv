@@ -533,6 +533,8 @@ inline constexpr bool builds_node<E, TypeList<Rs...>> =
 template <class R>
 inline constexpr bool is_data_rule =
     std::is_same_v<typename R::kind, node_kind> && !kind_is_node<R>;
+template <>
+inline constexpr bool is_data_rule<void> = false;
 template <class R>
 inline constexpr bool is_node_rule =
     std::is_same_v<typename R::kind, node_kind> && kind_is_node<R>;

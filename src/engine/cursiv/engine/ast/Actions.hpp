@@ -191,12 +191,7 @@ template <class Src, class H, class Sink>
 CURSIV_ALWAYS_INLINE inline void read_value(AstBuilder& b, NodeId at, Sink&& sink) {
   using R = typename Src::rule;
   using Cv = detail::converter_rule_t<R>;
-  constexpr bool data = [] {
-    if constexpr (std::is_void_v<R>)
-      return false;
-    else
-      return detail::is_data_rule<R>;
-  }();
+  constexpr bool data = detail::is_data_rule<R>;
   // A member of views takes text as it stands: the source's, or what the tree keeps.
   constexpr bool view = std::is_same_v<typename detail::strip_storage<H>::bare, std::string_view>;
   constexpr bool raw = std::is_void_v<Cv> && (view ||

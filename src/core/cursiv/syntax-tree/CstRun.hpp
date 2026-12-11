@@ -7,6 +7,7 @@
 #include <cstring>
 #include <memory_resource>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -65,6 +66,20 @@ class CstRun {
         static_cast<std::uint32_t>(later < kMaxRecords ? later : kMaxRecords);
     if (records > kMaxRecords) records = kMaxRecords;
     if (records > _cap) reallocate(records);
+  }
+
+  // Copies the records into an empty run in cancellable blocks.
+  std::span<CstNode> copyFrom(const CstRun& source, const CancellationToken& stop) {
+    assert(empty());
+    reserveRecords(source._records);
+    for (std::size_t offset = 0; offset < source._records; offset += kWatchedRecords) {
+      throwIfCancelled(stop);
+      const auto count = std::min(source._records - offset, kWatchedRecords);
+      std::memcpy(_r + offset, source._r + offset, count * sizeof(CstNode));
+    }
+    _records = source._records;
+    rearm();
+    return {_r, _records};
   }
 
   // The records from `records` on are room again: the buffer stays.

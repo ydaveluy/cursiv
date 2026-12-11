@@ -26,6 +26,19 @@ class CstBuilder {
  public:
   explicit CstBuilder(Cst& cst) : _cst(cst) {}
 
+  // Copies records at their parsed offsets. The copy borrows the source's
+  // translated text, grammar and AST.
+  static Cst parsedCopy(const Cst& source, const SourceTranslation& translation,
+                        const CancellationToken& stop) {
+    Cst tree(translation.text());
+    translation.toText(tree._stream.copyFrom(source._stream, stop));
+    tree._diagnostics = source._diagnostics;
+    translation.toText(std::span(tree._diagnostics));
+    CstBuilder(tree).finish(source.entryRoot(), source.accepted());
+    if (source.grammar()) tree.bindModel(*source.grammar(), source.owned());
+    return tree;
+  }
+
   // A repair, appended by the attempt that survived. `Cst::recovered()` reads
   // this list.
   void noteRepair(DiagnosticKind kind, ElementId element, TextOffset begin,
