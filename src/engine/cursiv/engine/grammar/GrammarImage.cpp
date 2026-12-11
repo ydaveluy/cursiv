@@ -154,9 +154,10 @@ std::array<ImageId, 3> GrammarImage::paths(ImageId body) {
     if (all != 0) whole[std::countr_zero(all)] = found[0];
     return whole;
   }
-  // The components, each after those it leads to, and whether one goes round.
-  std::vector<std::uint32_t> order, begins;
-  std::vector<bool> round;
+  // Split mixed components after their children. Number a cycle before writing
+  // its nodes so each arm can name its target.
+  std::vector<std::array<ImageId, 3>> on(count, {kNoImage, kNoImage, kNoImage});
+  std::vector<ImageId> parts;
   strong_components(starts, edges, [&](std::span<const std::uint32_t> members) {
     std::uint8_t joined = 0;
     for (const auto v : members) {
@@ -164,83 +165,48 @@ std::array<ImageId, 3> GrammarImage::paths(ImageId body) {
       for (auto e = starts[v]; e < starts[v + 1]; ++e) joined |= sides[edges[e]];
     }
     for (const auto v : members) sides[v] = joined;
-    const std::uint32_t v = members.front();
-    begins.push_back(static_cast<std::uint32_t>(order.size()));
-    round.push_back(members.size() > 1 ||
-                    std::ranges::find(edges.begin() + starts[v], edges.begin() + starts[v + 1], v) !=
-                        edges.begin() + starts[v + 1]);
-    order.insert(order.end(), members.begin(), members.end());
-  });
-  begins.push_back(static_cast<std::uint32_t>(count));
-  // The nodes whose paths go to several sides that the sides of `body` are made of.
-  std::vector<bool> used(count);
-  used[0] = true;
-  std::vector<std::uint32_t> work{0};
-  while (!work.empty()) {
-    const std::uint32_t v = work.back();
-    work.pop_back();
-    for (std::uint32_t e = starts[v]; e < starts[v + 1]; ++e)
-      if (const std::uint32_t w = edges[e]; !used[w] && mixed(w)) {
-        used[w] = true;
-        work.push_back(w);
-      }
-  }
-  // Per side, per such node, the node of its paths on that side, made of its
-  // parts' after them: a part whose paths are all on the side is the child as
-  // written. The nodes of a component that goes round are made first, then
-  // filled, and marked as a cycle, once for all bodies; elsewhere a choice
-  // with one part is that part.
-  std::array<std::vector<ImageId>, 3> on;
-  std::vector<ImageId> parts;
-  for (std::uint8_t k = 0; k < 3; ++k) {
-    const auto bit = static_cast<std::uint8_t>(1u << k);
-    on[k].assign(count, kNoImage);
-    const auto parts_of = [&](std::uint32_t v) {
-      const ImageNode n = nodes[found[v]];
-      parts.clear();
-      for (std::uint32_t e = starts[v]; e < starts[v + 1]; ++e) {
-        const std::uint32_t w = edges[e];
-        const ImageId child = children[n.first + (n.kind == ImageKind::choice ? e - starts[v] : readAt[v])];
-        if ((sides[w] & bit) != 0) parts.push_back(mixed(w) ? on[k][w] : child);
-      }
-      if (n.kind == ImageKind::seq) {
-        const ImageId part = parts.front();
-        parts.assign(children.begin() + n.first, children.begin() + n.first + n.count);
-        parts[readAt[v]] = part;
-      }
-      return n;
-    };
-    for (std::size_t c = 0; c + 1 < begins.size(); ++c) {
-      const auto members = std::span(order).subspan(begins[c], begins[c + 1] - begins[c]);
-      const std::uint32_t first = members.front();
-      if (!used[first] || (sides[first] & bit) == 0) continue;
-      if (round[c]) {
+    const auto first = members.front();
+    if (!mixed(first)) return;
+    const auto targets = std::span(edges).subspan(starts[first], starts[first + 1] - starts[first]);
+    const bool cyclic = members.size() > 1 || std::ranges::find(targets, first) != targets.end();
+    for (std::uint8_t k = 0; k < 3; ++k) {
+      const auto bit = 1u << k;
+      if (!(joined & bit)) continue;
+      if (cyclic) {
         if (_cycles.contains({found[first], k})) {
-          for (const std::uint32_t v : members) on[k][v] = _cycles.at({found[v], k});
+          for (const auto v : members) on[v][k] = _cycles.at({found[v], k});
           continue;
         }
-        for (const std::uint32_t v : members) {
-          ImageNode made{};
-          made.kind = parts_of(v).kind;
-          made.flags = kSideCycle;
-          made.first = static_cast<ImageId>(children.size());
-          made.count = static_cast<std::uint32_t>(parts.size());
-          on[k][v] = static_cast<ImageId>(nodes.size());
-          _cycles.emplace(std::pair(found[v], k), on[k][v]);
-          nodes.push_back(made);
-          children.resize(children.size() + parts.size());
+        auto next = static_cast<ImageId>(nodes.size());
+        for (const auto v : members) {
+          on[v][k] = next++;
+          _cycles.emplace(std::pair(found[v], k), on[v][k]);
         }
-        for (const std::uint32_t v : members) {
-          parts_of(v);
-          std::ranges::copy(parts, children.begin() + nodes[on[k][v]].first);
-        }
-        continue;
       }
-      const ImageNode n = parts_of(first);
-      on[k][first] = parts.size() == 1 && n.kind == ImageKind::choice ? parts.front() : group(n.kind, parts);
+      for (const auto v : members) {
+        const ImageNode n = nodes[found[v]];
+        parts.clear();
+        for (auto e = starts[v]; e < starts[v + 1]; ++e) {
+          const auto w = edges[e];
+          if (!(sides[w] & bit)) continue;
+          const auto at = n.kind == ImageKind::choice ? e - starts[v] : readAt[v];
+          parts.push_back(mixed(w) ? on[w][k] : children[n.first + at]);
+        }
+        if (n.kind == ImageKind::seq) {
+          const auto child = parts.front();
+          parts.assign(children.begin() + n.first, children.begin() + n.first + n.count);
+          parts[readAt[v]] = child;
+        }
+        if (!cyclic && n.kind == ImageKind::choice && parts.size() == 1) {
+          on[v][k] = parts.front();
+        } else {
+          on[v][k] = group(n.kind, parts);
+          if (cyclic) nodes[on[v][k]].flags = kSideCycle;
+        }
+      }
     }
-  }
-  return {on[0][0], on[1][0], on[2][0]};
+  });
+  return on[0];
 }
 
 bool GrammarImage::folds(std::uint32_t rule) const {

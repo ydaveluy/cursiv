@@ -149,6 +149,27 @@ bool shared_capture_is_defined() {
   }
 }
 
+void the_lexer_distinguishes_all_256_bytes() {
+  GrammarImage image;
+  LexAutomatonBuilder lexer(image);
+  std::array<char, 256> bytes;
+  for (unsigned b = 0; b < bytes.size(); ++b) {
+    bytes[b] = static_cast<char>(b);
+    Terminal token;
+    token.body = static_cast<ImageId>(image.nodes.size());
+    auto& node = image.nodes.emplace_back();
+    node.kind = ImageKind::lit;
+    node.text = {&bytes[b], 1};
+    lexer.add(static_cast<std::uint16_t>(b + 1), token);
+  }
+  const auto dfa = std::move(lexer).build(bytes.size() + 1);
+  CHECK(dfa.nclasses == bytes.size());
+  for (unsigned b = 0; b < bytes.size(); ++b) {
+    const auto& ends = dfa.endings(dfa.next[dfa.nclasses + dfa.classOf[b]]);
+    CHECK(ends.size() == 1 && ends.front().term == b + 1);
+  }
+}
+
 struct OverlappingRuns : cursiv::GrammarSpec {
   struct WS : terminal<some(lit<" "> | lit<"a!">)> {};
   using ignored = WS;
@@ -905,7 +926,7 @@ struct WordPrefixes : cursiv::GrammarSpec {
 // The units emitted for `cfg`, each by its name.
 std::map<std::string, std::string, std::less<>> emitted(const Cfg& cfg, const Packed& tables) {
   std::map<std::string, std::string, std::less<>> units;
-  emit_drive(cfg, tables, {}, [&](std::string_view name, std::initializer_list<std::string_view> text) {
+  emit_drive(cfg, tables, {}, [&](std::string_view name, const std::vector<std::string_view>& text) {
     for (const auto part : text) units[std::string(name)] += part;
   });
   return units;
@@ -1427,6 +1448,7 @@ int main() {
   interned_lists_keep_their_first_place(std::string(64, 'a') + "x", std::string(64, 'a') + "y");
   shared_bracket_choices_keep_each_terminal_once();
   kernel_costs_fit_their_packed_fields();
+  the_lexer_distinguishes_all_256_bytes();
   a_shared_shift_requires_one_trivia_setting();
   every_scope_reads_its_own_trivia();
   scope_levels_grow_linearly();

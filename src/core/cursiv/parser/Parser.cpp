@@ -2,7 +2,6 @@
 
 #include <cassert>
 #include <memory>
-#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -20,33 +19,6 @@ constexpr const char* kNested =
     "cursiv: translatingParser over a parser that already translates; "
     "compose the phases in one translator";
 
-// The tree as the engine wrote it, over the translated text and at its
-// offsets, for the engine's completion; copying its records throws on a stop.
-Cst engine_tree(const Cst& cst, const SourceTranslation& translation,
-                const CancellationToken& cancelToken) {
-  Cst tree(translation.text());
-  CstBuilder builder(tree);
-  CstRun& run = builder.stream();
-  run.reserveRecords(cst.size());
-  {
-    const CstRun::Watch watch(run, cancelToken);
-    for (NodeId id = 0; id < cst.size(); ++id) {
-      run.leaf(0, 0, 0);
-      run.at(id) = cst[id];
-    }
-  }
-  if (cst.size() != 0) translation.toText({&run.at(0), cst.size()});
-  builder.finish(cst.entryRoot(), cst.accepted());
-  std::vector<ParseDiagnostic> repairs(cst.diagnostics().begin(),
-                                       cst.diagnostics().end());
-  translation.toText(std::span(repairs));
-  for (ParseDiagnostic& d : repairs)
-    builder.noteRepair(d.kind, d.element, d.begin, d.end, std::move(d.also),
-                        d.mixedIndent);
-  if (cst.grammar() != nullptr) builder.bindModel(*cst.grammar(), cst.owned());
-  return tree;
-}
-
 class TranslatingParser final : public Parser {
  public:
   TranslatingParser(std::unique_ptr<const Parser> parser,
@@ -61,6 +33,7 @@ class TranslatingParser final : public Parser {
 
   ParseResult parse(std::string_view text,
                     const CancellationToken& cancelToken) const override {
+    throwIfCancelled(cancelToken);
     // Both sides of the map are 32-bit offsets.
     if (text.size() > kMaxDocument)
       throw std::overflow_error(
@@ -90,9 +63,9 @@ class TranslatingParser final : public Parser {
     if (resume < at) return;
     // A caret strictly inside a replaced piece would split its spelling.
     const auto from = translation->translated(at);
-    const auto to = translation->translated(resume);
+    const auto to = at == resume ? from : translation->translated(resume);
     if (from.has_value() && to.has_value())
-      _parser->nextFeaturesAt(engine_tree(cst, *translation, cancelToken),
+      _parser->nextFeaturesAt(CstBuilder::parsedCopy(cst, *translation, cancelToken),
                               *from, *to, out, cancelToken);
   }
 

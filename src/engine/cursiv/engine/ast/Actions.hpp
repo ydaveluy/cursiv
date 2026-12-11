@@ -191,12 +191,7 @@ template <class Src, class H, class Sink>
 CURSIV_ALWAYS_INLINE inline void read_value(AstBuilder& b, NodeId at, Sink&& sink) {
   using R = typename Src::rule;
   using Cv = detail::converter_rule_t<R>;
-  constexpr bool data = [] {
-    if constexpr (std::is_void_v<R>)
-      return false;
-    else
-      return detail::is_data_rule<R>;
-  }();
+  constexpr bool data = detail::is_data_rule<R>;
   // A member of views takes text as it stands: the source's, or what the tree keeps.
   constexpr bool view = std::is_same_v<typename detail::strip_storage<H>::bare, std::string_view>;
   constexpr bool raw = std::is_void_v<Cv> && (view ||
@@ -369,7 +364,11 @@ struct RowWrite<Row<K, T, detail::field_tag<P>, N, Src>> {
     } else {
       using H = typename written_as<typename F::member, X, Src>::type;
       static_assert(!std::is_void_v<H>, "no alternative of the member takes the value written");
-      read_value<Src, H>(b, b.payload(item.record), [&](auto&& value) {
+      // Construct an optional string directly from its text.
+      using Input = std::conditional_t<F::storage == detail::FieldStorage::optional &&
+          std::is_same_v<H, std::string> && !detail::written_converter<H>() &&
+          std::is_void_v<detail::converter_rule_t<typename Src::rule>>, std::string_view, H>;
+      read_value<Src, Input>(b, b.payload(item.record), [&](auto&& value) {
         static_assert(!std::is_same_v<typename detail::strip_storage<H>::bare, std::string_view> ||
                       !std::is_same_v<std::remove_cvref_t<decltype(value)>, std::string>,
                       "a converter returning std::string needs an owning AST property");

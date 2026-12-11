@@ -1447,30 +1447,30 @@ LexDfa LexAutomatonBuilder::build(std::size_t nterms) && {
 }
 
 void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutomaton& dfa) const {
-  // The states read from the starts.
-  std::vector<bool> reached(_states.size(), false);
+  std::vector<ByteSet> edgeSets;
+  bool claims = false;
+  std::vector<bool> reached(_states.size()), live(_states.size());
   {
+    std::vector<std::vector<std::uint32_t>> into(_states.size());
     std::vector<std::uint32_t> open(starts);
     while (!open.empty()) {
-      const std::uint32_t q = open.back();
+      const auto q = open.back();
       open.pop_back();
       if (reached[q]) continue;
       reached[q] = true;
-      for (const Edge& e : _states[q].edges) open.push_back(e.to);
-      open.insert(open.end(), _states[q].eps.begin(), _states[q].eps.end());
+      for (const Edge& e : _states[q].edges) {
+        open.push_back(e.to);
+        into[e.to].push_back(q);
+        edgeSets.push_back(e.on);
+        claims = claims || e.claim != 0;
+      }
+      for (const auto to : _states[q].eps) {
+        open.push_back(to);
+        into[to].push_back(q);
+      }
       for (const Test& t : _states[q].tests) open.push_back(t.to);
     }
-  }
-  // Only paths to an accepting state can contribute a token.
-  std::vector<bool> live(_states.size());
-  {
-    std::vector<std::vector<std::uint32_t>> into(_states.size());
-    for (std::uint32_t q = 0; q < _states.size(); ++q) {
-      if (!reached[q]) continue;
-      for (const Edge& edge : _states[q].edges) into[edge.to].push_back(q);
-      for (const auto to : _states[q].eps) into[to].push_back(q);
-    }
-    std::vector<std::uint32_t> open;
+    // Only paths to an accepting state can contribute a token.
     for (const auto& end : _accepts)
       if (reached[end.first] && !live[end.first]) {
         live[end.first] = true;
@@ -1488,31 +1488,25 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
   }
   // Bytes no edge tells apart are one class; where a lead is read as one
   // that starts no scalar, neither are the bytes that follow leads alike.
-  std::vector<ByteSet> edgeSets;
-  bool claims = false;
-  for (std::size_t q = 0; q < _states.size(); ++q)
-    if (reached[q])
-      for (const Edge& e : _states[q].edges) {
-        edgeSets.push_back(e.on);
-        claims = claims || e.claim != 0;
-      }
   if (claims) {
     edgeSets.push_back(ByteSet::range(0x80, 0x8F));
     edgeSets.push_back(ByteSet::range(0x90, 0x9F));
     edgeSets.push_back(ByteSet::range(0xA0, 0xBF));
   }
   sort_unique(edgeSets);
-  {
-    std::map<std::vector<bool>, std::uint8_t> classes;
+  // Split classes by membership in each set, numbering them by their first byte.
+  dfa.classOf.fill(0);
+  dfa.nclasses = 1;
+  for (const ByteSet& set : edgeSets) {
+    std::array<std::uint16_t, 512> ids{};
+    unsigned count = 0;
     for (unsigned b = 0; b < 256; ++b) {
-      std::vector<bool> key(edgeSets.size());
-      for (std::size_t i = 0; i < edgeSets.size(); ++i) key[i] = edgeSets[i].has(b);
-      dfa.classOf[b] = classes
-                           .try_emplace(std::move(key),
-                                        static_cast<std::uint8_t>(classes.size()))
-                           .first->second;
+      auto& id = ids[2u * dfa.classOf[b] + set.has(b)];
+      if (id == 0) id = static_cast<std::uint16_t>(++count);
+      dfa.classOf[b] = static_cast<std::uint8_t>(id - 1);
     }
-    dfa.nclasses = static_cast<unsigned>(classes.size());
+    dfa.nclasses = count;
+    if (count == 256) break;
   }
   // Per distinct edge set, the classes it holds; per edge, in the order the
   // states hold them, its set; per class, how its bytes follow a lead.
@@ -1710,51 +1704,20 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
     auto node = acceptIds.extract(acceptIds.begin());
     dfa.acceptSets[node.mapped()] = std::move(node.key());
   }
-  next.resize(n * dfa.nclasses, 0);
-
-  // A state no terminal can still end from reads nothing: it is the dead one.
-  {
-    std::vector<std::vector<std::uint32_t>> into(n);
-    for (std::size_t s = 1; s < n; ++s)
-      for (unsigned c = 0; c < dfa.nclasses; ++c)
-        if (const auto to = next[s * dfa.nclasses + c];
-            to != 0 && to != s && (into[to].empty() || into[to].back() != s))
-          into[to].push_back(static_cast<std::uint32_t>(s));
-    std::vector<bool> live(n, false);
-    std::vector<std::uint32_t> reach;
-    for (std::size_t s = 1; s < n; ++s)
-      if (acceptOf[s] != 0) {
-        live[s] = true;
-        reach.push_back(static_cast<std::uint32_t>(s));
-      }
-    while (!reach.empty()) {
-      const std::uint32_t s = reach.back();
-      reach.pop_back();
-      for (const std::uint32_t from : into[s])
-        if (!live[from]) {
-          live[from] = true;
-          reach.push_back(from);
-        }
-    }
-    for (std::uint32_t& to : next)
-      if (!live[to]) to = 0;
-  }
-
   // States no input tells apart are one: those where the same terminals end
   // and that lead, class by class, to states that are one.
   auto part = acceptOf;
-  refine_partition(part, static_cast<std::uint32_t>(dfa.acceptSets.size()), dfa.nclasses, [&](auto add) {
-    for (std::uint32_t s = 0; s < n; ++s)
-      for (unsigned c = 0; c < dfa.nclasses; ++c) add(s, next[std::size_t{s} * dfa.nclasses + c], c);
-  });
+  const auto blocks = refine_partition(part, static_cast<std::uint32_t>(dfa.acceptSets.size()),
+      dfa.nclasses, [&](auto add) {
+        for (std::uint32_t s = 0; s < n; ++s)
+          for (unsigned c = 0; c < dfa.nclasses; ++c) add(s, next[std::size_t{s} * dfa.nclasses + c], c);
+      });
   // The dead state keeps number 0 and the start number 1, a state of its own
   // even where it reads nothing; the others follow in the order first met.
-  std::vector<std::uint32_t> number(n, 0);
   std::vector<std::size_t> representative{0, 1};
   constexpr std::uint32_t kUnnumbered = ~std::uint32_t{0};
-  std::vector<std::uint32_t> numbered(n, kUnnumbered);
+  std::vector<std::uint32_t> numbered(blocks, kUnnumbered);
   numbered[part[0]] = 0;
-  number[1] = 1;
   if (numbered[part[1]] == kUnnumbered) numbered[part[1]] = 1;
   for (std::size_t s = 2; s < n; ++s) {
     std::uint32_t& at = numbered[part[s]];
@@ -1762,7 +1725,6 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
       at = static_cast<std::uint32_t>(representative.size());
       representative.push_back(s);
     }
-    number[s] = at;
   }
   const std::size_t kept = representative.size();
   if (kept >= 0xFFFF) throw Refused("the terminals need more than 65534 lexer states");
@@ -1771,11 +1733,11 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
   for (std::size_t k = 1; k < kept; ++k) {
     const std::size_t s = representative[k];
     for (unsigned c = 0; c < dfa.nclasses; ++c)
-      dfa.next[k * dfa.nclasses + c] = static_cast<std::uint16_t>(number[next[s * dfa.nclasses + c]]);
+      dfa.next[k * dfa.nclasses + c] = static_cast<std::uint16_t>(numbered[part[next[s * dfa.nclasses + c]]]);
     dfa.acceptSet[k] = static_cast<std::uint16_t>(acceptOf[s]);
   }
 
-  for (std::size_t k = 0; k < starts.size(); ++k) starts[k] = number[begun[k]];
+  for (std::size_t k = 0; k < starts.size(); ++k) starts[k] = begun[k] == 1 ? 1 : numbered[part[begun[k]]];
 }
 
 }  // namespace cursiv::engine::gen

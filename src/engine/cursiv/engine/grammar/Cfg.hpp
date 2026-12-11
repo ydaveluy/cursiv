@@ -154,6 +154,12 @@ struct Production {
   [[nodiscard]] std::uint16_t scope_at(std::size_t at) const {
     return scopes.empty() ? region : scopes[at];
   }
+  // First position of the suffix made entirely of the given nonterminals.
+  [[nodiscard]] std::uint32_t nullableSuffix(const std::vector<bool>& nullable) const {
+    auto at = rhs.size();
+    while (at && !is_terminal(rhs[at - 1]) && nullable[index_of(rhs[at - 1])]) --at;
+    return static_cast<std::uint32_t>(at);
+  }
   // Its place among the productions of its nonterminal, or of its fold, where
   // two of them read one text: the lowest is preferred.
   std::uint32_t rank = 0;
@@ -265,15 +271,21 @@ struct Cfg {
   std::vector<std::uint16_t> opens, blocks, closes;
   std::uint16_t newline = 0;
   std::vector<std::uint16_t> lines, newlineIn;
-  // The nonterminals that may read nothing: no terminal, every symbol one
-  // that may.
-  [[nodiscard]] std::vector<bool> nullable() const {
+  // Whether a token other than its scope's end may follow a production.
+  [[nodiscard]] bool allowsFollowingToken(const Production& q) const {
+    const auto end = regions[q.region].end;
+    return q.tests.empty() || std::ranges::any_of(q.tests, [&](const Test& test) {
+      return test.unless || test.ahead.size() != 1 || test.ahead.front() != end;
+    });
+  }
+  // Nonterminals that can read nothing, optionally before a token other than the scope's end.
+  [[nodiscard]] std::vector<bool> nullable(bool beforeToken = false) const {
     std::vector<bool> blank(nonterminals, false);
     std::vector<std::uint32_t> waits(productions.size(), kNone), work;
     std::vector<std::vector<std::uint32_t>> within(nonterminals);
     for (std::uint32_t p = 0; p < productions.size(); ++p) {
       const Production& q = productions[p];
-      if (std::ranges::any_of(q.rhs, [](Symbol s) { return is_terminal(s); })) continue;
+      if ((beforeToken && !allowsFollowingToken(q)) || std::ranges::any_of(q.rhs, is_terminal)) continue;
       waits[p] = static_cast<std::uint32_t>(q.rhs.size());
       for (const Symbol s : q.rhs) within[index_of(s)].push_back(p);
       if (q.rhs.empty() && !blank[q.lhs]) {

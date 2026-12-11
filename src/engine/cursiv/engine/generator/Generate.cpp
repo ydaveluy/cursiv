@@ -8,7 +8,6 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -356,7 +355,7 @@ std::string module_source(const LanguageNames& names) {
 
 namespace fs = std::filesystem;
 
-bool holds(const fs::path& path, std::initializer_list<std::string_view> parts) {
+bool holds(const fs::path& path, const std::vector<std::string_view>& parts) {
   std::ifstream in(path, std::ios::binary);
   char buffer[8192];
   for (std::string_view text : parts)
@@ -437,7 +436,7 @@ struct Outputs {
 #endif
   }
 
-  void write(const fs::path& path, std::initializer_list<std::string_view> text,
+  void write(const fs::path& path, const std::vector<std::string_view>& text,
              std::optional<std::string> original = {}) {
     auto resolved = fs::weakly_canonical(path);
     while (fs::is_symlink(fs::symlink_status(resolved)))
@@ -757,7 +756,7 @@ int generate(GrammarImage& image, const LowerDesc& desc, const LanguageNames& na
     if (std::getenv("CURSIV_CONFLICTS") != nullptr) report_conflicts(who, image, dump, cfg, packed);
     const std::string wrapped = dump_wrapped(dump.text);
     Outputs files;
-    const auto write = [&](const char* name, std::initializer_list<std::string_view> text) {
+    const auto write = [&](const char* name, const std::vector<std::string_view>& text) {
       files.write(fs::path(dir) / name, text);
     };
     emit_drive(cfg, packed, names, write);

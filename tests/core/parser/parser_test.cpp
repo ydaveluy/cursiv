@@ -589,8 +589,16 @@ void run_engine(const Engine& e) {
 }  // namespace
 
 void run() {
-  run_engine(engine(&ttrans::generated::Base::createParser));
-  translations_do_not_nest(&ttrans::generated::Base::createParser);
+  const auto make = &ttrans::generated::Base::createParser;
+  run_engine(engine(make));
+  translations_do_not_nest(make);
+  auto stopped = cursiv::translatingParser(make(), [](std::string_view, cursiv::SourceTranslation&) {
+    CHECK(false && "a cancelled parse must not start translation");
+  });
+  cursiv::CancellationTokenSource source;
+  source.request_stop();
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { (void)stopped->parse("class A;", source.get_token()); }));
 }
 
 }  // namespace source_translation

@@ -789,13 +789,19 @@ std::set<std::uint32_t> record_closes(Cfg& cfg, const std::vector<bool>& reduced
   std::set<std::uint32_t> stamped;
   const std::size_t nnts = cfg.nonterminals;
   const auto children = cfg.withRecordInputs([&] { return record_shapes(cfg, out); });
-  std::vector<std::set<std::uint32_t>> sites(nnts);
-  for (std::size_t nt = 0; nt < nnts; ++nt)
-    for (const PackedGoto& site : out.gotos[nt]) sites[nt].insert(site.entry);
+  out.siteEntries.resize(nnts);
+  for (std::size_t nt = 0; nt < nnts; ++nt) {
+    auto& entries = out.siteEntries[nt];
+    for (const PackedGoto& site : out.gotos[nt])
+      if (entries.empty() || entries.back() != site.entry) entries.push_back(site.entry);
+    sort_unique(entries);
+    if (entries.size() >= GotoCell::kRereads)
+      throw Refused("a rule is called from too many kinds of places");
+  }
   for (std::uint32_t p = 1; p < cfg.productions.size(); ++p) {
     if (!reduced[p]) continue;
     const std::uint32_t own = cfg.productions[p].entry;
-    for (const std::uint32_t site : sites[cfg.productions[p].lhs]) {
+    for (const std::uint32_t site : out.siteEntries[cfg.productions[p].lhs]) {
       if (own != kNone && site != kNone)
         remember_fusion(cfg, out.composed, site, own);
       const std::uint32_t record = out.closed(own, site);
@@ -2131,7 +2137,6 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     }
   };
   Walk w{cfg, p, out, 0, 0, {}, {}};
-  Walk up{cfg, p, out, 0, 0, {}, {}};
   // A target that reduces at once climbs alike on every token where the walk
   // stops on its production or pops it past the site's two frames.
   const auto alike = [&](const PackedState& target) {
@@ -2164,14 +2169,14 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     if (column >= kUncertain) return PrefixPredictions::Climb{0, 0, 1, false};
     auto& walk = site->climbs[column];
     if (walk.steps == PrefixPredictions::kUnread) {
-      up.begin(0, 0, std::span(&from, 1), 0);
-      up.stack.push_back(site->target);
-      up.made.push_back(site->target);
-      up.steps = 1;
+      w.begin(0, 0, std::span(&from, 1), 0);
+      w.stack.push_back(site->target);
+      w.made.push_back(site->target);
+      w.steps = 1;
       PackedAction action;
-      const bool shifted = up.on(t, action) && up.shift(t, action);
-      const bool under = !shifted && up.missing != 0 && up.missing <= 0xFFFF;
-      walk = {under ? up.lhs : 0, static_cast<std::uint16_t>(under ? up.missing : 0), up.steps, shifted};
+      const bool shifted = w.on(t, action) && w.shift(t, action);
+      const bool under = !shifted && w.missing != 0 && w.missing <= 0xFFFF;
+      walk = {under ? w.lhs : 0, static_cast<std::uint16_t>(under ? w.missing : 0), w.steps, shifted};
     }
     return walk;
   };
@@ -2196,6 +2201,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     if (!fresh) return at->second;
     rowUnder.clear();
     const PackedState& next = p.states[r.stack.back()];
+    const auto& columns = one_actions(out.cache, cfg, p, r.stack.back());
     rowShifts.assign(cfg.terminals.size() + 1, 0);
     // Bracket depth after the predicted shifts belongs to the full dispatch.
     if (cfg.newline) rowShifts[cfg.newline] = 1;
@@ -2205,11 +2211,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       // A reread, which stands last, is taken only where the token is not.
       if (action.kind == PackedAction::Kind::reread) continue;
       rowShifts[t] = 1;
-      if (t == kEndOfInput || t == cfg.newline || out.cache.tied[next.mode].test(t) ||
-          (i != 0 && next.actions[i - 1].terminal == t) ||
-          (i + 1 != next.actions.size() && next.actions[i + 1].terminal == t &&
-           next.actions[i + 1].kind != PackedAction::Kind::reread))
-        continue;
+      if (t == kEndOfInput || t == cfg.newline || columns[t] != i) continue;
       if (action.kind == PackedAction::Kind::shift) {
         if (action.gap == kAnyGap) rowShifts[t] = 2;
         continue;
