@@ -125,7 +125,7 @@ inline Token read_prefix(Machine& m, const char* at, std::uint32_t mode,
   }
 }
 
-// After any shared prefix, the arm whose stack alone shifts the token it reads.
+// After any shared prefix, the only arm eligible for the token its reader sees.
 Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms, const PrefixPath* path = nullptr);
 
 // The arm the proved prefixes elect for the cell the machine stopped at.

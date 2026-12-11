@@ -125,9 +125,9 @@ inline constexpr std::uint32_t kNoPlan = ~std::uint32_t{0};
 inline constexpr std::uint32_t kPlanArm = std::uint32_t{1} << 31;
 inline constexpr std::uint32_t kPlanRoute = kPlanArm >> 1;
 
-// The mode one arm reads in and, by terminal, whether its stack shifts it:
-// 0 it reads it not, 1 it reads it without a known shift, 2 it shifts it.
-// An arm of tied terminals names the terminal it takes the token in hand as.
+// One arm's reader mode and token choices. A 0 refuses, a 1 leaves the split
+// open, and a 2 marks a candidate. Tentative choices use a verification route.
+// An arm of tied terminals names the terminal it takes the held token as.
 struct PrefixArm {
   std::uint32_t mode;
   const std::uint8_t* shifts;

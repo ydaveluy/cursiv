@@ -1372,7 +1372,10 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
     prefix_predictions(out, cfg, p, 0, 8, p.states[0].actions, false);
     return out;
   };
-  CHECK(predict().plans.size() == 1);
+  CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanRoute) == 0);
+  p.states[2].actions[0].gap = cursiv::engine::kNoGap;
+  const auto guarded = predict();
+  CHECK(guarded.plans.size() == 1 && (guarded.cells.at(8).fallback & cursiv::engine::kPlanRoute) != 0);
   cfg.newline = 2;
   const auto tied = predict();
   CHECK(tied.cells.empty() && tied.plans.empty() && tied.shifts.empty());
@@ -1380,6 +1383,13 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
   const auto apart = predict();
   CHECK(apart.plans.size() == 1 && apart.shifts.size() == 2);
   for (const auto& [row, id] : apart.shifts) CHECK(row[cfg.newline] == 1);
+
+  cfg.productions.emplace_back();
+  for (auto state : {1, 2})
+    for (auto& a : p.states[state].actions) a = {a.terminal, reduce, 0};
+  CHECK(predict().cells.empty());
+  cfg.newline = 0;
+  CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanRoute) != 0);
 }
 
 void a_repeating_prefix_requires_a_complete_row_on_every_arm() {

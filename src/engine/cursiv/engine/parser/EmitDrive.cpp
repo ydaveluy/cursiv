@@ -2637,10 +2637,15 @@ class Emitter {
     for (const auto& [stack, number] : _prefixes.stacks)
       array("::std::uint32_t", "kStack" + std::to_string(number), stack);
     std::vector<std::string> routes(_prefixes.paths.size());
+    std::string emptyPath;
     for (const auto& [path, number] : _prefixes.paths) {
-      const auto name = std::to_string(number);
+      auto name = std::to_string(number);
       if (path.stack == kNone) {
-        line("constexpr PrefixPath kPath", name, "{};");
+        if (emptyPath.empty()) {
+          emptyPath = name;
+          line("constexpr PrefixPath kPath", name, "{};");
+        }
+        name = emptyPath;
       } else {
         values.clear();
         for (const auto& [mode, terminal] : path.tokens)
