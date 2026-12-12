@@ -148,6 +148,12 @@ void an_indent_resolves_a_cell() {
   const auto engine = tindent::synthetic::generated::Cases::createParser();
   CHECK(parse_with(*engine, "fork a b\n  c\n    d\n  e\nf\n") ==
         "ab(c(d) e) f");
+  for (const bool both : {true, false}) {
+    const auto r = engine->parse(both ? "closings\n b\n  c\nd" : "closings\n b\n  c\n d\ne");
+    CHECK(r.accepted && r.diagnostics.empty());
+    const auto* node = r.valueAs<tvirtual::Node>();
+    CHECK(node && node->first == both && node->second != both);
+  }
   // The longer token stands however many levels closed before it.
   CHECK(parse_with(*engine, "apart p:\n q:\n  q:\n   q:\n    q:\n     t\n s=ab\n+\n") ==
         "(p q(q(q(q(t)))) s)");
