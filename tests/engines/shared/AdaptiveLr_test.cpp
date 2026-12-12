@@ -1489,6 +1489,15 @@ void nested_choices_keep_their_outer_arm() {
   CHECK(wide.paths.empty() && wide.cells.at(10).fallback.readers == 2);
   const auto& distant = wide.plans.begin()->first;
   CHECK(distant.size() == 2 && distant[1].arm == 65 && wide.shifts[distant[1].shifts + 6] == 2);
+  actions.insert(actions.end() - 1, 65535 - distant[1].arm, {1, shift, 8});
+  CHECK(predict().plans.begin()->first.back().arm == 65535);
+  actions.insert(actions.end() - 1, {1, shift, 8});
+  try {
+    (void)predict();
+    CHECK(false);
+  } catch (const Refused& error) {
+    CHECK(std::string_view(error.what()) == "too many arms in a prediction cell");
+  }
   actions.erase(actions.begin() + 1, actions.end() - 1);
   p.states[1].doubted.push_back(1);
   CHECK(predict().cells.empty());
