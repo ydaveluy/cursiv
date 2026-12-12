@@ -1459,6 +1459,9 @@ void indentation_depends_on_the_shift_and_the_next_reader() {
   const auto safe = predict();
   CHECK(safe.cells.contains(8));
   CHECK(safe.shifts[safe.plans.begin()->first.front().shifts] == 1);
+  for (auto& action : p.states[0].actions) action.terminal = cfg.dedent;
+  CHECK(predict().cells.empty());
+  for (auto& action : p.states[0].actions) action.terminal = 1;
   p.endsLine.set(1);
   CHECK(predict().cells.empty());
   p.states[1].indents = false;
@@ -1468,6 +1471,33 @@ void indentation_depends_on_the_shift_and_the_next_reader() {
   p.states[1].mutedMode = kNoMode;
   p.states[2].actions.push_back({7, shift, 3});
   CHECK(predict().cells.empty());
+}
+
+void a_prediction_route_reads_only_lexical_tokens() {
+  Cfg cfg;
+  cfg.terminals.resize(9);
+  cfg.indent = 4;
+  cfg.dedent = 5;
+  cfg.productions.resize(3);
+  for (std::uint32_t i = 0; i < 3; ++i) cfg.productions[i].lhs = i;
+  cfg.productions[2].rhs = {1, 2};
+  Packed p;
+  p.modeCount = 1;
+  p.modeTies.resize(1);
+  p.states.resize(8);
+  p.gotos = {{{0, 1}}, {{0, 2}}, {{1, 5}, {2, 6}}};
+  using enum PackedAction::Kind;
+  p.states[0].actions = {{1, reduce, 0}, {1, reduce, 1}};
+  for (auto state : {1, 2}) p.states[state].actions = {{1, shift, 3}};
+  p.states[3].actions = {{2, shift, 4}, {cfg.indent, shift, 4}, {cfg.dedent, shift, 4}};
+  p.states[4].reduce = 2;
+  p.states[5].actions = {{7, shift, 7}};
+  p.states[6].actions = {{8, shift, 7}};
+  PrefixPredictions out(p);
+  prefix_predictions(out, cfg, p, 0, 0, p.states[0].actions, false);
+  CHECK(out.paths.size() == 1);
+  const auto& tokens = out.paths.begin()->first.tokens;
+  CHECK(tokens.size() == 1 && tokens.front()[1] == 2);
 }
 
 void a_uniform_goto_can_predict_below_the_known_stack() {
@@ -1715,6 +1745,7 @@ int main() {
   a_gated_token_splits_the_contexts_it_follows_in();
   a_shared_reader_needs_a_terminal_that_separates_its_arms();
   indentation_depends_on_the_shift_and_the_next_reader();
+  a_prediction_route_reads_only_lexical_tokens();
   a_uniform_goto_can_predict_below_the_known_stack();
   nested_choices_keep_their_outer_arm();
   a_repeating_prefix_requires_a_complete_row_on_every_arm();

@@ -2014,7 +2014,8 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
   // Reread arms are decided on the held token. Other arms reach a new reader.
   const bool rereads = actions.back().kind == PackedAction::Kind::reread;
   const auto terminal = actions.front().terminal;
-  if (terminal == kEndOfInput) return;
+  // The runtime starts a prediction only after a nonempty held token.
+  if (terminal == kEndOfInput || terminal == cfg.dedent) return;
   if (out.cache.tied.empty()) {
     out.cache.tied.assign(p.modeCount, Bits(cfg.terminals.size() + 1));
     for (std::uint16_t mode = 0; mode < p.modeCount; ++mode)
@@ -2452,7 +2453,8 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         } else if (left == right && pair.stacks[0] != pair.stacks[1] && seen.insert(left).second &&
                    pair.prefix.size() < kWalkSteps) {
           for (const auto& a : p.states[left].actions) {
-            if (a.terminal == kEndOfInput || a.terminal == cfg.newline || a.kind != PackedAction::Kind::shift) continue;
+            if (a.kind != PackedAction::Kind::shift || a.terminal == kEndOfInput || a.terminal == cfg.newline ||
+                a.terminal == cfg.indent || a.terminal == cfg.dedent) continue;
             Pair next = pair;
             if (!advance(next, a.terminal, {})) continue;
             next.prefix.push_back({p.states[left].mode, a.terminal});

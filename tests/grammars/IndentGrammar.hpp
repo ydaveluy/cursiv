@@ -586,7 +586,13 @@ struct G : joined::Words {
 
 namespace synthetic {
 struct Cases : G {
+  struct FirstLine : rule<flag<&tvirtual::Node::first>(ref<NEWLINE>)> {};
+  struct SecondLine : rule<flag<&tvirtual::Node::second>(ref<NEWLINE>)> {};
+  static constexpr auto closings = ref<NEWLINE> + indent + lit<"b"> + ref<NEWLINE> + indent + lit<"c"> +
+      ((ref<FirstLine> + dedent + dedent + lit<"d">) |
+       (ref<SecondLine> + dedent + lit<"d"> + ref<NEWLINE> + dedent + lit<"e">));
   struct Case : rule<ref<G::Case> | (kw<"fork"> + ref<fork::G::Root>) |
+                     (kw<"closings"> + closings) |
                      (kw<"tied"> + ref<tied::G::Root>) |
                      (kw<"dotted"> + ref<dotted::G::Root>) |
                      (kw<"heads"> + ref<heads::G::Root>) |
