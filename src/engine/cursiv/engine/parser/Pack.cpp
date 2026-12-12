@@ -2193,13 +2193,12 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
           const bool walked = shift(t, action) && reader();
           if (!reads_once()) return false;
           if (walked) {
-            const auto& state = p.states[stack.back()];
-            if (state.whole || state.mutedMode != kNoMode) return false;
+            if (const auto& state = p.states[stack.back()]; state.whole || state.mutedMode != kNoMode) return false;
             leaves.emplace_back(origin, stack);
           } else if (column != kNone) {
             const auto choices = fork(t);
             if (choices.empty() || !forks.first(stack.back())) return false;
-            pending.push_back({stack, choices, steps});
+            pending.emplace_back(stack, choices, steps);
           }
         }
       }
@@ -2346,7 +2345,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     return store_plan() | (replay ? kPlanReplay : 0u);
   };
   // Probe the next token in every reader a nested split can reach.
-  const auto nested_plan = [&]() -> std::uint32_t {
+  const auto nested_plan = [&] {
     Walk::Leaves leaves;
     VisitMarks forks;
     for (std::uint32_t origin = 0; origin < actions.size(); ++origin)
@@ -2374,8 +2373,8 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     for (const auto& [mode, row] : modes)
       for (std::size_t t = 0; t < row.size(); ++t)
         if (row[t].unique()) choices[t].add(row[t].origin, 2);
-    const auto shared = std::ranges::count(choices, kUncertain, &Choice::origin);
-    if (std::ranges::count_if(choices, &Choice::unique) <= shared) return kNone;
+    if (const auto shared = std::ranges::count(choices, kUncertain, &Choice::origin);
+        std::ranges::count_if(choices, &Choice::unique) <= shared) return kNone;
     for (const auto& [mode, row] : modes)
       for (std::size_t t = 0; t < row.size(); ++t)
         if (row[t].shift && !row[t].unique()) choices[t].origin = kUncertain;
