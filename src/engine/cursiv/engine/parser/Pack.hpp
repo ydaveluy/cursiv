@@ -374,8 +374,7 @@ struct PrefixPredictions {
     auto operator<=>(const Path&) const = default;
   };
   std::map<Path, std::uint32_t> paths;
-  // A cell's plan by the state `depth` frames down: `fallback`, but where
-  // `contexts` holds another; kNone for none.
+  // The state `depth` frames down selects a plan or takes the fallback. An empty plan defers.
   struct Decision {
     std::uint32_t depth = 0;
     PrefixPlan fallback;
