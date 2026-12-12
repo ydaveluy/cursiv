@@ -27,8 +27,8 @@ struct Routes {
   // reading goes down as it reads on again.
   struct Again {
     State<Explorer>* step = nullptr;
-    NodeCount at = 0;
     const char* p = nullptr;
+    NodeCount at = 0;
     std::uint32_t pin = kNoStack;
   };
   struct Entry {
@@ -36,6 +36,7 @@ struct Routes {
     std::uint32_t arm;
     TextOffset invented;
     Again again;
+    std::uint32_t path = kNoStack;
   };
   std::vector<Entry> entries;
 

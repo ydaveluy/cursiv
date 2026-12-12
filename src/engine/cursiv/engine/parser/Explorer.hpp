@@ -51,12 +51,8 @@ class Cactus {
   // are then nodes too, each by its place: a reading stands on that stack
   // with none of its frames copied.
   void clear(std::span<const Frame> stack = {}, std::span<const std::uint32_t> above = {}) {
-    _slotBase += static_cast<std::uint32_t>(_nodes.size());
-    if (_slotBase >= kSlotWrap) [[unlikely]] {
-      std::ranges::fill(_slots, 0u);
-      _slotBase = 1;
-    }
-    forget();
+    forget(_slots, _slotBase, _nodes.size());
+    forget(_front, _frontBase, _nodes.size());
     _waited.clear();
     _kept = 0;
     _nodes.clear();
@@ -174,7 +170,7 @@ class Cactus {
   // The readings take a token each from here: the nodes made from now on are
   // those a node may still come to stand with.
   void round() {
-    forget();
+    forget(_front, _frontBase, _nodes.size());
     _waited.clear();
     _fresh = _base + static_cast<std::uint32_t>(_nodes.size());
     _seen.clear();
@@ -313,12 +309,12 @@ class Cactus {
   [[nodiscard]] static std::uint32_t place_of(const Node& n);
   [[nodiscard]] static std::uint32_t place_with(std::uint32_t first, std::uint32_t parent);
   [[gnu::cold]] CURSIV_NOINLINE void grow(bool front, std::size_t size);
-  // Empties `_front`.
-  void forget() {
-    _frontBase += static_cast<std::uint32_t>(_nodes.size());
-    if (_frontBase >= kSlotWrap) [[unlikely]] {
-      std::ranges::fill(_front, 0u);
-      _frontBase = 1;
+  // Advance the origin past all entries from the previous search or round.
+  static void forget(std::vector<std::uint32_t>& slots, std::uint32_t& base, std::size_t count) {
+    if (count < kSlotWrap - base) [[likely]] base += static_cast<std::uint32_t>(count);
+    else {
+      std::ranges::fill(slots, 0u);
+      base = 1;
     }
   }
   std::uint32_t intern_node(std::uint32_t state, std::uint32_t parent, std::uint32_t depth,

@@ -5,7 +5,6 @@
 #include <bit>
 #include <iterator>
 #include <map>
-#include <memory>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -21,37 +20,16 @@ namespace cursiv::engine {
 
 namespace {
 
-// A reading ahead, read on where it stands a token at a time: its explorer,
-// which holds the split action it has not derived yet.
-struct Ahead : Explorer {
-  Ahead(Machine& text, Cactus& stacks, const Reading& from, Routes& routes)
-      : Explorer(text, stacks, from, {.routes = &routes}) {}
-
-  // Its last choice, or kNoStack to recover the plan from the graph.
-  std::uint32_t path = kNoStack;
-  // The text is read to its end; it took a token that is no indentation in
-  // the round under way.
-  bool done = false;
-  bool stepped = false;
-  // The step it takes first and the way it goes down, where a way down or a
-  // split made it.
-  Routes::Again again{};
+// A reading at a token boundary and its choices since the search began.
+struct Ahead : Reading {
+  std::uint32_t arm = kNoStack, path = kNoStack;
+  TextOffset invented = 0;
+  bool done = false, stepped = false;
 
   struct Trace {
     std::uint32_t node, arm, path;
   };
   Trace trace() const { return {node, arm, path}; }
-
-  // Takes a token, its step begun as a reading just made begins it.
-  Exit take() {
-    fresh = left = kids = 0;
-    solid = false;
-    events = 0;
-    const Exit exit = step_down(*this, again);
-    again.step = nullptr;
-    again.pin = kNoStack;
-    return exit;
-  }
 };
 
 }  // namespace
@@ -507,7 +485,7 @@ bool Explorer::parted(State<Explorer>* again, const char* p, NodeCount cell, con
   const std::uint32_t pending = (events & kParted) != 0 ? routes.arm : arm;
   for (const std::uint32_t pin : routes.forks)
     routes.entries.push_back({{routes.top, resume, at, {tokenEnd, tokenHead}, indented}, pending,
-                              invented, {again, cell, p, pin}});
+                              invented, {again, p, cell, pin}});
   routes.forks.clear();
   routes.path.clear();
   routes.inspected = false;
@@ -525,7 +503,7 @@ bool Explorer::parted(State<Explorer>* again, const char* p, NodeCount cell, con
       routes.entries.push_back(
           {{from, 2 * stand.state + holds, text.src + stand.at,
             holds ? Token{text.src + stand.heldEnd, stand.held} : Token{nullptr, 0}, stand.indent},
-           kNoStack, stand.invented, {nullptr, 0, nullptr, pin}});
+           kNoStack, stand.invented, {.pin = pin}});
     };
     reread(late.first, {});
     stacks.walks(late.first, reread);
@@ -538,38 +516,28 @@ bool Explorer::parted(State<Explorer>* again, const char* p, NodeCount cell, con
 
 namespace {
 
-// The readings one reading forks into as it takes its token, by their places,
-// the one opened last read first. A fallback is read until it leaves its
-// split or returns to the same stack and token without advancing.
+// A fallback stays active until its last branch leaves the pending stack.
 struct Forks {
-  static constexpr std::uint32_t kLeave = ~std::uint32_t{0};
-  std::vector<std::uint32_t> open;
-
   void clear() {
-    open.clear();
     _active.clear();
     _entered.clear();
   }
-  // Whether the fallback of the split `r` stands at, of actions from `first`,
-  // is not read already: it is left once what opens after it is read.
-  bool enter(const Reading& r, std::uint32_t first) {
+  bool enter(const Reading& r, std::uint32_t first, std::size_t pending) {
     const auto [site, fresh] = _active.insert(r.site(first));
-    if (!fresh) return false;
-    _entered.push_back(site);
-    open.push_back(kLeave);
-    return true;
+    if (fresh) _entered.emplace_back(pending, site);
+    return fresh;
   }
-  bool pending() {
-    for (; !open.empty() && open.back() == kLeave; open.pop_back()) {
-      _active.erase(_entered.back());
+  bool pending(std::size_t count) {
+    while (!_entered.empty() && _entered.back().first == count) {
+      _active.erase(_entered.back().second);
       _entered.pop_back();
     }
-    return !open.empty();
+    return count != 0;
   }
 
  private:
   std::set<SplitSite> _active;
-  std::vector<std::set<SplitSite>::iterator> _entered;
+  std::vector<std::pair<std::size_t, std::set<SplitSite>::iterator>> _entered;
 };
 
 // A derivation and the level reached in its unit chain. An original frame has no way.
@@ -1216,11 +1184,9 @@ class Election {
 struct Machine::Lookahead {
   explicit Lookahead(const Machine& text) : election(text, stacks) {
     // Room for the readings of a common split, taken at once.
-    readings.reserve(8);
     live.reserve(8);
     next.reserve(8);
-    spare.reserve(8);
-    forks.open.reserve(8);
+    routes.entries.reserve(8);
   }
 
   struct Lexed {
@@ -1232,10 +1198,7 @@ struct Machine::Lookahead {
 
   Cactus stacks;
   Election election;
-  // The readings, each read on in its place; the places of those of the round
-  // and of the next, and the places free to take.
-  std::vector<Ahead> readings;
-  std::vector<std::uint32_t> live, next, spare;
+  std::vector<Ahead> live, next;
   Forks forks;
   // The ways down the stack and the tokens shared by their lexer modes.
   Routes routes;
@@ -1281,7 +1244,7 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
              Owed* owed) {
   const Tables& t = text.t;
   if (text.lookahead == nullptr) text.lookahead = new Machine::Lookahead(text);
-  auto& [stacks, election, readings, live, next, spare, forks, routes, tokens, took, falls, stood,
+  auto& [stacks, election, live, next, forks, routes, tokens, took, falls, stood,
          walked, walk, furthest] = *text.lookahead;
   stacks.clear(stack, above);
   const std::uint32_t top = stacks.base() - 1;
@@ -1306,107 +1269,76 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
   std::uint8_t due = 0;
   // The places real tokens were first taken from.
   std::size_t shifts = 0;
-  readings.clear();
   live.clear();
-  spare.clear();
   took.clear();
   forks.clear();
   routes.entries.clear();
   election.clear(static_cast<TextOffset>(at - text.src));
-  // The place of a reading made to read on from `from`, which is none of them.
-  const auto begun = [&](const Reading& from) {
-    if (spare.empty()) {
-      readings.emplace_back(text, stacks, from, routes);
-      return static_cast<std::uint32_t>(readings.size() - 1);
-    }
-    const std::uint32_t place = spare.back();
-    spare.pop_back();
-    std::construct_at(&readings[place], text, stacks, from, routes);
-    return place;
-  };
-  for (std::uint32_t arm = 0; arm < count; ++arm) {
-    Ahead& r = readings[live.emplace_back(begun({top, first + arm, at, tok, indented}))];
-    r.arm = r.path = stacks.choose(first + arm, kNoStack, kNoStack);
+  for (std::uint32_t arm = first; arm < first + count; ++arm) {
+    const auto choice = stacks.choose(arm, kNoStack, kNoStack);
+    live.push_back({{top, arm, at, tok, indented}, choice, choice});
   }
   for (auto& group : falls) group.clear();
   for (;;) {
     // The readings furthest back take a token each; the others wait.
     const char* back = nullptr;
-    for (const std::uint32_t place : live)
-      if (const Ahead& r = readings[place]; !r.done && (back == nullptr || r.at < back)) back = r.at;
+    for (const Ahead& r : live)
+      if (!r.done && (back == nullptr || r.at < back)) back = r.at;
     next.clear();
     // Of the readings refused in the round, one that stands at a caret first,
     // then the one that read furthest.
-    std::uint32_t fallen = kNoStack;
+    const char* fallen = nullptr;
     std::erase_if(took, [&](Token u) { return text.src + u.begin(text) < back; });
     stacks.round();
-    for (const std::uint32_t place : live)
-      if (const Ahead& r = readings[place]; !r.done && r.at != back) stacks.wait(r.node);
-    for (const std::uint32_t place : live) {
-      if (Ahead& waits = readings[place]; waits.done || waits.at != back) {
-        waits.stepped = false;
-        next.push_back(place);
+    for (const Ahead& r : live)
+      if (!r.done && r.at != back) stacks.wait(r.node);
+    for (const Ahead& from : live) {
+      if (from.done || from.at != back) {
+        next.emplace_back(from).stepped = false;
         continue;
       }
-      // One reading takes its token, with those it forks into: from the
-      // actions of the splits it meets, and down the other ways of the nodes
-      // that stand for others.
-      auto& open = forks.open;
       routes.pins.clear();
-      for (std::uint32_t taking = place;;) {
+      Explorer x(text, stacks, from, {.routes = &routes});
+      x.arm = from.arm;
+      x.invented = from.invented;
+      auto path = from.path;
+      Routes::Again again{};
+      for (;;) {
         throwIfCancelled(text.stop);
-        Exit exit = readings[taking].take();
-        for (const Routes::Entry& way : routes.entries) {
-          Ahead& other = readings[open.emplace_back(begun(way.reading))];
-          other.arm = way.arm;
-          other.invented = way.invented;
-          other.again = way.again;
-        }
-        routes.entries.clear();
-        Ahead& r = readings[taking];
+        x.fresh = x.left = x.kids = 0;
+        x.solid = false;
+        x.events = 0;
+        Exit exit = step_down(x, again);
+        const Ahead::Trace trace{x.node, x.arm, path};
         const Followed arms = exit == Exit::split
-                                  ? followed(text, stacks, r, r.arms, r.armCount, r.rereads)
+                                  ? followed(text, stacks, x, x.arms, x.armCount, x.rereads)
                                   : Followed{};
-        if (arms.fallback && !forks.enter(r, r.arms)) exit = Exit::joined;
+        if (arms.fallback && !forks.enter(x, x.arms, routes.entries.size())) exit = Exit::joined;
         // A forced reread owns only the forced prefix up to the next decision.
         if (count == 1 && (exit == Exit::joined || !arms.fallback || arms.end - arms.begin != 1)) {
-          if (exit != Exit::joined) election.plan(r.trace(), plan);
+          if (exit != Exit::joined) election.plan(trace, plan);
           return;
         }
         if (exit == Exit::refused) {
-          falls[round].push_back(r.trace());
+          falls[round].push_back(trace);
           due = kValidateShifts;
-          if (fallen == kNoStack) {
-            fallen = taking;
-          } else {
-            const Ahead& best = readings[fallen];
-            const bool caret = r.tok.terminal() == text.ended;
-            const bool before = best.tok.terminal() == text.ended;
-            const bool better = (caret && !before) || (caret == before && r.at > best.at);
-            spare.push_back(better ? std::exchange(fallen, taking) : taking);
+          const bool caret = x.tok.terminal() == text.ended;
+          const bool bestCaret = elected.tok.terminal() == text.ended;
+          if (!fallen || (caret != bestCaret ? caret : x.at > fallen)) {
+            elected = {trace, x.tok};
+            fallen = x.at;
           }
         } else if (exit == Exit::split) {
-          // A split met on the way: a reading goes on from each action.
-          const Reading from = r.reading();
-          const std::uint32_t path = stacks.revision() ? kNoStack : r.path;
-          const std::uint32_t pending = r.arm;
-          const TextOffset invented = r.invented;
+          if (stacks.revision()) path = kNoStack;
           for (std::uint32_t arm = arms.end; arm-- > arms.begin;) {
-            Ahead& branch = readings[open.emplace_back(begun(from))];
-            branch.resume = arm;
-            branch.arm = stacks.choose(arm, path, pending);
-            branch.invented = invented;
-            if (path != kNoStack) branch.path = branch.arm;
-            // An action taken as a reading reads on again goes down the same way.
-            branch.again.pin = routes.last();
+            const auto choice = stacks.choose(arm, path, x.arm);
+            x.resume = arm;
+            routes.entries.push_back({x.reading(), choice, x.invented, {.pin = routes.last()},
+                                      path != kNoStack ? choice : kNoStack});
           }
-          spare.push_back(taking);
-        } else if (exit == Exit::joined) {
-          spare.push_back(taking);
-        } else {
-          r.done = exit == Exit::accepted;
-          r.stepped = false;
-          const Token taken = r.taken;
+        } else if (exit != Exit::joined) {
+          auto& r = next.emplace_back(x.reading(), x.arm, path, x.invented, exit == Exit::accepted);
+          const Token taken = x.taken;
           // Tokens taken apart from one place are the lexer's to choose between.
           if (!r.done && taken.end != text.src + taken.begin(text)) {
             r.stepped = taken.terminal() != t.indentTerminal;
@@ -1419,33 +1351,32 @@ void resolve(Machine& text, std::span<const Frame> stack, std::span<const std::u
               election.readApart(taken.begin(text) + r.invented);
             }
           }
-          next.push_back(taking);
         }
-        if (!forks.pending()) break;
-        taking = open.back();
-        open.pop_back();
+        if (!forks.pending(routes.entries.size())) break;
+        const auto& branch = routes.entries.back();
+        x.reading() = branch.reading;
+        x.arm = branch.arm;
+        x.invented = branch.invented;
+        path = branch.path;
+        again = branch.again;
+        routes.entries.pop_back();
       }
     }
     live.swap(next);
     if (live.size() > 1) {
       // Keep the elected reading among those that reached the end of the text.
-      const auto first = std::ranges::find_if(live, [&](auto place) { return readings[place].done; });
+      const auto first = std::ranges::find_if(live, &Ahead::done);
       if (first != live.end()) {
-        const auto end = std::remove_if(first + 1, live.end(), [&](std::uint32_t place) {
-          if (!readings[place].done) return false;
-          if (election.before(readings[place].node, readings[*first].node)) std::swap(*first, place);
-          spare.push_back(place);
+        const auto end = std::remove_if(first + 1, live.end(), [&](const Ahead& other) {
+          if (!other.done) return false;
+          if (election.before(other.node, first->node)) *first = other;
           return true;
         });
         live.erase(end, live.end());
       }
     }
-    if (live.empty()) {
-      if (fallen != kNoStack) elected = {readings[fallen].trace(), readings[fallen].tok};
-      break;
-    }
-    if (fallen != kNoStack) spare.push_back(fallen);
-    const Ahead& left = readings[live.front()];
+    if (live.empty()) break;
+    const Ahead& left = live.front();
     elected = {left.trace(), left.tok};
     if (left.stepped && due != 0) {
       if (++round == falls.size()) round = 0;

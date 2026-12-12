@@ -1088,7 +1088,9 @@ void a_refused_lexical_tie_can_be_retried() {
 
 void a_refused_forest_derivation_can_be_retried() {
   using namespace cursiv::engine;
-  for (bool sibling : {false, true}) {
+  for (const unsigned width : {0u, 1u, 2u, 3u, 4u, 255u}) {
+    const bool sibling = width == 0;
+    const unsigned ways = std::max(width, 1u);
     for (int step = 0;; ++step) {
       Cactus graph;
       const std::array<Frame, 2> frames{};
@@ -1097,21 +1099,22 @@ void a_refused_forest_derivation_can_be_retried() {
         return graph.push(7, parent, {4}, 0, Cactus::kNoHeldEnd, {.production = production}, 0);
       };
       const auto first = push(0, 1).node;
+      for (unsigned i = 1; i < ways; ++i) push(0, i + 1);
       const auto original = graph.ways(first);
       Routes routes;
       (void)graph.down(first, 1, &routes);
       fail_allocation(step);
       try {
-        (void)push(sibling, 2);
+        (void)push(sibling, ways + 1);
       } catch (const std::bad_alloc&) {
         failAfter.store(-1);
-        CHECK(graph.size() == 1 && graph.revision() == 0 && graph.grown().empty());
+        CHECK(graph.size() == 1 && graph.revision() == ways - 1 && graph.grown().empty());
         CHECK(graph.ways(first) == original);
-        const auto retried = push(sibling, 2);
+        const auto retried = push(sibling, ways + 1);
         CHECK((retried.node == first) != sibling && retried.met);
-        CHECK(graph.way(graph.ways(retried.node)).production == 2);
-        CHECK(push(sibling, 2).node == retried.node);
-        CHECK(graph.size() == (sibling ? 2u : 1u) && graph.revision() == (sibling ? 0u : 1u));
+        CHECK(graph.way(graph.ways(retried.node)).production == ways + 1);
+        CHECK(push(sibling, ways + 1).node == retried.node);
+        CHECK(graph.size() == (sibling ? 2u : 1u) && graph.revision() == (sibling ? 0u : ways));
         if (sibling) {
           CHECK(graph.grown().size() == 1);
           CHECK(graph.grown().front().first == first && graph.grown().front().node == retried.node);
