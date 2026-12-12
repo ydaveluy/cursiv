@@ -932,6 +932,31 @@ std::map<std::string, std::string, std::less<>> emitted(const Cfg& cfg, const Pa
   return units;
 }
 
+struct SmallMatcherTie : cursiv::GrammarSpec {
+  struct Nest : terminal<lit<"a"> + option(ref<Nest>) + lit<"z">> {};
+  struct Any : terminal<some(cr<"a-e">) + !lit<"z">> {};
+  struct Root : rule<ref<Nest> | ref<Any> | some(cr<"aA">) | some(cr<"bB">) |
+                     some(cr<"cC">) | some(cr<"dD">) | some(cr<"eE">)> {};
+  using entry = Root;
+};
+
+void first_bytes_prune_small_matcher_ties() {
+  auto image = grammar_image<View<SmallMatcherTie>>();
+  auto cfg = lower(image, kLowerDesc<SmallMatcherTie>);
+  auto tables = plain_tables(image, cfg);
+  const auto checks = [&] { return emitted(cfg, tables).at("Transitions.cpp"); };
+  const auto pruned = checks();
+  // A covers three candidates, B through E cover two, and Any covers all seven.
+  const auto has = [](const std::string& code, unsigned width) {
+    return code.find("," + std::to_string(width) + ",0,0,::cursiv::engine::TieCheck::grouped") !=
+           std::string::npos;
+  };
+  CHECK(has(pruned, 5) && has(pruned, 4) && has(pruned, 7));
+  for (auto& starts : tables.firstClasses) starts.set(0);
+  const auto shared = checks();
+  CHECK(has(shared, 7) && !has(shared, 4) && !has(shared, 5));
+}
+
 std::size_t prefix_lexer_size(unsigned count) {
   auto image = grammar_image<View<WordPrefixes>>();
   auto cfg = lower(image, kLowerDesc<WordPrefixes>);
@@ -1372,14 +1397,25 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
     prefix_predictions(out, cfg, p, 0, 8, p.states[0].actions, false);
     return out;
   };
-  CHECK(predict().plans.size() == 1);
+  CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanReplay) == 0);
+  p.states[2].actions[0].gap = cursiv::engine::kNoGap;
+  const auto guarded = predict();
+  CHECK(guarded.plans.size() == 1 && (guarded.cells.at(8).fallback & cursiv::engine::kPlanReplay) != 0);
   cfg.newline = 2;
   const auto tied = predict();
   CHECK(tied.cells.empty() && tied.plans.empty() && tied.shifts.empty());
   p.states[1].actions.push_back({4, shift, 3});
   const auto apart = predict();
-  CHECK(apart.plans.size() == 1 && apart.shifts.size() == 2);
-  for (const auto& [row, id] : apart.shifts) CHECK(row[cfg.newline] == 1);
+  CHECK(apart.plans.size() == 1 && apart.shifts.size() == 2 * (cfg.terminals.size() + 1));
+  for (std::size_t i = cfg.newline; i < apart.shifts.size(); i += cfg.terminals.size() + 1)
+    CHECK(apart.shifts[i] == 1);
+
+  cfg.productions.emplace_back();
+  for (auto state : {1, 2})
+    for (auto& a : p.states[state].actions) a = {a.terminal, reduce, 0};
+  CHECK(predict().cells.empty());
+  cfg.newline = 0;
+  CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanReplay) != 0);
 }
 
 void a_repeating_prefix_requires_a_complete_row_on_every_arm() {
@@ -1404,9 +1440,9 @@ void a_repeating_prefix_requires_a_complete_row_on_every_arm() {
   const auto check = [&](unsigned shift) {
     PrefixPredictions out(p);
     prefix_predictions(out, cfg, p, 0, 8, p.states[0].actions, false);
-    CHECK(out.shifts.size() == 2);
+    CHECK(out.shifts.size() == 2 * (cfg.terminals.size() + 1));
     CHECK(out.readers.size() == (shift == 3 ? 2u : 0u));
-    for (const auto& [row, id] : out.shifts) CHECK(row[3] == shift);
+    for (std::size_t i = 3; i < out.shifts.size(); i += cfg.terminals.size() + 1) CHECK(out.shifts[i] == shift);
   };
   check(3);
   cfg.productions.back().opening = 1;
@@ -1471,6 +1507,7 @@ int main() {
   CHECK((shared_capture_is_defined<first | second>()));
   CHECK((!shared_capture_is_defined<first | missing>()));
   CHECK((!shared_capture_is_defined<missing | first>()));
+  first_bytes_prune_small_matcher_ties();
   overlapping_runs_keep_their_own_matcher_entry(false);
   overlapping_runs_keep_their_own_matcher_entry(true);
   an_unbounded_condition_is_read_by_one_matcher_thread();

@@ -5,6 +5,7 @@
 #include <array>
 #include <bit>
 #include <compare>
+#include <format>
 #include <functional>
 #include <map>
 #include <optional>
@@ -766,7 +767,7 @@ class Emitter {
            ", {kLexWin, kWinBlocks + ", _p.winOf[mode], "}, kLexOnward + ", _p.onwardOf[mode], "},");
     for (const auto& [mode, row, exit] : readers)
       line("  {[](Machine& m, const char* at, ::std::uint32_t) { return read_prefix(m, at, ", mode,
-           ", kPrefixShifts + ", prefix_row(row), ", ", exit, "); }, {}, nullptr},");
+           ", kPrefixShifts + ", row, ", ", exit, "); }, {}, nullptr},");
     line("};");
     line("");
     line("constexpr Tables make_tables() {");
@@ -1939,6 +1940,12 @@ class Emitter {
     // Tied terminals try their ordinary actions before a matching terminal's
     // lexical fallback. A shared action can leave the terminal for a later state.
     std::map<std::pair<std::vector<std::uint16_t>, bool>, TieCheck> branches;
+    const auto retries_token = [&](std::uint16_t t) {
+      const auto c = plain.find(t);
+      return c != plain.end() && c->second.step == kSplit &&
+             std::ranges::equal_range(actions, t, {}, &PackedAction::terminal).back().kind ==
+                 PackedAction::Kind::reread;
+    };
     const auto branch = [&](const std::vector<std::uint16_t>& terminals, bool later) {
       const auto [it, fresh] = branches.try_emplace({terminals, later});
       if (fresh) {
@@ -1973,10 +1980,7 @@ class Emitter {
             }
         std::vector<std::uint16_t> retries;
         for (const auto t : terminals)
-          if (const auto c = plain.find(t); c != plain.end() && c->second.step == kSplit &&
-              std::ranges::equal_range(actions, t, {}, &PackedAction::terminal).back().kind ==
-                  PackedAction::Kind::reread)
-            retries.push_back(t);
+          if (retries_token(t)) retries.push_back(t);
         if (retries.size() == terminals.size()) {
           arm(ArmToken::held, {.value = s, .step = kRetryTie});
         } else if (!retries.empty()) {
@@ -2015,16 +2019,30 @@ class Emitter {
       // the terminals the state acts on that rank alike may read its text too.
       for (auto group = ties.matched.rbegin(); group != ties.matched.rend(); ++group) {
         const auto& [rank, alike] = *group;
-        TieCheck made = branch(alike, false);
-        made.kind = TieCheck::grouped;
-        if (std::ranges::any_of(alike, [&](auto t) { return _p.mixed[t]; })) {
-          made.kind = TieCheck::ranked;
-          made.test = rank;
-        }
-        const auto at = check(made);
-        for (const std::uint16_t terminal : alike) {
+        const bool rereads = std::ranges::any_of(alike, retries_token);
+        const bool ranked = std::ranges::any_of(alike, [&](auto t) { return _p.mixed[t]; });
+        std::map<std::uint32_t, std::size_t> checks;
+        for (const auto terminal : alike) {
+          std::vector<std::uint16_t> peers;
+          std::size_t refused = 0;
+          if (!rereads) {
+            for (const auto other : alike) {
+              if (other != terminal && _p.solo[other] != kNoMode &&
+                  !_p.firstClasses[terminal].intersects(_p.firstClasses[other])) {
+                // Recovery keeps the first refused arm and their common prefix.
+                if (refused >= 2) continue;
+                refused += on(state, other).size();
+              }
+              peers.push_back(other);
+            }
+          }
+          TieCheck tied = branch(rereads ? alike : peers, false);
+          tied.kind = ranked ? TieCheck::ranked : TieCheck::grouped;
+          if (ranked) tied.test = rank;
+          const auto [it, fresh] = checks.try_emplace(tied.first, _ties.size());
+          if (fresh) check(tied);
           _matchTied.insert(terminal);
-          ask(terminal, kTie, at);
+          ask(terminal, kTie, it->second);
         }
       }
       for (const auto& [id, later] : ties.dfa | std::views::reverse) {
@@ -2608,53 +2626,44 @@ class Emitter {
   // Whether the drive predicts any cell's arm.
   bool predicts() const { return !_prefixes.cells.empty() || !_guards.empty(); }
 
-  std::size_t prefix_row(std::uint32_t id) const { return id * (_cfg.terminals.size() + 1); }
-
-  // The proved prefixes as tables, and the guards of the cells as code.
-  void prefixes() {
-    if (!predicts()) return;
+  void prefix_tables() {
     const auto plan_of = [](std::uint32_t plan) {
       return plan == kNone ? engine("kNoPlan") : std::to_string(plan);
     };
-    // The rows of shifts one after another, and the arms of the plans.
-    std::vector<const std::vector<std::uint8_t>*> rows(_prefixes.shifts.size());
-    for (const auto& [row, number] : _prefixes.shifts) rows[number] = &row;
-    std::vector<std::uint8_t> shifts;
-    for (const auto* row : rows) shifts.insert(shifts.end(), row->begin(), row->end());
-    table("::std::uint8_t", "kPrefixShifts", shifts);
-    std::vector<const std::vector<std::array<std::uint32_t, 3>>*> plans(_prefixes.plans.size());
-    for (const auto& [arms, number] : _prefixes.plans) plans[number] = &arms;
-    std::vector<std::uint32_t> planAt{0};
-    std::vector<std::string> values;
-    for (const auto* arms : plans) {
-      for (const auto& arm : *arms)
-        values.push_back("{" + std::to_string(arm[0]) + ", kPrefixShifts + " +
-                         std::to_string(prefix_row(arm[1])) + ", " + std::to_string(arm[2]) + "}");
-      planAt.push_back(static_cast<std::uint32_t>(values.size()));
+    table("::std::uint8_t", "kPrefixShifts", _prefixes.shifts);
+    std::vector<std::string> values(_prefixes.armCount);
+    std::vector<std::uint32_t> next;
+    std::vector firstArm(_p.modeCount + _prefixes.readers.size(), kNone);
+    for (const auto& [arms, offset] : _prefixes.plans) {
+      next.resize(arms.size());
+      for (auto i = static_cast<std::uint32_t>(arms.size()); i-- != 0;)
+        next[i] = std::exchange(firstArm[arms[i][0]], i);
+      auto at = offset;
+      for (const auto& arm : arms) {
+        const auto first = std::exchange(firstArm[arm[0]], kNone);
+        for (auto i = first; i != kNone; i = next[i]) {
+          const auto [mode, row, terminal] = arms[i];
+          values[at++] = std::format("{{{}, {}, {}, {}}}", plan_of(i == first ? mode : kNoPlan), row, i, terminal);
+        }
+      }
     }
-    table(engine("PrefixArm"), "kPrefixArms", values, 4, "{}");
-    table("::std::uint32_t", "kPrefixPlanAt", planAt);
+    table(engine("PrefixArm"), "kPrefixArms", values, 6, "{}");
     for (const auto& [stack, number] : _prefixes.stacks)
-      array("::std::uint32_t", "kStack" + std::to_string(number), stack);
+      array("::std::uint32_t", std::format("kStack{}", number), stack);
     std::vector<std::string> routes(_prefixes.paths.size());
     for (const auto& [path, number] : _prefixes.paths) {
-      const auto name = std::to_string(number);
-      if (path.stack == kNone) {
-        line("constexpr PrefixPath kPath", name, "{};");
-      } else {
-        values.clear();
-        for (const auto& [mode, terminal] : path.tokens)
-          values.push_back("{" + std::to_string(mode) + ", " + std::to_string(terminal) + "}");
-        array("::std::array<::std::uint16_t, 2>", "kThrough" + name, values);
-        line("constexpr PrefixPath kPath", name, "{kStack", path.stack, ", kThrough", name, "};");
-      }
-      routes[number] = "{" + std::to_string(path.plan) + ", &kPath" + name + "}";
+      const auto name = std::format("kThrough{}", number);
+      values.clear();
+      for (const auto& [mode, terminal] : path.tokens)
+        values.push_back(std::format("{{{}, {}}}", mode, terminal));
+      if (!values.empty()) array("::std::array<::std::uint16_t, 2>", name, values);
+      routes[number] = std::format("{{{}, kStack{}, {}}}", path.plan, path.stack, values.empty() ? "{}" : name);
     }
-    array("PrefixRoute", "kPrefixRoutes", routes, 8, "{}");
+    if (!routes.empty()) array("PrefixRoute", "kPrefixRoutes", routes, 4);
     // Cells decided alike share their way.
     const auto& decided = _prefixes.cells;
-    const std::uint32_t first = decided.empty() ? 0 : decided.begin()->first;
-    std::vector<std::uint16_t> wayOf(decided.empty() ? 0 : decided.rbegin()->first - first + 1);
+    const std::uint32_t first = decided.begin()->first;
+    std::vector<std::uint16_t> wayOf(decided.rbegin()->first - first + 1);
     using Decision = PrefixPredictions::Decision;
     std::map<std::reference_wrapper<const Decision>, std::uint32_t, std::less<Decision>> known;
     std::vector<std::uint32_t> states;
@@ -2676,10 +2685,19 @@ class Emitter {
     }
     table("::std::uint16_t", "kPrefixWayOf", wayOf);
     table(engine("PrefixWay"), "kPrefixWays", values, 8, "{}");
-    table("::std::uint32_t", "kPrefixStates", states);
-    table("::std::uint32_t", "kPrefixPlans", contexts, 24, "0");
-    line("constexpr PrefixTable kPrefixes{", first, ", kPrefixWayOf, kPrefixWays, kPrefixStates, kPrefixPlans,");
-    line("                                kPrefixPlanAt, kPrefixArms, kPrefixRoutes};");
+    if (!states.empty()) {
+      table("::std::uint32_t", "kPrefixStates", states);
+      table("::std::uint32_t", "kPrefixPlans", contexts, 24, "0");
+    }
+    line("constexpr PrefixTable kPrefixes{", first, ", kPrefixWayOf, kPrefixWays, ",
+         states.empty() ? "nullptr, nullptr" : "kPrefixStates, kPrefixPlans",
+         ", kPrefixShifts, kPrefixArms, ", routes.empty() ? "nullptr" : "kPrefixRoutes", "};");
+  }
+
+  // The proved prefixes as tables, and the guards of the cells as code.
+  void prefixes() {
+    if (!predicts()) return;
+    if (!_prefixes.cells.empty()) prefix_tables();
     line("::cursiv::engine::Prediction predict(Machine& m) {");
     line("  if (m.ended != kEndOfInput || m.tok.end <= m.at ||");
     line("      m.tok.end <= m.src + m.tok.begin(m)) return {};");
@@ -2693,7 +2711,7 @@ class Emitter {
       line("    default: break;");
       line("  }");
     }
-    line("  return predict_cell(m, kPrefixes);");
+    line(_prefixes.cells.empty() ? "  return {};" : "  return predict_cell<kPrefixes>(m);");
     line("}");
     line("");
   }

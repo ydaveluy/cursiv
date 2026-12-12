@@ -4,6 +4,7 @@
 // order, elect among what they derived.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <set>
@@ -125,11 +126,43 @@ inline Token read_prefix(Machine& m, const char* at, std::uint32_t mode,
   }
 }
 
-// After any shared prefix, the arm whose stack alone shifts the token it reads.
-Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms, const PrefixPath* path = nullptr);
+// The only arm eligible for the token its reader sees at the end of the prefix.
+Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms, const std::uint8_t* rows,
+                          const char* at, bool sole);
 
-// The arm the proved prefixes elect for the cell the machine stopped at.
-Prediction predict_cell(Machine& m, const PrefixTable& table);
+// The arm selected by the language's cell and stack context tables.
+template <const PrefixTable& table>
+Prediction predict_cell(Machine& m) {
+  const std::size_t cell = m.arms - table.first;
+  if (cell >= table.wayOf.size() || table.wayOf[cell] == 0) return {};
+  const PrefixWay& way = table.ways[table.wayOf[cell] - 1];
+  if (way.depth != 0 && static_cast<std::size_t>(m.top - m.frames) <= way.depth) return {};
+  std::uint32_t plan = way.fallback;
+  if (table.states && way.count) {
+    const std::span states{table.states + way.contexts, way.count};
+    const std::uint32_t state = m.top[-static_cast<std::ptrdiff_t>(way.depth) - 1].state;
+    const auto found = std::ranges::lower_bound(states, state);
+    if (found != states.end() && *found == state)
+      plan = table.plans[way.contexts + (found - states.begin())];
+  }
+  if (plan == kNoPlan) return {};
+  if ((plan & kPlanArm) != 0) return {m.arms + (plan & ~kPlanArm)};
+  const char* at = m.tok.end;
+  if (table.routes && (plan & kPlanRoute) != 0) {
+    const PrefixRoute& route = table.routes[plan & ~kPlanRoute];
+    if (route.stack.size() > static_cast<std::size_t>(m.top - m.frames) ||
+        !std::equal(route.stack.begin(), route.stack.end(), m.top - route.stack.size(),
+                    [](std::uint32_t state, Frame f) { return state == f.state; })) return {};
+    for (const auto& [mode, terminal] : route.tokens) {
+      const Token tok = m.t.modes[mode].read(m, at, mode);
+      if (tok.hasGroup() || tok.terminal() != terminal || tok.end <= m.src + tok.begin(m)) return {};
+      at = tok.end;
+    }
+    plan = route.plan | kPlanReplay;
+  }
+  return predict_prefix(m, {table.arms + (plan & ~kPlanReplay), m.armCount}, table.shifts,
+                        at, (plan & kPlanReplay) == 0);
+}
 
 // Whether an arm takes the held token or, given `terminal`, whether a reading
 // shifts a token of it there, the longest of which `shifted` then holds.

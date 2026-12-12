@@ -187,6 +187,8 @@ struct Packed {
   std::vector<std::uint64_t> terminalSets;
   std::vector<std::uint16_t> lexReachOf;
   std::vector<std::uint16_t> followOf;
+  // The byte classes that can start each terminal of a grammar with matcher ties.
+  std::vector<Bits> firstClasses;
   // The sets of the line's terminal and its copies, and of the trivia whose
   // line ends end a line.
   std::uint16_t lines = 0, newlineIn = 0;
@@ -314,23 +316,6 @@ struct PrefixPredictions {
   std::vector<std::uint32_t> ancestors(std::uint32_t state, std::uint32_t depth,
                                        std::size_t limit) const;
   std::vector<std::vector<std::uint32_t>> predecessors;
-  static constexpr std::uint8_t kUnread = 0xFF;
-  // From a goto site with a token held: shifted after `steps`, or gone
-  // `missing` frames under the site's state to go on `lhs`, or stopped.
-  struct Climb {
-    std::uint32_t lhs = 0;
-    std::uint16_t missing = 0;
-    std::uint8_t steps = kUnread;
-    bool shifted = false;
-  };
-  // A walk of a reader's token that goes `depth` frames under the cell to
-  // go on `lhs`, after `steps`.
-  struct Under {
-    std::uint16_t terminal;
-    std::uint8_t steps;
-    std::uint32_t depth, lhs;
-    auto operator<=>(const Under&) const = default;
-  };
   // Rows ordered by their bytes read as text: the vectors' own order, whose
   // comparison some GCC releases flag at -O3.
   struct BytesLess {
@@ -342,43 +327,36 @@ struct PrefixPredictions {
       return text(a) < text(b);
     }
   };
-  // Shifts by terminal: 0 refuses, 1 is unknown, 2 shifts. In loops, 3 shifts
-  // back to the same stack. Walks below the stack are grouped by nonterminal,
-  // with the first depth in reading order in deeper.
+  // Token choices for a reader stack. A tentative row includes reductions
+  // or guarded shifts that the lookahead alone cannot prove.
+  using ShiftRows = std::map<std::vector<std::uint8_t>, std::uint32_t, BytesLess>;
   struct Row {
-    const std::vector<std::uint8_t>* shifts = nullptr;
-    const std::vector<Under>* under = nullptr;
-    std::uint32_t deeper = 0;
-    const std::vector<std::uint8_t>* loops = nullptr;
-    std::uint16_t exitMode = kNoMode;
+    ShiftRows::value_type* shifts = nullptr;
+    bool tentative = false, direct = false;
   };
-  // A goto site's climbs. Where its target reads a token, `columns` places a
-  // token's climb by the target's one action on it; where the target reduces
-  // at once, the token does, or one place holds all where they climb alike.
-  struct Site {
-    std::uint32_t target;
-    std::vector<Climb> climbs;
-    const std::uint32_t* columns = nullptr;
+  struct Loop {
+    ShiftRows::value_type* shifts = nullptr;
+    std::uint16_t exitMode = kNoMode;
   };
   // The walks every cell's prediction shares, dropped once the cells are
   // predicted.
   struct Cache {
-    std::unordered_map<std::uint64_t, Site> sites;
+    std::unordered_map<std::uint64_t, std::uint32_t> sites;
     std::vector<Bits> tied;
     std::vector<std::uint32_t> readerOf;
     VisitMarks visited;
     std::vector<bool> plain;
     std::vector<std::vector<std::uint32_t>> actions;
-    // By reader's stack, the frames under it last; the parts of rows, each once.
-    std::map<std::vector<std::uint32_t>, Row> rows;
-    std::set<std::vector<std::uint8_t>, BytesLess> shifts;
-    std::set<std::vector<Under>> under;
+    std::vector<Row> rows;
+    std::map<std::vector<std::uint32_t>, Loop> loops;
+    ShiftRows shifts;
   };
   Cache cache;
-  std::map<std::vector<std::uint8_t>, std::uint32_t, BytesLess> shifts;
+  std::vector<std::uint8_t> shifts;
   // Repetition readers follow the lexical modes: entry mode, shift row and exit mode.
   std::map<std::array<std::uint32_t, 3>, std::uint32_t> readers;
   std::map<std::vector<std::array<std::uint32_t, 3>>, std::uint32_t> plans;
+  std::uint32_t armCount = 0;
   std::map<std::vector<std::uint32_t>, std::uint32_t> stacks;
   struct Path {
     std::uint32_t stack, plan;
