@@ -193,6 +193,8 @@ struct Packed {
   // The sets of the line's terminal and its copies, and of the trivia whose
   // line ends end a line.
   std::uint16_t lines = 0, newlineIn = 0;
+  // Terminals that may end in CR or LF, for indentation-sensitive reads.
+  Bits endsLine;
   // Per byte, 1 where trivia or the line's terminal may read it first past a
   // line's blanks; empty where the language reads no indentation.
   std::vector<std::uint8_t> lineLeads;

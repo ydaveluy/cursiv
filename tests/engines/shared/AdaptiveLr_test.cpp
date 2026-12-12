@@ -1418,6 +1418,58 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
   CHECK((predict().cells.at(8).fallback.code & cursiv::engine::kPlanReplay) != 0);
 }
 
+struct LayoutEndings : cursiv::GrammarSpec {
+  struct Guarded : terminal<lit<"q\n"> + &lit<"!">> {};
+  struct Root : rule<lit<"a\r"> | lit<"b\n"> | lit<"x\ny"> | ref<Guarded> | ref<Closings::Mixed> | (indent + dedent)> {};
+  using entry = Root;
+};
+
+void indentation_depends_on_the_shift_and_the_next_reader() {
+  auto image = grammar_image<View<LayoutEndings>>();
+  auto grammar = lower(image, kLowerDesc<LayoutEndings>);
+  const auto tables = plain_tables(image, grammar);
+  for (std::size_t t = 1; t < grammar.terminals.size(); ++t) {
+    const auto& term = grammar.terminals[t];
+    if (term.literal()) CHECK(tables.endsLine.test(t) == (term.text.back() == '\r' || term.text.back() == '\n'));
+    if (term.name == "Mixed" || term.name == "Guarded") CHECK(tables.endsLine.test(t));
+  }
+
+  Cfg cfg;
+  cfg.terminals.resize(9);
+  cfg.indent = 4;
+  cfg.dedent = 5;
+  cfg.newline = 3;
+  cfg.lines = {3, 7};
+  cfg.newlineIn = {8};
+  Packed p;
+  p.modeCount = 1;
+  p.modeTies.resize(1);
+  p.states.resize(4);
+  p.endsLine = Bits(cfg.terminals.size());
+  using enum PackedAction::Kind;
+  p.states[0].actions = {{1, shift, 1}, {1, shift, 2}};
+  p.states[1].actions = {{2, shift, 3}, {5, shift, 3}};
+  p.states[2].actions = {{6, shift, 3}};
+  const auto predict = [&] {
+    PrefixPredictions out(p);
+    prefix_predictions(out, cfg, p, 0, 8, p.states[0].actions, false);
+    return out;
+  };
+  p.states[1].indents = true;
+  const auto safe = predict();
+  CHECK(safe.cells.contains(8));
+  CHECK(safe.shifts[safe.plans.begin()->first.front().shifts] == 1);
+  p.endsLine.set(1);
+  CHECK(predict().cells.empty());
+  p.states[1].indents = false;
+  CHECK(predict().cells.contains(8));
+  p.states[1].mutedMode = 0;
+  CHECK(predict().cells.empty());
+  p.states[1].mutedMode = kNoMode;
+  p.states[2].actions.push_back({7, shift, 3});
+  CHECK(predict().cells.empty());
+}
+
 void a_uniform_goto_can_predict_below_the_known_stack() {
   Cfg cfg;
   cfg.terminals.resize(5);
@@ -1662,6 +1714,7 @@ int main() {
   a_ceiling_refines_choices_without_exceeding_it();
   a_gated_token_splits_the_contexts_it_follows_in();
   a_shared_reader_needs_a_terminal_that_separates_its_arms();
+  indentation_depends_on_the_shift_and_the_next_reader();
   a_uniform_goto_can_predict_below_the_known_stack();
   nested_choices_keep_their_outer_arm();
   a_repeating_prefix_requires_a_complete_row_on_every_arm();
