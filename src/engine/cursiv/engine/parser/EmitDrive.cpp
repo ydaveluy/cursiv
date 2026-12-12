@@ -728,16 +728,12 @@ class Emitter {
         for (std::uint32_t s = 0; s < rows.size(); ++s)
           for (const PackedAction& a : _p.states[s].actions)
             if (a.hops) rows[s].push_back(std::uint64_t{a.terminal} << 32 | number[a.hops]);
-        std::vector<std::uint32_t> symbols(_cfg.productions.size(), kNoProduction);
-        for (std::size_t nt = 0; nt < _p.gotos.size(); ++nt) {
-          auto symbol = kNoProduction;
+        std::vector<std::uint32_t> symbols;
+        for (const Production& p : _cfg.productions)
+          symbols.push_back(static_cast<std::uint32_t>(_cfg.terminals.size()) + p.lhs);
+        for (std::size_t nt = 0; nt < _p.gotos.size(); ++nt)
           for (const PackedGoto& site : _p.gotos[nt])
-            if (site.hops) {
-              symbol = static_cast<std::uint32_t>(_cfg.terminals.size() + nt);
-              rows[site.from].push_back(std::uint64_t{symbol} << 32 | number[site.hops]);
-            }
-          for (const auto p : _cfg.productionsOf[nt]) symbols[p] = symbol;
-        }
+            if (site.hops) rows[site.from].push_back((std::uint64_t{_cfg.terminals.size()} + nt) << 32 | number[site.hops]);
         field("productionSymbol", symbols);
         lists("derivation", rows, [](const auto& row) -> const auto& { return row; });
       }

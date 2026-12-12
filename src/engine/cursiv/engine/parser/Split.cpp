@@ -904,9 +904,10 @@ class Election {
       way = stacks.ways(node);
       if (way != kNoStack && stacks.way(way).next != kNoStack) _need = node;
     }
-    if (way != kNoStack) return {node, way, 0, stacks.hops(t, node, stacks.way(way).production)};
+    if (way != kNoStack) return {node, way, 0, stacks.hops(t, node, stacks.way(way))};
     const std::uint32_t made = sole(node);
-    return {node, way, 0, made == kNoProduction ? 0 : stacks.hops(t, node, made)};
+    const std::uint32_t under = made == kNoProduction ? kNoStack : stacks.parent(node);
+    return {node, way, 0, under == kNoStack ? 0 : t.derivation(stacks.state(under), made, 0)};
   }
   // The one production that made a frame, where its state tells it.
   [[nodiscard]] std::uint32_t sole(std::uint32_t node) const {

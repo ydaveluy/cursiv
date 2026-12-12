@@ -604,15 +604,16 @@ struct Tables {
       block = unitWord[block + ((level >> shift) & mask)];
     return unitWord[block + (level & mask)];
   }
-  // Per production, its LHS symbol or kNoProduction if no goto crosses units.
-  // Each nonempty state row holds sorted (symbol, hop list) pairs.
+  // Unit productions crossed from a state on a symbol. Nonempty rows share
+  // sorted (symbol, hop list) pairs. A shifted token uses its terminal as symbol.
   const std::uint32_t* productionSymbol = nullptr;
   const std::uint32_t* derivationOf = nullptr;
   const std::uint32_t* derivationAt = nullptr;
   const std::uint64_t* derivationWord = nullptr;
-  std::uint32_t derivation(std::uint32_t from, std::uint32_t symbol) const {
+  std::uint32_t derivation(std::uint32_t from, std::uint32_t production, std::uint16_t terminal) const {
+    if (!derivationOf || !derivationOf[from]) return 0;
     const auto row = derivationOf[from];
-    if (!row) return 0;
+    const auto symbol = production == kNoProduction ? terminal : productionSymbol[production];
     const auto* end = derivationWord + derivationAt[row];
     const auto* at = std::lower_bound(derivationWord + derivationAt[row - 1], end, std::uint64_t{symbol} << 32);
     return at != end && (*at >> 32) == symbol ? static_cast<std::uint32_t>(*at) : 0;

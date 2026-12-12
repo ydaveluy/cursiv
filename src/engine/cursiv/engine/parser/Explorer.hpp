@@ -261,14 +261,10 @@ class Cactus {
     return node < _base ? kNoStack : _nodes[node - _base].first;
   }
   [[nodiscard]] const Derivation& way(std::uint32_t at) const { return _ways[at]; }
-  // Unit productions crossed on a reduction, or on a forest node's shifted token.
-  [[nodiscard]] std::uint32_t hops(const Tables& t, std::uint32_t node, std::uint32_t production) const {
-    if (!t.derivationOf) return 0;
-    const auto symbol = production == kNoProduction ? static_cast<std::uint16_t>(_nodes[node - _base].held)
-                                                     : t.productionSymbol[production];
-    if (symbol == kNoProduction) return 0;
-    const auto under = parent(node);
-    return under == kNoStack ? 0 : t.derivation(state(under), symbol);
+  // The unit productions the way crossed from its parent state.
+  [[nodiscard]] std::uint32_t hops(const Tables& t, std::uint32_t node, const Derivation& way) const {
+    const Node& n = _nodes[node - _base];
+    return t.derivation(state(n.parent), way.production, static_cast<std::uint16_t>(n.held));
   }
   // The `count` nodes a way was reduced over, the last read first.
   [[nodiscard]] std::span<const std::uint32_t> kids(const Derivation& made,
