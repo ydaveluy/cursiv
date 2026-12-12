@@ -678,12 +678,12 @@ void prefix_predictions_require_a_unique_shift() {
   static PrefixArm leaves[]{{1, absent, 0}, {kNoPlan, absent, 1}, {kNoPlan, shifts, 0}};
   static constexpr PrefixTable fork{2, wayOf, &way, nullptr, nullptr, rows, leaves, &nested};
   reads = 0;
-  const auto predicted = predict_cell<fork, true>(m);
+  const auto predicted = predict_cell<fork>(m);
   CHECK(predicted.arm == 2 && predicted.soleEnd == 0 && reads == 1);
   leaves[0].shifts = shifts;
-  CHECK((predict_cell<fork, true>(m).arm == 2));
+  CHECK(predict_cell<fork>(m).arm == 2);
   leaves[1].shifts = shifts;
-  CHECK((predict_cell<fork, true>(m).arm == kNoStack));
+  CHECK(predict_cell<fork>(m).arm == kNoStack);
 
   Reading longer(lexer.tables, "abc");
   auto& many = longer.machine;

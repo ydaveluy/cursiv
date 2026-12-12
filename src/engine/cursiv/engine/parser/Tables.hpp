@@ -125,10 +125,8 @@ inline constexpr std::uint32_t kPlanArm = std::uint32_t{1} << 31;
 inline constexpr std::uint32_t kPlanRoute = kPlanArm >> 1;
 inline constexpr std::uint32_t kPlanReplay = kPlanRoute >> 1;
 
-// A row byte refuses (0), defers (1), or shifts (2, with 3 for a repetition).
-// Its upper bits select an offset from the reader's first arm.
-inline constexpr unsigned kPrefixArmShift = 2;
 // Readers in the same lexical mode follow the first with mode kNoPlan.
+// Shift rows refuse (0), defer (1), or admit the reader's outer arm.
 struct PrefixArm {
   std::uint32_t mode, shifts;
   std::uint16_t arm, terminal = kNoToken;

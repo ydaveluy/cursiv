@@ -2704,11 +2704,7 @@ class Emitter {
       line("    default: break;");
       line("  }");
     }
-    if (_prefixes.cells.empty()) line("  return {};");
-    else {
-      const bool nested = std::ranges::any_of(_prefixes.paths, [](const auto& path) { return path.first.readers != 0; });
-      line("  return predict_cell<kPrefixes", nested ? ", true" : "", ">(m);");
-    }
+    line(_prefixes.cells.empty() ? "  return {};" : "  return predict_cell<kPrefixes>(m);");
     line("}");
     line("");
   }

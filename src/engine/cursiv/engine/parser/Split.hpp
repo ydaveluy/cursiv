@@ -130,41 +130,8 @@ inline Token read_prefix(Machine& m, const char* at, std::uint32_t mode,
 Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms, const std::uint8_t* rows,
                           const char* at, bool sole);
 
-template <bool nested>
-inline Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms, const std::uint8_t* rows,
-                          const char* at, bool sole) {
-  // Only the arms of tied terminals tell a token several terminals read.
-  if (m.tok.hasGroup() && arms.front().terminal == kNoToken) return {};
-  std::uint32_t chosen = kNoStack;
-  Token token{nullptr, 0};
-  Token next{};
-  for (const PrefixArm& arm : arms) {
-    if (arm.mode != kNoPlan) {
-      next = m.t.modes[arm.mode].read(m, at, arm.mode);
-      if (next.hasGroup()) return {};
-    }
-    const unsigned shifts = rows[arm.shifts + next.terminal()];
-    if (shifts == 0) {
-      sole &= next.terminal() == m.t.terminalCount;
-      continue;
-    }
-    if (arm.terminal != kNoToken && !m.takes_tied(m.tok, arm.terminal)) continue;
-    if (shifts == 1 || next.end <= m.src + next.begin(m) || (!nested && token.end)) return {};
-    token = next;
-    if constexpr (nested) {
-      const auto origin = arm.arm + (shifts >> kPrefixArmShift);
-      if (chosen != kNoStack && chosen != origin) return {};
-      chosen = origin;
-    } else {
-      chosen = arm.arm;
-    }
-  }
-  if (chosen == kNoStack) return {};
-  return {m.arms + chosen, sole ? static_cast<TextOffset>(token.end - m.src) : 0};
-}
-
 // The arm selected by the language's cell and stack context tables.
-template <const PrefixTable& table, bool nested = false>
+template <const PrefixTable& table>
 Prediction predict_cell(Machine& m) {
   const std::size_t cell = m.arms - table.first;
   if (cell >= table.wayOf.size() || table.wayOf[cell] == 0) return {};
@@ -180,6 +147,7 @@ Prediction predict_cell(Machine& m) {
   }
   if (plan == kNoPlan) return {};
   if ((plan & kPlanArm) != 0) return {m.arms + (plan & ~kPlanArm)};
+  auto count = m.armCount;
   const char* at = m.tok.end;
   if (table.routes && (plan & kPlanRoute) != 0) {
     const PrefixRoute& route = table.routes[plan & ~kPlanRoute];
@@ -191,13 +159,10 @@ Prediction predict_cell(Machine& m) {
       if (tok.hasGroup() || tok.terminal() != terminal || tok.end <= m.src + tok.begin(m)) return {};
       at = tok.end;
     }
-    if constexpr (nested) {
-      if (route.readers)
-        return predict_prefix<true>(m, {table.arms + route.plan, route.readers}, table.shifts, at, false);
-    }
+    if (route.readers) count = route.readers;
     plan = route.plan | kPlanReplay;
   }
-  return predict_prefix(m, {table.arms + (plan & ~kPlanReplay), m.armCount}, table.shifts,
+  return predict_prefix(m, {table.arms + (plan & ~kPlanReplay), count}, table.shifts,
                         at, (plan & kPlanReplay) == 0);
 }
 

@@ -2376,17 +2376,20 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         if (row[t].unique()) choices[t].add(row[t].origin, 2);
     const auto shared = std::ranges::count(choices, kUncertain, &Choice::origin);
     if (std::ranges::count_if(choices, &Choice::unique) <= shared) return kNone;
+    for (const auto& [mode, row] : modes)
+      for (std::size_t t = 0; t < row.size(); ++t)
+        if (row[t].shift && !row[t].unique()) choices[t].origin = kUncertain;
+    if (std::ranges::none_of(choices, &Choice::unique)) return kNone;
     refs.clear();
     for (const auto& [mode, row] : modes) {
       std::map<std::uint32_t, std::vector<std::uint8_t>> rows;
-      constexpr unsigned perRow = 256 >> kPrefixArmShift;
+      const auto first = std::ranges::find_if(row, &Choice::unique);
+      const auto veto = first != row.end() ? first->origin : 0u;
       for (std::size_t t = 0; t < row.size(); ++t) {
         const auto choice = row[t];
         if (!choice.shift) continue;
-        const auto origin = choice.unique() ? choice.origin : 0u;
-        const auto base = origin / perRow * perRow;
-        rows.try_emplace(base, widthOfRow).first->second[t] = choice.unique()
-            ? static_cast<std::uint8_t>(2u | ((origin - base) << kPrefixArmShift)) : 1;
+        const bool unique = choice.unique();
+        rows.try_emplace(unique ? choice.origin : veto, widthOfRow).first->second[t] = unique ? 2 : 1;
       }
       for (auto& [origin, shifts] : rows) {
         rowShifts = std::move(shifts);
@@ -2394,7 +2397,9 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       }
     }
     const auto width = static_cast<std::uint32_t>(refs.size());
-    const PrefixPredictions::Path path{kNone, store_plan(), {}, width};
+    const auto plan = store_plan();
+    if (width == actions.size()) return plan | kPlanReplay;
+    const PrefixPredictions::Path path{kNone, plan, {}, width};
     return kPlanRoute | out.paths.try_emplace(path, out.paths.size()).first->second;
   };
   // Two reductions can shift through the same readers over different stacks.
