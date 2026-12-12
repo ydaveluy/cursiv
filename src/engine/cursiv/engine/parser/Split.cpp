@@ -192,7 +192,7 @@ Cactus::Pushed Cactus::push(std::uint32_t state, std::uint32_t parent, Place pla
     if (first != kNoStack && (_nodes[first].tag & kPassed) != 0)
       _late.push_back({_base + first, _base + count});
   } catch (...) {
-    _ways.truncate(way);
+    _ways.resize(way);
     _nodes.pop_back();
     throw;
   }
@@ -214,17 +214,16 @@ Cactus::Pushed Cactus::push(std::uint32_t state, std::uint32_t parent, Place pla
 }
 
 void Cactus::grow_alternatives() {
-  std::vector<Alternative> slots(std::max<std::size_t>(16, 2 * _alternatives.size()));
-  _indexed.reserve(slots.size() / 2);
-  const auto mask = slots.size() - 1;
-  for (auto& at : _indexed) {
-    const auto& entry = _alternatives[at];
+  _entrySlots = std::vector<std::uint32_t>(2 * _entrySlots.size(), kNoStack);
+  _entryBase = 0;
+  const auto mask = _entrySlots.size() - 1;
+  for (std::uint32_t i = 0; i < _entries.size(); ++i) {
+    const auto& entry = _entries[i];
+    if (entry.way < _alternatives[entry.node - _base].floor) continue;
     auto slot = entry.hash & mask;
-    while (slots[slot].pair != 0) slot = (slot + 1) & mask;
-    slots[slot] = entry;
-    at = slot;
+    while (_entrySlots[slot] != kNoStack) slot = (slot + 1) & mask;
+    _entrySlots[slot] = i;
   }
-  _alternatives.swap(slots);
 }
 
 Cactus::Pushed Cactus::add_way(std::uint32_t node, Derivation made, std::size_t count) {
@@ -239,48 +238,47 @@ Cactus::Pushed Cactus::add_way(std::uint32_t node, Derivation made, std::size_t 
     _kids.resize(_kids.size() - count);
     return pushed;
   };
-  const auto second = _ways[head].next;
-  if (same(head) || (second != kNoStack && same(second))) return reuse();
-  const auto id = static_cast<std::uint32_t>(_ways.size());
-  std::size_t slot = 0;
-  Alternative entry;
-  if (second != kNoStack) {
-    const auto index = node - _base;
-    if (_ways[second].next == kNoStack) {
-      if (index >= _pairs.size()) _pairs.resize(index + 1);
-      _pairs[index] = head;
-    }
-    const auto pair = _pairs[index];
-    if (pair != head && (same(pair) || same(_ways[pair].next))) return reuse();
-    std::uint64_t hash = (std::uint64_t{pair} << 32 | made.production) * 0xC2B2AE3D27D4EB4Full;
-    for (const auto child : children) hash = (hash ^ child) * 0x9E3779B97F4A7C15ull;
-    hash = std::rotl(hash, 32) * 0xC2B2AE3D27D4EB4Full;
-    for (;;) {
-      if (!_alternatives.empty()) {
-        const auto mask = _alternatives.size() - 1;
-        auto at = hash & mask;
-        for (; _alternatives[at].pair != 0; at = (at + 1) & mask) {
-          const auto& known = _alternatives[at];
-          if (known.hash == hash && known.pair == pair && same(known.way)) return reuse();
-        }
-        if (_indexed.size() <= mask / 2) {
-          slot = at;
-          break;
-        }
+  if (same(head)) return reuse();
+  if (_alternatives.size() < _nodes.size()) _alternatives.resize(_nodes.size());
+  auto& ways = _alternatives[node - _base];
+  if (ways.first == kNoStack) ways.first = head;
+  if (ways.first != head && same(ways.first)) return reuse();
+  std::uint64_t key = (std::uint64_t{node} << 32) | made.production;
+  key *= 0xC2B2AE3D27D4EB4Full;
+  for (const auto child : children) key = (key ^ child) * 0x9E3779B97F4A7C15ull;
+  key = std::rotl(key, 32) * 0xC2B2AE3D27D4EB4Full;
+  for (;;) {
+    const auto mask = _entrySlots.size() - 1;
+    auto slot = key & mask;
+    std::size_t vacant = _entrySlots.size();
+    for (std::uint32_t at; (at = _entrySlots[slot] - _entryBase) < _entries.size();) {
+      const auto& entry = _entries[at];
+      if (entry.way < _alternatives[entry.node - _base].floor) {
+        if (vacant == _entrySlots.size()) vacant = slot;
+      } else if (entry.hash == key && entry.node == node && same(entry.way)) {
+        return reuse();
       }
-      grow_alternatives();
+      slot = (slot + 1) & mask;
     }
-    entry = {hash, pair, id};
+    if (_entries.size() > mask / 2) {
+      grow_alternatives();
+      continue;
+    }
+    if (vacant == _entrySlots.size()) vacant = slot;
+    const auto id = static_cast<std::uint32_t>(_entries.size());
+    _entries.push_back({key, node, static_cast<std::uint32_t>(_ways.size())});
+    made.next = head;
+    try {
+      _ways.push_back(made);
+    } catch (...) {
+      _entries.pop_back();
+      throw;
+    }
+    head = _entries.back().way;
+    _entrySlots[vacant] = _entryBase + id;
+    ++_revision;
+    return pushed;
   }
-  made.next = head;
-  _ways.push_back(made);
-  if (second != kNoStack) {
-    _alternatives[slot] = entry;
-    _indexed.push_back(slot);
-  }
-  head = id;
-  ++_revision;
-  return pushed;
 }
 
 Cactus::Pushed Cactus::push_group(std::uint32_t state, std::uint32_t parent, Place place,
@@ -979,41 +977,6 @@ class Election {
     return {count, base};
   }
 
-  // Collect just the turns above the common prefix. When unit or empty
-  // turns share a text boundary, their cached depths order the rest.
-  void divergent(Cursor x, Cursor y) {
-    _left.clear();
-    _right.clear();
-    std::size_t rankX = end_of(x.node), rankY = end_of(y.node);
-    bool byDepth = false;
-    while (x != y && _need == kNoStack) {
-      const bool left = x.node != kNoStack && (y.node == kNoStack || rankX >= rankY);
-      const bool right = y.node != kNoStack && (x.node == kNoStack || rankY >= rankX);
-      if (left) {
-        _left.push_back(x);
-        x = lead(x);
-      }
-      if (right) {
-        _right.push_back(y);
-        y = lead(y);
-      }
-      if (byDepth) {
-        rankX -= left;
-        rankY -= right;
-      } else {
-        const auto nextX = end_of(x.node), nextY = end_of(y.node);
-        byDepth = left && right && x != y && x.node != kNoStack && y.node != kNoStack &&
-                 (rankX == nextX || rankY == nextY);
-        rankX = byDepth ? turns(x).first : nextX;
-        rankY = byDepth ? turns(y).first : nextY;
-      }
-    }
-    while (!_left.empty() && !_right.empty() && _left.back() == _right.back()) {
-      _left.pop_back();
-      _right.pop_back();
-    }
-  }
-
   // Where a fold stops and another goes on with the turn `past`, each to its
   // own end under a node of state `over`: 1 where the one that goes on is
   // preferred, -1 where the other is with what it reads on, which the state
@@ -1099,18 +1062,21 @@ class Election {
           x = baseX;
           y = baseY;
         } else {
-          divergent(x, y);
+          const std::size_t countX = turns(x).first;
+          const std::size_t countY = turns(y).first;
           if (_need != kNoStack) return 0;
-          const auto nx = _left.size(), ny = _right.size();
-          if (!nx || !ny) {
-            if (nx == ny) return 0;
-            const auto past = nx ? _left.back() : _right.back();
-            return (nx ? -1 : 1) * (over == kNoStack ? 1 : ahead(past, over));
+          Cursor past{};
+          for (std::size_t i = countY; i < countX; ++i) past = std::exchange(x, lead(x));
+          for (std::size_t i = countX; i < countY; ++i) past = std::exchange(y, lead(y));
+          if (x == y && countX == countY) return 0;
+          if (x == y)
+            return (countX > countY ? -1 : 1) *
+                   (over == kNoStack ? 1 : ahead(past, over));
+          for (Cursor a = lead(x), b = lead(y); !(a == b); a = lead(x), b = lead(y)) {
+            _remaining.push_back({x, y, true});
+            x = a;
+            y = b;
           }
-          for (auto i = std::min(nx, ny); i > 1; --i)
-            _remaining.push_back({_left[nx - i], _right[ny - i], true});
-          x = _left.back();
-          y = _right.back();
         }
         // Bases that read their prefixes compare those afresh, then the rest.
         if (const std::uint32_t rx = production(x), ry = production(y);
@@ -1209,7 +1175,6 @@ class Election {
   };
   std::vector<Judged> _judging;
   // Per node, its fold; and the nodes a count walked.
-  std::vector<Cursor> _left, _right;
   std::vector<Fold> _folds;
   std::vector<std::pair<std::uint32_t, std::size_t>> _counted;
 };
