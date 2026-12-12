@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -350,18 +351,23 @@ struct PrefixPredictions {
     std::vector<bool> plain;
     std::vector<std::vector<std::uint32_t>> actions;
     std::vector<Row> rows;
-    std::map<std::vector<std::uint32_t>, Loop> loops;
+    struct StackRows {
+      std::optional<Loop> loop;
+      ShiftRows::value_type* next = nullptr;
+    };
+    std::map<std::vector<std::uint32_t>, StackRows> stacks;
     ShiftRows shifts;
   };
   Cache cache;
   std::vector<std::uint8_t> shifts;
   // Repetition readers follow the lexical modes: entry mode, shift row and exit mode.
   std::map<std::array<std::uint32_t, 3>, std::uint32_t> readers;
-  std::map<std::vector<std::array<std::uint32_t, 3>>, std::uint32_t> plans;
+  std::map<std::vector<PrefixArm>, std::uint32_t> plans;
   std::uint32_t armCount = 0;
   std::map<std::vector<std::uint32_t>, std::uint32_t> stacks;
   struct Path {
-    std::uint32_t stack, plan;
+    std::uint32_t stack;
+    PrefixPlan plan;
     std::vector<std::array<std::uint16_t, 2>> tokens;
     auto operator<=>(const Path&) const = default;
   };
@@ -370,9 +376,9 @@ struct PrefixPredictions {
   // `contexts` holds another; kNone for none.
   struct Decision {
     std::uint32_t depth = 0;
-    std::uint32_t fallback = kNone;
+    PrefixPlan fallback;
     // State and plan pairs in strictly increasing state order.
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> contexts;
+    std::vector<std::pair<std::uint32_t, PrefixPlan>> contexts;
     auto operator<=>(const Decision&) const = default;
   };
   std::map<std::uint32_t, Decision> cells;

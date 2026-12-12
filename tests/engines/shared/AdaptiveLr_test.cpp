@@ -1397,10 +1397,10 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
     prefix_predictions(out, cfg, p, 0, 8, p.states[0].actions, false);
     return out;
   };
-  CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanReplay) == 0);
+  CHECK((predict().cells.at(8).fallback.code & cursiv::engine::kPlanReplay) == 0);
   p.states[2].actions[0].gap = cursiv::engine::kNoGap;
   const auto guarded = predict();
-  CHECK(guarded.plans.size() == 1 && (guarded.cells.at(8).fallback & cursiv::engine::kPlanReplay) != 0);
+  CHECK(guarded.plans.size() == 1 && (guarded.cells.at(8).fallback.code & cursiv::engine::kPlanReplay) != 0);
   cfg.newline = 2;
   const auto tied = predict();
   CHECK(tied.cells.empty() && tied.plans.empty() && tied.shifts.empty());
@@ -1415,7 +1415,7 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
     for (auto& a : p.states[state].actions) a = {a.terminal, reduce, 0};
   CHECK(predict().cells.empty());
   cfg.newline = 0;
-  CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanReplay) != 0);
+  CHECK((predict().cells.at(8).fallback.code & cursiv::engine::kPlanReplay) != 0);
 }
 
 void a_uniform_goto_can_predict_below_the_known_stack() {
@@ -1449,6 +1449,70 @@ void a_uniform_goto_can_predict_below_the_known_stack() {
   p.gotos[0].back().target = 8;
   const auto contextual = decision();
   CHECK(contextual.depth == 2 && contextual.contexts.size() == 1);
+}
+
+void nested_choices_keep_their_outer_arm() {
+  Cfg cfg;
+  cfg.terminals.resize(7);
+  cfg.productions.resize(4);
+  for (std::uint32_t i = 0; i < 4; ++i) cfg.productions[i].lhs = i;
+  cfg.productions[3].opening = 1;
+  Packed p;
+  p.modeCount = 1;
+  p.modeTies.resize(1);
+  p.states.resize(9);
+  p.gotos = {{{0, 1}}, {{1, 4}}, {{2, 7}}, {{5, 7}}};
+  using enum PackedAction::Kind;
+  p.states[0].actions = {{1, reduce, 0}, {1, shift, 3}};
+  p.states[1].actions = {{1, shift, 2}, {1, reduce, 1}};
+  p.states[2].actions = {{2, shift, 8}, {4, shift, 8}, {6, reduce, 2}};
+  p.states[3].actions = {{4, shift, 8}, {5, shift, 8}, {6, shift, 8}};
+  p.states[4].actions = {{1, shift, 5}};
+  p.states[5].actions = {{3, shift, 8}, {4, shift, 8}, {5, reduce, 3}};
+  const auto predict = [&] {
+    PrefixPredictions out(p);
+    prefix_predictions(out, cfg, p, 0, 10, p.states[0].actions, false);
+    return out;
+  };
+  const auto out = predict();
+  CHECK(out.cells.at(10).fallback.code == cursiv::engine::kPlanReplay);
+  const auto& readers = out.plans.begin()->first;
+  CHECK(readers.size() == 2 && readers[0].arm == 0 && readers[1].arm == 1);
+  const auto row = readers.front().shifts;
+  CHECK(out.shifts[row + 2] == 2 && out.shifts[row + 3] == 2);
+  CHECK(out.shifts[row + 4] == 1 && out.shifts[row + 5] == 1);
+  CHECK(out.shifts[readers[1].shifts + 6] == 2);
+  auto& actions = p.states[0].actions;
+  actions.insert(actions.begin() + 1, 64, {1, shift, 8});
+  const auto wide = predict();
+  CHECK(wide.plans.size() == 1 && wide.cells.at(10).fallback.code == cursiv::engine::kPlanReplay);
+  CHECK(wide.paths.empty() && wide.cells.at(10).fallback.readers == 2);
+  const auto& distant = wide.plans.begin()->first;
+  CHECK(distant.size() == 2 && distant[1].arm == 65 && wide.shifts[distant[1].shifts + 6] == 2);
+  actions.erase(actions.begin() + 1, actions.end() - 1);
+  p.states[1].doubted.push_back(1);
+  CHECK(predict().cells.empty());
+  p.states[1].doubted.clear();
+  p.gotos[1][0].target = 1;
+  CHECK(predict().cells.empty());
+  p.gotos[1][0].target = 4;
+  p.modeCount = 2;
+  p.modeTies.resize(p.modeCount);
+  p.states[5].mode = 1;
+  p.states[3].actions = p.states[2].actions;
+  p.gotos[2].push_back({3, 7});
+  const auto veto = predict();
+  CHECK(veto.plans.size() == 1);
+  const auto& modes = veto.plans.begin()->first;
+  CHECK(modes.size() == 2 && modes[0].mode == 0 && modes[1].mode == 1);
+  CHECK(veto.shifts[modes[0].shifts + 2] == 1 && veto.shifts[modes[1].shifts + 3] == 2);
+  // One mode can nominate a token another mode must defer.
+  p.states[2].actions = p.states[3].actions = p.states[5].actions = {{2, shift, 8}};
+  const auto local = predict();
+  CHECK(local.cells.at(10).fallback.readers == 2);
+  cfg.productions[1].rhs = {1, 1, 1};
+  p.states[4].named = {1};
+  CHECK(predict().cells.empty());
 }
 
 void a_repeating_prefix_requires_a_complete_row_on_every_arm() {
@@ -1599,6 +1663,7 @@ int main() {
   a_gated_token_splits_the_contexts_it_follows_in();
   a_shared_reader_needs_a_terminal_that_separates_its_arms();
   a_uniform_goto_can_predict_below_the_known_stack();
+  nested_choices_keep_their_outer_arm();
   a_repeating_prefix_requires_a_complete_row_on_every_arm();
   CHECK(a_cycle_of_rules_is_refused<Cycles::SilentList>());
   CHECK(a_cycle_of_rules_is_refused<Cycles::NodeList>());

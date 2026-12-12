@@ -125,15 +125,21 @@ inline constexpr std::uint32_t kPlanArm = std::uint32_t{1} << 31;
 inline constexpr std::uint32_t kPlanRoute = kPlanArm >> 1;
 inline constexpr std::uint32_t kPlanReplay = kPlanRoute >> 1;
 
-// Arms with the same reader follow its first arm with mode kNoPlan.
-// Their shift rows refuse (0), defer (1), or admit the original arm.
+struct PrefixPlan {
+  std::uint32_t code = kNoPlan, readers = 0;
+  auto operator<=>(const PrefixPlan&) const = default;
+};
+
+// Readers in the same lexical mode follow the first with mode kNoPlan.
+// Shift rows refuse (0), defer (1), or admit the reader's outer arm.
 struct PrefixArm {
   std::uint32_t mode, shifts;
   std::uint16_t arm, terminal = kNoToken;
+  auto operator<=>(const PrefixArm&) const = default;
 };
 
 struct PrefixRoute {
-  std::uint32_t plan;
+  PrefixPlan plan;
   std::span<const std::uint32_t> stack;
   std::span<const std::array<std::uint16_t, 2>> tokens;
 };
@@ -142,20 +148,19 @@ struct PrefixRoute {
 // state among the `count` contexts from `contexts` on, else `fallback`.
 struct PrefixWay {
   std::uint32_t depth;
-  std::uint32_t fallback;
+  PrefixPlan fallback;
   std::uint32_t contexts;
   std::uint32_t count;
 };
 
 // A language's proved prefixes: per cell from `first` on, its way plus one,
-// zero for none; per context of a way, its state, ascending, and its plan;
-// each lookahead plan has one entry per arm in the split.
+// zero for none. Each way lists its context states in ascending order with their plans.
 struct PrefixTable {
   std::uint32_t first;
   std::span<const std::uint16_t> wayOf;
   const PrefixWay* ways;
   const std::uint32_t* states;
-  const std::uint32_t* plans;
+  const PrefixPlan* plans;
   const std::uint8_t* shifts;
   const PrefixArm* arms;
   const PrefixRoute* routes;

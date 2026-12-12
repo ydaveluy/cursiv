@@ -2623,8 +2623,8 @@ class Emitter {
   bool predicts() const { return !_prefixes.cells.empty() || !_guards.empty(); }
 
   void prefix_tables() {
-    const auto plan_of = [](std::uint32_t plan) {
-      return plan == kNone ? engine("kNoPlan") : std::to_string(plan);
+    const auto plan_of = [](PrefixPlan plan) {
+      return plan.code == kNoPlan ? std::string("{}") : std::format("{{{}, {}}}", plan.code, plan.readers);
     };
     table("::std::uint8_t", "kPrefixShifts", _prefixes.shifts);
     std::vector<std::string> values(_prefixes.armCount);
@@ -2633,13 +2633,13 @@ class Emitter {
     for (const auto& [arms, offset] : _prefixes.plans) {
       next.resize(arms.size());
       for (auto i = static_cast<std::uint32_t>(arms.size()); i-- != 0;)
-        next[i] = std::exchange(firstArm[arms[i][0]], i);
+        next[i] = std::exchange(firstArm[arms[i].mode], i);
       auto at = offset;
       for (const auto& arm : arms) {
-        const auto first = std::exchange(firstArm[arm[0]], kNone);
+        const auto first = std::exchange(firstArm[arm.mode], kNone);
         for (auto i = first; i != kNone; i = next[i]) {
-          const auto [mode, row, terminal] = arms[i];
-          values[at++] = std::format("{{{}, {}, {}, {}}}", plan_of(i == first ? mode : kNoPlan), row, i, terminal);
+          const auto [mode, row, origin, terminal] = arms[i];
+          values[at++] = std::format("{{{}, {}, {}, {}}}", i == first ? std::to_string(mode) : engine("kNoPlan"), row, origin, terminal);
         }
       }
     }
@@ -2653,7 +2653,7 @@ class Emitter {
       for (const auto& [mode, terminal] : path.tokens)
         values.push_back(std::format("{{{}, {}}}", mode, terminal));
       if (!values.empty()) array("::std::array<::std::uint16_t, 2>", name, values);
-      routes[number] = std::format("{{{}, kStack{}, {}}}", path.plan, path.stack, values.empty() ? "{}" : name);
+      routes[number] = std::format("{{{}, kStack{}, {}}}", plan_of(path.plan), path.stack, values.empty() ? "{}" : name);
     }
     if (!routes.empty()) array("PrefixRoute", "kPrefixRoutes", routes, 4);
     // Cells decided alike share their way.
@@ -2662,7 +2662,7 @@ class Emitter {
     std::vector<std::uint16_t> wayOf(decided.rbegin()->first - first + 1);
     using Decision = PrefixPredictions::Decision;
     std::map<std::reference_wrapper<const Decision>, std::uint32_t, std::less<Decision>> ways;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> contexts;
+    std::vector<std::pair<std::uint32_t, PrefixPlan>> contexts;
     values.clear();
     for (const auto& [cell, decision] : decided) {
       const auto [at, fresh] =
@@ -2678,7 +2678,7 @@ class Emitter {
     table(engine("PrefixWay"), "kPrefixWays", values, 8, "{}");
     if (!contexts.empty()) {
       table("::std::uint32_t", "kPrefixStates", contexts | std::views::keys);
-      table("::std::uint32_t", "kPrefixPlans", contexts | std::views::values | std::views::transform(plan_of));
+      table(engine("PrefixPlan"), "kPrefixPlans", contexts | std::views::values | std::views::transform(plan_of), 12, "{}");
     }
     line("constexpr PrefixTable kPrefixes{", first, ", kPrefixWayOf, kPrefixWays, ",
          contexts.empty() ? "nullptr, nullptr" : "kPrefixStates, kPrefixPlans",
