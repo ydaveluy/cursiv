@@ -71,10 +71,6 @@ class Emitter {
  public:
   Emitter(const Cfg& cfg, const Packed& packed) : _cfg(cfg), _p(packed), _prefixes(packed) {
     _hides = std::ranges::find(cfg.terminals, Trivia::hidden, &Terminal::trivia) != cfg.terminals.end();
-    for (const std::vector<PackedGoto>& gotos : packed.gotos)
-      _single.push_back(std::ranges::all_of(gotos, [&](const PackedGoto& site) {
-        return site.target == gotos.front().target && site.entry == gotos.front().entry;
-      }));
     for (std::uint32_t s = 0; s < packed.states.size(); ++s) _tails.push_back(tail_of(s));
     // An end names its branch by `literal` and `keyword`. A branch is read by
     // one program, which reads every text the branch ends.
@@ -92,7 +88,7 @@ class Emitter {
     _ends.resize(packed.gotos.size());
     for (std::uint32_t nt = 0; nt < packed.gotos.size(); ++nt) {
       Ends& ends = _ends[nt];
-      bool all = !packed.gotos[nt].empty() && _single[nt];
+      bool all = !packed.gotos[nt].empty() && _prefixes.singleGoto[nt];
       bool rereads = false;
       for (const PackedGoto& site : packed.gotos[nt]) {
         const Turn turn = turn_at(site.from, site.target);
@@ -1648,7 +1644,7 @@ class Emitter {
     const std::vector<PackedGoto>& gotos = _p.gotos[prod.lhs];
     unsigned form = 0;
     if (prod.rhs.empty()) form |= kReadsNothing;
-    if (!gotos.empty() && _single[prod.lhs]) {
+    if (!gotos.empty() && _prefixes.singleGoto[prod.lhs]) {
       form |= kOneSite;
       if (held && _p.states[gotos.front().target].reduce != kNone) form |= kThenReduces;
     }
@@ -2224,7 +2220,7 @@ class Emitter {
     const std::size_t limit = budget / bases.size();
     std::vector<std::uint32_t> candidates;
     for (std::uint32_t nt = 0; nt < _p.gotos.size(); ++nt)
-      if (!_single[nt]) candidates.push_back(nt);
+      if (!_prefixes.singleGoto[nt]) candidates.push_back(nt);
     std::stable_sort(candidates.begin(), candidates.end(), [&](auto a, auto b) {
       return _p.gotos[a].size() > _p.gotos[b].size();
     });
@@ -2276,7 +2272,7 @@ class Emitter {
     using Lead = std::pair<std::uint32_t, std::array<std::uint64_t, 2>>;
     std::vector<std::vector<Lead>> ledFrom(_p.gotos.size());
     for (std::uint32_t nt = 0; nt < _p.gotos.size(); ++nt) {
-      if (_single[nt]) continue;
+      if (_prefixes.singleGoto[nt]) continue;
       const std::vector<std::uint32_t>& sites = _p.siteEntries[nt];
       for (const PackedGoto& site : _p.gotos[nt]) {
         const auto id = static_cast<std::uint16_t>(std::ranges::lower_bound(sites, site.entry) - sites.begin());
@@ -2427,7 +2423,7 @@ class Emitter {
       // Where every site leads to one state, its goto, and the cell a token in
       // hand takes there where that state only reduces.
       const std::vector<PackedGoto>& gotos = _p.gotos[prod.lhs];
-      const bool one = !gotos.empty() && _single[prod.lhs];
+      const bool one = !gotos.empty() && _prefixes.singleGoto[prod.lhs];
       const std::uint32_t target = one ? gotos.front().target : 0;
       const Turn turn = _ends[prod.lhs].all;
       const bool told = turn.list == kSomeList;
@@ -2665,32 +2661,27 @@ class Emitter {
     const std::uint32_t first = decided.begin()->first;
     std::vector<std::uint16_t> wayOf(decided.rbegin()->first - first + 1);
     using Decision = PrefixPredictions::Decision;
-    std::map<std::reference_wrapper<const Decision>, std::uint32_t, std::less<Decision>> known;
-    std::vector<std::uint32_t> states;
-    std::vector<std::string> contexts;
+    std::map<std::reference_wrapper<const Decision>, std::uint32_t, std::less<Decision>> ways;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> contexts;
     values.clear();
     for (const auto& [cell, decision] : decided) {
       const auto [at, fresh] =
-          known.try_emplace(std::cref(decision), static_cast<std::uint32_t>(known.size() + 1));
+          ways.try_emplace(std::cref(decision), static_cast<std::uint32_t>(ways.size() + 1));
       if (at->second > 0xFFFF) throw Refused("the grammar predicts its splits in too many ways");
       wayOf[cell - first] = static_cast<std::uint16_t>(at->second);
       if (!fresh) continue;
-      values.push_back("{" + std::to_string(decision.depth) + ", " + plan_of(decision.fallback) +
-                       ", " + std::to_string(contexts.size()) + ", " +
-                       std::to_string(decision.contexts.size()) + "}");
-      for (const auto& [state, plan] : decision.contexts) {
-        states.push_back(state);
-        contexts.push_back(plan_of(plan));
-      }
+      values.push_back(std::format("{{{}, {}, {}, {}}}", decision.depth, plan_of(decision.fallback),
+                                   contexts.size(), decision.contexts.size()));
+      contexts.insert(contexts.end(), decision.contexts.begin(), decision.contexts.end());
     }
     table("::std::uint16_t", "kPrefixWayOf", wayOf);
     table(engine("PrefixWay"), "kPrefixWays", values, 8, "{}");
-    if (!states.empty()) {
-      table("::std::uint32_t", "kPrefixStates", states);
-      table("::std::uint32_t", "kPrefixPlans", contexts, 24, "0");
+    if (!contexts.empty()) {
+      table("::std::uint32_t", "kPrefixStates", contexts | std::views::keys);
+      table("::std::uint32_t", "kPrefixPlans", contexts | std::views::values | std::views::transform(plan_of));
     }
     line("constexpr PrefixTable kPrefixes{", first, ", kPrefixWayOf, kPrefixWays, ",
-         states.empty() ? "nullptr, nullptr" : "kPrefixStates, kPrefixPlans",
+         contexts.empty() ? "nullptr, nullptr" : "kPrefixStates, kPrefixPlans",
          ", kPrefixShifts, kPrefixArms, ", routes.empty() ? "nullptr" : "kPrefixRoutes", "};");
   }
 
@@ -2766,12 +2757,10 @@ class Emitter {
   std::set<std::uint16_t> _matchTied;
   // The entries closed over a lone child, each with its number from 1.
   std::map<std::uint32_t, std::uint16_t> _fuses;
-  // Per nonterminal, whether every site of it leads to one state and adds
-  // one entry; else its column of the gotos.
-  std::vector<bool> _single;
   // Per terminal, the matcher entry that reads every text it ends: that of
   // its one branch; none where it ends by several branches.
   std::vector<std::uint32_t> _matchedBy;
+  // The goto table column for each nonterminal whose sites differ.
   std::vector<std::uint32_t> _gotoColumn;
   // Per state, the frames it drops plus one where it ends a list turn.
   std::vector<std::uint32_t> _tails;
