@@ -2054,9 +2054,8 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     // Past the frames it knows: how deep it went, and on what.
     std::uint32_t below = 0, missing = 0;
     std::uint8_t steps = 0;
-    // Whether it stopped on a state that neither acts on its token nor reads
-    // it again.
-    bool refused = false;
+    // The last action lookup. kNone refuses the token, kUncertain may be a split.
+    std::uint32_t column = 0;
     bool crossed = false;  // A uniform goto popped below the known suffix.
 
     // Begins over `from`, with `context` available at depth `at`.
@@ -2068,7 +2067,8 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       below = 0;
       missing = 0;
       steps = 0;
-      refused = crossed = false;
+      column = 0;
+      crossed = false;
     }
 
     bool go(std::uint32_t target, bool held) {
@@ -2113,12 +2113,9 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         action = {terminal, PackedAction::Kind::reduce, state.reduce};
         return true;
       }
-      const auto i = one_actions(predictions.cache, cfg, p, stack.back())[terminal];
-      if (i >= kUncertain) {
-        refused = i == kNone;
-        return false;
-      }
-      action = state.actions[i];
+      column = one_actions(predictions.cache, cfg, p, stack.back())[terminal];
+      if (column >= kUncertain) return false;
+      action = state.actions[column];
       return true;
     }
 
@@ -2145,6 +2142,67 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       made.push_back(static_cast<std::uint32_t>(p.states.size()) + stack.back());
       while (p.states[stack.back()].reduce != kNone)
         if (!reduce(p.states[stack.back()].reduce, false)) return false;
+      return true;
+    }
+
+    std::span<const PackedAction> fork(std::uint16_t t) const {
+      if (column != kUncertain) return {};
+      const auto top = stack.back();
+      if (!reads_once() || !predictions.cache.plain[top] ||
+          predictions.cache.tied[p.states[top].mode].test(t)) return {};
+      const auto choices = std::ranges::equal_range(p.states[top].actions, t, {}, &PackedAction::terminal);
+      return choices.size() > 1 ? std::span<const PackedAction>(choices) : std::span<const PackedAction>{};
+    }
+
+    // Which next tokens this stack can shift, must defer, or refuses.
+    const std::vector<std::uint8_t>& next(const std::vector<std::uint32_t>& from) {
+      auto& saved = predictions.cache.stacks[from].next;
+      if (saved) return saved->first;
+      std::vector<std::uint8_t> row(cfg.terminals.size() + 1);
+      row[kEndOfInput] = row[cfg.newline] = 1;
+      for (const auto& action : p.states[from.back()].actions) {
+        const auto t = action.terminal;
+        if (row[t] || t == kEndOfInput || t == cfg.newline) continue;
+        begin(0, 0, from);
+        PackedAction step;
+        const bool shifted = on(t, step) && shift(t, step);
+        if (!reads_once()) row[t] = 1;
+        else if (shifted) row[t] = 2;
+        else if (column != kNone) row[t] = 1;
+      }
+      saved = std::to_address(predictions.cache.shifts.try_emplace(std::move(row), kNone).first);
+      return saved->first;
+    }
+
+    using Leaves = std::vector<std::pair<std::uint32_t, std::vector<std::uint32_t>>>;
+    // Follow every nested choice on the held token to the stack that reads next.
+    bool follow(std::uint32_t initial, std::uint16_t t, std::span<const PackedAction> actions,
+                std::uint32_t origin, VisitMarks& forks, Leaves& leaves) {
+      struct Branch {
+        std::vector<std::uint32_t> stack;
+        std::span<const PackedAction> actions;
+        std::uint8_t steps;
+      };
+      std::vector<Branch> pending{{{initial}, actions, 0}};
+      while (!pending.empty()) {
+        auto branch = std::move(pending.back());
+        pending.pop_back();
+        for (const auto& action : branch.actions) {
+          begin(0, 0, branch.stack);
+          steps = branch.steps;
+          const bool walked = shift(t, action) && reader();
+          if (!reads_once()) return false;
+          if (walked) {
+            const auto& state = p.states[stack.back()];
+            if (state.whole || state.mutedMode != kNoMode) return false;
+            leaves.emplace_back(origin, stack);
+          } else if (column != kNone) {
+            const auto choices = fork(t);
+            if (choices.empty() || !forks.first(stack.back())) return false;
+            pending.push_back({stack, choices, steps});
+          }
+        }
+      }
       return true;
     }
   };
@@ -2194,9 +2252,12 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     const auto& stack = arm.stack;
     const auto& shifts = arm.row->shifts->first;
     if (arm.row->tentative || stack.size() < 2) return false;
-    auto [it, fresh] = out.cache.loops.try_emplace(stack);
-    arm.loop = &it->second;
-    if (!fresh) return arm.loop->shifts != nullptr;
+    auto& saved = out.cache.stacks[stack].loop;
+    if (saved) {
+      arm.loop = &*saved;
+      return arm.loop->shifts != nullptr;
+    }
+    arm.loop = &saved.emplace();
     if (std::ranges::find(shifts, 1) != shifts.end()) return false;
     rowShifts = shifts;
     std::uint32_t nextMode = kNone;
@@ -2224,7 +2285,25 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
   };
   const auto mode_of = [&](std::size_t arm) { return p.states[arms[arm].stack.back()].mode; };
   std::vector<std::size_t> byMode;
-  std::vector<std::array<std::uint32_t, 3>> refs;
+  std::vector<PrefixArm> refs;
+  const auto store_row = [&](PrefixPredictions::ShiftRows::value_type& entry) {
+    auto& [shifts, row] = entry;
+    if (row == kNone) {
+      if (shifts.size() > kNone - out.shifts.size()) throw Refused("too many prediction shifts");
+      row = static_cast<std::uint32_t>(out.shifts.size());
+      out.shifts.insert(out.shifts.end(), shifts.begin(), shifts.end());
+    }
+    return row;
+  };
+  const auto store_plan = [&] {
+    const auto count = refs.size();
+    const auto [it, fresh] = out.plans.try_emplace(std::move(refs), out.armCount);
+    if (fresh) {
+      if (count > kPlanReplay - out.armCount) throw Refused("too many prediction arms");
+      out.armCount += static_cast<std::uint32_t>(count);
+    }
+    return it->second;
+  };
   const auto plan_of = [&](bool repeats) {
     bool direct = false;
     for (auto& arm : arms) {
@@ -2257,24 +2336,66 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     for (std::size_t i = 0; i < arms.size(); ++i) {
       const auto& arm = arms[i];
       replay |= arm.row->tentative;
-      auto& [shifts, row] = *(repeats ? arm.loop->shifts : arm.row->shifts);
-      if (row == kNone) {
-        if (shifts.size() > kNone - out.shifts.size()) throw Refused("too many prediction shifts");
-        row = static_cast<std::uint32_t>(out.shifts.size());
-        out.shifts.insert(out.shifts.end(), shifts.begin(), shifts.end());
-      }
+      const auto row = store_row(*(repeats ? arm.loop->shifts : arm.row->shifts));
       std::uint32_t mode = mode_of(i);
       if (repeats)
         mode = p.modeCount + out.readers.try_emplace({mode, row, arm.loop->exitMode},
                                                      out.readers.size()).first->second;
-      refs.push_back({mode, row, tied ? actions[i].terminal : kNoToken});
+      refs.push_back({mode, row, static_cast<std::uint16_t>(i), tied ? actions[i].terminal : kNoToken});
     }
-    const auto [it, fresh] = out.plans.try_emplace(std::move(refs), out.armCount);
-    if (fresh) {
-      if (arms.size() > kPlanReplay - out.armCount) throw Refused("too many prediction arms");
-      out.armCount += static_cast<std::uint32_t>(arms.size());
+    return store_plan() | (replay ? kPlanReplay : 0u);
+  };
+  // Probe the next token in every reader a nested split can reach.
+  const auto nested_plan = [&]() -> std::uint32_t {
+    Walk::Leaves leaves;
+    VisitMarks forks;
+    for (std::uint32_t origin = 0; origin < actions.size(); ++origin)
+      if (!w.follow(state, terminal, actions.subspan(origin, 1), origin, forks, leaves)) return kNone;
+    struct Choice {
+      std::uint32_t origin = kNone;
+      std::uint8_t shift = 0;
+      void add(std::uint32_t arm, std::uint8_t value) {
+        if (!value) return;
+        if (origin == kNone) origin = arm;
+        else if (origin != arm) origin = kUncertain;
+        shift = std::max(shift, value);
+      }
+      bool unique() const { return shift == 2 && origin < kUncertain; }
+    };
+    std::map<std::uint16_t, std::vector<Choice>> modes;
+    const auto widthOfRow = cfg.terminals.size() + 1;
+    for (const auto& [origin, stack] : leaves) {
+      auto& row = modes.try_emplace(p.states[stack.back()].mode, widthOfRow).first->second;
+      const auto& shifts = w.next(stack);
+      for (std::size_t t = 0; t < shifts.size(); ++t) row[t].add(origin, shifts[t]);
     }
-    return it->second | (replay ? kPlanReplay : 0u);
+    // A mode can nominate only a unique origin. Other matches veto the prediction.
+    std::vector<Choice> choices(widthOfRow);
+    for (const auto& [mode, row] : modes)
+      for (std::size_t t = 0; t < row.size(); ++t)
+        if (row[t].unique()) choices[t].add(row[t].origin, 2);
+    const auto shared = std::ranges::count(choices, kUncertain, &Choice::origin);
+    if (std::ranges::count_if(choices, &Choice::unique) <= shared) return kNone;
+    refs.clear();
+    for (const auto& [mode, row] : modes) {
+      std::map<std::uint32_t, std::vector<std::uint8_t>> rows;
+      constexpr unsigned perRow = 256 >> kPrefixArmShift;
+      for (std::size_t t = 0; t < row.size(); ++t) {
+        const auto choice = row[t];
+        if (!choice.shift) continue;
+        const auto origin = choice.unique() ? choice.origin : 0u;
+        const auto base = origin / perRow * perRow;
+        rows.try_emplace(base, widthOfRow).first->second[t] = choice.unique()
+            ? static_cast<std::uint8_t>(2u | ((origin - base) << kPrefixArmShift)) : 1;
+      }
+      for (auto& [origin, shifts] : rows) {
+        rowShifts = std::move(shifts);
+        refs.push_back({mode, store_row(*intern_row()), static_cast<std::uint16_t>(origin), kNoToken});
+      }
+    }
+    const auto width = static_cast<std::uint32_t>(refs.size());
+    const PrefixPredictions::Path path{kNone, store_plan(), {}, width};
+    return kPlanRoute | out.paths.try_emplace(path, out.paths.size()).first->second;
   };
   // Two reductions can shift through the same readers over different stacks.
   // Follow their common tokens until the readers distinguish the stacks.
@@ -2351,7 +2472,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         if (w.shift(terminal, actions[a])) {
           told = told && taker == kNone;
           taker = a;
-        } else if (!w.refused) {
+        } else if (w.column != kNone) {
           told = false;
           if (needed == 0) needed = w.missing;
         }
@@ -2391,7 +2512,13 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     if (advanced != actions.size()) {
       // A walk that stops above the frames it knows stops in every context.
       if (depth != 0) continue;
-      if (needed == 0) return;
+      if (needed == 0) {
+        if (w.oneToken && out.cache.plain[state] && !w.fork(terminal).empty()) {
+          const auto plan = nested_plan();
+          if (plan != kNone) out.cells[cell].fallback = plan;
+        }
+        return;
+      }
       deepen(needed);
       continue;
     }

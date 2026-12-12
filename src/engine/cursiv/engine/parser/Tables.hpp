@@ -125,17 +125,22 @@ inline constexpr std::uint32_t kPlanArm = std::uint32_t{1} << 31;
 inline constexpr std::uint32_t kPlanRoute = kPlanArm >> 1;
 inline constexpr std::uint32_t kPlanReplay = kPlanRoute >> 1;
 
-// Arms with the same reader follow its first arm with mode kNoPlan.
-// Their shift rows refuse (0), defer (1), or admit the original arm.
+// A row byte refuses (0), defers (1), or shifts (2, with 3 for a repetition).
+// Its upper bits select an offset from the reader's first arm.
+inline constexpr unsigned kPrefixArmShift = 2;
+// Readers in the same lexical mode follow the first with mode kNoPlan.
 struct PrefixArm {
   std::uint32_t mode, shifts;
   std::uint16_t arm, terminal = kNoToken;
+  auto operator<=>(const PrefixArm&) const = default;
 };
 
 struct PrefixRoute {
   std::uint32_t plan;
   std::span<const std::uint32_t> stack;
   std::span<const std::array<std::uint16_t, 2>> tokens;
+  // Zero uses the split's arm count. Nested choices may reach several readers per arm.
+  std::uint32_t readers = 0;
 };
 
 // How cells are predicted by the state `depth` frames down: the plan of that
@@ -148,8 +153,7 @@ struct PrefixWay {
 };
 
 // A language's proved prefixes: per cell from `first` on, its way plus one,
-// zero for none; per context of a way, its state, ascending, and its plan;
-// each lookahead plan has one entry per arm in the split.
+// zero for none. Each way lists its context states in ascending order with their plans.
 struct PrefixTable {
   std::uint32_t first;
   std::span<const std::uint16_t> wayOf;

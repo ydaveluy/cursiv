@@ -2633,13 +2633,13 @@ class Emitter {
     for (const auto& [arms, offset] : _prefixes.plans) {
       next.resize(arms.size());
       for (auto i = static_cast<std::uint32_t>(arms.size()); i-- != 0;)
-        next[i] = std::exchange(firstArm[arms[i][0]], i);
+        next[i] = std::exchange(firstArm[arms[i].mode], i);
       auto at = offset;
       for (const auto& arm : arms) {
-        const auto first = std::exchange(firstArm[arm[0]], kNone);
+        const auto first = std::exchange(firstArm[arm.mode], kNone);
         for (auto i = first; i != kNone; i = next[i]) {
-          const auto [mode, row, terminal] = arms[i];
-          values[at++] = std::format("{{{}, {}, {}, {}}}", plan_of(i == first ? mode : kNoPlan), row, i, terminal);
+          const auto [mode, row, origin, terminal] = arms[i];
+          values[at++] = std::format("{{{}, {}, {}, {}}}", plan_of(i == first ? mode : kNoPlan), row, origin, terminal);
         }
       }
     }
@@ -2653,7 +2653,9 @@ class Emitter {
       for (const auto& [mode, terminal] : path.tokens)
         values.push_back(std::format("{{{}, {}}}", mode, terminal));
       if (!values.empty()) array("::std::array<::std::uint16_t, 2>", name, values);
-      routes[number] = std::format("{{{}, kStack{}, {}}}", path.plan, path.stack, values.empty() ? "{}" : name);
+      const auto stack = path.stack == kNone ? "{}" : std::format("kStack{}", path.stack);
+      const auto readers = path.readers ? std::format(", {}", path.readers) : "";
+      routes[number] = std::format("{{{}, {}, {}{}}}", path.plan, stack, values.empty() ? "{}" : name, readers);
     }
     if (!routes.empty()) array("PrefixRoute", "kPrefixRoutes", routes, 4);
     // Cells decided alike share their way.
@@ -2702,7 +2704,11 @@ class Emitter {
       line("    default: break;");
       line("  }");
     }
-    line(_prefixes.cells.empty() ? "  return {};" : "  return predict_cell<kPrefixes>(m);");
+    if (_prefixes.cells.empty()) line("  return {};");
+    else {
+      const bool nested = std::ranges::any_of(_prefixes.paths, [](const auto& path) { return path.first.readers != 0; });
+      line("  return predict_cell<kPrefixes", nested ? ", true" : "", ">(m);");
+    }
     line("}");
     line("");
   }

@@ -130,8 +130,41 @@ inline Token read_prefix(Machine& m, const char* at, std::uint32_t mode,
 Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms, const std::uint8_t* rows,
                           const char* at, bool sole);
 
+template <bool nested>
+inline Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms, const std::uint8_t* rows,
+                          const char* at, bool sole) {
+  // Only the arms of tied terminals tell a token several terminals read.
+  if (m.tok.hasGroup() && arms.front().terminal == kNoToken) return {};
+  std::uint32_t chosen = kNoStack;
+  Token token{nullptr, 0};
+  Token next{};
+  for (const PrefixArm& arm : arms) {
+    if (arm.mode != kNoPlan) {
+      next = m.t.modes[arm.mode].read(m, at, arm.mode);
+      if (next.hasGroup()) return {};
+    }
+    const unsigned shifts = rows[arm.shifts + next.terminal()];
+    if (shifts == 0) {
+      sole &= next.terminal() == m.t.terminalCount;
+      continue;
+    }
+    if (arm.terminal != kNoToken && !m.takes_tied(m.tok, arm.terminal)) continue;
+    if (shifts == 1 || next.end <= m.src + next.begin(m) || (!nested && token.end)) return {};
+    token = next;
+    if constexpr (nested) {
+      const auto origin = arm.arm + (shifts >> kPrefixArmShift);
+      if (chosen != kNoStack && chosen != origin) return {};
+      chosen = origin;
+    } else {
+      chosen = arm.arm;
+    }
+  }
+  if (chosen == kNoStack) return {};
+  return {m.arms + chosen, sole ? static_cast<TextOffset>(token.end - m.src) : 0};
+}
+
 // The arm selected by the language's cell and stack context tables.
-template <const PrefixTable& table>
+template <const PrefixTable& table, bool nested = false>
 Prediction predict_cell(Machine& m) {
   const std::size_t cell = m.arms - table.first;
   if (cell >= table.wayOf.size() || table.wayOf[cell] == 0) return {};
@@ -157,6 +190,10 @@ Prediction predict_cell(Machine& m) {
       const Token tok = m.t.modes[mode].read(m, at, mode);
       if (tok.hasGroup() || tok.terminal() != terminal || tok.end <= m.src + tok.begin(m)) return {};
       at = tok.end;
+    }
+    if constexpr (nested) {
+      if (route.readers)
+        return predict_prefix<true>(m, {table.arms + route.plan, route.readers}, table.shifts, at, false);
     }
     plan = route.plan | kPlanReplay;
   }

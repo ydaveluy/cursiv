@@ -674,6 +674,17 @@ void prefix_predictions_require_a_unique_shift() {
   static constexpr PrefixTable table{2, wayOf, &way, nullptr, nullptr, rows, routed, &route};
   CHECK(predict_cell<table>(m).arm == kNoStack);
 
+  static constexpr PrefixRoute nested{0, {}, {}, 3};
+  static PrefixArm leaves[]{{1, absent, 0}, {kNoPlan, absent, 1}, {kNoPlan, shifts, 0}};
+  static constexpr PrefixTable fork{2, wayOf, &way, nullptr, nullptr, rows, leaves, &nested};
+  reads = 0;
+  const auto predicted = predict_cell<fork, true>(m);
+  CHECK(predicted.arm == 2 && predicted.soleEnd == 0 && reads == 1);
+  leaves[0].shifts = shifts;
+  CHECK((predict_cell<fork, true>(m).arm == 2));
+  leaves[1].shifts = shifts;
+  CHECK((predict_cell<fork, true>(m).arm == kNoStack));
+
   Reading longer(lexer.tables, "abc");
   auto& many = longer.machine;
   split_on(many, token(0, many.end, 1), 7, 3);

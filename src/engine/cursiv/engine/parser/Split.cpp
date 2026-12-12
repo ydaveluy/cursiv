@@ -1620,29 +1620,7 @@ bool Machine::reads(std::uint32_t state, const char* from, Token tok, Indented i
 
 Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms, const std::uint8_t* rows,
                           const char* at, bool sole) {
-  // Only the arms of tied terminals tell a token several terminals read.
-  if (m.tok.hasGroup() && arms.front().terminal == kNoToken) return {};
-  std::uint32_t chosen = kNoStack;
-  Token token{nullptr, 0};
-  Token next{};
-  for (const PrefixArm& arm : arms) {
-    if (arm.mode != kNoPlan) {
-      next = m.t.modes[arm.mode].read(m, at, arm.mode);
-      if (next.hasGroup()) return {};
-    }
-    const unsigned shifts = rows[arm.shifts + next.terminal()];
-    if (shifts == 0) {
-      sole &= next.terminal() == m.t.terminalCount;
-      continue;
-    }
-    if (arm.terminal != kNoToken && !m.takes_tied(m.tok, arm.terminal)) continue;
-    // Each arm reads its own token: two that shift leave the text to tell.
-    if (shifts == 1 || next.end <= m.src + next.begin(m) || token.end) return {};
-    token = next;
-    chosen = arm.arm;
-  }
-  if (chosen == kNoStack) return {};
-  return {m.arms + chosen, sole ? static_cast<TextOffset>(token.end - m.src) : 0};
+  return predict_prefix<false>(m, arms, rows, at, sole);
 }
 
 std::uint32_t arm(Machine& m, Prediction* prediction, Owed* owed) {
