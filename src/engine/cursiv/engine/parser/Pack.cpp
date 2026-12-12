@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -1917,6 +1918,218 @@ const std::vector<std::uint32_t>& one_actions(PrefixPredictions::Cache& cache, c
   return row;
 }
 
+constexpr std::size_t kWalkSteps = 32;
+
+// Each bit is a position in the longer word. Finishing either word returns
+// to position zero, where both arms have the same continuation outside the list.
+std::vector<std::uint16_t> covered_prefix(std::span<const Symbol> word, std::size_t small,
+    bool preferShort, const std::vector<std::uint32_t>& boundary) {
+  using Set = std::uint64_t;
+  static_assert(kWalkSteps < std::numeric_limits<Set>::digits);
+  const Set end = (Set{1} << (small - 1)) | (Set{1} << (word.size() - 1));
+  const Set positions = (Set{1} << word.size()) - 1;
+  std::map<std::uint16_t, Set> letters;
+  for (std::size_t i = 0; i < word.size(); ++i)
+    letters[static_cast<std::uint16_t>(word[i])] |= Set{1} << i;
+  const auto step = [&](Set from, Set letter) {
+    const Set on = from & letter;
+    return ((on << 1) & positions) | static_cast<Set>((on & end) != 0);
+  };
+
+  // Reverse subsets are the positions from which one suffix reaches the
+  // boundary. A preferred arm must meet every subset met by its rival.
+  std::vector<Set> suffixes{1};
+  for (std::size_t i = 0; i < suffixes.size(); ++i) {
+    const Set back = (suffixes[i] >> 1) | ((suffixes[i] & 1) ? end : 0);
+    for (const auto& [_, letter] : letters) {
+      const auto set = back & letter;
+      if (!set || std::ranges::find(suffixes, set) != suffixes.end()) continue;
+      if (suffixes.size() == kWalkSteps) return {};
+      suffixes.push_back(set);
+    }
+  }
+  const auto held = letters.at(static_cast<std::uint16_t>(word[small]));
+  const Set shortArm = step(1, held), longArm = step(Set{1} << small, held);
+  struct Prefix {
+    Set preferred, rival;
+    std::size_t parent;
+    std::uint16_t token;
+  };
+  std::vector<Prefix> open{{preferShort ? shortArm : longArm, preferShort ? longArm : shortArm, 0, 0}};
+  for (std::size_t i = 0; i < open.size(); ++i) {
+    const auto from = open[i];
+    for (const auto& [token, letter] : letters) {
+      if (((from.preferred | from.rival) & 1) && token != word.front() && boundary[token] != kNone)
+        continue;
+      const Set preferred = step(from.preferred, letter), rival = step(from.rival, letter);
+      if (!preferred || !rival) continue;
+      if (std::ranges::all_of(suffixes, [&](Set set) { return !(rival & set) || (preferred & set); })) {
+        std::vector<std::uint16_t> prefix{token};
+        for (auto link = i; link; link = open[link].parent) prefix.push_back(open[link].token);
+        std::ranges::reverse(prefix);
+        return prefix;
+      }
+      if (open.size() < kWalkSteps && std::ranges::none_of(open, [&](const Prefix& p) {
+            return p.preferred == preferred && p.rival == rival;
+          })) open.push_back({preferred, rival, i, token});
+    }
+  }
+  return {};
+}
+
+struct FoldPrediction {
+  bool reduce = false;
+  std::uint16_t mode = 0;
+  std::vector<std::uint16_t> tokens;
+};
+
+// The two items share their terminal prefix, list boundary and lexer. All
+// incoming stacks must elect their first differing productions in the same order.
+FoldPrediction fold_prediction(PrefixPredictions& out, const Cfg& cfg,
+    const Packed& p, std::uint32_t state, const PackedAction& shorter, const PackedAction& longer) {
+  using enum PackedAction::Kind;
+  const auto t = shorter.terminal;
+  const auto mode = p.states[state].mode;
+  bool mixedModes = false;
+  const auto plain = [&](std::uint32_t s) {
+    const auto& row = p.states[s];
+    mixedModes = mixedModes || row.mode != mode;
+    return out.cache.plain[s] && row.mutedMode == kNoMode && !row.whole && !row.indents &&
+           row.through.empty() && !out.cache.tied[row.mode].any() &&
+           (p.modeClose.empty() || p.modeClose[row.mode] == kNoToken) &&
+           (row.mode == mode || (p.modeFault[row.mode] == p.modeFault[mode] &&
+                                 p.modeSkips[row.mode] && !p.modeNamed[row.mode].any()));
+  };
+  const auto unguarded = [](const Production& r) {
+    return !r.tested() && !r.start && !r.implied && !r.capture && r.bars.empty() &&
+           r.scopes.empty() && r.prefixTurn == Production::PrefixTurn::none && r.copyOf == kNone;
+  };
+  const auto shifts = [&](const PackedAction& a) {
+    return a.kind == shift && !a.hops && !a.rivals && a.gap == kAnyGap;
+  };
+  const auto reduces = [&](const PackedAction& a) {
+    return a.kind == reduce && a.value == shorter.value && !a.rivals && a.gap == kAnyGap;
+  };
+  if (shorter.kind != reduce || !shifts(longer) || longer.terminal != t || !plain(state) ||
+      !std::ranges::all_of(p.states[state].actions, [&](const auto& a) {
+        return (a.terminal == t && shifts(a)) || reduces(a);
+      })) return {};
+  const auto& item = cfg.productions[shorter.value];
+  const auto small = item.rhs.size();
+  if (!small || small >= kWalkSteps || !unguarded(item) || item.rhs.front() != t) return {};
+  auto word = item.rhs;
+  word.push_back(t);
+  auto end = longer.value;
+  while (p.states[end].reduce == kNone) {
+    const auto& row = p.states[end].actions;
+    if (word.size() == kWalkSteps || !plain(end) || row.size() != 1 || !shifts(row.front())) return {};
+    word.push_back(row.front().terminal);
+    end = row.front().value;
+  }
+  const auto other = p.states[end].reduce;
+  const auto& longItem = cfg.productions[other];
+  if (!plain(end) || !unguarded(longItem) || longItem.rhs != word ||
+      !std::ranges::all_of(word, [&](Symbol symbol) {
+        return symbol < cfg.terminals.size() && symbol != kEndOfInput && symbol != cfg.newline &&
+               symbol != cfg.unread && cfg.terminals[symbol].trivia == Trivia::none &&
+               cfg.nesting(static_cast<std::uint16_t>(symbol)) == Nesting::none;
+      })) return {};
+  if (!p.matcher.entries.empty()) {
+    bool matched = false;
+    p.modeTerminals[mode].each([&](std::uint16_t token) { matched = matched || p.matcher.matched[token]; });
+    if (matched) return {};
+  }
+
+  auto head = state;
+  for (auto depth = small; depth > 1; --depth) {
+    if (out.predecessors[head].size() != 1) return {};
+    const auto from = out.predecessors[head].front();
+    if (const auto& row = p.states[from].actions; !plain(from) || row.size() != 1 || !shifts(row.front()) ||
+        row.front().terminal != word[depth - 1] || row.front().value != head)
+      return {};
+    head = from;
+  }
+  // Follow the folded units up to the item whose alternatives the forest compares.
+  const auto chain = [&](std::uint32_t leaf, std::uint32_t hops) {
+    std::vector path{leaf};
+    for (; hops; hops = p.hops[hops].outer) {
+      const auto prod = p.hops[hops].production;
+      if (const auto& unit = cfg.productions[prod]; !unguarded(unit) || unit.rhs.size() != 1 ||
+          unit.rhs.front() != nonterminal(cfg.productions[path.back()].lhs)) return decltype(path){};
+      path.push_back(prod);
+    }
+    return path;
+  };
+  std::uint32_t loop = kNone, list = kNone, element = kNone;
+  bool seed = false, turns = false;
+  std::optional<bool> preferShort;
+  for (const auto from : out.predecessors[head]) {
+    if (!plain(from)) return {};
+    if (const auto first = one_actions(out.cache, cfg, p, from)[t];
+        first >= kUncertain || !shifts(p.states[from].actions[first]) ||
+        p.states[from].actions[first].value != head) return {};
+    const auto* a = out.cache.site(item.lhs, from);
+    const auto* b = out.cache.site(longItem.lhs, from);
+    if (!a || !b || a->target != b->target) return {};
+    const auto turn = p.states[a->target].reduce;
+    const auto boundary = turn == kNone ? a->target : from;
+    if (loop != kNone && boundary != loop) return {};
+    loop = boundary;
+    auto x = chain(shorter.value, a->hops), y = chain(other, b->hops);
+    if (x.empty() || y.empty()) return {};
+    std::uint32_t fold;
+    if (turn == kNone) {
+      if (x.back() != y.back() || (p.order[x.back()] & 7) != 2 || x.size() < 2 || y.size() < 2)
+        return {};
+      seed = true;
+      fold = x.back();
+      x.pop_back();
+      y.pop_back();
+    } else {
+      if (const auto& r = cfg.productions[turn]; !plain(a->target) || !unguarded(r) || (p.order[turn] & 7) != 3 || r.rhs.size() != 2 ||
+          r.rhs[0] != nonterminal(r.lhs) || r.rhs[1] != nonterminal(cfg.productions[x.back()].lhs))
+        return {};
+      turns = true;
+      fold = turn;
+    }
+    const auto nt = cfg.productions[x.back()].lhs;
+    if (nt != cfg.productions[y.back()].lhs ||
+        (list != kNone && (cfg.productions[fold].lhs != list || nt != element))) return {};
+    list = cfg.productions[fold].lhs;
+    element = nt;
+    while (x.size() > 1 && y.size() > 1 && x.back() == y.back() && !(p.order[x.back()] & 7)) {
+      x.pop_back();
+      y.pop_back();
+    }
+    if (cfg.productions[x.back()].lhs != cfg.productions[y.back()].lhs ||
+        ((p.order[x.back()] | p.order[y.back()]) & 7) || p.order[x.back()] == p.order[y.back()]) return {};
+    const bool firstShort = p.order[x.back()] < p.order[y.back()];
+    if (preferShort.has_value() && *preferShort != firstShort) return {};
+    preferShort = firstShort;
+  }
+  if (!seed || !turns || loop == 0 || std::ranges::find(p.conditions, loop) != p.conditions.end()) return {};
+  // At the boundary, another T can only start an item. Every possible exit
+  // must also admit a final short item with its lookahead still held.
+  const auto& row = one_actions(out.cache, cfg, p, state);
+  for (const auto& a : p.states[loop].actions)
+    if (a.terminal != t && (row[a.terminal] >= kUncertain ||
+                            !reduces(p.states[state].actions[row[a.terminal]]))) return {};
+  for (const auto parent : out.predecessors[loop]) {
+    const auto* back = out.cache.site(list, parent);
+    if (!back || back->target != loop || back->hops) return {};
+  }
+  auto reader = mode;
+  if (mixedModes) {
+    // A common reader can probe across modes with the same trivia when no
+    // other terminal can take a token's bytes.
+    reader = p.modeFault[mode];
+    if (!p.independentTokens || !p.modeSkips[mode] || p.modeNamed[mode].any() ||
+        !p.modeSkips[reader] || p.modeNamed[reader].any() || p.modeClose[reader] != kNoToken ||
+        !std::ranges::all_of(word, [&](auto t) { return p.modeTerminals[reader].test(t); })) return {};
+  }
+  return {*preferShort, reader, covered_prefix(word, small, *preferShort, one_actions(out.cache, cfg, p, loop))};
+}
+
 }  // namespace
 
 LexRivals lex_rivals(const GrammarImage& image, const Cfg& cfg, const LexDfa& dfa) {
@@ -2004,7 +2217,6 @@ std::vector<std::uint32_t> PrefixPredictions::ancestors(std::uint32_t state, std
 
 void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     std::uint32_t state, std::uint32_t cell, std::span<const PackedAction> actions, bool tied) {
-  constexpr std::size_t kWalkSteps = 32;
   // A cell whose last action reads the token again is told by the token in
   // hand; the others read the next token in a mode, whose reader sees neither
   // indentation nor a trivia's line end, which may stand before any token.
@@ -2032,9 +2244,16 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     }
     for (std::uint32_t nt = 0; nt < p.gotos.size(); ++nt)
       for (const PackedGoto& site : p.gotos[nt])
-        out.cache.sites.try_emplace(std::uint64_t{nt} << 32 | site.from, site.target);
+        out.cache.sites.try_emplace(std::uint64_t{nt} << 32 | site.from, &site);
   }
   if (!tied && out.cache.tied[p.states[state].mode].test(terminal)) return;
+  const auto route = [&](std::vector<std::uint32_t> stack, std::uint32_t plan,
+                         std::vector<std::array<std::uint16_t, 2>> tokens) {
+    const auto context = out.stacks.try_emplace(std::move(stack), out.stacks.size()).first->second;
+    PrefixPredictions::Path path{context, plan, std::move(tokens)};
+    out.cells[cell].fallback = kPlanRoute |
+        out.paths.try_emplace(std::move(path), out.paths.size()).first->second;
+  };
   struct Walk {
     const Cfg& cfg;
     const Packed& p;
@@ -2064,9 +2283,9 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
 
     // Goes from the top state on `nonterminal`, the token `held` or read.
     bool go(std::uint32_t nonterminal, bool held) {
-      const auto site = predictions.cache.sites.find(std::uint64_t{nonterminal} << 32 | stack.back());
-      if (site == predictions.cache.sites.end()) return false;
-      const auto target = site->second;
+      const auto* site = predictions.cache.site(nonterminal, stack.back());
+      if (!site) return false;
+      const auto target = site->target;
       if (held && p.states[target].rereads()) return false;
       const auto node = target + (held ? 0 : static_cast<std::uint32_t>(p.states.size()));
       if (std::ranges::find(made, node) != made.end()) return false;
@@ -2212,6 +2431,31 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
   const auto mode_of = [&](std::size_t arm) { return p.states[arms[arm].stack.back()].mode; };
   std::vector<std::size_t> byMode;
   std::vector<std::array<std::uint32_t, 3>> refs;
+  const auto store_plan = [&](bool repeats, const auto& reader) {
+    refs.clear();
+    bool replay = repeats;
+    for (std::size_t i = 0; i < arms.size(); ++i) {
+      const auto& arm = arms[i];
+      replay |= arm.row->tentative;
+      auto& [shifts, row] = *(repeats ? arm.loop->shifts : arm.row->shifts);
+      if (row == kNone) {
+        if (shifts.size() > kNone - out.shifts.size()) throw Refused("too many prediction shifts");
+        row = static_cast<std::uint32_t>(out.shifts.size());
+        out.shifts.insert(out.shifts.end(), shifts.begin(), shifts.end());
+      }
+      std::uint32_t mode = reader(i);
+      if (repeats)
+        mode = p.modeCount + out.readers.try_emplace({mode, row, arm.loop->exitMode},
+                                                     out.readers.size()).first->second;
+      refs.push_back({mode, row, tied ? actions[i].terminal : kNoToken});
+    }
+    const auto [it, fresh] = out.plans.try_emplace(std::move(refs), out.armCount);
+    if (fresh) {
+      if (arms.size() > kPlanReplay - out.armCount) throw Refused("too many prediction arms");
+      out.armCount += static_cast<std::uint32_t>(arms.size());
+    }
+    return it->second | (replay ? kPlanReplay : 0u);
+  };
   const auto plan_of = [&](bool repeats) {
     bool direct = false;
     for (auto& arm : arms) {
@@ -2239,30 +2483,31 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     }
     if (!winner) return kNone;
     repeats = repeats && std::ranges::all_of(arms, loops_of);
-    refs.clear();
-    bool replay = repeats;
-    for (std::size_t i = 0; i < arms.size(); ++i) {
-      const auto& arm = arms[i];
-      replay |= arm.row->tentative;
-      auto& [shifts, row] = *(repeats ? arm.loop->shifts : arm.row->shifts);
-      if (row == kNone) {
-        if (shifts.size() > kNone - out.shifts.size()) throw Refused("too many prediction shifts");
-        row = static_cast<std::uint32_t>(out.shifts.size());
-        out.shifts.insert(out.shifts.end(), shifts.begin(), shifts.end());
-      }
-      std::uint32_t mode = mode_of(i);
-      if (repeats)
-        mode = p.modeCount + out.readers.try_emplace({mode, row, arm.loop->exitMode},
-                                                     out.readers.size()).first->second;
-      refs.push_back({mode, row, tied ? actions[i].terminal : kNoToken});
-    }
-    const auto [it, fresh] = out.plans.try_emplace(std::move(refs), out.armCount);
-    if (fresh) {
-      if (arms.size() > kPlanReplay - out.armCount) throw Refused("too many prediction arms");
-      out.armCount += static_cast<std::uint32_t>(arms.size());
-    }
-    return it->second | (replay ? kPlanReplay : 0u);
+    return store_plan(repeats, mode_of);
   };
+  if (!tied && !rereads && actions.size() == 2) {
+    const unsigned shortArm = actions[0].kind == PackedAction::Kind::reduce ? 0u : 1u;
+    if (const auto fold = fold_prediction(out, cfg, p, state, actions[shortArm], actions[1 - shortArm]);
+        !fold.tokens.empty()) {
+      const auto winner = fold.reduce ? shortArm : 1 - shortArm;
+      std::array<PrefixPredictions::Row, 2> rows;
+      rowShifts.assign(cfg.terminals.size() + 1, 0);
+      for (unsigned i = 0; i < arms.size(); ++i) {
+        rowShifts[fold.tokens.back()] = i == winner ? 2 : 0;
+        rows[i].shifts = intern_row();
+        arms[i].row = &rows[i];
+      }
+      const auto plan = store_plan(false, [&](auto) { return fold.mode; }) | kPlanReplay;
+      if (fold.tokens.size() == 1) out.cells[cell].fallback = plan;
+      else {
+        std::vector<std::array<std::uint16_t, 2>> prefix;
+        for (auto t : std::span(fold.tokens).first(fold.tokens.size() - 1))
+          prefix.push_back({fold.mode, t});
+        route({state}, plan, std::move(prefix));
+      }
+      return;
+    }
+  }
   // Two reductions can shift through the same readers over different stacks.
   // Follow their common tokens until the readers distinguish the stacks.
   if (!tied && actions.size() == 2 && actions[0].kind == PackedAction::Kind::reduce &&
@@ -2306,10 +2551,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         if (out.cache.readerOf[left] != out.cache.readerOf[right]) {
           for (std::size_t i = 0; i < arms.size(); ++i) arms[i].stack = std::move(pair.stacks[i]);
           if (const auto plan = plan_of(false); plan != kNone) {
-            const auto context = out.stacks.try_emplace(std::move(stack), out.stacks.size()).first->second;
-            PrefixPredictions::Path path{context, plan, std::move(pair.prefix)};
-            out.cells[cell].fallback = kPlanRoute |
-                out.paths.try_emplace(std::move(path), out.paths.size()).first->second;
+            route(std::move(stack), plan, std::move(pair.prefix));
             return;
           }
         } else if (left == right && pair.stacks[0] != pair.stacks[1] && seen.insert(left).second &&
@@ -2475,6 +2717,11 @@ Packed pack(Cfg& cfg, LexDfa dfa, const LexRivals& rivals, const LrAutomaton& au
     throw Refused(cfg.terminals[dfa.endings(1).front().term].name +
                   " reads no text");
   Packed out;
+  out.independentTokens = dfa.matcher.entries.empty() &&
+      std::ranges::all_of(rivals.reads, &RivalRow::empty) &&
+      std::ranges::none_of(cfg.terminals, [](const Terminal& t) {
+        return t.twin || (t.trivia != Trivia::none && t.trivia != Trivia::ignored);
+      });
   if (!dfa.matcher.entries.empty()) {
     out.firstClasses.assign(cfg.terminals.size(), Bits(dfa.nclasses));
     for (unsigned c = 0; c < dfa.nclasses; ++c)

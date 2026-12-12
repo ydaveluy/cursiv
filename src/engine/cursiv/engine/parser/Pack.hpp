@@ -235,6 +235,7 @@ struct Packed {
   // Per mode, whether it passes every terminal the grammar drops and reads
   // none of them as a token: the bytes of `skipped` are then dropped unread.
   std::vector<bool> modeSkips;
+  bool independentTokens = false;  // No lexical rivals, matchers or contextual trivia.
   // Per state its kernel, each written once, and per nonterminal its left
   // corners and the fewest tokens it reads: what the fewest tokens that
   // complete a stack are read from (see `Tables::kernels`).
@@ -341,7 +342,11 @@ struct PrefixPredictions {
   // The walks every cell's prediction shares, dropped once the cells are
   // predicted.
   struct Cache {
-    std::unordered_map<std::uint64_t, std::uint32_t> sites;
+    std::unordered_map<std::uint64_t, const PackedGoto*> sites;
+    const PackedGoto* site(std::uint32_t nt, std::uint32_t from) const {
+      const auto it = sites.find(std::uint64_t{nt} << 32 | from);
+      return it == sites.end() ? nullptr : it->second;
+    }
     std::vector<Bits> tied;
     std::vector<std::uint32_t> readerOf;
     VisitMarks visited;

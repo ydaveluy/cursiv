@@ -194,6 +194,9 @@ class Emitter {
       }
       if (state.again != kNoMode) _read[state.again] = true;
     }
+    for (const auto& [arms, offset] : _prefixes.plans)
+      for (const auto& arm : arms)
+        if (arm[0] < _p.modeCount) _read[arm[0]] = true;
     const auto [noToken, inlineLexer] = lexer();
     const std::string lexers = take();
     const auto gotoColumns = transitions();
