@@ -932,6 +932,31 @@ std::map<std::string, std::string, std::less<>> emitted(const Cfg& cfg, const Pa
   return units;
 }
 
+struct SmallMatcherTie : cursiv::GrammarSpec {
+  struct Nest : terminal<lit<"a"> + option(ref<Nest>) + lit<"z">> {};
+  struct Any : terminal<some(cr<"a-e">) + !lit<"z">> {};
+  struct Root : rule<ref<Nest> | ref<Any> | some(cr<"aA">) | some(cr<"bB">) |
+                     some(cr<"cC">) | some(cr<"dD">) | some(cr<"eE">)> {};
+  using entry = Root;
+};
+
+void first_bytes_prune_small_matcher_ties() {
+  auto image = grammar_image<View<SmallMatcherTie>>();
+  auto cfg = lower(image, kLowerDesc<SmallMatcherTie>);
+  auto tables = plain_tables(image, cfg);
+  const auto checks = [&] { return emitted(cfg, tables).at("Transitions.cpp"); };
+  const auto pruned = checks();
+  // A covers three candidates, B through E cover two, and Any covers all seven.
+  const auto has = [](const std::string& code, unsigned width) {
+    return code.find("," + std::to_string(width) + ",0,0,::cursiv::engine::TieCheck::grouped") !=
+           std::string::npos;
+  };
+  CHECK(has(pruned, 5) && has(pruned, 4) && has(pruned, 7));
+  for (auto& starts : tables.firstClasses) starts.set(0);
+  const auto shared = checks();
+  CHECK(has(shared, 7) && !has(shared, 4) && !has(shared, 5));
+}
+
 std::size_t prefix_lexer_size(unsigned count) {
   auto image = grammar_image<View<WordPrefixes>>();
   auto cfg = lower(image, kLowerDesc<WordPrefixes>);
@@ -1482,6 +1507,7 @@ int main() {
   CHECK((shared_capture_is_defined<first | second>()));
   CHECK((!shared_capture_is_defined<first | missing>()));
   CHECK((!shared_capture_is_defined<missing | first>()));
+  first_bytes_prune_small_matcher_ties();
   overlapping_runs_keep_their_own_matcher_entry(false);
   overlapping_runs_keep_their_own_matcher_entry(true);
   an_unbounded_condition_is_read_by_one_matcher_thread();

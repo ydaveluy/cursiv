@@ -1939,6 +1939,12 @@ class Emitter {
     // Tied terminals try their ordinary actions before a matching terminal's
     // lexical fallback. A shared action can leave the terminal for a later state.
     std::map<std::pair<std::vector<std::uint16_t>, bool>, TieCheck> branches;
+    const auto retries_token = [&](std::uint16_t t) {
+      const auto c = plain.find(t);
+      return c != plain.end() && c->second.step == kSplit &&
+             std::ranges::equal_range(actions, t, {}, &PackedAction::terminal).back().kind ==
+                 PackedAction::Kind::reread;
+    };
     const auto branch = [&](const std::vector<std::uint16_t>& terminals, bool later) {
       const auto [it, fresh] = branches.try_emplace({terminals, later});
       if (fresh) {
@@ -1973,10 +1979,7 @@ class Emitter {
             }
         std::vector<std::uint16_t> retries;
         for (const auto t : terminals)
-          if (const auto c = plain.find(t); c != plain.end() && c->second.step == kSplit &&
-              std::ranges::equal_range(actions, t, {}, &PackedAction::terminal).back().kind ==
-                  PackedAction::Kind::reread)
-            retries.push_back(t);
+          if (retries_token(t)) retries.push_back(t);
         if (retries.size() == terminals.size()) {
           arm(ArmToken::held, {.value = s, .step = kRetryTie});
         } else if (!retries.empty()) {
@@ -2015,37 +2018,26 @@ class Emitter {
       // the terminals the state acts on that rank alike may read its text too.
       for (auto group = ties.matched.rbegin(); group != ties.matched.rend(); ++group) {
         const auto& [rank, alike] = *group;
-        TieCheck made = branch(alike, false);
-        made.kind = TieCheck::grouped;
-        if (std::ranges::any_of(alike, [&](auto t) { return _p.mixed[t]; })) {
-          made.kind = TieCheck::ranked;
-          made.test = rank;
-        }
+        const bool rereads = std::ranges::any_of(alike, retries_token);
+        const bool ranked = std::ranges::any_of(alike, [&](auto t) { return _p.mixed[t]; });
         std::map<std::uint32_t, std::size_t> checks;
-        for (const std::uint16_t terminal : alike) {
-          TieCheck tied = made;
-          // A wide split needs a second list only if disjoint first bytes eliminate half its arms.
-          if (made.rereads == 0 && made.count > 64) {
-            std::vector<std::uint16_t> peers;
-            std::size_t refused = 0, skipped = 0;
+        for (const auto terminal : alike) {
+          std::vector<std::uint16_t> peers;
+          std::size_t refused = 0;
+          if (!rereads) {
             for (const auto other : alike) {
-              if (_p.solo[other] != kNoMode && !_p.firstClasses[terminal].intersects(_p.firstClasses[other])) {
-                const auto n = on(state, other).size();
-                // Two refusals preserve the first rejected choice and its common prefix for recovery.
-                if (refused >= 2) {
-                  skipped += n;
-                  continue;
-                }
-                refused += n;
+              if (other != terminal && _p.solo[other] != kNoMode &&
+                  !_p.firstClasses[terminal].intersects(_p.firstClasses[other])) {
+                // Recovery keeps the first refused arm and their common prefix.
+                if (refused >= 2) continue;
+                refused += on(state, other).size();
               }
               peers.push_back(other);
             }
-            if (2 * skipped >= made.count) {
-              const auto split = branch(peers, false);
-              tied.first = split.first;
-              tied.count = split.count;
-            }
           }
+          TieCheck tied = branch(rereads ? alike : peers, false);
+          tied.kind = ranked ? TieCheck::ranked : TieCheck::grouped;
+          if (ranked) tied.test = rank;
           const auto [it, fresh] = checks.try_emplace(tied.first, _ties.size());
           if (fresh) check(tied);
           _matchTied.insert(terminal);
