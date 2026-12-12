@@ -2045,6 +2045,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     const Cfg& cfg;
     const Packed& p;
     PrefixPredictions& predictions;
+    // All arms start with the same held token, without a lexical tie or reread.
     bool oneToken;
     std::uint32_t depth, previous;
     std::vector<std::uint32_t> stack;

@@ -316,6 +316,7 @@ struct PrefixPredictions {
   std::vector<std::uint32_t> ancestors(std::uint32_t state, std::uint32_t depth,
                                        std::size_t limit) const;
   std::vector<std::vector<std::uint32_t>> predecessors;
+  // Per nonterminal, whether all goto sites share the same target state and tree entry.
   std::vector<bool> singleGoto;
   // Rows ordered by their bytes read as text: the vectors' own order, whose
   // comparison some GCC releases flag at -O3.
@@ -370,6 +371,7 @@ struct PrefixPredictions {
   struct Decision {
     std::uint32_t depth = 0;
     std::uint32_t fallback = kNone;
+    // State and plan pairs in strictly increasing state order.
     std::vector<std::pair<std::uint32_t, std::uint32_t>> contexts;
     auto operator<=>(const Decision&) const = default;
   };

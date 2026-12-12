@@ -2757,11 +2757,10 @@ class Emitter {
   std::set<std::uint16_t> _matchTied;
   // The entries closed over a lone child, each with its number from 1.
   std::map<std::uint32_t, std::uint16_t> _fuses;
-  // Per nonterminal, whether every site of it leads to one state and adds
-  // one entry; else its column of the gotos.
   // Per terminal, the matcher entry that reads every text it ends: that of
   // its one branch; none where it ends by several branches.
   std::vector<std::uint32_t> _matchedBy;
+  // The goto table column for each nonterminal whose sites differ.
   std::vector<std::uint32_t> _gotoColumn;
   // Per state, the frames it drops plus one where it ends a list turn.
   std::vector<std::uint32_t> _tails;
