@@ -2145,7 +2145,8 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       return true;
     }
 
-    std::span<const PackedAction> fork(std::uint16_t t) const {
+    // The conflict encountered by the last lookup on t.
+    std::span<const PackedAction> stopped_fork(std::uint16_t t) const {
       if (column != kUncertain) return {};
       const auto top = stack.back();
       if (!reads_once() || !predictions.cache.plain[top] ||
@@ -2196,7 +2197,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
             if (const auto& state = p.states[stack.back()]; state.whole || state.mutedMode != kNoMode) return false;
             leaves.emplace_back(origin, stack);
           } else if (column != kNone) {
-            const auto choices = fork(t);
+            const auto choices = stopped_fork(t);
             if (choices.empty() || !forks.first(stack.back())) return false;
             pending.emplace_back(stack, choices, steps);
           }
@@ -2237,7 +2238,8 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     row.shifts = intern_row();
     return row;
   };
-  std::vector<std::uint32_t> contexts{0}, chose;
+  std::vector<std::uint32_t> contexts{0};
+  std::vector<PrefixPlan> chose;
   std::uint32_t depth = 0;
   // The states `needed` frames under the cell's state, each a context.
   const auto deepen = [&](std::uint32_t needed) {
@@ -2294,16 +2296,16 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     }
     return row;
   };
-  const auto store_plan = [&] {
+  const auto store_plan = [&](bool replay) {
     const auto count = refs.size();
     const auto [it, fresh] = out.plans.try_emplace(std::move(refs), out.armCount);
     if (fresh) {
       if (count > kPlanReplay - out.armCount) throw Refused("too many prediction arms");
       out.armCount += static_cast<std::uint32_t>(count);
     }
-    return it->second;
+    return PrefixPlan{it->second | (replay ? kPlanReplay : 0u), static_cast<std::uint32_t>(count)};
   };
-  const auto plan_of = [&](bool repeats) {
+  const auto plan_of = [&](bool repeats) -> PrefixPlan {
     bool direct = false;
     for (auto& arm : arms) {
       arm.row = &row_of(arm);
@@ -2328,7 +2330,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       winner = direct ? unique != 0 : unique > shared;
       first = end;
     }
-    if (!winner) return kNone;
+    if (!winner) return {};
     repeats = repeats && std::ranges::all_of(arms, loops_of);
     refs.clear();
     bool replay = repeats;
@@ -2342,14 +2344,15 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
                                                      out.readers.size()).first->second;
       refs.push_back({mode, row, static_cast<std::uint16_t>(i), tied ? actions[i].terminal : kNoToken});
     }
-    return store_plan() | (replay ? kPlanReplay : 0u);
+    return store_plan(replay);
   };
   // Probe the next token in every reader a nested split can reach.
-  const auto nested_plan = [&] {
+  const auto nested_plan = [&]() -> PrefixPlan {
     Walk::Leaves leaves;
+    // Visit each split once across all origins, including converging arms.
     VisitMarks forks;
     for (std::uint32_t origin = 0; origin < actions.size(); ++origin)
-      if (!w.follow(state, terminal, actions.subspan(origin, 1), origin, forks, leaves)) return kNone;
+      if (!w.follow(state, terminal, actions.subspan(origin, 1), origin, forks, leaves)) return {};
     struct Choice {
       std::uint32_t origin = kNone;
       std::uint8_t shift = 0;
@@ -2368,17 +2371,9 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       const auto& shifts = w.next(stack);
       for (std::size_t t = 0; t < shifts.size(); ++t) row[t].add(origin, shifts[t]);
     }
-    // A mode can nominate only a unique origin. Other matches veto the prediction.
-    std::vector<Choice> choices(widthOfRow);
-    for (const auto& [mode, row] : modes)
-      for (std::size_t t = 0; t < row.size(); ++t)
-        if (row[t].unique()) choices[t].add(row[t].origin, 2);
-    if (const auto shared = std::ranges::count(choices, kUncertain, &Choice::origin);
-        std::ranges::count_if(choices, &Choice::unique) <= shared) return kNone;
-    for (const auto& [mode, row] : modes)
-      for (std::size_t t = 0; t < row.size(); ++t)
-        if (row[t].shift && !row[t].unique()) choices[t].origin = kUncertain;
-    if (std::ranges::none_of(choices, &Choice::unique)) return kNone;
+    if (std::ranges::none_of(modes, [](const auto& mode) {
+          return std::ranges::any_of(mode.second, &Choice::unique);
+        })) return {};
     refs.clear();
     for (const auto& [mode, row] : modes) {
       std::map<std::uint32_t, std::vector<std::uint8_t>> rows;
@@ -2395,11 +2390,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         refs.push_back({mode, store_row(*intern_row()), static_cast<std::uint16_t>(origin), kNoToken});
       }
     }
-    const auto width = static_cast<std::uint32_t>(refs.size());
-    const auto plan = store_plan();
-    if (width == actions.size()) return plan | kPlanReplay;
-    const PrefixPredictions::Path path{kNone, plan, {}, width};
-    return kPlanRoute | out.paths.try_emplace(path, out.paths.size()).first->second;
+    return store_plan(true);
   };
   // Two reductions can shift through the same readers over different stacks.
   // Follow their common tokens until the readers distinguish the stacks.
@@ -2443,10 +2434,11 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         if (!plain(left) || !plain(right)) continue;
         if (out.cache.readerOf[left] != out.cache.readerOf[right]) {
           for (std::size_t i = 0; i < arms.size(); ++i) arms[i].stack = std::move(pair.stacks[i]);
-          if (const auto plan = plan_of(false); plan != kNone) {
+          if (auto plan = plan_of(false); plan.code != kNone) {
+            plan.code |= kPlanReplay;
             const auto context = out.stacks.try_emplace(std::move(stack), out.stacks.size()).first->second;
             PrefixPredictions::Path path{context, plan, std::move(pair.prefix)};
-            out.cells[cell].fallback = kPlanRoute |
+            out.cells[cell].fallback.code = kPlanRoute |
                 out.paths.try_emplace(std::move(path), out.paths.size()).first->second;
             return;
           }
@@ -2464,7 +2456,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     }
   }
   for (std::size_t context = 0; context < contexts.size(); ++context) {
-    chose.push_back(kNone);
+    chose.emplace_back();
     std::uint32_t needed = 0;
     if (rereads) {
       // The stack takes the token where one action's walk shifts it and the
@@ -2482,7 +2474,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         }
       }
       if (told)
-        chose.back() = kPlanArm |
+        chose.back().code = kPlanArm |
                        (taker == kNone ? static_cast<std::uint32_t>(actions.size()) - 1 : taker);
       else if (depth == 0 && needed == 0)
         return;
@@ -2517,9 +2509,9 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       // A walk that stops above the frames it knows stops in every context.
       if (depth != 0) continue;
       if (needed == 0) {
-        if (w.oneToken && out.cache.plain[state] && !w.fork(terminal).empty()) {
+        if (w.oneToken && out.cache.plain[state] && !w.stopped_fork(terminal).empty()) {
           const auto plan = nested_plan();
-          if (plan != kNone) out.cells[cell].fallback = plan;
+          if (plan.code != kNone) out.cells[cell].fallback = plan;
         }
         return;
       }
@@ -2537,11 +2529,11 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
   }
   // The plan most contexts take stands for all; the others are listed.
   const std::size_t first = depth == 0 ? 0 : 1;
-  std::map<std::uint32_t, std::size_t> taken;
+  std::map<PrefixPlan, std::size_t> taken;
   for (std::size_t i = first; i < chose.size(); ++i) ++taken[chose[i]];
   if (taken.empty()) return;
   const auto fallback = std::ranges::max_element(taken, {}, [](const auto& t) { return t.second; })->first;
-  if (fallback == kNone && taken.size() == 1) return;
+  if (fallback.code == kNone && taken.size() == 1) return;
   PrefixPredictions::Decision& decision = out.cells[cell];
   decision.depth = depth;
   decision.fallback = fallback;

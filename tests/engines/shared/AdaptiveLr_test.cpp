@@ -1397,10 +1397,10 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
     prefix_predictions(out, cfg, p, 0, 8, p.states[0].actions, false);
     return out;
   };
-  CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanReplay) == 0);
+  CHECK((predict().cells.at(8).fallback.code & cursiv::engine::kPlanReplay) == 0);
   p.states[2].actions[0].gap = cursiv::engine::kNoGap;
   const auto guarded = predict();
-  CHECK(guarded.plans.size() == 1 && (guarded.cells.at(8).fallback & cursiv::engine::kPlanReplay) != 0);
+  CHECK(guarded.plans.size() == 1 && (guarded.cells.at(8).fallback.code & cursiv::engine::kPlanReplay) != 0);
   cfg.newline = 2;
   const auto tied = predict();
   CHECK(tied.cells.empty() && tied.plans.empty() && tied.shifts.empty());
@@ -1415,7 +1415,7 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
     for (auto& a : p.states[state].actions) a = {a.terminal, reduce, 0};
   CHECK(predict().cells.empty());
   cfg.newline = 0;
-  CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanReplay) != 0);
+  CHECK((predict().cells.at(8).fallback.code & cursiv::engine::kPlanReplay) != 0);
 }
 
 void a_uniform_goto_can_predict_below_the_known_stack() {
@@ -1475,7 +1475,7 @@ void nested_choices_keep_their_outer_arm() {
     return out;
   };
   const auto out = predict();
-  CHECK(out.cells.at(10).fallback == cursiv::engine::kPlanReplay);
+  CHECK(out.cells.at(10).fallback.code == cursiv::engine::kPlanReplay);
   const auto& readers = out.plans.begin()->first;
   CHECK(readers.size() == 2 && readers[0].arm == 0 && readers[1].arm == 1);
   const auto row = readers.front().shifts;
@@ -1485,7 +1485,8 @@ void nested_choices_keep_their_outer_arm() {
   auto& actions = p.states[0].actions;
   actions.insert(actions.begin() + 1, 64, {1, shift, 8});
   const auto wide = predict();
-  CHECK(wide.plans.size() == 1 && wide.cells.at(10).fallback == cursiv::engine::kPlanRoute);
+  CHECK(wide.plans.size() == 1 && wide.cells.at(10).fallback.code == cursiv::engine::kPlanReplay);
+  CHECK(wide.paths.empty() && wide.cells.at(10).fallback.readers == 2);
   const auto& distant = wide.plans.begin()->first;
   CHECK(distant.size() == 2 && distant[1].arm == 65 && wide.shifts[distant[1].shifts + 6] == 2);
   actions.erase(actions.begin() + 1, actions.end() - 1);
@@ -1505,6 +1506,10 @@ void nested_choices_keep_their_outer_arm() {
   const auto& modes = veto.plans.begin()->first;
   CHECK(modes.size() == 2 && modes[0].mode == 0 && modes[1].mode == 1);
   CHECK(veto.shifts[modes[0].shifts + 2] == 1 && veto.shifts[modes[1].shifts + 3] == 2);
+  // One mode can nominate a token another mode must defer.
+  p.states[2].actions = p.states[3].actions = p.states[5].actions = {{2, shift, 8}};
+  const auto local = predict();
+  CHECK(local.cells.at(10).fallback.readers == 2);
   cfg.productions[1].rhs = {1, 1, 1};
   p.states[4].named = {1};
   CHECK(predict().cells.empty());

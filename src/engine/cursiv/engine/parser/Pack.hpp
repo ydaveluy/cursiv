@@ -366,9 +366,9 @@ struct PrefixPredictions {
   std::uint32_t armCount = 0;
   std::map<std::vector<std::uint32_t>, std::uint32_t> stacks;
   struct Path {
-    std::uint32_t stack, plan;
+    std::uint32_t stack;
+    PrefixPlan plan;
     std::vector<std::array<std::uint16_t, 2>> tokens;
-    std::uint32_t readers = 0;
     auto operator<=>(const Path&) const = default;
   };
   std::map<Path, std::uint32_t> paths;
@@ -376,9 +376,9 @@ struct PrefixPredictions {
   // `contexts` holds another; kNone for none.
   struct Decision {
     std::uint32_t depth = 0;
-    std::uint32_t fallback = kNone;
+    PrefixPlan fallback;
     // State and plan pairs in strictly increasing state order.
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> contexts;
+    std::vector<std::pair<std::uint32_t, PrefixPlan>> contexts;
     auto operator<=>(const Decision&) const = default;
   };
   std::map<std::uint32_t, Decision> cells;

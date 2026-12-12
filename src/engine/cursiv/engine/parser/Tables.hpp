@@ -125,6 +125,11 @@ inline constexpr std::uint32_t kPlanArm = std::uint32_t{1} << 31;
 inline constexpr std::uint32_t kPlanRoute = kPlanArm >> 1;
 inline constexpr std::uint32_t kPlanReplay = kPlanRoute >> 1;
 
+struct PrefixPlan {
+  std::uint32_t code = kNoPlan, readers = 0;
+  auto operator<=>(const PrefixPlan&) const = default;
+};
+
 // Readers in the same lexical mode follow the first with mode kNoPlan.
 // Shift rows refuse (0), defer (1), or admit the reader's outer arm.
 struct PrefixArm {
@@ -134,18 +139,16 @@ struct PrefixArm {
 };
 
 struct PrefixRoute {
-  std::uint32_t plan;
+  PrefixPlan plan;
   std::span<const std::uint32_t> stack;
   std::span<const std::array<std::uint16_t, 2>> tokens;
-  // Zero uses the split's arm count. Nested choices may reach several readers per arm.
-  std::uint32_t readers = 0;
 };
 
 // How cells are predicted by the state `depth` frames down: the plan of that
 // state among the `count` contexts from `contexts` on, else `fallback`.
 struct PrefixWay {
   std::uint32_t depth;
-  std::uint32_t fallback;
+  PrefixPlan fallback;
   std::uint32_t contexts;
   std::uint32_t count;
 };
@@ -157,7 +160,7 @@ struct PrefixTable {
   std::span<const std::uint16_t> wayOf;
   const PrefixWay* ways;
   const std::uint32_t* states;
-  const std::uint32_t* plans;
+  const PrefixPlan* plans;
   const std::uint8_t* shifts;
   const PrefixArm* arms;
   const PrefixRoute* routes;

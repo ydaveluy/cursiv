@@ -137,7 +137,7 @@ Prediction predict_cell(Machine& m) {
   if (cell >= table.wayOf.size() || table.wayOf[cell] == 0) return {};
   const PrefixWay& way = table.ways[table.wayOf[cell] - 1];
   if (way.depth != 0 && static_cast<std::size_t>(m.top - m.frames) <= way.depth) return {};
-  std::uint32_t plan = way.fallback;
+  PrefixPlan plan = way.fallback;
   if (table.states && way.count) {
     const std::span states{table.states + way.contexts, way.count};
     const std::uint32_t state = m.top[-static_cast<std::ptrdiff_t>(way.depth) - 1].state;
@@ -145,12 +145,11 @@ Prediction predict_cell(Machine& m) {
     if (found != states.end() && *found == state)
       plan = table.plans[way.contexts + (found - states.begin())];
   }
-  if (plan == kNoPlan) return {};
-  if ((plan & kPlanArm) != 0) return {m.arms + (plan & ~kPlanArm)};
-  auto count = m.armCount;
+  if (plan.code == kNoPlan) return {};
+  if ((plan.code & kPlanArm) != 0) return {m.arms + (plan.code & ~kPlanArm)};
   const char* at = m.tok.end;
-  if (table.routes && (plan & kPlanRoute) != 0) {
-    const PrefixRoute& route = table.routes[plan & ~kPlanRoute];
+  if (table.routes && (plan.code & kPlanRoute) != 0) {
+    const PrefixRoute& route = table.routes[plan.code & ~kPlanRoute];
     if (route.stack.size() > static_cast<std::size_t>(m.top - m.frames) ||
         !std::equal(route.stack.begin(), route.stack.end(), m.top - route.stack.size(),
                     [](std::uint32_t state, Frame f) { return state == f.state; })) return {};
@@ -159,11 +158,10 @@ Prediction predict_cell(Machine& m) {
       if (tok.hasGroup() || tok.terminal() != terminal || tok.end <= m.src + tok.begin(m)) return {};
       at = tok.end;
     }
-    if (route.readers) count = route.readers;
-    plan = route.plan | kPlanReplay;
+    plan = route.plan;
   }
-  return predict_prefix(m, {table.arms + (plan & ~kPlanReplay), count}, table.shifts,
-                        at, (plan & kPlanReplay) == 0);
+  return predict_prefix(m, {table.arms + (plan.code & ~kPlanReplay), plan.readers}, table.shifts,
+                        at, (plan.code & kPlanReplay) == 0);
 }
 
 // Whether an arm takes the held token or, given `terminal`, whether a reading
