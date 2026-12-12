@@ -1980,8 +1980,14 @@ PrefixPredictions::PrefixPredictions(const Packed& packed) : predecessors(packed
   for (std::uint32_t s = 0; s < packed.states.size(); ++s)
     for (const PackedAction& action : packed.states[s].actions)
       if (action.kind == PackedAction::Kind::shift) predecessors[action.value].push_back(s);
-  for (const auto& gotos : packed.gotos)
-    for (const PackedGoto& site : gotos) predecessors[site.target].push_back(site.from);
+  for (const auto& gotos : packed.gotos) {
+    bool single = true;
+    for (const PackedGoto& site : gotos) {
+      predecessors[site.target].push_back(site.from);
+      single &= site.target == gotos.front().target && site.entry == gotos.front().entry;
+    }
+    singleGoto.push_back(single);
+  }
   // Keep the first predecessor as the prediction's sample stack.
   std::vector<std::uint32_t> seen(predecessors.size(), kNone);
   for (std::uint32_t s = 0; s < predecessors.size(); ++s)
@@ -2049,6 +2055,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     // Whether it stopped on a state that neither acts on its token nor reads
     // it again.
     bool refused = false;
+    bool crossed = false;  // A uniform goto popped below the known suffix.
 
     // Begins over `from`, with `context` available at depth `at`.
     void begin(std::uint32_t at, std::uint32_t context, std::span<const std::uint32_t> from) {
@@ -2059,14 +2066,10 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       below = 0;
       missing = 0;
       steps = 0;
-      refused = false;
+      refused = crossed = false;
     }
 
-    // Goes from the top state on `nonterminal`, the token `held` or read.
-    bool go(std::uint32_t nonterminal, bool held) {
-      const auto site = predictions.cache.sites.find(std::uint64_t{nonterminal} << 32 | stack.back());
-      if (site == predictions.cache.sites.end()) return false;
-      const auto target = site->second;
+    bool go(std::uint32_t target, bool held) {
       if (held && p.states[target].rereads()) return false;
       const auto node = target + (held ? 0 : static_cast<std::uint32_t>(p.states.size()));
       if (std::ranges::find(made, node) != made.end()) return false;
@@ -2082,15 +2085,23 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       if (rule.rhs.size() >= stack.size()) {
         const auto wanted = below + rule.rhs.size() + 1 - stack.size();
         if (wanted != depth) {
-          missing = static_cast<std::uint32_t>(wanted);
-          return false;
+          if (!predictions.singleGoto[rule.lhs] || p.gotos[rule.lhs].empty()) {
+            missing = static_cast<std::uint32_t>(wanted);
+            return false;
+          }
+          // Only the goto target is known above the frame at this depth.
+          stack.clear();
+          below = static_cast<std::uint32_t>(wanted - 1);
+          crossed = true;
+          return go(p.gotos[rule.lhs].front().target, held);
         }
         stack.assign(1, previous);
         below = depth;
       } else {
         stack.resize(stack.size() - rule.rhs.size());
       }
-      return go(rule.lhs, held);
+      const auto site = predictions.cache.sites.find(std::uint64_t{rule.lhs} << 32 | stack.back());
+      return site != predictions.cache.sites.end() && go(site->second, held);
     }
 
     // The one action of the top state on `terminal`.
@@ -2195,7 +2206,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       PackedAction step;
       const bool known = cfg.nesting(t) == Nesting::none && w.on(t, step) && w.shift(t, step) &&
                          w.reader() && w.reads_once();
-      if (known && w.stack == stack) {
+      if (known && !w.crossed && w.stack == stack) {
         rowShifts[t] = 3;
         repeats = true;
       } else {
@@ -2402,7 +2413,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
   decision.depth = depth;
   decision.fallback = fallback;
   for (std::size_t i = first; i < chose.size(); ++i)
-    if (chose[i] != fallback) decision.contexts.emplace(contexts[i], chose[i]);
+    if (chose[i] != fallback) decision.contexts.emplace_back(contexts[i], chose[i]);
 }
 
 // Each distinct row occupies one slice; callers index from its offset.

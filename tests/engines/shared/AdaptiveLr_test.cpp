@@ -1418,6 +1418,35 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
   CHECK((predict().cells.at(8).fallback & cursiv::engine::kPlanReplay) != 0);
 }
 
+void a_uniform_goto_can_predict_below_the_known_stack() {
+  Cfg cfg;
+  cfg.terminals.resize(5);
+  auto& rule = cfg.productions.emplace_back();
+  rule.lhs = 0;
+  rule.rhs = {4, 4};
+  Packed p;
+  p.modeCount = 1;
+  p.modeTies.resize(1);
+  p.states.resize(9);
+  p.gotos = {{{6, 2}, {7, 2}}};
+  using enum PackedAction::Kind;
+  p.states[4].actions = {{1, shift, 1}, {1, reduce, 0}};
+  p.states[1].actions = {{2, shift, 8}};
+  p.states[2].actions = {{1, shift, 3}};
+  p.states[3].actions = {{3, shift, 8}};
+  p.states[5].actions = {{4, shift, 4}};
+  for (auto from : {6, 7}) p.states[from].actions = {{4, shift, 5}};
+  const auto decision = [&] {
+    PrefixPredictions out(p);
+    prefix_predictions(out, cfg, p, 4, 12, p.states[4].actions, false);
+    return out.cells.at(12);
+  };
+  CHECK(decision().depth == 0);
+  p.gotos[0].back().target = 8;
+  const auto contextual = decision();
+  CHECK(contextual.depth == 2 && contextual.contexts.size() == 1);
+}
+
 void a_repeating_prefix_requires_a_complete_row_on_every_arm() {
   Cfg cfg;
   cfg.terminals.resize(5);
@@ -1565,6 +1594,7 @@ int main() {
   a_ceiling_refines_choices_without_exceeding_it();
   a_gated_token_splits_the_contexts_it_follows_in();
   a_shared_reader_needs_a_terminal_that_separates_its_arms();
+  a_uniform_goto_can_predict_below_the_known_stack();
   a_repeating_prefix_requires_a_complete_row_on_every_arm();
   CHECK(a_cycle_of_rules_is_refused<Cycles::SilentList>());
   CHECK(a_cycle_of_rules_is_refused<Cycles::NodeList>());
