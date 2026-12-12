@@ -371,6 +371,7 @@ struct PrefixPredictions {
     std::uint32_t depth = 0;
     std::uint32_t fallback = kNone;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> contexts;
+    auto operator<=>(const Decision&) const = default;
   };
   std::map<std::uint32_t, Decision> cells;
 };

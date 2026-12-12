@@ -2660,19 +2660,19 @@ class Emitter {
     const auto& decided = _prefixes.cells;
     const std::uint32_t first = decided.begin()->first;
     std::vector<std::uint16_t> wayOf(decided.rbegin()->first - first + 1);
+    using Decision = PrefixPredictions::Decision;
+    std::map<std::reference_wrapper<const Decision>, std::uint32_t, std::less<Decision>> ways;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> contexts;
-    Interned rows(contexts);
-    std::map<std::array<std::uint32_t, 4>, std::uint32_t> ways;
     values.clear();
     for (const auto& [cell, decision] : decided) {
-      const auto count = static_cast<std::uint32_t>(decision.contexts.size());
-      const auto offset = count ? rows.at(decision.contexts) : 0u;
-      const std::array way{decision.depth, decision.fallback, offset, count};
-      const auto [at, fresh] = ways.try_emplace(way, static_cast<std::uint32_t>(ways.size() + 1));
+      const auto [at, fresh] =
+          ways.try_emplace(std::cref(decision), static_cast<std::uint32_t>(ways.size() + 1));
       if (at->second > 0xFFFF) throw Refused("the grammar predicts its splits in too many ways");
       wayOf[cell - first] = static_cast<std::uint16_t>(at->second);
-      if (fresh) values.push_back(std::format("{{{}, {}, {}, {}}}", decision.depth,
-                                              plan_of(decision.fallback), offset, count));
+      if (!fresh) continue;
+      values.push_back(std::format("{{{}, {}, {}, {}}}", decision.depth, plan_of(decision.fallback),
+                                   contexts.size(), decision.contexts.size()));
+      contexts.insert(contexts.end(), decision.contexts.begin(), decision.contexts.end());
     }
     table("::std::uint16_t", "kPrefixWayOf", wayOf);
     table(engine("PrefixWay"), "kPrefixWays", values, 8, "{}");
