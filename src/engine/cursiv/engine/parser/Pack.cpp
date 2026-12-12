@@ -2475,6 +2475,11 @@ Packed pack(Cfg& cfg, LexDfa dfa, const LexRivals& rivals, const LrAutomaton& au
     throw Refused(cfg.terminals[dfa.endings(1).front().term].name +
                   " reads no text");
   Packed out;
+  if (!dfa.matcher.entries.empty()) {
+    out.firstClasses.assign(cfg.terminals.size(), Bits(dfa.nclasses));
+    for (unsigned c = 0; c < dfa.nclasses; ++c)
+      dfa.reach[dfa.next[dfa.nclasses + c]].each([&](auto t) { out.firstClasses[t].set(c); });
+  }
   std::vector<bool> pattern(cfg.terminals.size());
   out.mixed.resize(cfg.terminals.size());
   for (const auto& ends : dfa.acceptSets)
