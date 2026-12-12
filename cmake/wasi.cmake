@@ -1,5 +1,5 @@
 # The default toolchain of the wasi presets: the Clang of the pinned wasi-sdk
-# 34. Another compiler shares the rest through wasi-platform.cmake. Cursiv
+# 35. Another compiler shares the rest through wasi-platform.cmake. Cursiv
 # throws, so `-fwasm-exceptions` selects the SDK's `eh` sysroot.
 if(NOT WASI_SDK)
   set(WASI_SDK $ENV{WASI_SDK})
@@ -14,7 +14,7 @@ else()
 endif()
 # The conventional spots, so a preset works with no environment at all.
 if(NOT WASI_SDK)
-  foreach(_cursiv_candidate "${_cursiv_home}/wasi-sdk-34.0" "/opt/wasi-sdk")
+  foreach(_cursiv_candidate "${_cursiv_home}/wasi-sdk-35.0" "/opt/wasi-sdk")
     if(EXISTS "${_cursiv_candidate}/bin/clang++${_cursiv_exe}")
       set(WASI_SDK "${_cursiv_candidate}")
       break()
@@ -24,8 +24,8 @@ endif()
 if(NOT WASI_SDK)
   message(FATAL_ERROR
       "run cmake -P tools/fetch-wasi-sdk.cmake, or set "
-      "-DWASI_SDK=<wasi-sdk-34+ directory> (the presets also look in "
-      "~/wasi-sdk-34.0 and /opt/wasi-sdk), or pass your own toolchain with "
+      "-DWASI_SDK=<wasi-sdk-35+ directory> (the presets also look in "
+      "~/wasi-sdk-35.0 and /opt/wasi-sdk), or pass your own toolchain with "
       "--toolchain.")
 endif()
 

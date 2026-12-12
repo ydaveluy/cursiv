@@ -270,6 +270,22 @@ test('a folder lists its entries from a cookie, cut off where the buffer ends', 
   }
 });
 
+test('a descriptor stats as what it names', () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const scope = workerScope({ memory, root: '/demo', files: { '/demo/x.txt': new Uint8Array(5) }, env: {} });
+  vm.runInContext('nextFd = 16', scope);
+  const imports = scope.wasiImports(), view = new DataView(memory.buffer);
+  new Uint8Array(memory.buffer).set(Buffer.from('x.txt'), 100);
+  assert.equal(imports.path_open(3, 0, 100, 5, 0, 0n, 0n, 0, 0), 0);
+  const file = view.getUint32(0, true);
+  // stdout, the preopened folder, the file: the type at 16, the size at 32.
+  for (const [fd, type, size] of [[1, 2, 0n], [3, 3, 0n], [file, 4, 5n]]) {
+    assert.equal(imports.fd_filestat_get(fd, 256), 0);
+    assert.deepEqual([view.getUint8(256 + 16), view.getBigUint64(256 + 32, true)], [type, size]);
+  }
+  assert.equal(imports.fd_filestat_get(99, 256), 8, 'EBADF');
+});
+
 // The page's side of the transport, over stand-in workers the test drives.
 class PageWorker extends EventTarget {
   static all = [];

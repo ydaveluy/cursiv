@@ -7,7 +7,7 @@ project.
 
 ## Install the tools
 
-By default, the presets use wasi-sdk 34 or newer, which provides a WASI compiler
+By default, the presets use wasi-sdk 35 or newer, which provides a WASI compiler
 and libraries. A generated project's script installs and verifies it, the same
 way on Linux, macOS and Windows, on your machine and in CI:
 
@@ -15,7 +15,7 @@ way on Linux, macOS and Windows, on your machine and in CI:
 cmake -P tools/fetch-wasi-sdk.cmake
 ```
 
-The presets find it in `~/wasi-sdk-34.0`, or `/opt/wasi-sdk`. To use an SDK
+The presets find it in `~/wasi-sdk-35.0`, or `/opt/wasi-sdk`. To use an SDK
 elsewhere, point `WASI_SDK` at it, or pass `-DWASI_SDK=/path/to/wasi-sdk` to
 CMake:
 
