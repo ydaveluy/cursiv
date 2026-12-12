@@ -1,7 +1,10 @@
 name: CI
 
+# A branch runs through its pull request; pushes run for main and releases.
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
