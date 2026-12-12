@@ -2011,11 +2011,8 @@ std::vector<std::uint32_t> PrefixPredictions::ancestors(std::uint32_t state, std
 void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     std::uint32_t state, std::uint32_t cell, std::span<const PackedAction> actions, bool tied) {
   constexpr std::size_t kWalkSteps = 32;
-  // A cell whose last action reads the token again is told by the token in
-  // hand; the others read the next token in a mode, whose reader sees neither
-  // indentation nor a trivia's line end, which may stand before any token.
+  // Reread arms are decided on the held token. Other arms reach a new reader.
   const bool rereads = actions.back().kind == PackedAction::Kind::reread;
-  if (!rereads && (cfg.indent != 0 || cfg.dedent != 0 || !cfg.newlineIn.empty())) return;
   const auto terminal = actions.front().terminal;
   if (terminal == kEndOfInput) return;
   if (out.cache.tied.empty()) {
@@ -2032,6 +2029,14 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       const auto i = out.cache.readerOf.size();
       out.cache.plain[i] = out.cache.plain[p.states.size() + i] =
           !reader.rereads() && reader.passes.empty() && reader.doubted.empty() && reader.again == kNoMode;
+      // The raw mode cannot reproduce a muted reader or a line synthesized from trivia.
+      if (reader.mutedMode != kNoMode || (!cfg.newlineIn.empty() &&
+          std::ranges::any_of(reader.actions, [&](const PackedAction& a) {
+            return std::ranges::binary_search(cfg.lines, a.terminal);
+          }))) {
+        out.cache.readerOf.push_back(kNone);
+        continue;
+      }
       signature.assign(1, reader.mode);
       for (const PackedAction& a : reader.actions) signature.push_back(a.terminal);
       out.cache.readerOf.push_back(readers.try_emplace(signature, readers.size()).first->second);
@@ -2138,11 +2143,12 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       return std::ranges::all_of(made, [&](auto node) { return predictions.cache.plain[node]; });
     }
 
-    bool reader() {
+    bool reader(std::uint16_t shifted) {
       made.push_back(static_cast<std::uint32_t>(p.states.size()) + stack.back());
       while (p.states[stack.back()].reduce != kNone)
         if (!reduce(p.states[stack.back()].reduce, false)) return false;
-      return true;
+      const auto top = stack.back();
+      return predictions.cache.readerOf[top] != kNone && !(p.states[top].indents && p.endsLine.test(shifted));
     }
 
     // The conflict encountered by the last lookup on t.
@@ -2191,10 +2197,10 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         for (const auto& action : branch.actions) {
           begin(0, 0, branch.stack);
           steps = branch.steps;
-          const bool walked = shift(t, action) && reader();
+          const bool walked = shift(t, action) && reader(t);
           if (!reads_once()) return false;
           if (walked) {
-            if (const auto& state = p.states[stack.back()]; state.whole || state.mutedMode != kNoMode) return false;
+            if (p.states[stack.back()].whole) return false;
             leaves.emplace_back(origin, stack);
           } else if (column != kNone) {
             const auto choices = stopped_fork(t);
@@ -2225,9 +2231,10 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     if (cfg.newline) rowShifts[cfg.newline] = 1;
     for (std::size_t i = 0; i < actions.size(); ++i) {
       const auto& action = actions[i];
+      const auto t = action.terminal;
+      if (cfg.dedent && t == cfg.dedent) rowShifts[kEndOfInput] = 1;
       if (action.kind == reread) continue;
       row.direct = row.direct || action.kind == shift;
-      const auto t = action.terminal;
       if (t == kEndOfInput || t == cfg.newline) {
         rowShifts[t] = 1;
       } else {
@@ -2269,7 +2276,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       w.begin(0, 0, stack);
       PackedAction step;
       const bool known = cfg.nesting(t) == Nesting::none && w.on(t, step) && w.shift(t, step) &&
-                         w.reader() && w.reads_once();
+                         w.reader(t) && w.reads_once();
       if (known && !w.crossed && w.stack == stack) {
         rowShifts[t] = 3;
         repeats = true;
@@ -2413,7 +2420,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         PackedAction action;
         if (!first.empty()) action = first[i];
         else if (!w.on(t, action) || action.kind != PackedAction::Kind::shift) return false;
-        if (!w.shift(t, action) || !w.reader()) return false;
+        if (!w.shift(t, action) || !w.reader(t)) return false;
         pair.stacks[i] = w.stack;
       }
       return true;
@@ -2489,7 +2496,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     bool repeatable = !tied && !cfg.newline;
     for (const PackedAction& action : actions) {
       w.begin(depth, contexts[context], std::span(&state, 1));
-      bool walked = w.shift(action.terminal, action) && w.reader();
+      bool walked = w.shift(action.terminal, action) && w.reader(action.terminal);
       if (walked) {
         for (const auto node : w.made) {
           if (!out.cache.visited.first(node)) {
@@ -2617,9 +2624,22 @@ Packed pack(Cfg& cfg, LexDfa dfa, const LexRivals& rivals, const LrAutomaton& au
       dfa.reach[dfa.next[dfa.nclasses + c]].each([&](auto t) { out.firstClasses[t].set(c); });
   }
   std::vector<bool> pattern(cfg.terminals.size());
+  std::vector<bool> afterLine;
+  if (cfg.indent || cfg.dedent) {
+    out.endsLine = Bits(cfg.terminals.size());
+    afterLine.resize(dfa.acceptSets.size());
+    for (std::size_t s = 1; s < dfa.nstates(); ++s)
+      for (const unsigned char c : {'\n', '\r'}) {
+        const auto next = dfa.next[s * dfa.nclasses + dfa.classOf[c]];
+        afterLine[dfa.acceptSet[next]] = true;
+      }
+  }
   out.mixed.resize(cfg.terminals.size());
-  for (const auto& ends : dfa.acceptSets)
-    for (const LexAccept& a : ends) {
+  for (std::size_t i = 0; i < dfa.acceptSets.size(); ++i)
+    for (const LexAccept& a : dfa.acceptSets[i]) {
+      // Backtracking and matchers can move the token end away from the DFA transition.
+      if (!afterLine.empty() && (afterLine[i] || a.back || a.guard == LexTest::match))
+        out.endsLine.set(a.term);
       if (a.literal) out.mixed[a.term] = true;
       else pattern[a.term] = true;
     }
