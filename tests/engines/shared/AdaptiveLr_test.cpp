@@ -1449,6 +1449,76 @@ void a_repeating_prefix_requires_a_complete_row_on_every_arm() {
   check(2);
 }
 
+template <std::size_t First, std::size_t Second, bool Suffix = false, bool Mixed = false, bool Overlap = false>
+struct GroupWidths : cursiv::GrammarSpec {
+  struct Token : terminal<lit<"a">> {};
+  struct Next : terminal<[] { if constexpr (Overlap) return lit<"aa">; else return lit<"b">; }()> {};
+  template <std::size_t I>
+  using Letter = std::conditional_t<Mixed && I % 2, Next, Token>;
+  template <std::size_t... I>
+  static constexpr auto group(std::index_sequence<I...>) {
+    return create<Postfix>((ref<Letter<I>> + ...));
+  }
+  struct Item : rule<group(std::make_index_sequence<First>{}) |
+                     group(std::make_index_sequence<Second>{})> {};
+  static constexpr auto list = some(append<&Block::items>(ref<Item>));
+  struct Root : rule<create<Block>([] {
+    if constexpr (Suffix) return list + ref<Token>;
+    else return list;
+  }())> {};
+  using entry = Root;
+};
+
+template <class G>
+void check_fold(std::size_t lookahead, PackedAction::Kind winner = PackedAction::Kind::reduce) {
+  auto image = grammar_image<View<G>>();
+  auto cfg = lower(image, kLowerDesc<G>);
+  const auto p = plain_tables(image, cfg);
+  PrefixPredictions out(p);
+  for (std::uint32_t s = 0; s < p.states.size(); ++s) {
+    std::span row(p.states[s].actions);
+    while (!row.empty()) {
+      const auto cell = std::ranges::equal_range(row, row.front().terminal, {}, &PackedAction::terminal);
+      if (cell.size() == 2) {
+        prefix_predictions(out, cfg, p, s, s, cell, false);
+        for (const auto& [arms, offset] : out.plans) {
+          for (std::size_t i = 0; i < cell.size(); ++i) {
+            const auto shifts = std::span(out.shifts).subspan(arms[i][1], cfg.terminals.size() + 1);
+            CHECK((cell[i].kind == winner) == (std::ranges::find(shifts, 2) != shifts.end()));
+          }
+        }
+      }
+      row = row.subspan(cell.size());
+    }
+  }
+  if (out.cells.empty()) {
+    CHECK(lookahead == 0);
+    return;
+  }
+  CHECK(out.cells.size() == 1 && out.plans.size() == 1);
+  const auto plan = out.paths.empty() ? out.cells.begin()->second.fallback : out.paths.begin()->first.plan;
+  CHECK(plan & cursiv::engine::kPlanReplay);
+  CHECK(lookahead == 1 + (out.paths.empty() ? 0 : out.paths.begin()->first.tokens.size()));
+}
+
+void a_repeated_group_requires_coverage_at_a_closed_boundary() {
+  check_fold<GroupWidths<2, 3>>(1);
+  check_fold<GroupWidths<2, 4>>(1);
+  check_fold<GroupWidths<3, 5>>(7);
+  check_fold<GroupWidths<4, 6>>(2);
+  check_fold<GroupWidths<3, 2>>(2, PackedAction::Kind::shift);
+  using Phrases = GroupWidths<2, 6, false, true>;
+  check_fold<Phrases>(1);
+  auto image = grammar_image<View<Phrases>>();
+  auto cfg = lower(image, kLowerDesc<Phrases>);
+  const auto tables = plain_tables(image, cfg);
+  // This fold probes a shared lexer mode used only by the generated plan.
+  CHECK(emitted(cfg, tables).at("Parser.cpp").find("{nullptr, {kLexWin,") == std::string::npos);
+  check_fold<GroupWidths<2, 6, false, true, true>>(0);
+  check_fold<GroupWidths<2, 3, true>>(0);
+  check_fold<GroupWidths<8, 9>>(0);
+}
+
 struct Spelled : cursiv::GrammarSpec {
   struct Root : rule<create<Postfix>(lit<"go">)> {};
   using entry = Root;
@@ -1566,6 +1636,7 @@ int main() {
   a_gated_token_splits_the_contexts_it_follows_in();
   a_shared_reader_needs_a_terminal_that_separates_its_arms();
   a_repeating_prefix_requires_a_complete_row_on_every_arm();
+  a_repeated_group_requires_coverage_at_a_closed_boundary();
   CHECK(a_cycle_of_rules_is_refused<Cycles::SilentList>());
   CHECK(a_cycle_of_rules_is_refused<Cycles::NodeList>());
   CHECK(!a_cycle_of_rules_is_refused<Cycles::SolidList>());

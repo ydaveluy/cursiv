@@ -278,54 +278,18 @@ const ast::List* groups_of(const cursiv::ParseResult& r) {
 // from partitioning the same run different ways, unlike the dangling-else
 // shift/reduce chain.
 void overlap() {
-  // "aa": only a pair fits -- no ambiguity to elect.
-  {
-    const cursiv::ParseResult r = elect("overlap aa");
-    const ast::List* list = groups_of(r);
-    CHECK(list != nullptr && list->groups.size() == 1);
-    CHECK(list != nullptr && !list->groups.empty() &&
-          list->groups[0]->type == &cursiv::kAstTypeTag<ast::Pair>);
-  }
-
-  // "aaa": only a triple fits.
-  {
-    const cursiv::ParseResult r = elect("overlap aaa");
-    const ast::List* list = groups_of(r);
-    CHECK(list != nullptr && list->groups.size() == 1);
-    CHECK(list != nullptr && !list->groups.empty() &&
-          list->groups[0]->type == &cursiv::kAstTypeTag<ast::Triple>);
-  }
-
-  // "a" alone: neither group shape fits -- refused, not silently accepted
-  // as a partial group.
   CHECK(!clean(parser().parse("overlap a")));
-
-  // "aaaaaa" (6): two genuinely different partitions exist -- three pairs,
-  // or two triples. The pair is the arm written first: three pairs.
-  {
-    const cursiv::ParseResult r = elect("overlap aaaaaa");
-    const ast::List* list = groups_of(r);
-    CHECK(list != nullptr);
-    if (list != nullptr) {
-      unsigned consumed = 0;
-      bool allPairs = true;
-      for (const ast::Group* grp : list->groups) {
-        if (grp->type == &cursiv::kAstTypeTag<ast::Pair>) {
-          consumed += 2;
-        } else if (grp->type == &cursiv::kAstTypeTag<ast::Triple>) {
-          consumed += 3;
-          allPairs = false;
-        }
-      }
-      CHECK(consumed == 6);  // no "a" lost, none invented
-      CHECK(allPairs);
+  for (unsigned n = 2; n <= 17; ++n) {
+    const std::string doc = "overlap " + std::string(n, 'a');
+    const auto result = elect(doc);
+    const auto* list = groups_of(result);
+    CHECK(list && list->groups.size() == n / 2);
+    for (std::size_t i = 0; list && i < list->groups.size(); ++i) {
+      const bool triple = n % 2 && i + 1 == list->groups.size();
+      CHECK(list->groups[i]->type == (triple ? &cursiv::kAstTypeTag<ast::Triple>
+                                             : &cursiv::kAstTypeTag<ast::Pair>));
     }
   }
-
-  // "aaaaaaa" (7) admits three distinct group orderings, a reordering
-  // ambiguity rather than just a partition count, and the engine reads it
-  // clean.
-  (void)elect("overlap aaaaaaa");
 }
 
 }  // namespace
