@@ -435,14 +435,14 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-v1-ubuntu26-wasi-sdk34-hostclang22-${{ matrix.preset }}-${{ github.sha }}
-          restore-keys: ccache-v1-ubuntu26-wasi-sdk34-hostclang22-${{ matrix.preset }}-
+          key: ccache-v1-ubuntu26-wasi-sdk35-hostclang22-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: ccache-v1-ubuntu26-wasi-sdk35-hostclang22-${{ matrix.preset }}-
       - name: cache wasi-sdk
         id: sdk
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/wasi-sdk-34.0
-          key: wasi-sdk-34.0-x86_64-linux
+          path: ~/wasi-sdk-35.0
+          key: wasi-sdk-35.0-x86_64-linux
       - name: fetch wasi-sdk (pinned, checksummed)
         if: steps.sdk.outputs.cache-hit != 'true'
         run: cmake -P tools/fetch-wasi-sdk.cmake
