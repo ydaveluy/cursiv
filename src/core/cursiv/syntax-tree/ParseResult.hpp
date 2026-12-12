@@ -34,9 +34,12 @@ class ParseResult {
   // member order is teardown order: the tree outlives what lives on its
   // pool.
   struct Tree {
-    explicit Tree(Cst&& tree) : cst(std::move(tree)), nodes(cst._pool.get()) {}
+    explicit Tree(Cst&& tree)
+        : cst(std::move(tree)), nodes(cst._pool.get()), toDestroy(cst._pool.get()) {}
     Cst cst;
     std::pmr::vector<AstNode*> nodes;
+    // The nodes whose class has a destructor to run, in creation order.
+    std::pmr::vector<AstNode*> toDestroy;
     std::vector<PropertyOrigin> origins;
 
     struct Joined {

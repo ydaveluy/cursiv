@@ -231,7 +231,7 @@ struct Doc : cursiv::Extends<cursiv::AstNode> {
   Latch latch;
   string trimmed;
   float64 ratio = 0;
-  ~Doc() override {
+  ~Doc() {
     for (const char c : raw) read += static_cast<unsigned char>(c);
   }
 };

@@ -90,7 +90,7 @@ struct Document : AstNode {
   }
 
   explicit Document(TextDocument textDocument, std::string uri = {});
-  ~Document();
+  virtual ~Document();
   Document(const Document&) = delete;
   Document& operator=(const Document&) = delete;
   Document(Document&&) = delete;

@@ -9,8 +9,8 @@
 #include "cursiv/syntax-tree/AstNode.hpp"
 
 // AST nodes are bump-allocated from the memory resource the CST already owns,
-// so one release frees both. `ParseResult` runs each node's destructor to free
-// what its members own.
+// so one release frees both. `ParseResult` runs the destructor of the nodes
+// whose members own something.
 
 namespace cursiv::detail {
 
