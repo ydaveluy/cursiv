@@ -1436,12 +1436,16 @@ void a_uniform_goto_can_predict_below_the_known_stack() {
   p.states[3].actions = {{3, shift, 8}};
   p.states[5].actions = {{4, shift, 4}};
   for (auto from : {6, 7}) p.states[from].actions = {{4, shift, 5}};
-  const auto decision = [&] {
+  const auto decision = [&](bool tied = false) {
     PrefixPredictions out(p);
-    prefix_predictions(out, cfg, p, 4, 12, p.states[4].actions, false);
+    prefix_predictions(out, cfg, p, 4, 12, p.states[4].actions, tied);
     return out.cells.at(12);
   };
   CHECK(decision().depth == 0);
+  p.states[4].actions[1].terminal = 4;
+  p.states[2].actions.push_back({4, shift, 3});
+  CHECK(decision(true).depth == 2);
+  p.states[4].actions[1].terminal = 1;
   p.gotos[0].back().target = 8;
   const auto contextual = decision();
   CHECK(contextual.depth == 2 && contextual.contexts.size() == 1);

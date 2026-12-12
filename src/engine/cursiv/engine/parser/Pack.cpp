@@ -2045,6 +2045,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     const Cfg& cfg;
     const Packed& p;
     PrefixPredictions& predictions;
+    bool oneToken;
     std::uint32_t depth, previous;
     std::vector<std::uint32_t> stack;
     // States reached with a held token or, past the state count, by reading one.
@@ -2085,7 +2086,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       if (rule.rhs.size() >= stack.size()) {
         const auto wanted = below + rule.rhs.size() + 1 - stack.size();
         if (wanted != depth) {
-          if (!predictions.singleGoto[rule.lhs] || p.gotos[rule.lhs].empty()) {
+          if (!oneToken || !predictions.singleGoto[rule.lhs] || p.gotos[rule.lhs].empty()) {
             missing = static_cast<std::uint32_t>(wanted);
             return false;
           }
@@ -2146,7 +2147,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       return true;
     }
   };
-  Walk w{cfg, p, out, 0, 0, {}, {}};
+  Walk w{cfg, p, out, !tied && !rereads, 0, 0, {}, {}};
   struct Arm {
     std::vector<std::uint32_t> stack;
     PrefixPredictions::Row* row = nullptr;
