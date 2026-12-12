@@ -667,12 +667,23 @@ void prefix_predictions_require_a_unique_shift() {
   CHECK(predict().arm == kNoStack);
   lexer.modes[0].read = grouped;
   static constexpr std::array<std::uint16_t, 2> through[]{{0, 1}};
-  static constexpr PrefixRoute route{0, {}, through};
+  static constexpr PrefixRoute route{{kPlanReplay, 2}, {}, through};
   static constexpr std::uint16_t wayOf[]{1};
-  static constexpr PrefixWay way{0, kPlanRoute, 0, 0};
+  static constexpr PrefixWay way{0, {kPlanRoute}, 0, 0};
   static constexpr PrefixArm routed[]{{1, absent, 0}, {kNoPlan, shifts, 1}};
   static constexpr PrefixTable table{2, wayOf, &way, nullptr, nullptr, rows, routed, &route};
   CHECK(predict_cell<table>(m).arm == kNoStack);
+
+  static constexpr PrefixWay nested{0, {kPlanReplay, 3}, 0, 0};
+  static PrefixArm leaves[]{{1, absent, 0}, {kNoPlan, absent, 1}, {kNoPlan, shifts, 0}};
+  static constexpr PrefixTable fork{2, wayOf, &nested, nullptr, nullptr, rows, leaves, nullptr};
+  reads = 0;
+  const auto predicted = predict_cell<fork>(m);
+  CHECK(predicted.arm == 2 && predicted.soleEnd == 0 && reads == 1);
+  leaves[0].shifts = shifts;
+  CHECK(predict_cell<fork>(m).arm == 2);
+  leaves[1].shifts = shifts;
+  CHECK(predict_cell<fork>(m).arm == kNoStack);
 
   Reading longer(lexer.tables, "abc");
   auto& many = longer.machine;

@@ -1636,8 +1636,8 @@ Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms, const std
       continue;
     }
     if (arm.terminal != kNoToken && !m.takes_tied(m.tok, arm.terminal)) continue;
-    // Each arm reads its own token: two that shift leave the text to tell.
-    if (shifts == 1 || next.end <= m.src + next.begin(m) || token.end) return {};
+    // Several readers may prove the same outer arm.
+    if (shifts == 1 || next.end <= m.src + next.begin(m) || (token.end && chosen != arm.arm)) return {};
     token = next;
     chosen = arm.arm;
   }
