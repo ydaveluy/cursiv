@@ -72,5 +72,5 @@ tests on Linux, Windows (Clang from MSYS2 CLANG64) and macOS (Apple Clang).
 ### What C++ do I need?
 
 C++20, with a compiler that supports `std::format` and guaranteed tail calls
-(`musttail`). The tested compilers are GCC 16 and Clang 22, and wasi-sdk 34
+(`musttail`). The tested compilers are GCC 16 and Clang 22, and wasi-sdk 35
 for WebAssembly. Older versions are not validated.

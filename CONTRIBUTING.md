@@ -18,7 +18,7 @@ compiler version and build preset.
 
 You need Git, CMake 3.30 or later, Ninja and a C++20 compiler with `std::format`
 and `musttail` support. Linux CI uses GCC 16 and Clang 22 for native builds
-and wasi-sdk 34 for WebAssembly.
+and wasi-sdk 35 for WebAssembly.
 
 Run from the repository root:
 

@@ -42,6 +42,8 @@ function resolve(dirfd, ptr, len) {
   }
   return parts.join('/');
 }
+// What a descriptor names: stdio is a character device (2).
+const fdNode = (fd) => fd <= 2 ? { type: 2 } : fd === PREOPEN ? { type: DIR } : fds.get(fd);
 function fileStat(out, node) {
   const view = dv();
   for (let i = 0; i < 64; i += 8) view.setBigUint64(out + i, 0n, true);
@@ -218,16 +220,22 @@ function wasiImports() {
     },
     fd_close: (fd) => { fds.delete(fd); return ESUCCESS; },
     fd_fdstat_get: (fd, out) => {
-      const node = fd <= 2 ? { type: 2 } : fd === PREOPEN ? { type: DIR } : fds.get(fd);
+      const node = fdNode(fd);
       if (!node) return EBADF;
       const view = dv();
-      view.setUint8(out, node.type);                // 2 = character device
+      view.setUint8(out, node.type);
       view.setUint16(out + 2, 0, true);
       view.setBigUint64(out + 8, 0xffffffffffffffffn, true);
       view.setBigUint64(out + 16, 0xffffffffffffffffn, true);
       return ESUCCESS;
     },
     fd_fdstat_set_flags: () => ESUCCESS,
+    fd_filestat_get: (fd, out) => {
+      const node = fdNode(fd);
+      if (!node) return EBADF;
+      fileStat(out, node);
+      return ESUCCESS;
+    },
     fd_prestat_get: (fd, out) => {
       if (fd !== PREOPEN || !ctx.root) return EBADF;
       dv().setUint8(out, 0);                        // a directory
