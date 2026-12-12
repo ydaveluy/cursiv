@@ -36,8 +36,8 @@ class WalkTree {
  public:
   template <class T>
   [[nodiscard]] AstNode* make() {
-    auto node = std::make_unique<T>();
-    AstNode* const base = cursiv::detail::set_type_tag(*node);
+    AstNodePtr node = cursiv::detail::new_ast_node<T>();
+    AstNode* const base = node.get();
     _nodes.push_back(std::move(node));
     return base;
   }
@@ -49,7 +49,7 @@ class WalkTree {
  private:
   // In this order: a node's destructor may read the text its members view.
   std::deque<std::string> _text;
-  std::vector<std::unique_ptr<AstNode>> _nodes;
+  std::vector<AstNodePtr> _nodes;
 };
 
 // What the walk could say of a write. A conversion the engine refuses is

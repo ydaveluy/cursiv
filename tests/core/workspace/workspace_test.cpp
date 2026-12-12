@@ -4644,7 +4644,8 @@ void large_reference_groups_keep_their_order_and_identity() {
       "file:///other.ws", "workspace", 0, "declaration"));
   document.id = static_cast<cursiv::DocumentId>(7);
   other.id = static_cast<cursiv::DocumentId>(8);
-  std::vector<cursiv::AstNode> targets(66);
+  struct Target final : cursiv::AstNode {};
+  std::vector<Target> targets(66);
   for (std::size_t i = 0; i < targets.size(); ++i) {
     targets[i].parent = &document;
     targets[i].cstNodeId = static_cast<cursiv::NodeId>((i * 17) % 64);
@@ -4845,7 +4846,8 @@ void each_container_owns_its_own() {
 void grouping_keeps_each_containers_declarations_and_homonyms() {
   constexpr std::size_t groups = 37;
   constexpr std::string_view names[] = {"Alpha", "ALPHA", "β", "other"};
-  std::vector<cursiv::AstNode> containers(groups + 1);
+  struct Container final : cursiv::AstNode {};
+  std::vector<Container> containers(groups + 1);
   cursiv::LocalSymbols symbols;
   symbols.reserve(groups * std::size(names) * 2);
   for (const bool grouped : {true, false, true}) {
