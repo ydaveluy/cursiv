@@ -24,11 +24,14 @@ void ParseResultBuilder::reserve(std::size_t nodes, std::size_t references) {
   if (_handles != nullptr) _handles->reserve(references);
 }
 
-void ParseResultBuilder::more(AstNode* node) {
+void ParseResultBuilder::more(AstNode* node, bool hasDestructor) {
+  const auto count = _tree.nodes.size();
   try {
     _tree.nodes.push_back(node);
+    if (hasDestructor) _tree.toDestroy.push_back(node);
   } catch (...) {
-    node->~AstNode();
+    _tree.nodes.resize(count);
+    if (hasDestructor) node->type->destroy(*node);
     throw;
   }
 }
@@ -64,12 +67,13 @@ void ParseResultBuilder::prune(AstNode* root) {
   if (_handles != nullptr)
     for (detail::RefHandle& handle : *_handles)
       if (discarded(handle.owner)) handle.owner = nullptr;
+  std::erase_if(_tree.toDestroy, discarded);
   AstNode** kept = nodes.data();
   for (AstNode* const node : nodes)
-    if (discarded(node))
-      node->~AstNode();
-    else
+    if (!discarded(node))
       *kept++ = node;
+    else if (node->type->destroy != nullptr)
+      node->type->destroy(*node);
   _tree.nodes.resize(static_cast<std::size_t>(kept - nodes.data()));
 }
 

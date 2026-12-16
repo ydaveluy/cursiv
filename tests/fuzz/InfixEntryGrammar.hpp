@@ -31,7 +31,7 @@ struct Bin : cursiv::Extends<Node> {
 struct Text : cursiv::Extends<Node> {
   inline static std::size_t read = 0;
   string_view value;
-  ~Text() override {
+  ~Text() {
     for (const char c : value) read += static_cast<unsigned char>(c);
   }
 };

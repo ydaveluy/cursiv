@@ -87,6 +87,11 @@ struct AstTypeTag {
   [[nodiscard]] constexpr std::span<const AstTypeTag* const> directBases() const noexcept {
     return {directBaseCount > 1 ? bases + baseCount : bases, directBaseCount};
   }
+  // Ends a node of this class in place. Null where that does nothing, so a
+  // tree runs it only for the nodes that own something.
+  void (*destroy)(AstNode&) noexcept = nullptr;
+  // Deletes a node of this class that `detail::new_ast_node` made.
+  void (*deleteNode)(AstNode*) noexcept = nullptr;
 };
 
 namespace detail {
@@ -116,6 +121,33 @@ consteval std::string_view (*name_reader() noexcept)(const AstNode&) noexcept {
     return nullptr;
 }
 
+// Whether a tree must run the destructor of a node of class `T`.
+template <class T>
+inline constexpr bool kRunsDestructor =
+    std::is_destructible_v<T> && !std::is_trivially_destructible_v<T>;
+
+// The destructor is named, as `T` is the node's own class: a plain call
+// warns on a polymorphic class without a virtual destructor.
+template <class T>
+consteval void (*destroyer() noexcept)(AstNode&) noexcept {
+  if constexpr (!kRunsDestructor<T>)
+    return nullptr;
+  else
+    return +[](AstNode& n) noexcept { ast_cast_unchecked<T>(std::addressof(n))->T::~T(); };
+}
+
+template <class T>
+consteval void (*deleter() noexcept)(AstNode*) noexcept {
+  if constexpr (!std::is_destructible_v<T>)
+    return nullptr;
+  else
+    return +[](AstNode* n) noexcept {
+      T* const node = ast_cast_unchecked<T>(n);
+      node->T::~T();
+      std::allocator<T>().deallocate(node, 1);
+    };
+}
+
 // Whether a `static_cast` comes back down from an `AstNode` to a `T`: not
 // through a virtual base.
 template <class T>
@@ -135,7 +167,8 @@ template <class T>
 inline constexpr AstTypeTag kAstTypeTag{
     static_cast<std::uint32_t>(detail::bases_of<T>::kCount),
     detail::bases_of<T>::kTags.data(), detail::offsets_of<T>(),
-    detail::type_name<T>(), detail::name_reader<T>(), detail::bases_of<T>::directCount};
+    detail::type_name<T>(), detail::name_reader<T>(), detail::bases_of<T>::directCount,
+    detail::destroyer<T>(), detail::deleter<T>()};
 
 namespace detail {
 
@@ -190,7 +223,10 @@ struct AstNode {
   // `AstReflection::createNode` makes it.
   AstNode(const AstNode&) = delete;
   AstNode& operator=(const AstNode&) = delete;
-  virtual ~AstNode() = default;
+  // Not virtual: a class with nothing to destroy has a trivial destructor,
+  // which its tree never runs. Its tree or `AstNodePtr` ends a node through
+  // its tag. The anchor keeps nodes polymorphic, for `dynamic_cast`.
+  ~AstNode() = default;
 
   AstNode* parent = nullptr;
   // Written at construction, so identity survives a detached tree and a node
@@ -231,6 +267,9 @@ struct AstNode {
   using reference = cursiv::reference<Ts...>;
   template <class... Ts>
   using multi_reference = cursiv::multi_reference<Ts...>;
+
+ private:
+  virtual void polymorphicAnchor() const noexcept {}
 };
 
 // A node's own fields, read past a property of the same name: a grammar may
@@ -748,16 +787,26 @@ template <class T>
              : nullptr;
 }
 
-using AstNodePtr = std::unique_ptr<AstNode>;
+// Deletes a node through its class's tag.
+struct AstNodeDelete {
+  void operator()(AstNode* node) const noexcept { node->type->deleteNode(node); }
+};
+using AstNodePtr = std::unique_ptr<AstNode, AstNodeDelete>;
 
 namespace detail {
 // A new `T`, outside any tree's arena: its members at their defaults, its
 // parent null. Public code calls `AstReflection::createNode`.
 template <class T>
 [[nodiscard]] AstNodePtr new_ast_node() {
-  auto node = std::make_unique<T>();
-  set_type_tag(*node);
-  return node;
+  std::allocator<T> allocator;
+  T* const node = allocator.allocate(1);
+  try {
+    std::construct_at(node);
+  } catch (...) {
+    allocator.deallocate(node, 1);
+    throw;
+  }
+  return AstNodePtr(set_type_tag(*node));
 }
 }  // namespace detail
 

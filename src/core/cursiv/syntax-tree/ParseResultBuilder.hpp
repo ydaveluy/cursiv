@@ -40,11 +40,16 @@ class ParseResultBuilder {
   CURSIV_NOINLINE T* createNode(NodeId id) {
     T* const node = _arena.make<T>();
     node->AstNode::cstNodeId = id;
+    constexpr bool hasDestructor = detail::kRunsDestructor<T>;
     auto& nodes = _tree.nodes;
-    if (nodes.size() == nodes.capacity()) [[unlikely]]
-      more(node);
-    else
+    auto& toDestroy = _tree.toDestroy;
+    if (nodes.size() == nodes.capacity() ||
+        (hasDestructor && toDestroy.size() == toDestroy.capacity())) [[unlikely]] {
+      more(node, hasDestructor);
+    } else {
       CURSIV_INLINE_CALLS nodes.push_back(node);
+      if constexpr (hasDestructor) CURSIV_INLINE_CALLS toDestroy.push_back(node);
+    }
     return node;
   }
   // `node` spans record `id` from now on, a later one than its own.
@@ -89,8 +94,9 @@ class ParseResultBuilder {
   void finish(AstNode* root, AstBuildError error);
 
  private:
-  // Grows the list to take `node`, which is destroyed where that throws.
-  CURSIV_NOINLINE void more(AstNode* node);
+  // Grows the lists to take `node`, `toDestroy` too where it `hasDestructor`;
+  // destroys `node` where that throws.
+  CURSIV_NOINLINE void more(AstNode* node, bool hasDestructor);
   void prune(AstNode* root);
 
   ParseResult& _out;

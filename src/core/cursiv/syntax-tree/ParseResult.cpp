@@ -70,7 +70,8 @@ ParseResult::~ParseResult() { destroyNodes(); }
 // with the pool.
 void ParseResult::destroyNodes() noexcept {
   if (_tree == nullptr) return;
-  for (AstNode* const node : _tree->nodes) node->~AstNode();
+  for (AstNode* const node : _tree->toDestroy) node->type->destroy(*node);
+  _tree->toDestroy.clear();
   _tree->nodes.clear();
 }
 

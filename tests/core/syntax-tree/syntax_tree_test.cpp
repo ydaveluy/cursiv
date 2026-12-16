@@ -3727,7 +3727,8 @@ void interior_nodes_skip_what_follows_the_close() {
   }
   // The levels close innermost first, each over its own leaves and the levels
   // closed before it.
-  std::vector<cursiv::AstNode> nodes(kDepth);
+  struct Level final : cursiv::AstNode {};
+  std::vector<Level> nodes(kDepth);
   for (std::size_t i = kDepth; i-- > 0;) {
     const cursiv::NodeId id = run.records();
     const auto from = static_cast<cursiv::NodeId>(3 * i);
