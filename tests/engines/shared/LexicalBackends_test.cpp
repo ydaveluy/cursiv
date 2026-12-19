@@ -1,12 +1,3 @@
-#include "cursiv/parser/Parser.hpp"
-#include "cursiv/engine/parser/Machine.hpp"
-#include "cursiv/engine/parser/Split.hpp"
-#include "cursiv/syntax-tree/CstBuilder.hpp"
-#include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
-#include "engines/shared/LexicalBackendsAst.hpp"
-#include "lexicalbackendslr/generated/Suite/Module.hpp"
-#include "lexicalbackendslr/generated/Suite/Table.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -15,13 +6,23 @@
 #include <string_view>
 #include <vector>
 
+#include "cursiv/Check.hpp"
+#include "cursiv/engine/parser/Machine.hpp"
+#include "cursiv/engine/parser/Split.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/syntax-tree/CstBuilder.hpp"
+#include "cursiv/syntax-tree/ParseResult.hpp"
+#include "engines/shared/LexicalBackendsAst.hpp"
+#include "lexicalbackendslr/generated/Suite/Module.hpp"
+#include "lexicalbackendslr/generated/Suite/Table.hpp"
+
 namespace lexical_backends_cases {
 
 namespace {
 using Items = std::vector<std::string>;
 void check(const cursiv::Parser& parser, std::string_view text,
            const Items& expected) {
-  const auto r = parser.parse(text);
+  const auto r = parser.parse(text, cursiv::kNoCancel);
   const auto* d = r.valueAs<tlexbackends::Document>();
   const bool clean = r.accepted && r.diagnostics.empty() && d;
   if (!clean)
@@ -32,7 +33,7 @@ void check(const cursiv::Parser& parser, std::string_view text,
   if (d) CHECK(Items(d->items.begin(), d->items.end()) == expected);
 }
 void rejects(const cursiv::Parser& parser, std::string_view text) {
-  const auto r = parser.parse(text);
+  const auto r = parser.parse(text, cursiv::kNoCancel);
   CHECK(!r.accepted || !r.diagnostics.empty());
 }
 
@@ -87,31 +88,38 @@ void scanners(const cursiv::Parser& parser) {
   // A scan written in a rule is a token of its own.
   check(parser, "scan:bare:D0D0", {"D0", "D0"});
   const std::string_view items = "scan:one:D0";
-  const auto parsed = parser.parse(items);
+  const auto parsed = parser.parse(items, cursiv::kNoCancel);
   CHECK(parsed.accepted && parsed.diagnostics.empty());
   std::vector<cursiv::NextFeature> next;
-  parser.nextFeaturesAt(parsed.cst(), items.size(), items.size(), next);
-  CHECK(std::ranges::any_of(next, [](const auto& f) { return f.property == "items"; }));
+  parser.nextFeaturesAt(parsed.cst(), items.size(), items.size(), next,
+                        cursiv::kNoCancel);
+  CHECK(std::ranges::any_of(
+      next, [](const auto& f) { return f.propertyName() == "items"; }));
   const std::string_view adjacent = "scan:adjacent:abc D0";
-  const auto separated = parser.parse(adjacent);
+  const auto separated = parser.parse(adjacent, cursiv::kNoCancel);
   CHECK(separated.accepted && separated.diagnostics.empty());
   const auto blank = adjacent.find(' ');
   for (const auto at : {blank, blank + 1}) {
     next.clear();
-    parser.nextFeaturesAt(separated.cst(), at, adjacent.size(), next);
-    CHECK(std::ranges::any_of(next, [](const auto& f) { return f.property == "items"; }) == (at > blank));
+    parser.nextFeaturesAt(separated.cst(), at, adjacent.size(), next,
+                          cursiv::kNoCancel);
+    CHECK(std::ranges::any_of(next, [](const auto& f) {
+            return f.propertyName() == "items";
+          }) == (at > blank));
   }
   const std::string_view alternate = "scan:alternate:abc D0";
-  const auto prefix = parser.parse(alternate);
+  const auto prefix = parser.parse(alternate, cursiv::kNoCancel);
   CHECK(prefix.accepted && prefix.diagnostics.empty());
   next.clear();
-  parser.nextFeaturesAt(prefix.cst(), alternate.find(' '), alternate.size(), next);
-  CHECK(std::ranges::any_of(next, [](const auto& f) { return f.property == "items"; }));
+  parser.nextFeaturesAt(prefix.cst(), alternate.find(' '), alternate.size(),
+                        next, cursiv::kNoCancel);
+  CHECK(std::ranges::any_of(
+      next, [](const auto& f) { return f.propertyName() == "items"; }));
   // Whether completion at `at`, the text resuming at `resume`, offers `word`.
-  const auto offers = [&](const auto& document, std::size_t at, std::size_t resume,
-                          std::string_view word) {
+  const auto offers = [&](const auto& document, std::size_t at,
+                          std::size_t resume, std::string_view word) {
     next.clear();
-    parser.nextFeaturesAt(document.cst(), at, resume, next);
+    parser.nextFeaturesAt(document.cst(), at, resume, next, cursiv::kNoCancel);
     return std::ranges::any_of(next, [&](const auto& f) {
       const auto words = parser.getGrammar().terminalSpellings(f.feature);
       return std::ranges::find(words, word) != words.end();
@@ -119,73 +127,89 @@ void scanners(const cursiv::Parser& parser) {
   };
   // The parse that reads `a` is offered it in place of `a`; the one that
   // reads `ab` is offered it in place of `ab` where its condition holds.
-  for (const std::string_view choice : {"scan:choose:: ab!", "scan:comma::, ab!", "scan:comma::, ab?"}) {
-    const auto document = parser.parse(choice);
+  for (const std::string_view choice :
+       {"scan:choose:: ab!", "scan:comma::, ab!", "scan:comma::, ab?"}) {
+    const auto document = parser.parse(choice, cursiv::kNoCancel);
     CHECK(document.accepted && document.diagnostics.empty());
     const auto at = choice.rfind("ab");
     CHECK(offers(document, at, at + 1, "a"));
     CHECK(offers(document, at, at + 2, "ab") == choice.ends_with('?'));
   }
-  // A scanner tells `Z` from the other bytes of its class wherever its guard stands.
-  for (const auto& [text, resume] : {std::pair<std::string_view, std::size_t>{"scan:guard:;", 11},
-                                     {"scan:guard:", 11},
-                                     {"scan:after:Z;", 13},
-                                     {"scan:keyed:Z;", 11}}) {
+  // A scanner tells `Z` from the other bytes of its class wherever its guard
+  // stands.
+  for (const auto& [text, resume] :
+       {std::pair<std::string_view, std::size_t>{"scan:guard:;", 11},
+        {"scan:guard:", 11},
+        {"scan:after:Z;", 13},
+        {"scan:keyed:Z;", 11}}) {
     check(parser, std::string(text.substr(0, 11)) + "Z;", {"Z"});
-    const auto document = parser.parse(text);
+    const auto document = parser.parse(text, cursiv::kNoCancel);
     next.clear();
-    parser.nextFeaturesAt(document.cst(), 11, resume, next);
-    CHECK(std::ranges::any_of(next, [](const auto& f) { return f.property == "items"; }));
+    parser.nextFeaturesAt(document.cst(), 11, resume, next, cursiv::kNoCancel);
+    CHECK(std::ranges::any_of(
+        next, [](const auto& f) { return f.propertyName() == "items"; }));
   }
   // A scanner whose answer ends before the caret decides the text tried there.
-  for (const auto& [text, at] : {std::pair<std::string_view, std::size_t>{"scan:tie:D1xlong?", 16},
-                                 {"scan:literal:D0?", 15}})
-    CHECK(!offers(parser.parse(text), at, at, "!"));
+  for (const auto& [text, at] :
+       {std::pair<std::string_view, std::size_t>{"scan:tie:D1xlong?", 16},
+        {"scan:literal:D0?", 15}})
+    CHECK(!offers(parser.parse(text, cursiv::kNoCancel), at, at, "!"));
   // A scanner leaves open only the check that ran it, or one answered from
   // what it found; a spelled terminal is offered by its own spellings alone.
   for (const std::string_view text : {"scan:r", "scan:m"}) {
     next.clear();
-    parser.nextFeaturesAt(parser.parse(text).cst(), 6, 6, next);
+    parser.nextFeaturesAt(parser.parse(text, cursiv::kNoCancel).cst(), 6, 6,
+                          next, cursiv::kNoCancel);
     CHECK(next.empty());
   }
   check(parser, "scan:wide:D1x;!", {"D1x;"});
   next.clear();
-  parser.nextFeaturesAt(parser.parse("scan:wide:!").cst(), 10, 10, next);
-  CHECK(std::ranges::any_of(next, [](const auto& f) { return f.property == "items"; }));
+  parser.nextFeaturesAt(parser.parse("scan:wide:!", cursiv::kNoCancel).cst(),
+                        10, 10, next, cursiv::kNoCancel);
+  CHECK(std::ranges::any_of(
+      next, [](const auto& f) { return f.propertyName() == "items"; }));
   for (const std::string_view text : {"scan:dash:", "scan:dash:!"}) {
-    CHECK(!offers(parser.parse(text), 10, 10, "-b"));
-    CHECK(offers(parser.parse(text), 10, 10, "-") == (text.size() > 10));
+    CHECK(!offers(parser.parse(text, cursiv::kNoCancel), 10, 10, "-b"));
+    CHECK(offers(parser.parse(text, cursiv::kNoCancel), 10, 10, "-") ==
+          (text.size() > 10));
   }
   check(parser, "scan:rank:tag:", {"tag"});
   for (const auto prefix : {"scan:pair:tag", "scan:reverse:tag"})
-    for (const auto suffix : {':', '!'}) check(parser, std::string(prefix) + suffix, {"tag"});
+    for (const auto suffix : {':', '!'})
+      check(parser, std::string(prefix) + suffix, {"tag"});
   check(parser, "scan:mixed:tag:", {"tag"});
   check(parser, "scan:mixed:tag!m", {"tag"});
   check(parser, "scan:mixed:tag!i", {});
   check(parser, "scan:mixed:name:", {});
   check(parser, "scan:mixedtie:tag:i", {});
   check(parser, "scan:mixedtie:tag:m", {"tag"});
-  for (const std::string_view source : {"scan:held:D2aa!!", "scan:held:D2aa;"}) {
-    const auto result = parser.parse(source);
+  for (const std::string_view source :
+       {"scan:held:D2aa!!", "scan:held:D2aa;"}) {
+    const auto result = parser.parse(source, cursiv::kNoCancel);
     CHECK(result.accepted && result.diagnostics.empty());
     next.clear();
-    parser.nextFeaturesAt(result.cst(), 14, source.size(), next);
+    parser.nextFeaturesAt(result.cst(), 14, source.size(), next,
+                          cursiv::kNoCancel);
     std::vector<std::string_view> words;
     for (const auto& f : next)
-      for (auto word : parser.getGrammar().terminalSpellings(f.feature)) words.push_back(word);
+      for (auto word : parser.getGrammar().terminalSpellings(f.feature))
+        words.push_back(word);
     std::ranges::sort(words);
     CHECK((words == std::vector<std::string_view>{"!!", ";"}));
   }
   const std::string_view keys = "scan:keys:";
   for (std::string_view end : {":", "abc:"}) {
     const std::string source = std::string(keys) + std::string(end);
-    const auto document = parser.parse(source);
+    const auto document = parser.parse(source, cursiv::kNoCancel);
     next.clear();
-    parser.nextFeaturesAt(document.cst(), keys.size(), source.size() - 1, next);
-    CHECK(std::ranges::any_of(next, [](const auto& f) { return f.property == "items"; }));
+    parser.nextFeaturesAt(document.cst(), keys.size(), source.size() - 1, next,
+                          cursiv::kNoCancel);
+    CHECK(std::ranges::any_of(
+        next, [](const auto& f) { return f.propertyName() == "items"; }));
   }
   for (const auto mode : {"one:", "prefix:", "four:"})
-    check(parser, std::string("scan:") + mode + "D5abcdeD2aaD0", {"D5abcde", "D2aa", "D0"});
+    check(parser, std::string("scan:") + mode + "D5abcdeD2aaD0",
+          {"D5abcde", "D2aa", "D0"});
   check(parser, "scan:four:A0B0C0D0", {"A0", "B0", "C0", "D0"});
   check(parser, "scan:prefix:A0B0C0D0", {"A0", "B0", "C0", "D0"});
   check(parser, "scan:probe:Z1x", {"Z1x"});
@@ -206,7 +230,10 @@ void scanners(const cursiv::Parser& parser) {
   check(parser, "scan:optional:D0D1x;", {"D0D1x;"});
   check(parser, "scan:optional:;", {";"});
   check(parser, "scan:suffix:D1;;", {"D1;;"});
-  const std::string binary("\0" "1\xff", 3);
+  const std::string binary(
+      "\0"
+      "1\xff",
+      3);
   check(parser, "scan:binary:" + binary, {binary});
   check(parser, "scan:delimited:[xD1;", {"[xD1;"});
   check(parser, "scan:positive:@D1x", {"@D1x"});
@@ -216,8 +243,10 @@ void scanners(const cursiv::Parser& parser) {
   check(parser, "scan:tie:D1xlong?", {"D1xlong"});
   check(parser, "scan:tie:D1-!", {"D1-"});
   check(parser, "scan:literal:D0?", {});
-  for (auto text : {"one:", "one:D5abc", "prefix:D", "prefix:D5abc", "suffix:D1;",
-                    "positive:@D5abc", "negative:D1x", "invalid:x", "probe:Z5abc", "run:;", "tie:D1xlong!", "literal:D0!"})
+  for (auto text :
+       {"one:", "one:D5abc", "prefix:D", "prefix:D5abc", "suffix:D1;",
+        "positive:@D5abc", "negative:D1x", "invalid:x", "probe:Z5abc", "run:;",
+        "tie:D1xlong!", "literal:D0!"})
     rejects(parser, std::string("scan:") + text);
 }
 void exercise(const cursiv::Parser& parser) {
@@ -246,15 +275,29 @@ void exercise(const cursiv::Parser& parser) {
   check(parser, "empty-guard e", {"e"});
   check(parser, "cyclic-guard ca", {"ca"});
   check(parser, "guarded-raw ##\"body\"##", {"##\"body\"##"});
-  for (auto invalid :
-       {"swift ##\"x\"#", "suffix #\"x\"#wrong", "cpp R\"a\"b(x)a\"c\"",
-        "multiple ##:abc|#~abc!", "multiple ##:abc|##~abd!",
-        "overlap <<ABC\nbody\n  AB;", "after <<\nbody\n", "twin <abc-abd>",
-        "counted abcbc!", "counted abcbcbcbcbcbc!", "counted abcbdbx!",
-        "stopped ab!", "stopped abcbcbcbcbc!", "digits nx!", "digits n12é!",
-        "digits n123_456x", "chained abc", "chained Z", "chained 42a",
-        "nullable-guard n42xb", "empty-guard e42", "cyclic-guard cb",
-        "guarded-raw ##\"body\"#"})
+  for (auto invalid : {"swift ##\"x\"#",
+                       "suffix #\"x\"#wrong",
+                       "cpp R\"a\"b(x)a\"c\"",
+                       "multiple ##:abc|#~abc!",
+                       "multiple ##:abc|##~abd!",
+                       "overlap <<ABC\nbody\n  AB;",
+                       "after <<\nbody\n",
+                       "twin <abc-abd>",
+                       "counted abcbc!",
+                       "counted abcbcbcbcbcbc!",
+                       "counted abcbdbx!",
+                       "stopped ab!",
+                       "stopped abcbcbcbcbc!",
+                       "digits nx!",
+                       "digits n12é!",
+                       "digits n123_456x",
+                       "chained abc",
+                       "chained Z",
+                       "chained 42a",
+                       "nullable-guard n42xb",
+                       "empty-guard e42",
+                       "cyclic-guard cb",
+                       "guarded-raw ##\"body\"#"})
     rejects(parser, invalid);
 
   const auto begin = std::chrono::steady_clock::now();
@@ -279,7 +322,7 @@ namespace {
 void check(const cursiv::Parser& parser, std::string_view source,
            bool expected) {
   const std::string input = "capture:" + std::string(source);
-  const auto result = parser.parse(input);
+  const auto result = parser.parse(input, cursiv::kNoCancel);
   const auto* node = result.valueAs<tcaptures::Node>();
   const bool clean = result.accepted && result.diagnostics.empty() && node;
   if (clean != expected)
@@ -292,29 +335,59 @@ void check(const cursiv::Parser& parser, std::string_view source,
 }
 
 void exercise(const cursiv::Parser& parser) {
-  for (const auto source :
-       {"branch:##:##!", "branch:==~==!",
-        "guard:##|##!", "negative:##|##!", "own:==:==!", "local:##|==:==:##!",
-        "shadow:##|==:==##!", "redefined:#=@=@!", "helper:##|(==:==)|##!",
-        "recursive:##|(==:==)|##!", "recursive:##|(==:==)/(=:=)|##!",
-        "inline:##|(==:==)|==!", "nested:##|(=:(==::==):=)|##!",
-        "probe:<==:==>", "echo:aa", "echo:\xE9\xE9", "echo:\xE2\xE2",
-        "doubled:aa", "doubled:aaaaaa",
-        "line:ab\nab", "line:\xE9\n\xE9", "line:\xC3\n\xC3",
-        "namesakes:abab", "slots:abab",
-        R"(raw:#"text"#)", R"(raw:##"a\##"b"##)",
-        R"(raw:##"a\##(#"inner"#)b"##)",
-        R"(raw:#"a\#(##"inner\##"quote"##)b"#)"})
+  for (const auto source : {"branch:##:##!",
+                            "branch:==~==!",
+                            "guard:##|##!",
+                            "negative:##|##!",
+                            "own:==:==!",
+                            "local:##|==:==:##!",
+                            "shadow:##|==:==##!",
+                            "redefined:#=@=@!",
+                            "helper:##|(==:==)|##!",
+                            "recursive:##|(==:==)|##!",
+                            "recursive:##|(==:==)/(=:=)|##!",
+                            "inline:##|(==:==)|==!",
+                            "nested:##|(=:(==::==):=)|##!",
+                            "probe:<==:==>",
+                            "echo:aa",
+                            "echo:\xE9\xE9",
+                            "echo:\xE2\xE2",
+                            "doubled:aa",
+                            "doubled:aaaaaa",
+                            "line:ab\nab",
+                            "line:\xE9\n\xE9",
+                            "line:\xC3\n\xC3",
+                            "namesakes:abab",
+                            "slots:abab",
+                            R"(raw:#"text"#)",
+                            R"(raw:##"a\##"b"##)",
+                            R"(raw:##"a\##(#"inner"#)b"##)",
+                            R"(raw:#"a\#(##"inner\##"quote"##)b"#)"})
     check(parser, source, true);
-  for (const auto source :
-       {"branch:##:#!",
-        "branch:==~=!", "guard:##|#!", "negative:##|##x!", "own:==:=!",
-        "local:##|==:=:##!", "shadow:##|==:=##!", "redefined:#=@=#!",
-        "helper:##|(==:==)|==!", "recursive:##|(==:==)|==!",
-        "inline:##|(==:==)|##!", "nested:##|(=:(==::=):=)|##!", "probe:<==:=>",
-        "echo:ab", "echo:\xE9" "a", "echo:\xE9", "echo:\xE2", "doubled:aaa",
-        "line:\xE9\nx", "line:\xE9", "namesakes:abbb", "slots:abbb",
-        R"(raw:##"a\##"b"#)"})
+  for (const auto source : {"branch:##:#!",
+                            "branch:==~=!",
+                            "guard:##|#!",
+                            "negative:##|##x!",
+                            "own:==:=!",
+                            "local:##|==:=:##!",
+                            "shadow:##|==:=##!",
+                            "redefined:#=@=#!",
+                            "helper:##|(==:==)|==!",
+                            "recursive:##|(==:==)|==!",
+                            "inline:##|(==:==)|##!",
+                            "nested:##|(=:(==::=):=)|##!",
+                            "probe:<==:=>",
+                            "echo:ab",
+                            "echo:\xE9"
+                            "a",
+                            "echo:\xE9",
+                            "echo:\xE2",
+                            "doubled:aaa",
+                            "line:\xE9\nx",
+                            "line:\xE9",
+                            "namesakes:abbb",
+                            "slots:abbb",
+                            R"(raw:##"a\##"b"#)"})
     check(parser, source, false);
   const std::string plain = "raw:##\"" + std::string(100000, 'x') + "\"##";
   check(parser, plain, true);
@@ -337,7 +410,7 @@ void check(const cursiv::Parser& parser, std::string_view prefix,
   const std::string source =
       std::string(prefix) + std::string(body) + std::string(suffix);
   const std::string input = "capture:" + source;
-  const auto r = parser.parse(input);
+  const auto r = parser.parse(input, cursiv::kNoCancel);
   const auto* node = r.valueAs<tthrough::Node>();
   const bool clean =
       r.accepted && !r.cst().recovered() && r.diagnostics.empty() && node;
@@ -357,10 +430,11 @@ void exercise(const cursiv::Parser& parser) {
   check(parser, "manual:", "/*unfinished", false);
   check(parser, "bracket:", "[abc]");
   // A refused closing bracket leaves the token's text available to recovery.
-  for (const std::string body : {"[abcdefghijklmnop]x]", "[abcdefghijklmnop]x"}) {
+  for (const std::string body :
+       {"[abcdefghijklmnop]x]", "[abcdefghijklmnop]x"}) {
     const std::string prefix = "capture:bracket:";
     const std::string input = prefix + body;
-    const auto repaired = parser.parse(input);
+    const auto repaired = parser.parse(input, cursiv::kNoCancel);
     const auto* node = repaired.valueAs<tthrough::Node>();
     CHECK(repaired.accepted && node && node->text == body);
     CHECK(repaired.diagnostics.size() == 1);
@@ -432,7 +506,8 @@ void exercise(const cursiv::Parser& parser) {
     for (std::string* text : {&mark, &body})
       for (char& c : *text) c = draw(2) != 0 ? 'x' : '=';
     for (const auto prefix : {"same:", "twice:"})
-      check(parser, prefix, mark + ":" + body + mark, (body + mark).find(mark) == body.size());
+      check(parser, prefix, mark + ":" + body + mark,
+            (body + mark).find(mark) == body.size());
   }
   // The body repeats all but the last byte of a 1 MiB mark: each place reads
   // again only the bytes no place before it read.
@@ -440,8 +515,10 @@ void exercise(const cursiv::Parser& parser) {
   const auto begin = std::chrono::steady_clock::now();
   for (const auto prefix : {"same:", "twice:"})
     check(parser, prefix, capture + ":" + capture.substr(1) + "x" + capture);
-  std::printf("  1 MiB mark repeated but its last byte: %.3fs\n",
-              std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
+  std::printf(
+      "  1 MiB mark repeated but its last byte: %.3fs\n",
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - begin)
+          .count());
   // The places a long mark may repeat at are asked from the furthest back.
   const std::string half(std::size_t{1} << 19, '=');
   check(parser, "resumed:", half + "x:" + half + half + "x");
@@ -452,8 +529,8 @@ void exercise(const cursiv::Parser& parser) {
   check(parser, "empty:", ":body", false);
   for (const auto prefix : {"char-fast:", "char-explicit:"}) {
     check(parser, prefix, "<=>\xA9=");
-    for (const std::string scalar : {"\xC3\xA9", "\xE0\xAA\xA9",
-                                     "\xF0\x90\x80\xA9"}) {
+    for (const std::string scalar :
+         {"\xC3\xA9", "\xE0\xAA\xA9", "\xF0\x90\x80\xA9"}) {
       check(parser, prefix, "<=>" + scalar + "=", false);
       check(parser, prefix, "<=>" + scalar + "=\xA9=");
     }
@@ -466,8 +543,8 @@ void exercise(const cursiv::Parser& parser) {
   check(parser, "char-rec:", "=>\xA9=");
   check(parser, "char-rec:", "=>\xC3\xA9=", false);
   check(parser, "char-rec:", "=>\xC3\xA9=\xA9=");
-  for (const auto prefix : {"char-pad:", "char-pad-explicit:",
-                            "char-pad-rec:"}) {
+  for (const auto prefix :
+       {"char-pad:", "char-pad-explicit:", "char-pad-rec:"}) {
     check(parser, prefix, "<=>\xA9 =");
     check(parser, prefix, "<=>\xC3\xA9 =", false);
     check(parser, prefix, "<=>\xC3\xA9 =\xA9 =");
@@ -499,7 +576,7 @@ const trulethrough::Node* read(const cursiv::ParseResult& r) {
 void text(const cursiv::Parser& parser, std::string_view source,
           std::string_view expected) {
   const std::string input = "rule:" + std::string(source);
-  const auto r = parser.parse(input);
+  const auto r = parser.parse(input, cursiv::kNoCancel);
   const auto* node = read(r);
   if (node == nullptr || node->text != expected)
     std::fprintf(stderr, "rule through %.*s: expected a node with %.*s\n",
@@ -511,7 +588,7 @@ void text(const cursiv::Parser& parser, std::string_view source,
 
 void refused(const cursiv::Parser& parser, std::string_view source) {
   const std::string input = "rule:" + std::string(source);
-  const auto r = parser.parse(input);
+  const auto r = parser.parse(input, cursiv::kNoCancel);
   if (read(r) != nullptr)
     std::fprintf(stderr, "rule through %.*s: expected a refusal\n",
                  static_cast<int>(source.size()), source.data());
@@ -538,7 +615,7 @@ void exercise(const cursiv::Parser& parser) {
   text(parser, "either abc", "abc");
   refused(parser, "either 'q");
 
-  const auto many = parser.parse("rule:many 'a' 'b'   'c'");
+  const auto many = parser.parse("rule:many 'a' 'b'   'c'", cursiv::kNoCancel);
   const auto* node = read(many);
   CHECK(node != nullptr);
   if (node != nullptr) {
@@ -549,7 +626,7 @@ void exercise(const cursiv::Parser& parser) {
       CHECK(node->parts[2] == "'c'");
     }
   }
-  CHECK(read(parser.parse("rule:many")) != nullptr);
+  CHECK(read(parser.parse("rule:many", cursiv::kNoCancel)) != nullptr);
   refused(parser, "many 'a' 'b");
 
   text(parser, "peek <a>", "<a>");

@@ -22,7 +22,7 @@ class DefaultHoverProvider : public HoverProvider,
 
   [[nodiscard]] std::optional<lsp::Hover> getHoverContent(
       const Document& document, lsp::Position position,
-      const CancellationToken& token = {}) const override;
+      const CancellationToken& token) const override;
 };
 
 }  // namespace cursiv

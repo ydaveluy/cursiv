@@ -37,7 +37,8 @@ DecodedSemanticTokensWithRanges highlightHelper(
   // the provider throws.
   Disposable added = detail::documentDisposable(services, document);
   const detail::DisposeOnThrow cleanup(added);
-  return decodeTokens(services, *document, std::move(replaced.ranges));
+  return decodeTokens(services, *document, std::move(replaced.ranges),
+                      cursiv::kNoCancel);
 }
 
 DecodedSemanticTokensWithRanges decodeTokens(

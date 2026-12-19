@@ -2,12 +2,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <mutex>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,6 +21,7 @@
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/ReferenceInfo.hpp"
+#include "cursiv/syntax-tree/SourceTranslation.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/macros.hpp"
@@ -31,6 +32,13 @@
 namespace cursiv {
 
 namespace {
+
+// A reference's span at the document's offsets: a translation moves it as it
+// moved the tree.
+TextRange in_document(const Cst& cst, TextRange span) noexcept {
+  const SourceTranslation* const translation = cst.translation();
+  return translation != nullptr ? translation->original(span) : span;
+}
 
 // What a provider threw, said in words.
 std::string what_of(const std::exception_ptr& failure) noexcept {
@@ -67,117 +75,139 @@ void say_provider_threw(const Document* document, std::string_view name,
 
 }  // namespace
 
-DocumentReferences::Answer DefaultDocumentReferences::resolve(
-    std::uint32_t rank) const try {
-  if (rank >= handles.size()) return {};
+RefState DefaultDocumentReferences::resolve(const detail::RefAccess& ref) const
+    try {
+  const auto rank = ref.handle;
+  if (rank >= handles.size()) return RefState::ErrorNotFound;
   const detail::RefHandle& h = handles[rank];
-  if (h.owner == nullptr) return {};
-  // Before the document reaches `ComputedScopes`, a failure is not kept: the
-  // reference stays `Unresolved` and is asked again later.
-  const Document* at = document.load(std::memory_order_acquire);
-  if (at == nullptr) at = h.owner->getDocument();
-  const bool early = at != nullptr && at->state.load(std::memory_order_acquire) <
-                                          DocumentState::ComputedScopes;
-  const auto failed = [this, early](Answer failure = {}) {
-    if (early) return Answer{nullptr, RefState::Unresolved, 0};
-    _anyFailed.store(true, std::memory_order_release);
-    return failure;
-  };
+  if (!h.owner) return RefState::ErrorNotFound;
   const Linker* const l = linker.load(std::memory_order_acquire);
-  if (l == nullptr) return failed();
-  const detail::RefOps& ops = _f.refOps[h.field];
-  // Read once for the site and the filter, and only when the member declares
-  // narrowings, so the common case skips the indirect call.
-  const std::uint8_t narrow =
-      ops.narrow_count != 0 ? ops.narrow_of(*h.owner, h.index) : kNoNarrow;
+  if (!l) return RefState::Unresolved;
 
-  const auto name = ops.text(*h.owner, h.index);
-  const AstNodeDescription* found;
+  const ReferenceInfo site =
+      _f.referenceInfo(h, &ref, document.load(std::memory_order_acquire));
+  const Document* const at = site.getDocument();
+  const bool early =
+      at != nullptr &&
+      at->state.load(std::memory_order_acquire) < DocumentState::ComputedScopes;
+  const auto failed = [&](RefState why = RefState::ErrorNotFound) {
+    if (early) return RefState::Unresolved;
+    markFailed(rank);
+    return why;
+  };
+
+  const auto filter = site.filter();
+  const auto match = [&](const AstNodeDescription* entry) {
+    if (!entry || !entry->node) return detail::kNoBranch;
+    assert(entry->type == entry->node->type &&
+           "a description carries the type of its node");
+    return filter.branch(entry->type);
+  };
+  std::vector<const AstNodeDescription*> candidates;
   try {
-    found = l->getCandidate(info(h, name, narrow));
+    if (!ref.isMulti()) {
+      const auto* entry = l->getCandidate(site);
+      const auto which = match(entry);
+      if (which == detail::kNoBranch) return failed();
+      ref.node() = entry->node;
+      ref.which = which;
+      return RefState::Resolved;
+    }
+    candidates = l->getCandidates(site);
   } catch (const OperationCancelled&) {
     throw;
   } catch (...) {
-    keepFailure(rank, at, name);
-    return failed({nullptr, RefState::ErrorThrown, 0});
+    keepFailure(rank, at, site.referenceText);
+    return failed(RefState::ErrorThrown);
   }
-  if (found == nullptr) return failed();
 
-  AstNode* const target = found->node;
-  if (target == nullptr) return failed();
-  assert(found->type == target->type &&
-         "a description carries the type of its node");
-  // A target the site cannot hold is not an answer: the scope decided it was
-  // visible, the site -- its narrowing included -- decides it fits, by the type
-  // the description carries: the node itself is not read.
-  const std::uint8_t which =
-      detail::RefFilter{&ops, narrow}.branch(found->type);
-  if (which == detail::kNoBranch) return failed();
-  // Named: a braced return zeroes the padding through the stack first.
-  const Answer resolved{target, RefState::Resolved, which};
-  return resolved;
+  auto& out = ref.items();
+  for (const auto* entry : candidates)
+    if (const auto which = match(entry); which != detail::kNoBranch)
+      out.push_back({entry->node, which});
+  return out.empty() ? failed() : RefState::Resolved;
 } catch (const OperationCancelled&) {
   throw;
 } catch (...) {
   // What leaves here is published as a failure by the resolution guard.
-  _anyFailed.store(true, std::memory_order_release);
+  markFailed(ref.handle);
   throw;
 }
 
-void DefaultDocumentReferences::forceAt(const Cst& cst, TextOffset offset,
+void DefaultDocumentReferences::forceAt(TextOffset offset,
                                         const CancellationToken& cancelToken) {
-  // Each rank is a run of one in the work list.
-  for (const std::uint32_t rank : ranksIn(cst, offset, offset))
-    force(std::span(handles).subspan(rank, 1), cancelToken);
+  std::vector<NameAt> sorted;
+  for (const auto& name : namesIn(offset, offset, sorted))
+    force(std::span(handles).subspan(name.rank, 1), cancelToken);
 }
 
 void DefaultDocumentReferences::visitResolved(
-    const Cst& cst, ResolvedReferenceVisitor visitor) const {
-  for (const detail::RefHandle& h : handles) forEachResolved(cst, h, visitor);
+    std::span<const detail::RefHandle> which,
+    ResolvedReferenceVisitor visitor) const {
+  for (const detail::RefHandle& h : which) forEachResolved(h, visitor);
 }
 
-void DefaultDocumentReferences::forEachResolved(
-    const Cst& cst, const detail::RefHandle& h,
-    ResolvedReferenceVisitor visitor) const {
+CURSIV_ALWAYS_INLINE inline void DefaultDocumentReferences::forEachResolved(
+    const detail::RefHandle& h, const ResolvedReferenceVisitor& visitor) const {
   if (h.owner == nullptr) return;
-  _f.refOps[h.field].visit(*h.owner, h.index, cst, visitor);
+  const auto& ref = _f.reference(h);
+  if (ref.load() != RefState::Resolved) return;
+  const auto name = in_document(_cst, ref.span);
+  if (!ref.isMulti()) {
+    if (const auto* target = ref.node())
+      visitor(name.begin, name.end, *target, false);
+    return;
+  }
+  const auto count = ref.items().size();
+  for (std::size_t i = 0; i < count; ++i) {
+    // A visitor can unlink or move a list between targets.
+    const auto& current = i ? _f.reference(h) : ref;
+    if (i &&
+        (current.load() != RefState::Resolved || i >= current.items().size()))
+      break;
+    if (const auto* target = current.items()[i].target)
+      visitor(name.begin, name.end, *target, true);
+  }
+}
+
+void DefaultDocumentReferences::markFailed(std::uint32_t rank) const noexcept {
+  const auto bit = std::uint64_t{1} << (rank / blockSize());
+  if (!(_failedBlocks.load(std::memory_order_relaxed) & bit))
+    _failedBlocks.fetch_or(bit, std::memory_order_release);
 }
 
 bool DefaultDocumentReferences::anyUnresolved() const noexcept {
-  return _anyFailed.load(std::memory_order_acquire);
+  return _failedBlocks.load(std::memory_order_acquire) != 0;
 }
 
 void DefaultDocumentReferences::visitUnresolved(
-    const Cst& cst, UnresolvedReferenceVisitor visitor) const {
-  if (!anyUnresolved()) return;
-  for (const detail::RefHandle& h : handles) forEachUnresolved(cst, h, visitor);
+    UnresolvedReferenceVisitor visitor) const {
+  auto blocks = _failedBlocks.load(std::memory_order_acquire);
+  const auto width = blockSize();
+  for (; blocks; blocks &= blocks - 1) {
+    const auto first = std::countr_zero(blocks) * width;
+    const auto end = std::min(first + width, handles.size());
+    for (auto i = first; i < end; ++i) forEachUnresolved(handles[i], visitor);
+  }
 }
 
 void DefaultDocumentReferences::forEachUnresolved(
-    const Cst& cst, const detail::RefHandle& h,
-    UnresolvedReferenceVisitor visitor) const {
+    const detail::RefHandle& h,
+    const UnresolvedReferenceVisitor& visitor) const {
   if (h.owner == nullptr) return;
-  const detail::RefOps& ops = _f.refOps[h.field];
-  const RefState why = ops.state(*h.owner, h.index);
+  const auto& ref = _f.reference(h);
+  const RefState why = detail::public_ref_state(ref.load());
   if (!hasError(why)) return;
-  // Anchored on the name and not on the node that holds it: the word the
-  // editor underlines is the one the text was read from.
-  TextOffset begin = 0;
-  TextOffset end = 0;
-  if (const NodeId at = ops.name_id(*h.owner, h.index); at != kNoNode) {
-    begin = cst[at].begin;
-    end = cst[at].end;
-  }
-  const std::uint8_t narrow =
-      ops.narrow_count != 0 ? ops.narrow_of(*h.owner, h.index) : kNoNarrow;
-  ReferenceInfo site = info(h, ops.text(*h.owner, h.index), narrow);
+  const auto name = in_document(_cst, ref.span);
+  ReferenceInfo site =
+      _f.referenceInfo(h, &ref, document.load(std::memory_order_acquire));
   if (why == RefState::ErrorThrown) {
     const std::scoped_lock lock(_failuresLock);
     const auto rank = static_cast<std::uint32_t>(&h - handles.data());
     if (const auto at = _failures.find(rank); at != _failures.end())
       site.failure = at->second;
   }
-  visitor(why, begin, end, site);
+  visitor(static_cast<LinkingErrorKind>(why), name.begin, name.end, site);
 }
 
 void DefaultDocumentReferences::keepFailure(std::uint32_t rank,
@@ -193,126 +223,69 @@ void DefaultDocumentReferences::keepFailure(std::uint32_t rank,
 }
 
 void DefaultDocumentReferences::visitIn(
-    const Cst& cst, TextOffset begin, TextOffset end,
-    ResolvedReferenceVisitor resolved,
+    TextOffset begin, TextOffset end, ResolvedReferenceVisitor resolved,
     UnresolvedReferenceVisitor unresolved) const {
-  const std::vector<std::uint32_t> at = ranksIn(cst, begin, end);
-  for (const std::uint32_t rank : at)
-    forEachResolved(cst, handles[rank], resolved);
-  for (const std::uint32_t rank : at)
-    forEachUnresolved(cst, handles[rank], unresolved);
+  std::vector<NameAt> sorted;
+  const auto names = namesIn(begin, end, sorted);
+  for (const auto& name : names) forEachResolved(handles[name.rank], resolved);
+  if (anyUnresolved())
+    for (const auto& name : names)
+      forEachUnresolved(handles[name.rank], unresolved);
 }
 
-std::vector<std::uint32_t> DefaultDocumentReferences::ranksIn(
-    const Cst& cst, TextOffset begin, TextOffset end) const {
-  if (!_indexed.load(std::memory_order_acquire)) [[unlikely]]
-    indexNames(cst);
-  std::vector<std::uint32_t> at;
-  // Every name that begins at or before `end` lies before `from`. Walking
-  // back, a reach before `begin` says no earlier name ends inside the window.
-  auto from = std::ranges::upper_bound(_names, end, {}, &NameAt::begin);
-  while (from != _names.begin() && (--from)->reach >= begin) {
-    const detail::RefHandle& h = handles[from->rank];
-    if (cst[_f.refOps[h.field].name_id(*h.owner, h.index)].end >= begin)
-      at.push_back(from->rank);
-  }
-  std::ranges::sort(at);
-  return at;
+std::span<const DefaultDocumentReferences::NameAt>
+DefaultDocumentReferences::namesIn(TextOffset begin, TextOffset end,
+                                   std::vector<NameAt>& sorted) const {
+  std::call_once(_indexing[_cst.translation() != nullptr],
+                 [this] { indexNames(); });
+  const auto last = std::ranges::upper_bound(_names, end, {}, &NameAt::begin);
+  auto first = last;
+  while (first != _names.begin() && first[-1].reach >= begin) --first;
+  const std::span window(first, last);
+  const auto touches = [&](const NameAt& n) {
+    return n.begin >= begin ||
+           in_document(_cst, _f.reference(handles[n.rank]).span).end >= begin;
+  };
+  if (std::ranges::is_sorted(window, {}, &NameAt::rank) &&
+      std::ranges::all_of(window, touches))
+    return window;
+
+  // Nested names may leave gaps or put the matches out of rank order.
+  for (const auto& n : window)
+    if (touches(n)) sorted.push_back(n);
+  std::ranges::sort(sorted, {}, &NameAt::rank);
+  return sorted;
 }
 
-void DefaultDocumentReferences::indexNames(const Cst& cst) const {
-  const std::scoped_lock lock(_indexing);
-  if (_indexed.load(std::memory_order_relaxed)) return;
-  // Cleared, not appended to: a build that threw left it half-written.
+void DefaultDocumentReferences::indexNames() const {
   _names.clear();
   _names.reserve(handles.size());
   for (std::uint32_t rank = 0; rank < handles.size(); ++rank) {
-    const detail::RefHandle& h = handles[rank];
-    if (h.owner == nullptr) continue;
-    const NodeId at = _f.refOps[h.field].name_id(*h.owner, h.index);
-    if (at != kNoNode) _names.push_back({cst[at].begin, cst[at].end, rank});
+    const auto& h = handles[rank];
+    if (!h.owner) continue;
+    const auto span = in_document(_cst, _f.reference(h).span);
+    _names.push_back({span.begin, span.end, rank});
   }
-  // By begin, then by rank: names that begin together keep the list's order.
-  std::ranges::sort(_names, {}, [](const NameAt& name) {
-    return std::pair(name.begin, name.rank);
-  });
-  // Each entry was made with its own end, and becomes the furthest end so far.
+  if (!std::ranges::is_sorted(_names, {}, &NameAt::begin))
+    std::ranges::sort(_names, {}, &NameAt::begin);
   TextOffset reach = 0;
-  for (NameAt& name : _names) {
-    reach = std::max(reach, name.reach);
-    name.reach = reach;
+  for (auto& n : _names) {
+    reach = std::max(reach, n.reach);
+    n.reach = reach;
   }
-  _indexed.store(true, std::memory_order_release);
 }
 
 void DefaultDocumentReferences::reset() noexcept {
-  for (const detail::RefHandle& h : handles)
-    if (h.owner != nullptr) _f.refOps[h.field].reset(*h.owner, h.index);
-  _anyFailed.store(false, std::memory_order_release);
+  for (const detail::RefHandle& h : handles) {
+    if (!h.owner) continue;
+    const auto& ref = _f.reference(h);
+    ref.clear();
+    std::atomic_ref(ref.state).store(RefState::Unresolved,
+                                     std::memory_order_release);
+  }
+  _failedBlocks.store(0, std::memory_order_release);
   const std::scoped_lock lock(_failuresLock);
   _failures.clear();
-}
-
-RefState DefaultDocumentReferences::resolveAll(std::uint32_t rank,
-                                               detail::MultiRefItems& out) const
-    try {
-  out.clear();
-  if (rank >= handles.size()) return RefState::ErrorNotFound;
-  const detail::RefHandle& h = handles[rank];
-  if (h.owner == nullptr) return RefState::ErrorNotFound;
-  const auto failed = [this](RefState how) {
-    _anyFailed.store(true, std::memory_order_release);
-    return how;
-  };
-  const Linker* const l = linker.load(std::memory_order_acquire);
-  if (l == nullptr) return failed(RefState::ErrorNotFound);
-  const detail::RefOps& ops = _f.refOps[h.field];
-
-  const std::uint8_t narrow =
-      ops.narrow_count != 0 ? ops.narrow_of(*h.owner, h.index) : kNoNarrow;
-  const Document* at = document.load(std::memory_order_acquire);
-  if (at == nullptr) at = h.owner->getDocument();
-  const auto name = ops.text(*h.owner, h.index);
-  std::vector<const AstNodeDescription*> found;
-  try {
-    found = l->getCandidates(info(h, name, narrow));
-  } catch (const OperationCancelled&) {
-    throw;
-  } catch (...) {
-    keepFailure(rank, at, name);
-    return failed(RefState::ErrorThrown);
-  }
-
-  // Filled in place: a relink reuses the storage the reset kept.
-  const detail::RefFilter filter{&ops, narrow};
-  for (const AstNodeDescription* const entry : found) {
-    if (entry == nullptr || entry->node == nullptr) continue;
-    assert(entry->type == entry->node->type &&
-           "a description carries the type of its node");
-    const std::uint8_t which = filter.branch(entry->type);
-    if (which != detail::kNoBranch) out.push_back({entry->node, which});
-  }
-  return out.empty() ? failed(RefState::ErrorNotFound) : RefState::Resolved;
-} catch (const OperationCancelled&) {
-  throw;
-} catch (...) {
-  _anyFailed.store(true, std::memory_order_release);
-  throw;
-}
-
-ReferenceInfo DefaultDocumentReferences::info(const detail::RefHandle& h,
-                                              std::string_view text,
-                                              std::uint8_t narrow) const {
-  const detail::FieldDesc& field = _f.fields[h.field];
-  return {.container = h.owner,
-          .document = document.load(std::memory_order_acquire),
-          .referenceText = text,
-          .property = field.name,
-          .index = field.storage == detail::FieldStorage::vector
-                       ? std::optional<std::uint32_t>(h.index)
-                       : std::nullopt,
-          .reference = h.field,
-          .narrow = narrow};
 }
 
 }  // namespace cursiv

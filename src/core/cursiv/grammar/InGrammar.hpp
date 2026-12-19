@@ -76,7 +76,8 @@ struct scoped_guard<G, S, CI, WordBound> {
 template <class G, str S, bool CI, class Gd, bool Keyword>
 struct scoped<G, Lit<S, CI, Gd, Keyword>, TypeList<>> {
   static constexpr bool folded = CI || folds_case<G, S>();
-  using type = Lit<S, folded, typename scoped_guard<G, S, folded, Gd>::type, Keyword>;
+  using type =
+      Lit<S, folded, typename scoped_guard<G, S, folded, Gd>::type, Keyword>;
 };
 
 template <class G, class E>
@@ -110,7 +111,8 @@ template <class G, class L>
 struct scoped_levels;
 template <class G, class... Ls>
 struct scoped_levels<G, Levels<Ls...>> {
-  using type = Levels<typename Ls::template rebind<scoped_t<G, typename Ls::op_expr>>...>;
+  using type = Levels<
+      typename Ls::template rebind<scoped_t<G, typename Ls::op_expr>>...>;
 };
 
 template <class G, class X, class Eff = in_force_t<G, X>,

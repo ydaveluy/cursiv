@@ -4,8 +4,8 @@
 #include <memory>
 
 #include "arithmetics/CoreServices.hpp"
-#include "arithmetics/validation/ArithmeticsValidator.hpp"
 #include "arithmetics/generated/Arith/Module.hpp"
+#include "arithmetics/validation/ArithmeticsValidator.hpp"
 #include "cursiv/validation/ValidationRegistry.hpp"
 
 namespace arith {
@@ -14,20 +14,13 @@ void install_core_module(ArithmeticsCoreServices& services) {
   arith::generated::Arith::installGeneratedModule(services);
 
   using V = ArithmeticsValidator;
+  services.interpreter = std::make_unique<const DefaultInterpreter>();
   services.validator = std::make_unique<const V>(services);
-  using R = cursiv::ValidationRegistry;
-  const V& v = *services.validator;
-  services.validationRegistry->registerBeforeDocument(
-      [&v](const cursiv::Document& document, cursiv::ValidationAcceptor& accept,
-           const cursiv::CancellationToken& token) {
-        v.checkDivisionsByZero(document, accept, token);
-      });
-  services.validationRegistry->registerChecks(
-      {R::makeValidationCheck<&V::checkUniqueParameters>(v),
-       R::makeValidationCheck<&V::checkUniqueDefinitions>(v),
-       R::makeValidationCheck<&V::checkMatchingParameters>(v),
-       R::makeValidationCheck<&V::checkFunctionRecursion>(v),
-       R::makeValidationCheck<&V::checkNormalizable>(v)});
+  services.validationRegistry
+      ->registerChecks<&V::checkDivByZero, &V::checkUniqueParameters,
+                       &V::checkUniqueDefinitions, &V::checkMatchingParameters,
+                       &V::checkFunctionRecursion, &V::checkNormalizable>(
+          *services.validator);
 }
 
 }  // namespace arith

@@ -23,7 +23,6 @@
 
 namespace cursiv::engine::gen {
 
-
 namespace {
 
 constexpr auto kUnboundedCount = static_cast<std::uint64_t>(detail::kUnbounded);
@@ -82,8 +81,10 @@ bool gap_pattern(const GrammarImage& image, ImageId id) {
         if ((n.flags & kLitGuardExpr) != 0) {
           const auto guard = image.children[n.first];
           const auto& g = image.nodes[guard];
-          open.push_back(g.kind == ImageKind::notOf || g.kind == ImageKind::andOf
-                             ? image.children[g.first] : guard);
+          open.push_back(g.kind == ImageKind::notOf ||
+                                 g.kind == ImageKind::andOf
+                             ? image.children[g.first]
+                             : guard);
         }
         break;
       case ImageKind::doc:
@@ -92,7 +93,8 @@ bool gap_pattern(const GrammarImage& image, ImageId id) {
       case ImageKind::seq:
       case ImageKind::choice:
       case ImageKind::repeat:
-        for (std::uint32_t i = 0; i < n.count; ++i) open.push_back(image.children[n.first + i]);
+        for (std::uint32_t i = 0; i < n.count; ++i)
+          open.push_back(image.children[n.first + i]);
         break;
       default:
         return false;
@@ -171,23 +173,30 @@ void LexAutomatonBuilder::eps(std::uint32_t from, std::uint32_t to) {
   _states[from].eps.push_back(to);
 }
 
-LexAccept LexAutomatonBuilder::ending(std::uint8_t back, LexTest guard, std::uint16_t waits) const {
-  return {_term, back, guard, waits, _reads != Reads::pattern, _reads == Reads::keyword};
+LexAccept LexAutomatonBuilder::ending(std::uint8_t back, LexTest guard,
+                                      std::uint16_t waits) const {
+  return {_term,
+          back,
+          guard,
+          waits,
+          _reads != Reads::pattern,
+          _reads == Reads::keyword};
 }
 
-void LexAutomatonBuilder::accept(std::uint32_t at, std::uint8_t back, LexTest guard,
-                                 std::uint16_t waits) {
+void LexAutomatonBuilder::accept(std::uint32_t at, std::uint8_t back,
+                                 LexTest guard, std::uint16_t waits) {
   _accepts.emplace_back(at, ending(back, guard, waits));
 }
 
-void LexAutomatonBuilder::test(std::uint32_t from, std::uint32_t to, std::uint32_t monitor,
-                               bool unless) {
+void LexAutomatonBuilder::test(std::uint32_t from, std::uint32_t to,
+                               std::uint32_t monitor, bool unless) {
   _states[from].tests.push_back({to, monitor, unless});
   _tested = true;
 }
 
 std::uint32_t LexAutomatonBuilder::monitor(ImageId body, std::uint8_t how) {
-  if (const auto known = _monitorOf.find({body, how}); known != _monitorOf.end())
+  if (const auto known = _monitorOf.find({body, how});
+      known != _monitorOf.end())
     return known->second;
   // A condition that tests itself through its own conditions never ends.
   if (_depth > 8) throw NotRegular{"conditions nested too deep"};
@@ -208,7 +217,8 @@ std::uint32_t LexAutomatonBuilder::monitor(ImageId body, std::uint8_t how) {
   return at;
 }
 
-std::uint32_t LexAutomatonBuilder::add_monitor(const LexAutomatonBuilder& reads) {
+std::uint32_t LexAutomatonBuilder::add_monitor(
+    const LexAutomatonBuilder& reads) {
   std::vector<std::uint32_t> start{0};
   LexAutomaton dfa;
   reads.automaton(start, dfa);
@@ -230,12 +240,14 @@ std::uint32_t LexAutomatonBuilder::fold_guard(ImageId branch) {
     const auto condition = _image.children[n.first];
     const ImageNode guard = _image.nodes[condition];
     const bool unless = guard.kind == ImageKind::notOf;
-    const auto body = unless || guard.kind == ImageKind::andOf ? _image.children[guard.first]
-                                                               : condition;
+    const auto body = unless || guard.kind == ImageKind::andOf
+                          ? _image.children[guard.first]
+                          : condition;
     if ((needs(body) & (kCalls | kEchoes | kScanner)) == 0) {
       try {
         Waits waits;
-        if (!begun(waits, {0, monitor(body), unless})) return FoldedWord::kNever;
+        if (!begun(waits, {0, monitor(body), unless}))
+          return FoldedWord::kNever;
         return waits.empty() ? FoldedWord::kPlain : wait_list(std::move(waits));
       } catch (const NotRegular&) {
       }
@@ -252,13 +264,17 @@ std::uint32_t LexAutomatonBuilder::fold_guard(ImageId branch) {
 
 std::uint32_t LexAutomatonBuilder::pattern(ImageId body, bool anywhere) {
   if (!gap_pattern(_image, body))
-    throw Refused("the grammar uses an expression in `gap::has` or `gap::is` that they cannot test: "
-                  "they take classes, literals, `any`, sequences, choices and repetitions, never "
-                  "a `through` or the end of input");
+    throw Refused(
+        "the grammar uses an expression in `gap::has` or `gap::is` that they "
+        "cannot test: "
+        "they take classes, literals, `any`, sequences, choices and "
+        "repetitions, never "
+        "a `through` or the end of input");
   try {
     return read_monitor(monitor(body, anywhere ? kAnywhere : kAt));
   } catch (const NotRegular& refused) {
-    throw Refused(std::string("a gap test's pattern is not regular (") + refused.why + ")");
+    throw Refused(std::string("a gap test's pattern is not regular (") +
+                  refused.why + ")");
   }
 }
 
@@ -288,14 +304,18 @@ std::uint32_t LexAutomatonBuilder::word_monitor() {
 }
 
 std::uint32_t LexAutomatonBuilder::read_monitor(std::uint32_t monitor) {
-  return _readOf.try_emplace(monitor, static_cast<std::uint32_t>(_readOf.size())).first->second;
+  return _readOf
+      .try_emplace(monitor, static_cast<std::uint32_t>(_readOf.size()))
+      .first->second;
 }
 
 std::uint16_t LexAutomatonBuilder::wait_list(Waits waits) {
   for (Wait& wait : waits) wait[0] = read_monitor(wait[0]);
-  const auto [known, fresh] = _waitOf.try_emplace(waits, static_cast<std::uint32_t>(_waits.size()));
+  const auto [known, fresh] =
+      _waitOf.try_emplace(waits, static_cast<std::uint32_t>(_waits.size()));
   if (fresh) _waits.push_back(std::move(waits));
-  if (known->second >= 0xFFFF) throw NotRegular{"too many conditions left to read"};
+  if (known->second >= 0xFFFF)
+    throw NotRegular{"too many conditions left to read"};
   return static_cast<std::uint16_t>(known->second);
 }
 
@@ -308,7 +328,8 @@ bool LexAutomatonBuilder::begun(Waits& waits, const Test& test) const {
   return true;
 }
 
-bool LexAutomatonBuilder::moved(const Waits& waits, unsigned byte, Waits& left) const {
+bool LexAutomatonBuilder::moved(const Waits& waits, unsigned byte,
+                                Waits& left) const {
   left.clear();
   for (const Wait& wait : waits) {
     const LexMonitor& m = _monitors[wait[0]];
@@ -331,7 +352,8 @@ bool LexAutomatonBuilder::ended(const Waits& waits) const {
   });
 }
 
-void LexAutomatonBuilder::expand(std::uint32_t first, const std::vector<End>& ends,
+void LexAutomatonBuilder::expand(std::uint32_t first,
+                                 const std::vector<End>& ends,
                                  std::size_t inner, std::size_t stops) {
   // A thread of the body with tests that wait: at a state of the body, or
   // `past` bytes after end `end`.
@@ -347,12 +369,14 @@ void LexAutomatonBuilder::expand(std::uint32_t first, const std::vector<End>& en
   std::vector<std::pair<Thread, std::uint32_t>> todo;
   // State `at` stands `past` bytes past end `end` of a token, where `waits`
   // wait. The matcher takes each of its exits: none stands for another.
-  const auto stands = [&](std::uint32_t at, std::uint32_t end, std::uint32_t past,
-                          const Waits& waits) {
+  const auto stands = [&](std::uint32_t at, std::uint32_t end,
+                          std::uint32_t past, const Waits& waits) {
     if (_matching) return;
-    _states[at].ended = _endedOf.try_emplace({ends[end].second, waits},
-                                             static_cast<std::uint32_t>(_endedOf.size() + 1))
-                            .first->second;
+    _states[at].ended =
+        _endedOf
+            .try_emplace({ends[end].second, waits},
+                         static_cast<std::uint32_t>(_endedOf.size() + 1))
+            .first->second;
     _states[at].past = static_cast<std::uint8_t>(past);
   };
   // A state of the body no test waits beside is that state itself.
@@ -361,14 +385,15 @@ void LexAutomatonBuilder::expand(std::uint32_t first, const std::vector<End>& en
     const auto [known, fresh] = made.try_emplace(thread, 0);
     if (fresh) {
       known->second = state();
-      if (thread.at == kEnded) stands(known->second, thread.end, thread.past, thread.waits);
+      if (thread.at == kEnded)
+        stands(known->second, thread.end, thread.past, thread.waits);
       todo.emplace_back(std::move(thread), known->second);
     }
     return known->second;
   };
   // An end, as `ends` gives it, read `past` bytes past where it ends.
   const auto reached = [&](std::uint32_t end, std::uint32_t past, LexTest guard,
-                         std::uint16_t waits = 0) {
+                           std::uint16_t waits = 0) {
     LexAccept accept = ends[end].second;
     accept.back = static_cast<std::uint8_t>(past);
     accept.guard = guard;
@@ -390,7 +415,8 @@ void LexAutomatonBuilder::expand(std::uint32_t first, const std::vector<End>& en
   // The states where the body ends of itself: reached with no test waiting,
   // they end the token as they stand.
   std::vector<std::uint32_t> endsAlone;
-  for (std::size_t i = inner; i < _accepts.size(); ++i) endsAlone.push_back(_accepts[i].first);
+  for (std::size_t i = inner; i < _accepts.size(); ++i)
+    endsAlone.push_back(_accepts[i].first);
   std::ranges::sort(endsAlone);
   // The ends by the state they stand at, each state's in the order given.
   std::vector<std::uint32_t> endsAt(ends.size());
@@ -398,12 +424,14 @@ void LexAutomatonBuilder::expand(std::uint32_t first, const std::vector<End>& en
   const auto standing = [&](std::uint32_t end) { return ends[end].first; };
   std::ranges::stable_sort(endsAt, {}, standing);
   _accepts.insert(_accepts.end(), ends.begin(), ends.end());
-  for (std::uint32_t end = 0; end < stops; ++end) stands(ends[end].first, end, 0, {});
+  for (std::uint32_t end = 0; end < stops; ++end)
+    stands(ends[end].first, end, 0, {});
   for (std::uint32_t q = first; q < body; ++q)
     for (std::size_t i = 0; i < _states[q].tests.size(); ++i) {
       const Test passed = _states[q].tests[i];
       Waits waits;
-      if (begun(waits, passed)) eps(q, place({passed.to, 0, 0, std::move(waits)}));
+      if (begun(waits, passed))
+        eps(q, place({passed.to, 0, 0, std::move(waits)}));
     }
   Waits left;
   while (!todo.empty()) {
@@ -421,17 +449,21 @@ void LexAutomatonBuilder::expand(std::uint32_t first, const std::vector<End>& en
       // The text past the end is read until the tests are answered: a few
       // bytes by the automaton, the rest once the end is reached.
       if (_depth == 0 && thread.past == 4) {
-        _accepts.emplace_back(at, reached(thread.end, 4, LexTest::waits, wait_list(thread.waits)));
+        _accepts.emplace_back(at, reached(thread.end, 4, LexTest::waits,
+                                          wait_list(thread.waits)));
         continue;
       }
       if (ended(thread.waits))
-        _accepts.emplace_back(at, reached(thread.end, thread.past, LexTest::eof));
+        _accepts.emplace_back(at,
+                              reached(thread.end, thread.past, LexTest::eof));
       read(~ByteSet{});
       for (auto& [waits, on] : moves) {
-        if (thread.past == 0xFF) throw NotRegular{"a condition that reads too far past the token"};
+        if (thread.past == 0xFF)
+          throw NotRegular{"a condition that reads too far past the token"};
         edge(at, on,
-             waits.empty() ? end_after(thread.end, thread.past + 1)
-                           : place({kEnded, thread.past + 1, thread.end, waits}));
+             waits.empty()
+                 ? end_after(thread.end, thread.past + 1)
+                 : place({kEnded, thread.past + 1, thread.end, waits}));
       }
       continue;
     }
@@ -445,14 +477,17 @@ void LexAutomatonBuilder::expand(std::uint32_t first, const std::vector<End>& en
     for (std::size_t i = 0; i < _states[thread.at].tests.size(); ++i) {
       const Test passed = _states[thread.at].tests[i];
       Waits waits = thread.waits;
-      if (begun(waits, passed)) eps(at, place({passed.to, 0, 0, std::move(waits)}));
+      if (begun(waits, passed))
+        eps(at, place({passed.to, 0, 0, std::move(waits)}));
     }
     for (std::size_t i = 0; i < _states[thread.at].edges.size(); ++i) {
       const Edge taken = _states[thread.at].edges[i];
       read(taken.on);
-      for (auto& [waits, on] : moves) edge(at, on, place({taken.to, 0, 0, waits}), taken.claim);
+      for (auto& [waits, on] : moves)
+        edge(at, on, place({taken.to, 0, 0, waits}), taken.claim);
     }
-    for (const std::uint32_t end : std::ranges::equal_range(endsAt, thread.at, {}, standing)) {
+    for (const std::uint32_t end :
+         std::ranges::equal_range(endsAt, thread.at, {}, standing)) {
       if (end >= stops)
         _accepts.emplace_back(at, ends[end].second);
       else
@@ -461,7 +496,8 @@ void LexAutomatonBuilder::expand(std::uint32_t first, const std::vector<End>& en
   }
 }
 
-void LexAutomatonBuilder::finish(std::uint32_t first, const std::vector<End>& ends,
+void LexAutomatonBuilder::finish(std::uint32_t first,
+                                 const std::vector<End>& ends,
                                  std::size_t inner, std::size_t stops) {
   if (_tested)
     expand(first, ends, inner, stops);
@@ -497,10 +533,12 @@ void LexAutomatonBuilder::add(std::uint16_t term, const Terminal& terminal) {
       return;
     }
     const auto root = _image.nodes[_image.bare(body)];
-    const bool openRun = root.kind == ImageKind::repeat && root.n == kUnboundedCount &&
-                         (_image.nodes[_image.children[root.first]].kind == ImageKind::seq ||
-                          _image.nodes[_image.children[root.first]].kind == ImageKind::choice);
-    if ((openRun || _unboundedTest) && sides[0] == kNoImage && sides[1] == kNoImage)
+    const bool openRun =
+        root.kind == ImageKind::repeat && root.n == kUnboundedCount &&
+        (_image.nodes[_image.children[root.first]].kind == ImageKind::seq ||
+         _image.nodes[_image.children[root.first]].kind == ImageKind::choice);
+    if ((openRun || _unboundedTest) && sides[0] == kNoImage &&
+        sides[1] == kNoImage)
       consider(states, accepts, entries, terminal.trivia == Trivia::ignored);
   } catch (const NotRegular& refused) {
     throw Refused(terminal.name + " cannot be read (" + refused.why + ")");
@@ -509,7 +547,8 @@ void LexAutomatonBuilder::add(std::uint16_t term, const Terminal& terminal) {
 
 // Direct repetitions have disjoint first bytes. An ignored repetition takes
 // precedence so ordinary token modes can skip it in the main DFA.
-void LexAutomatonBuilder::consider(std::size_t first, std::size_t ends, std::size_t root, bool ignored) {
+void LexAutomatonBuilder::consider(std::size_t first, std::size_t ends,
+                                   std::size_t root, bool ignored) {
   const auto endings = std::span(_accepts).subspan(ends);
   if (endings.empty() || std::ranges::any_of(endings, [](const End& e) {
         return e.second.guard == LexTest::word;
@@ -526,7 +565,8 @@ void LexAutomatonBuilder::consider(std::size_t first, std::size_t ends, std::siz
     for (const Edge& e : _states[q].edges) run.bytes |= e.on;
     for (const auto to : _states[q].eps) work.push_back(to);
   }
-  run.nullable = std::ranges::any_of(endings, [&](const End& e) { return seen[e.first - first]; });
+  run.nullable = std::ranges::any_of(
+      endings, [&](const End& e) { return seen[e.first - first]; });
   if (_unboundedTest) {
     factor(run);
     return;
@@ -547,14 +587,17 @@ void LexAutomatonBuilder::consider(std::size_t first, std::size_t ends, std::siz
     });
   _loopLeads |= run.bytes;
   if (ignored) _ignoredLeads |= run.bytes;
-  if (keep) _isolated.push_back(run);
-  else factor(run);
+  if (keep)
+    _isolated.push_back(run);
+  else
+    factor(run);
 }
 
 // The automaton reads the run's first byte and the matcher the whole body, as
 // one automaton: it weighs every end of a state, whatever its guard.
 void LexAutomatonBuilder::factor(const Run& run) {
-  const auto endings = std::span(_accepts).subspan(run.ends, run.limit - run.ends);
+  const auto endings =
+      std::span(_accepts).subspan(run.ends, run.limit - run.ends);
   const auto term = endings.front().second.term;
   for (auto& [q, action] : endings) action.term = 0;
   const auto body = static_cast<std::uint16_t>(entry(_states[0].eps[run.root]));
@@ -586,7 +629,8 @@ void LexAutomatonBuilder::leave() {
   _inlining.pop_back();
 }
 
-bool LexAutomatonBuilder::add_body(std::uint16_t term, ImageId body, bool tail) {
+bool LexAutomatonBuilder::add_body(std::uint16_t term, ImageId body,
+                                   bool tail) {
   const std::size_t states = _states.size();
   const std::size_t accepts = _accepts.size();
   _term = term;
@@ -619,13 +663,16 @@ bool LexAutomatonBuilder::add_lead(ImageId body, LexTest guard) {
   _led.clear();
   _passed = false;
   try {
-    // A scanner's prefilter stops at the first iteration of an unbounded prefix.
-    const std::uint8_t stops = kCalls | kEchoes | kScanner | ((needs(body) & kScanner) ? kLoop : 0);
+    // A scanner's prefilter stops at the first iteration of an unbounded
+    // prefix.
+    const std::uint8_t stops =
+        kCalls | kEchoes | kScanner | ((needs(body) & kScanner) ? kLoop : 0);
     const Frag f = detail::descend(lead(body, stops, kNoArm, true));
     // A lead ends past its first byte: a stop where it begins is dropped,
     // unless it is the only one.
     const auto begins = [&](std::uint32_t at) { return _empty.contains(at); };
-    if (!std::ranges::all_of(_leads, begins) || (f.out != kStopped && !begins(f.out)))
+    if (!std::ranges::all_of(_leads, begins) ||
+        (f.out != kStopped && !begins(f.out)))
       std::erase_if(_leads, begins);
     // Where a terminal's lead read the whole body and passed no condition,
     // the token ends there as the automaton read it.
@@ -651,40 +698,49 @@ bool LexAutomatonBuilder::add_lead(ImageId body, LexTest guard) {
 }
 
 std::uint32_t LexAutomatonBuilder::entry(std::uint32_t state) {
-  const auto [it, fresh] = _entryOf.try_emplace(state, static_cast<std::uint32_t>(_entries.size()));
+  const auto [it, fresh] =
+      _entryOf.try_emplace(state, static_cast<std::uint32_t>(_entries.size()));
   if (fresh) {
-    if (_entries.size() >= 0xFFFF) throw NotRegular{"too many places for the matcher to read from"};
+    if (_entries.size() >= 0xFFFF)
+      throw NotRegular{"too many places for the matcher to read from"};
     _entries.push_back(state);
   }
   return it->second;
 }
 
-std::uint32_t LexAutomatonBuilder::program(ImageId body, bool foldedOnly, std::uint32_t family,
-                                           std::uint64_t least, std::uint64_t most) {
-  const auto [known, fresh] = _programOf.try_emplace({body, family, least, most, foldedOnly}, 0);
+std::uint32_t LexAutomatonBuilder::program(ImageId body, bool foldedOnly,
+                                           std::uint32_t family,
+                                           std::uint64_t least,
+                                           std::uint64_t most) {
+  const auto [known, fresh] =
+      _programOf.try_emplace({body, family, least, most, foldedOnly}, 0);
   if (!fresh) return known->second;
   const std::uint32_t in = state();
   known->second = entry(in);
-  _toRead.push_back({body, in, family == kOwnFamily ? known->second : family, least, most, foldedOnly});
+  _toRead.push_back({body, in, family == kOwnFamily ? known->second : family,
+                     least, most, foldedOnly});
   return known->second;
 }
 
 std::uint32_t LexAutomatonBuilder::tag(std::string_view name) {
-  const auto [it, fresh] = _tags.try_emplace(std::pair(_family, name), _tagCount[_family]);
+  const auto [it, fresh] =
+      _tags.try_emplace(std::pair(_family, name), _tagCount[_family]);
   if (fresh && ++_tagCount[_family] > kMatchTags)
     throw NotRegular{"more than four tags of marks in one terminal"};
   return it->second;
 }
 
-void LexAutomatonBuilder::exit(std::uint32_t at, MatchAction action, std::uint32_t arg,
-                               std::uint32_t to) {
+void LexAutomatonBuilder::exit(std::uint32_t at, MatchAction action,
+                               std::uint32_t arg, std::uint32_t to) {
   std::uint32_t id = 0;
   if (action != MatchAction::end) {
-    if (_exits.size() >= 0xFFFF) throw NotRegular{"too many exits for the matcher"};
+    if (_exits.size() >= 0xFFFF)
+      throw NotRegular{"too many exits for the matcher"};
     id = static_cast<std::uint32_t>(_exits.size());
     _exits.push_back({action, static_cast<std::uint16_t>(entry(to)), arg});
   }
-  _exitAt.emplace_back(at, LexAccept{static_cast<std::uint16_t>(id), 0, LexTest::none});
+  _exitAt.emplace_back(
+      at, LexAccept{static_cast<std::uint16_t>(id), 0, LexTest::none});
 }
 
 void LexAutomatonBuilder::programs(std::string_view name) {
@@ -709,15 +765,17 @@ void LexAutomatonBuilder::programs(std::string_view name) {
     // A program reads its own body, a choice by its arms: where the arms meet
     // it again, it is a call.
     const ImageNode root = _image.nodes[read.body];
-    const Frag f = detail::descend(read.most != 0 ? copies(read.body, read.least, read.most)
-                                   : root.kind == ImageKind::choice ? choice(root, false)
-                                                                    : compile(read.body, false));
+    const Frag f = detail::descend(
+        read.most != 0 ? copies(read.body, read.least, read.most)
+        : root.kind == ImageKind::choice ? choice(root, false)
+                                         : compile(read.body, false));
     eps(in, f.in);
     const std::uint32_t ends = state();
     eps(f.out, ends);
     exit(ends, MatchAction::end, 0, 0);
     if (!(needs(read.body) & kEchoes)) {
-      finish(static_cast<std::uint32_t>(states), _exitAt, accepts, _exitAt.size());
+      finish(static_cast<std::uint32_t>(states), _exitAt, accepts,
+             _exitAt.size());
       continue;
     }
     const auto entry = _entryOf.at(in);
@@ -746,24 +804,28 @@ void LexAutomatonBuilder::programs(std::string_view name) {
       if (exited == exitOf.end() || exited->second == 0) continue;
       const MatchExit& e = _exits[exited->second];
       std::uint64_t after = tags;
-      if (e.action == MatchAction::echo) local.required |= (std::uint64_t{1} << e.arg) & ~tags;
+      if (e.action == MatchAction::echo)
+        local.required |= (std::uint64_t{1} << e.arg) & ~tags;
       if (e.action == MatchAction::close) after |= std::uint64_t{1} << e.arg;
       if (e.action == MatchAction::ahead || e.action == MatchAction::unless)
         marks[e.arg].callers.emplace_back(entry, tags);
       reach(_entries[e.to], after);
     }
     if (local.required) pending.push_back(entry);
-    finish(static_cast<std::uint32_t>(states), _exitAt, accepts, _exitAt.size());
+    finish(static_cast<std::uint32_t>(states), _exitAt, accepts,
+           _exitAt.size());
   }
   _matching = false;
   _foldedOnly = false;
-  // A condition inherits a missing mark from every caller. A terminal starts empty.
+  // A condition inherits a missing mark from every caller. A terminal starts
+  // empty.
   while (!pending.empty()) {
     const Marks& body = marks.at(pending.back());
     pending.pop_back();
     if (body.own)
       throw Refused("terminal `" + std::string(name) +
-                    "` uses `same<>` where a `mark<>` with its tag is not set on every path "
+                    "` uses `same<>` where a `mark<>` with its tag is not set "
+                    "on every path "
                     "before it");
     for (const auto& [caller, held] : body.callers) {
       auto& required = marks.at(caller).required;
@@ -794,19 +856,25 @@ std::uint8_t LexAutomatonBuilder::needs(ImageId root) {
     if (n.kind == ImageKind::mark) flags = kMarks;
     if (n.kind == ImageKind::same) flags = kEchoes;
     if (n.kind == ImageKind::scan) flags = kScanner;
-    if (n.kind == ImageKind::through || (n.kind == ImageKind::repeat && n.n == kUnboundedCount))
+    if (n.kind == ImageKind::through ||
+        (n.kind == ImageKind::repeat && n.n == kUnboundedCount))
       flags = kLoop;
     const auto child = [&](ImageId id) {
-      const auto [it, fresh] = _needs.try_emplace(id, static_cast<std::uint32_t>(nodes.size()));
+      const auto [it, fresh] =
+          _needs.try_emplace(id, static_cast<std::uint32_t>(nodes.size()));
       if (fresh) nodes.push_back({id});
-      if (it->second & kReady) flags |= static_cast<std::uint8_t>(it->second);
-      else edges.push_back(it->second);
+      if (it->second & kReady)
+        flags |= static_cast<std::uint8_t>(it->second);
+      else
+        edges.push_back(it->second);
     };
     if (n.kind == ImageKind::ref) {
       const auto& stage = _image.stage(n.a);
-      if (stage.kind == ImageRuleKind::terminal) child(_image.node(*stage.body, _image.folds(n.a)));
+      if (stage.kind == ImageRuleKind::terminal)
+        child(_image.node(*stage.body, _image.folds(n.a)));
     } else {
-      for (std::uint32_t k = 0; k < n.count; ++k) child(_image.children[n.first + k]);
+      for (std::uint32_t k = 0; k < n.count; ++k)
+        child(_image.children[n.first + k]);
     }
     nodes[i].flags = flags;
   }
@@ -827,8 +895,8 @@ std::uint8_t LexAutomatonBuilder::needs(ImageId root) {
   return nodes.front().flags;
 }
 
-detail::Descent<std::optional<LexAutomatonBuilder::Frag>> LexAutomatonBuilder::attempt(
-    ImageId id) {
+detail::Descent<std::optional<LexAutomatonBuilder::Frag>>
+LexAutomatonBuilder::attempt(ImageId id) {
   const std::size_t states = _states.size();
   const std::size_t accepts = _accepts.size();
   const std::size_t inlining = _inlining.size();
@@ -837,7 +905,8 @@ detail::Descent<std::optional<LexAutomatonBuilder::Frag>> LexAutomatonBuilder::a
   } catch (const NotRegular&) {
     _states.resize(states);
     _accepts.resize(accepts);
-    for (; _inlining.size() > inlining; _inlining.pop_back()) _inlined[_inlining.back()] = false;
+    for (; _inlining.size() > inlining; _inlining.pop_back())
+      _inlined[_inlining.back()] = false;
   }
   co_return std::nullopt;
 }
@@ -846,12 +915,13 @@ void LexAutomatonBuilder::stop(std::uint32_t at) {
   if (at != kStopped) _leads.push_back(at);
 }
 
-detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::lead(ImageId id, std::uint8_t stops,
-                                                                    std::uint32_t arm, bool fresh) {
+detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::lead(
+    ImageId id, std::uint8_t stops, std::uint32_t arm, bool fresh) {
   // A node that ends arms of one choice, as freshly, reads alike in each.
   const auto key = std::tuple(id, arm, fresh);
   if (arm != kNoArm)
-    if (const auto known = _led.find(key); known != _led.end()) co_return known->second;
+    if (const auto known = _led.find(key); known != _led.end())
+      co_return known->second;
   const ImageNode n = _image.nodes[id];
   // Each cycle of side nodes goes through a choice: one met again on its own
   // path ends the lead there, as a terminal does.
@@ -878,7 +948,8 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::lead(ImageId id,
   } else {
     switch (n.kind) {
       case ImageKind::scan:
-        // A successful scan needs one byte. The matcher restarts at the token head.
+        // A successful scan needs one byte. The matcher restarts at the token
+        // head.
         f = {state(), state()};
         edge(f.in, ~ByteSet{}, f.out);
         stop(f.out);
@@ -904,7 +975,8 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::lead(ImageId id,
         if (fresh) _empty.insert(f.in);
         for (std::uint32_t i = 0; i < n.count && f.out != kStopped; ++i) {
           const Frag part = co_await lead(_image.children[n.first + i], stops,
-                                           i + 1 == n.count ? arm : kNoArm, _empty.contains(f.out));
+                                          i + 1 == n.count ? arm : kNoArm,
+                                          _empty.contains(f.out));
           eps(f.out, part.in);
           f.out = part.out;
         }
@@ -912,7 +984,8 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::lead(ImageId id,
       case ImageKind::choice:
         f = {state(), kStopped};
         for (std::uint32_t i = 0; i < n.count; ++i) {
-          const Frag part = co_await lead(_image.children[n.first + i], stops, f.in, fresh);
+          const Frag part =
+              co_await lead(_image.children[n.first + i], stops, f.in, fresh);
           eps(f.in, part.in);
           if (part.out == kStopped) continue;
           if (f.out == kStopped) f.out = state();
@@ -925,7 +998,8 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::lead(ImageId id,
         // A first copy leads; the matcher reads the others. One read at most
         // leads on past it.
         const bool once = n.n == 1 && n.m == 1;
-        const Frag item = co_await lead(_image.children[n.first], stops, once ? arm : kNoArm, fresh);
+        const Frag item = co_await lead(_image.children[n.first], stops,
+                                        once ? arm : kNoArm, fresh);
         if (once) {
           f = item;
           break;
@@ -949,14 +1023,16 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::lead(ImageId id,
         break;
       }
       case ImageKind::through: {
-        const Frag open = co_await lead(_image.children[n.first], stops, kNoArm, fresh);
+        const Frag open =
+            co_await lead(_image.children[n.first], stops, kNoArm, fresh);
         stop(open.out);
         f = {open.in, kStopped};
         break;
       }
       case ImageKind::ref: {
         const ImageStageDesc& stage = _image.stage(n.a);
-        if (stage.kind != ImageRuleKind::terminal) throw NotRegular{"a call to a rule"};
+        if (stage.kind != ImageRuleKind::terminal)
+          throw NotRegular{"a call to a rule"};
         // A terminal's body is read inside it: its nodes end no arm of a choice
         // outside it.
         if (const ImageId body = _image.bare(id); enter(body)) {
@@ -978,8 +1054,9 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::lead(ImageId id,
   co_return f;
 }
 
-void LexAutomatonBuilder::exit_ahead(const Frag& f, ImageId body, MatchAction action,
-                                     std::uint32_t arg, bool unless) {
+void LexAutomatonBuilder::exit_ahead(const Frag& f, ImageId body,
+                                     MatchAction action, std::uint32_t arg,
+                                     bool unless) {
   // Where no monitor reads those bytes, the exit is taken wherever it stands.
   std::uint32_t at;
   try {
@@ -993,8 +1070,8 @@ void LexAutomatonBuilder::exit_ahead(const Frag& f, ImageId body, MatchAction ac
   exit(at, action, arg, f.out);
 }
 
-detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::condition(ImageId body,
-                                                                         bool unless) {
+detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::condition(
+    ImageId body, bool unless) {
   const Frag f{state(), state()};
   const std::uint8_t needed = needs(body);
   _unboundedTest = _unboundedTest || (needed & kLoop);
@@ -1008,8 +1085,8 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::condition(ImageI
       if (!_matching) throw;
     }
   }
-  exit_ahead(f, body, unless ? MatchAction::unless : MatchAction::ahead, program(body, false, _family),
-             unless);
+  exit_ahead(f, body, unless ? MatchAction::unless : MatchAction::ahead,
+             program(body, false, _family), unless);
   co_return f;
 }
 
@@ -1027,15 +1104,19 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::compile(
       Frag f = literal(n, tail);
       if ((n.flags & kLitGuardExpr) != 0) {
         const ImageNode guardNode = _image.nodes[_image.children[n.first]];
-        const bool predicate = guardNode.kind == ImageKind::andOf || guardNode.kind == ImageKind::notOf;
-        const ImageId body = predicate ? _image.children[guardNode.first] : _image.children[n.first];
+        const bool predicate = guardNode.kind == ImageKind::andOf ||
+                               guardNode.kind == ImageKind::notOf;
+        const ImageId body = predicate ? _image.children[guardNode.first]
+                                       : _image.children[n.first];
         if (tail && (n.flags & kLitKeyword) != 0) {
-          // Elect the keyword at its last byte, even where trivia reads further.
+          // Elect the keyword at its last byte, even where trivia reads
+          // further.
           accept(f.out, 0, LexTest::waits, wait_list({{monitor(body), 1, 1}}));
           f.out = state();
           co_return f;
         }
-        const Frag guard = co_await condition(body, guardNode.kind == ImageKind::notOf);
+        const Frag guard =
+            co_await condition(body, guardNode.kind == ImageKind::notOf);
         eps(f.out, guard.in);
         f.out = guard.out;
       }
@@ -1043,11 +1124,13 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::compile(
     }
     case ImageKind::andOf:
     case ImageKind::notOf:
-      co_return co_await condition(_image.children[n.first], n.kind == ImageKind::notOf);
+      co_return co_await condition(_image.children[n.first],
+                                   n.kind == ImageKind::notOf);
     case ImageKind::mark: {
       // Read alone, a mark is what it reads; the matcher notes where it began
       // and ended.
-      if (!_matching) co_return co_await compile(_image.children[n.first], tail);
+      if (!_matching)
+        co_return co_await compile(_image.children[n.first], tail);
       const std::uint32_t marked = tag(n.text2);
       const Frag body = co_await compile(_image.children[n.first], false);
       const Frag f{state(), state()};
@@ -1094,7 +1177,8 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::compile(
       // Each cycle of side nodes goes through a choice, where its paths part:
       // the matcher calls such a choice, and the automaton refuses it met
       // again inside itself.
-      const bool cycle = n.kind == ImageKind::choice && (n.flags & kSideCycle) != 0;
+      const bool cycle =
+          n.kind == ImageKind::choice && (n.flags & kSideCycle) != 0;
       if (cycle && _matching) {
         const Frag f{state(), state()};
         exit_ahead(f, id, MatchAction::call, program(id, _foldedOnly), false);
@@ -1117,7 +1201,8 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::compile(
       co_return co_await through(n, tail);
     case ImageKind::ref: {
       const ImageStageDesc& stage = _image.stage(n.a);
-      if (stage.kind != ImageRuleKind::terminal) throw NotRegular{"a call to a rule"};
+      if (stage.kind != ImageRuleKind::terminal)
+        throw NotRegular{"a call to a rule"};
       const ImageId body = _image.node(*stage.body, _image.folds(n.a));
       // The matcher calls a terminal that reaches itself, echoes or marks,
       // where its first bytes stand: it starts with no mark, and its own are
@@ -1126,7 +1211,8 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::compile(
         const std::uint8_t needed = needs(id);
         if ((needed & (kCalls | kEchoes | kMarks)) != 0) {
           const Frag f{state(), state()};
-          exit_ahead(f, body, MatchAction::call, program(body, _foldedOnly), false);
+          exit_ahead(f, body, MatchAction::call, program(body, _foldedOnly),
+                     false);
           co_return f;
         }
       }
@@ -1137,7 +1223,8 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::compile(
       co_return f;
     }
     case ImageKind::embed:
-      throw Refused("`section<G>(open, close)` is allowed in a rule, not in a terminal");
+      throw Refused(
+          "`section<G>(open, close)` is allowed in a rule, not in a terminal");
     default:
       throw NotRegular{"a construct only a rule reads"};
   }
@@ -1153,7 +1240,9 @@ LexAutomatonBuilder::Frag LexAutomatonBuilder::literal(const ImageNode& n,
     const auto c = static_cast<unsigned char>(n.text[i]);
     std::size_t length = 0;
     const char32_t cp =
-        folded && c >= 0x80 ? scalarAt(n.text.data() + i, n.text.size() - i, length) : kNoScalar;
+        folded && c >= 0x80
+            ? scalarAt(n.text.data() + i, n.text.size() - i, length)
+            : kNoScalar;
     const std::uint32_t next = state();
     if (cp == kNoScalar) {
       ByteSet on = ByteSet::of(c);
@@ -1171,7 +1260,8 @@ LexAutomatonBuilder::Frag LexAutomatonBuilder::literal(const ImageNode& n,
         }
       };
       utf8_sequences(cp, cp, spell);
-      cursiv::detail::for_each_other_case(cp, [&](char32_t other) { utf8_sequences(other, other, spell); });
+      cursiv::detail::for_each_other_case(
+          cp, [&](char32_t other) { utf8_sequences(other, other, spell); });
     }
     at = next;
     i += length;
@@ -1206,13 +1296,15 @@ LexAutomatonBuilder::Frag LexAutomatonBuilder::char_class(const ImageNode& n) {
       out.merge();
       return out;
     }();
-    cls.ranges = cursiv::detail::ClassRanges{std::move(cls.ranges)}.minus(cased).r;
+    cls.ranges =
+        cursiv::detail::ClassRanges{std::move(cls.ranges)}.minus(cased).r;
     cls.invalid = false;
   }
   const Frag f{state(), state()};
   // Sequences of one length share their continuation states where the ranges
   // after the lead byte agree.
-  std::map<std::vector<std::pair<std::uint8_t, std::uint8_t>>, std::uint32_t> tails;
+  std::map<std::vector<std::pair<std::uint8_t, std::uint8_t>>, std::uint32_t>
+      tails;
   // The lead bytes by what follows them: one edge per continuation.
   std::map<std::uint32_t, ByteSet> leads;
   auto emit = [&](const ByteRange* seq, unsigned length) {
@@ -1220,7 +1312,8 @@ LexAutomatonBuilder::Frag LexAutomatonBuilder::char_class(const ImageNode& n) {
     std::uint32_t to = f.out;
     for (unsigned k = length; k-- > 1;) {
       std::vector<std::pair<std::uint8_t, std::uint8_t>> key;
-      for (unsigned j = k; j < length; ++j) key.emplace_back(seq[j].lo, seq[j].hi);
+      for (unsigned j = k; j < length; ++j)
+        key.emplace_back(seq[j].lo, seq[j].hi);
       const auto [it, fresh] = tails.try_emplace(std::move(key), 0u);
       if (fresh) {
         it->second = state();
@@ -1250,14 +1343,16 @@ LexAutomatonBuilder::Frag LexAutomatonBuilder::char_class(const ImageNode& n) {
   return f;
 }
 
-detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::parts(ImageNode n, bool tail) {
+detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::parts(
+    ImageNode n, bool tail) {
   if (!n.count) {
     const std::uint32_t s = state();
     co_return Frag{s, s};
   }
   Frag all = co_await compile(_image.children[n.first], tail && n.count == 1);
   for (std::uint32_t i = 1; i < n.count; ++i) {
-    const Frag part = co_await compile(_image.children[n.first + i], tail && i + 1 == n.count);
+    const Frag part = co_await compile(_image.children[n.first + i],
+                                       tail && i + 1 == n.count);
     eps(all.out, part.in);
     all.out = part.out;
   }
@@ -1281,9 +1376,11 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::copies(
   // for, then the others; all asked for or none, by two calls of half as
   // many, then the odd one. A call starts with no mark.
   if ((most == kUnboundedCount ? least + 1 : most) > kUnrolled) {
-    if (!_matching) throw NotRegular{"a repetition counted past what the lexer unrolls"};
+    if (!_matching)
+      throw NotRegular{"a repetition counted past what the lexer unrolls"};
     if ((needs(item) & (kEchoes | kMarks)) != 0)
-      throw NotRegular{"a mark in a repetition counted past what the lexer unrolls"};
+      throw NotRegular{
+          "a mark in a repetition counted past what the lexer unrolls"};
     const std::uint32_t in = state();
     std::uint32_t at = in;
     const auto join = [&](const Frag& part) {
@@ -1292,7 +1389,8 @@ detail::Descent<LexAutomatonBuilder::Frag> LexAutomatonBuilder::copies(
     };
     if (most == kUnboundedCount || (least != 0 && least != most)) {
       join(co_await copies(item, least, least));
-      join(co_await copies(item, 0, most == kUnboundedCount ? most : most - least));
+      join(co_await copies(item, 0,
+                           most == kUnboundedCount ? most : most - least));
       co_return Frag{in, at};
     }
     for (int i = 0; i < 2; ++i) {
@@ -1366,17 +1464,15 @@ struct Post {
 
 void set_paths(LexDfa& dfa, std::size_t nterms) {
   dfa.matcher.matched.resize(nterms + 1);
-  bool backed = false;
   for (const auto& set : dfa.acceptSets)
-    for (const auto& a : set) {
+    for (const auto& a : set)
       if (a.guard == LexTest::match) dfa.matcher.matched[a.term] = true;
-      backed = backed || a.back != 0;
-    }
   const auto n = dfa.nstates();
   auto& paths = dfa.paths;
   dfa.reach.assign(n, Bits(nterms));
   paths.bodies.resize(n);
-  std::vector<std::vector<std::uint16_t>> into(n);
+  auto& into = dfa.predecessors;
+  into.resize(n);
   std::map<std::vector<std::uint16_t>, std::uint32_t> lists;
   std::vector<std::uint16_t> next;
   for (std::uint32_t s = 0; s < n; ++s) {
@@ -1411,8 +1507,8 @@ void set_paths(LexDfa& dfa, std::size_t nterms) {
     }
   }
   if (n > 1)
-    for (unsigned b = 0; b < 256; ++b) paths.openers[b] = body[dfa.next[dfa.nclasses + dfa.classOf[b]]];
-  if (backed) dfa.predecessors = std::move(into);
+    for (unsigned b = 0; b < 256; ++b)
+      paths.openers[b] = body[dfa.next[dfa.nclasses + dfa.classOf[b]]];
 }
 
 }  // namespace
@@ -1424,7 +1520,8 @@ LexDfa LexAutomatonBuilder::build(std::size_t nterms) && {
   set_paths(dfa, nterms);
   dfa.waits = std::move(_waits);
   dfa.monitors.resize(_readOf.size());
-  for (const auto& [made, read] : _readOf) dfa.monitors[read] = std::move(_monitors[made]);
+  for (const auto& [made, read] : _readOf)
+    dfa.monitors[read] = std::move(_monitors[made]);
   if (_entries.empty()) return dfa;
   // The matcher's automaton, read from each of its entries.
   std::vector<std::uint32_t> starts = std::move(_entries);
@@ -1437,16 +1534,19 @@ LexDfa LexAutomatonBuilder::build(std::size_t nterms) && {
   for (MatchExit& e : out.exits) {
     if (e.action != MatchAction::call) continue;
     const std::size_t s = out.entries[e.to];
-    const auto row = out.next.begin() + static_cast<std::ptrdiff_t>(s * out.nclasses);
+    const auto row =
+        out.next.begin() + static_cast<std::ptrdiff_t>(s * out.nclasses);
     const auto& ends = out.endings(s);
     if (ends.size() == 1 && ends.front() == LexAccept{} &&
-        std::all_of(row, row + out.nclasses, [](std::uint16_t to) { return to == 0; }))
+        std::all_of(row, row + out.nclasses,
+                    [](std::uint16_t to) { return to == 0; }))
       e.action = MatchAction::jump;
   }
   return dfa;
 }
 
-void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutomaton& dfa) const {
+void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts,
+                                    LexAutomaton& dfa) const {
   std::vector<ByteSet> edgeSets;
   bool claims = false;
   std::vector<bool> reached(_states.size()), live(_states.size());
@@ -1494,7 +1594,8 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
     edgeSets.push_back(ByteSet::range(0xA0, 0xBF));
   }
   sort_unique(edgeSets);
-  // Split classes by membership in each set, numbering them by their first byte.
+  // Split classes by membership in each set, numbering them by their first
+  // byte.
   dfa.classOf.fill(0);
   dfa.nclasses = 1;
   for (const ByteSet& set : edgeSets) {
@@ -1519,7 +1620,8 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
       for (unsigned c = 0; c < dfa.nclasses; ++c)
         if (edgeSets[i].has(sample[c])) held[i].push_back(c);
     if (claims)
-      for (unsigned c = 0; c < dfa.nclasses; ++c) followerOf[c] = follower(sample[c]);
+      for (unsigned c = 0; c < dfa.nclasses; ++c)
+        followerOf[c] = follower(sample[c]);
   }
   std::vector<std::uint32_t> edgesAt(_states.size(), 0);
   std::vector<std::uint32_t> setOf;
@@ -1538,7 +1640,8 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
   // after a lead it read as starting no scalar. A token that ends while that
   // is awaited goes on as a thread of its own, past its end, until the bytes
   // settle it: `posts`, numbered after the states' threads.
-  const auto postBase = static_cast<std::uint32_t>(_states.size() * kPendingCount);
+  const auto postBase =
+      static_cast<std::uint32_t>(_states.size() * kPendingCount);
   std::vector<Post> posts;
   std::map<Post, std::uint32_t> postIds;
   // A closure visits each thread once.
@@ -1548,17 +1651,22 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
   // Per end of `_endedOf` and what is awaited after a lead: the fewest bytes
   // a thread of the closure being made stands past it.
   constexpr std::uint8_t kNoThread = 0xFF;
-  std::vector<std::uint8_t> nearest((_endedOf.size() + 1) * kPendingCount, kNoThread);
+  std::vector<std::uint8_t> nearest((_endedOf.size() + 1) * kPendingCount,
+                                    kNoThread);
   const auto slot = [&](std::uint32_t thread) -> std::size_t {
-    const auto end = thread < postBase ? _states[thread / kPendingCount].ended : 0;
-    return end == 0 ? 0 : std::size_t{end} * kPendingCount + thread % kPendingCount;
+    const auto end =
+        thread < postBase ? _states[thread / kPendingCount].ended : 0;
+    return end == 0 ? 0
+                    : std::size_t{end} * kPendingCount + thread % kPendingCount;
   };
   // The thread of `accept` one byte further past its end.
   const auto post = [&](LexAccept accept, std::uint8_t pending) {
-    if (accept.back == 0xFF) throw Refused("a token is settled too far past its end");
+    if (accept.back == 0xFF)
+      throw Refused("a token is settled too far past its end");
     ++accept.back;
     const auto [it, fresh] = postIds.try_emplace(
-        Post{accept, pending}, postBase + static_cast<std::uint32_t>(posts.size()));
+        Post{accept, pending},
+        postBase + static_cast<std::uint32_t>(posts.size()));
     if (fresh) posts.push_back(it->first);
     return it->second;
   };
@@ -1575,17 +1683,22 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
         continue;
       }
       const auto q = thread / kPendingCount;
-      if (q == starts.front() || (live[q] && (!_states[q].edges.empty() || !acceptsAt[q].empty())))
+      if (q == starts.front() ||
+          (live[q] && (!_states[q].edges.empty() || !acceptsAt[q].empty())))
         set.push_back(thread);
       if (live[q])
         for (const auto to : _states[q].eps)
-          if (live[to]) work.push_back(to * kPendingCount + thread % kPendingCount);
+          if (live[to])
+            work.push_back(to * kPendingCount + thread % kPendingCount);
     }
     // Of the ends of one token that wait for the same tests, the nearest
     // stands: the token that ends furthest is the one read.
-    const auto past = [&](std::uint32_t thread) { return _states[thread / kPendingCount].past; };
+    const auto past = [&](std::uint32_t thread) {
+      return _states[thread / kPendingCount].past;
+    };
     for (const auto thread : set)
-      if (const auto end = slot(thread)) nearest[end] = std::min(nearest[end], past(thread));
+      if (const auto end = slot(thread))
+        nearest[end] = std::min(nearest[end], past(thread));
     std::erase_if(set, [&](std::uint32_t thread) {
       const auto end = slot(thread);
       return end != 0 && past(thread) > nearest[end];
@@ -1611,7 +1724,8 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
   std::vector<LexAccept> accepts;
   const auto intern = [&](const Set& set) -> std::uint32_t {
     if (set.empty()) return 0;
-    const auto [it, fresh] = ids.try_emplace(set, static_cast<std::uint32_t>(sets.size()));
+    const auto [it, fresh] =
+        ids.try_emplace(set, static_cast<std::uint32_t>(sets.size()));
     if (!fresh) return it->second;
     // Where the last lead is not settled yet, a token ends only with the
     // input; a matcher candidate ends where the matcher reads it to.
@@ -1633,7 +1747,8 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
     }
     sort_unique(accepts);
     sets.push_back(&it->first);
-    acceptOf.push_back(acceptIds.try_emplace(accepts, acceptIds.size()).first->second);
+    acceptOf.push_back(
+        acceptIds.try_emplace(accepts, acceptIds.size()).first->second);
     return it->second;
   };
   std::vector<std::uint32_t> begun;
@@ -1650,7 +1765,8 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
   // break it, its thread one byte further.
   const auto await = [&](const LexAccept& accept, std::uint8_t pending) {
     for (unsigned c = 0; c < dfa.nclasses; ++c)
-      if (const std::uint8_t then = after(pending, followerOf[c]); then != kBroken)
+      if (const std::uint8_t then = after(pending, followerOf[c]);
+          then != kBroken)
         byClass[c].push_back(post(accept, then));
   };
   for (std::size_t at = 1; at < sets.size(); ++at) {
@@ -1659,7 +1775,8 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
     for (const std::uint32_t thread : *sets[at]) {
       if (thread >= postBase) {
         // Copied: awaiting may make more posts.
-        if (const Post waiting = posts[thread - postBase]; waiting.pending != kSettled)
+        if (const Post waiting = posts[thread - postBase];
+            waiting.pending != kSettled)
           await(waiting.accept, waiting.pending);
         continue;
       }
@@ -1669,9 +1786,11 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
       for (std::size_t k = 0; k < edges.size(); ++k) {
         if (!live[edges[k].to]) continue;
         for (const unsigned c : held[setOf[edgesAt[s] + k]]) {
-          const std::uint8_t then =
-              edges[k].claim != 0 ? edges[k].claim : after(pending, followerOf[c]);
-          if (then != kBroken) byClass[c].push_back(edges[k].to * kPendingCount + then);
+          const std::uint8_t then = edges[k].claim != 0
+                                        ? edges[k].claim
+                                        : after(pending, followerOf[c]);
+          if (then != kBroken)
+            byClass[c].push_back(edges[k].to * kPendingCount + then);
         }
       }
       if (pending == kSettled) continue;
@@ -1707,11 +1826,13 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
   // States no input tells apart are one: those where the same terminals end
   // and that lead, class by class, to states that are one.
   auto part = acceptOf;
-  const auto blocks = refine_partition(part, static_cast<std::uint32_t>(dfa.acceptSets.size()),
-      dfa.nclasses, [&](auto add) {
-        for (std::uint32_t s = 0; s < n; ++s)
-          for (unsigned c = 0; c < dfa.nclasses; ++c) add(s, next[std::size_t{s} * dfa.nclasses + c], c);
-      });
+  const auto blocks =
+      refine_partition(part, static_cast<std::uint32_t>(dfa.acceptSets.size()),
+                       dfa.nclasses, [&](auto add) {
+                         for (std::uint32_t s = 0; s < n; ++s)
+                           for (unsigned c = 0; c < dfa.nclasses; ++c)
+                             add(s, next[std::size_t{s} * dfa.nclasses + c], c);
+                       });
   // The dead state keeps number 0 and the start number 1, a state of its own
   // even where it reads nothing; the others follow in the order first met.
   std::vector<std::size_t> representative{0, 1};
@@ -1727,17 +1848,20 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts, LexAutom
     }
   }
   const std::size_t kept = representative.size();
-  if (kept >= 0xFFFF) throw Refused("the terminals need more than 65534 lexer states");
+  if (kept >= 0xFFFF)
+    throw Refused("the terminals need more than 65534 lexer states");
   dfa.next.assign(kept * dfa.nclasses, 0);
   dfa.acceptSet.assign(kept, 0);
   for (std::size_t k = 1; k < kept; ++k) {
     const std::size_t s = representative[k];
     for (unsigned c = 0; c < dfa.nclasses; ++c)
-      dfa.next[k * dfa.nclasses + c] = static_cast<std::uint16_t>(numbered[part[next[s * dfa.nclasses + c]]]);
+      dfa.next[k * dfa.nclasses + c] = static_cast<std::uint16_t>(
+          numbered[part[next[s * dfa.nclasses + c]]]);
     dfa.acceptSet[k] = static_cast<std::uint16_t>(acceptOf[s]);
   }
 
-  for (std::size_t k = 0; k < starts.size(); ++k) starts[k] = begun[k] == 1 ? 1 : numbered[part[begun[k]]];
+  for (std::size_t k = 0; k < starts.size(); ++k)
+    starts[k] = begun[k] == 1 ? 1 : numbered[part[begun[k]]];
 }
 
 }  // namespace cursiv::engine::gen

@@ -45,21 +45,12 @@ void sort_locations(std::vector<lsp::Location>& locations);
 void check_navigation(const LspServices& services, const Document& document,
                       TextOffset caret, NavigationQuery query,
                       std::span<const lsp::Location> expected,
-                      const CancellationToken& cancel = kNoCancel,
-                      bool ordered = false, bool fullRange = false);
+                      const CancellationToken& cancel, bool ordered = false,
+                      bool fullRange = false);
 
 // The check three providers make on a span they answered with, and the sentence
 // it fails by.
 void expectSameRange(const lsp::Range& actual, const lsp::Range& expected);
-
-inline const lsp::TextEdit* plain_edit(const lsp::TextEdit& edit) {
-  return &edit;
-}
-inline const lsp::TextEdit* plain_edit(
-    const decltype(lsp::TextDocumentEdit::edits)::value_type& edit) {
-  if (auto* plain = std::get_if<lsp::TextEdit>(&edit)) return plain;
-  return std::get_if<lsp::AnnotatedTextEdit>(&edit);
-}
 
 // The text edits `edit` files under `uri`, sorted by position: from its
 // `documentChanges` when it has them, as a client that reads them does.

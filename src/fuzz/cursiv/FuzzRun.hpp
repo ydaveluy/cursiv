@@ -39,8 +39,10 @@ inline std::string shown(std::string_view text) {
   constexpr char hex[] = "0123456789abcdef";
   std::string out;
   for (const unsigned char c : text) {
-    if (c == '\\') out += "\\\\";
-    else if (c >= 0x20 && c < 0x7f) out += static_cast<char>(c);
+    if (c == '\\')
+      out += "\\\\";
+    else if (c >= 0x20 && c < 0x7f)
+      out += static_cast<char>(c);
     else {
       out += "\\x";
       out += hex[c >> 4];
@@ -88,7 +90,7 @@ inline bool judge(const char* lang, unsigned index, const GrammarGenerator& gen,
   lane.bytes += d.text.size();
   lane.styles |= d.styles;
 
-  const cursiv::ParseResult r = parser.parse(d.text);
+  const cursiv::ParseResult r = parser.parse(d.text, cursiv::kNoCancel);
   if (!r.cst().accepted()) {
     if (++lane.refused == 1)
       std::printf("FAIL %s: a generated document is refused: <<%s>>\n", lang,
@@ -114,8 +116,9 @@ inline bool judge(const char* lang, unsigned index, const GrammarGenerator& gen,
   // without a tree breaks the contract.
   if (r.value == nullptr) {
     if (++lane.nullTrees == 1)
-      std::printf("FAIL %s: a document is accepted with no tree built: <<%s>>\n",
-                  lang, shown(d.text).c_str());
+      std::printf(
+          "FAIL %s: a document is accepted with no tree built: <<%s>>\n", lang,
+          shown(d.text).c_str());
     return false;
   }
   if (d.tree == nullptr) {
@@ -154,11 +157,8 @@ std::uint64_t run(const char* lang, const cursiv::Parser& parser,
 
   for (unsigned i = 0; i < docs; ++i) {
     SeededSource src(seed + std::uint64_t{i} * 0x9e3779b97f4a7c15ull);
-    const GrammarGenerator gen{kDeclaredModel<G>,
-                               kLexicon<G>,
-                               kActions<G>,
-                               cost,
-                               3 + (i % 12) * 3};
+    const GrammarGenerator gen{kDeclaredModel<G>, kLexicon<G>, kActions<G>,
+                               cost, 3 + (i % 12) * 3};
     judge(lang, i, gen, src, parser, reflection, lane);
   }
 
@@ -173,9 +173,8 @@ std::uint64_t run(const char* lang, const cursiv::Parser& parser,
       "on a preferred reading), %llu gaps | refused=%llu repaired=%llu "
       "unmodelled=%llu\n",
       (unsigned long long)lane.judged, (unsigned long long)lane.reread,
-      (unsigned long long)lane.treeGaps,
-      (unsigned long long)lane.refused, (unsigned long long)lane.repaired,
-      (unsigned long long)lane.unmodelled);
+      (unsigned long long)lane.treeGaps, (unsigned long long)lane.refused,
+      (unsigned long long)lane.repaired, (unsigned long long)lane.unmodelled);
   std::printf("     TAPE: %llu weighed as postorder trees, %llu gaps\n",
               (unsigned long long)lane.tapes,
               (unsigned long long)lane.tapeGaps);

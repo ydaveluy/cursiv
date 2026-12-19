@@ -9,12 +9,12 @@
 #include <memory>
 #include <string_view>
 
-#include "cursiv/parser/Parser.hpp"
-#include "cursiv/syntax-tree/Cst.hpp"
-#include "cursiv/syntax-tree/ParseDiagnostic.hpp"
-#include "cursiv/services/LspServices.hpp"
 #include "cursiv/Check.hpp"
 #include "cursiv/ExpectedCompletion.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/services/LspServices.hpp"
+#include "cursiv/syntax-tree/Cst.hpp"
+#include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "election/generated/Election/Module.hpp"
 #include "support/Editor.hpp"
 #include "support/World.hpp"
@@ -77,7 +77,8 @@ void recovery() {
   const std::unique_ptr<cursiv::Parser> engine =
       telect::generated::Election::createParser();
   for (const Case& c : kCases) {
-    const cursiv::ParseResult r = engine->parse(c.text);  // must not crash
+    const cursiv::ParseResult r =
+        engine->parse(c.text, cursiv::kNoCancel);  // must not crash
     const cursiv::Cst& cst = r.cst();
 
     CHECK(!(cst.accepted() && !cst.recovered()));  // broken by construction

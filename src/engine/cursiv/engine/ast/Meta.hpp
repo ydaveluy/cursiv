@@ -4,7 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <string_view>
+#include <initializer_list>
 #include <type_traits>
 
 #include "cursiv/engine/grammar/Row.hpp"
@@ -22,19 +22,9 @@ struct RowMeta {
   const AstTypeTag* type = nullptr;
   detail::NewNodeFn make = nullptr;
   // The member it writes, where it writes one.
-  std::string_view name;
-  detail::FieldContent content = detail::FieldContent::value;
-  detail::FieldStorage storage = detail::FieldStorage::direct;
-  const AstTypeTag* owner = nullptr;
-  const AstTypeTag* const* targets = nullptr;
-  // A single reference's own type.
-  const AstTypeTag* referenceTag = nullptr;
+  PropertyMetaData property{};
   detail::YieldFn yield = nullptr;
-  // A reference member's operations, its narrowings left out.
-  detail::RefOps ops{};
-  // The class the row narrows a reference to, and the filter that says so.
-  const AstTypeTag* narrow = nullptr;
-  detail::RefBranchFn narrows = nullptr;
+  detail::RefFn ref = nullptr;
 };
 
 template <class R>
@@ -48,26 +38,37 @@ consteval RowMeta row_meta() {
   using F = typename R::field;
   if constexpr (!std::is_void_v<F>) {
     using Targets = typename detail::held_targets<typename F::held>::type;
-    m.name = F::name;
-    m.content = F::content;
-    m.storage = F::storage;
-    m.owner = &kAstTypeTag<typename F::owner>;
-    m.targets = TagsOf<Targets>::all;
+    m.property = {F::name,
+                  F::content,
+                  F::storage,
+                  &kAstTypeTag<typename F::owner>,
+                  {TagsOf<Targets>::all, TagsOf<Targets>::count}};
     if constexpr (F::content == detail::FieldContent::node ||
                   F::content == detail::FieldContent::variant)
       m.yield = &detail::visit_member<F>;
-    if constexpr (detail::is_ref_content(F::content)) {
-      m.ops = detail::ref_ops<F>();
-      if constexpr (F::content == detail::FieldContent::reference)
-        m.referenceTag = &kAstTypeTag<typename F::held>;
-      if constexpr (!std::is_void_v<typename R::narrow>) {
-        m.narrow = &kAstTypeTag<typename R::narrow>;
-        m.narrows = &detail::narrow_branch<typename R::narrow,
-                                   detail::RefBranch<Targets>::template rank<typename R::narrow>>;
-      }
-    }
+    if constexpr (detail::is_ref_content(F::content))
+      m.ref = &detail::ref_of<F>;
   }
   return m;
+}
+
+// A narrowing keeps the branch of its class in the declared union.
+template <class Targets, class N>
+inline constexpr ReferenceFilter kNarrow = []<class... Ts>(TypeList<Ts...>) {
+  using Family =
+      detail::tl_cat_t<TypeList<N>, typename detail::bases_of<N>::types>;
+  return ReferenceFilter{{TagsOf<TypeList<N>>::all, 1},
+                         detail::branch_index<Family, Ts...>};
+}(Targets{});
+
+template <class R>
+consteval const ReferenceFilter* narrowing() {
+  if constexpr (std::is_void_v<typename R::narrow>)
+    return nullptr;
+  else
+    return &kNarrow<
+        typename detail::held_targets<typename R::field::held>::type,
+        typename R::narrow>;
 }
 
 template <class Rows>
@@ -76,6 +77,13 @@ template <class... Rs>
 struct RowMetaOf<TypeList<Rs...>> {
   // One more than the rows: no array holds nothing.
   static constexpr RowMeta all[sizeof...(Rs) + 1] = {row_meta<Rs>()...};
+  static constexpr const ReferenceFilter* filters[] = {narrowing<Rs>()...,
+                                                       nullptr};
+  static constexpr auto narrowOf = []() -> const ReferenceFilter* const* {
+    for (bool plain : {true, std::is_void_v<typename Rs::narrow>...})
+      if (!plain) return filters;
+    return nullptr;
+  }();
 };
 
 }  // namespace cursiv::engine

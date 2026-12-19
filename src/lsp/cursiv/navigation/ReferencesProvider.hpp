@@ -19,7 +19,7 @@ class ReferencesProvider {
   // match answers empty.
   [[nodiscard]] virtual std::vector<lsp::Location> findReferences(
       const Document& document, lsp::Position position, bool includeDeclaration,
-      const CancellationToken& = {}) const = 0;
+      const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

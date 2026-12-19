@@ -4,12 +4,11 @@
 
 #include "cursiv/references/ScopeProvider.hpp"
 #include "cursiv/services/DefaultCoreService.hpp"
-#include "cursiv/syntax-tree/AstReflection.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
+#include "cursiv/workspace/NameQuery.hpp"
 
-// The scope is the reference site's containers, innermost first; an inner name
-// shadows nothing, both are visited in order. Type checks go through
-// `AstReflection`.
+// A scope visits the enclosing containers from the inside out, then the
+// global scope. All three queries use the same type and visibility filters.
 
 namespace cursiv {
 
@@ -39,20 +38,23 @@ class DefaultScopeProvider : public ScopeProvider,
     return true;
   }
 
-  // The global scope: what other documents exported. Three reads (one entry,
-  // every entry of a name, all entries) that a policy changes together. A
-  // provider reading the index another way extends `IndexManager::isAffected`.
-  [[nodiscard]] virtual const AstNodeDescription* getGlobalScopeEntry(
-      const ReferenceInfo& context, std::string_view name, AcceptSet accepts,
-      const AstReflection& reflection, bool caseSensitive) const;
-  [[nodiscard]] virtual bool visitGlobalScopeEntries(
-      const ReferenceInfo& context, AcceptSet accepts,
-      const AstReflection& reflection,
-      cursiv::FunctionRef<bool(const AstNodeDescription&)> visitor) const;
-  [[nodiscard]] virtual bool visitGlobalScopeEntries(
-      const ReferenceInfo& context, std::string_view name, AcceptSet accepts,
-      const AstReflection& reflection, bool caseSensitive,
-      cursiv::FunctionRef<bool(const AstNodeDescription&)> visitor) const;
+  // An empty query enumerates all global entries. Delegate each alias to
+  // the base implementation to track dependencies on its indexed spelling.
+  [[nodiscard]] virtual bool visitGlobalScope(
+      const ReferenceInfo& context, const NameQuery& query,
+      FunctionRef<bool(const AstNodeDescription&)> visitor) const;
+
+  // Filters type-compatible local and global entries for linking and
+  // completion.
+  [[nodiscard]] virtual bool isVisible(const ReferenceInfo&,
+                                       const AstNodeDescription&) const {
+    return true;
+  }
+
+ private:
+  template <class Visit>
+  bool visitScope(const ReferenceInfo& context, std::string_view name,
+                  Visit visit) const;
 };
 
 }  // namespace cursiv

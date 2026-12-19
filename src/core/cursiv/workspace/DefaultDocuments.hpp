@@ -32,10 +32,9 @@ class DefaultDocuments : public Documents {
   void addDocument(std::shared_ptr<Document> document) override;
   std::shared_ptr<Document> createDocument(
       std::string_view uri, std::string text,
-      const CancellationToken& cancelToken = kNoCancel) override;
+      const CancellationToken& cancelToken) override;
   std::shared_ptr<Document> getOrCreateDocument(
-      std::string_view uri,
-      const CancellationToken& cancelToken = kNoCancel) override;
+      std::string_view uri, const CancellationToken& cancelToken) override;
   std::shared_ptr<Document> invalidateDocument(std::string_view uri) override;
 
   [[nodiscard]] bool hasDocument(std::string_view uri) const override;
@@ -53,7 +52,8 @@ class DefaultDocuments : public Documents {
   [[nodiscard]] std::shared_ptr<Document> deleteDocument(
       DocumentId id) override;
 
-  [[nodiscard]] std::vector<std::shared_ptr<Document>> all() const override;
+  [[nodiscard]] std::size_t size() const override { return _size; }
+  void visit(Visitor visitor) const override;
   [[nodiscard]] std::vector<std::shared_ptr<Document>> getDocuments(
       std::string_view folderUri) const override;
   [[nodiscard]] std::vector<std::shared_ptr<Document>> deleteDocuments(
@@ -76,9 +76,10 @@ class DefaultDocuments : public Documents {
       _byUri;
   // Two more indexes over `_rows`, never a second truth, holding only the ids
   // with a document: by folder for the folder queries, and one bit per id for
-  // `all`, which reads them in id order.
+  // `visit`, which reads them in id order.
   UriTrie<DocumentId> _byFolder;
   std::vector<std::uint64_t> _held;
+  std::size_t _size = 0;
 };
 
 }  // namespace cursiv

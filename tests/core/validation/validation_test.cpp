@@ -58,6 +58,7 @@
 #include "cursiv/workspace/MemoryFileSystemProvider.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
 #include "repairmsg/generated/MessageG/Module.hpp"
+#include "repairmsg/generated/MessageG/Table.hpp"
 #include "support/Throws.hpp"
 #include "support/WorkspaceWorld.hpp"
 #include "workspace/core/CoreServices.hpp"
@@ -71,6 +72,11 @@
 namespace document_validator {
 
 namespace {
+#if defined(__wasi__) && !defined(_REENTRANT)
+constexpr std::size_t kWorkerCounts[] = {0};
+#else
+constexpr std::size_t kWorkerCounts[] = {0, 1, 4};
+#endif
 
 // The container-owned instance every registration binds by address.
 struct TestValidator {
@@ -128,17 +134,20 @@ struct SelectiveValidator final : cursiv::DefaultDocumentValidator {
   cursiv::CancellationTokenSource* cancelOnOptions = nullptr;
 
  protected:
-  [[nodiscard]] cursiv::ValidateSingleNodeOptions validateSingleNodeOptions(
-      const cursiv::AstNode& node,
+  [[nodiscard]] NodeFilter nodeFilter(
       const cursiv::ValidationOptions&) const override {
-    ++optionsAsked;
-    if (cancelOnOptions != nullptr) cancelOnOptions->request_stop();
-    if (skipUnderPackage &&
-        cursiv::ast_cast<ws::ast::PackageDeclaration>(&node) != nullptr)
-      return {.validateNode = true, .validateChildren = false};
-    if (cursiv::ast_cast<ws::ast::Entity>(&node) == nullptr)
-      return cursiv::kValidateEachNode;
-    return {.validateNode = !skipEntity, .validateChildren = !skipUnderEntity};
+    return
+        [this](
+            const cursiv::AstNode& node) -> cursiv::ValidateSingleNodeOptions {
+          ++optionsAsked;
+          if (cancelOnOptions != nullptr) cancelOnOptions->request_stop();
+          if (skipUnderPackage &&
+              cursiv::ast_cast<ws::ast::PackageDeclaration>(&node))
+            return {.validateChildren = false};
+          if (!cursiv::ast_cast<ws::ast::Entity>(&node)) return {};
+          return {.validateNode = !skipEntity,
+                  .validateChildren = !skipUnderEntity};
+        };
   }
 };
 
@@ -166,7 +175,7 @@ struct World {
                           const cursiv::BuildOptions& options = {}) const {
     cursiv::Document* const document = add(uri, std::move(text));
     cursiv::Document* const set[] = {document};
-    shared.documentBuilder->build(set, options);
+    shared.documentBuilder->build(set, cursiv::kNoCancel, options);
     return document;
   }
 
@@ -175,12 +184,10 @@ struct World {
       const cursiv::ValidationOptions& options = {}) const {
     std::vector<cursiv::Diagnostic> diagnostics;
     language->documentValidator->validateDocument(document, diagnostics,
-                                                  options, {});
+                                                  cursiv::kNoCancel, options);
     return diagnostics;
   }
 };
-
-using Registry = cursiv::ValidationRegistry;
 
 const cursiv::Diagnostic* find_code(
     const std::vector<cursiv::Diagnostic>& diagnostics, std::string_view code) {
@@ -205,14 +212,10 @@ constexpr std::string_view kSource =
 // AstNode filing is every node.
 void dispatch_follows_the_family_and_exact_stays_exact() {
   World world;
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onType>(world.validator));
-  world.registry->registerCheck(
-      Registry::makeExactValidationCheck<&TestValidator::onExactType>(
-          world.validator));
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEveryNode>(
-          world.validator));
+  world.registry->registerChecks<&TestValidator::onType>(world.validator);
+  world.registry->registerExactChecks<&TestValidator::onExactType>(
+      world.validator);
+  world.registry->registerChecks<&TestValidator::onEveryNode>(world.validator);
   // Built without the validating phase, so the direct pass below is the only
   // one that ran and the counters count once.
   const cursiv::Document* const document = world.build(
@@ -221,6 +224,47 @@ void dispatch_follows_the_family_and_exact_stays_exact() {
   CHECK(world.validator.typeFamily == 2);  // the DataType and the Entity
   CHECK(world.validator.exactType == 0);
   CHECK(world.validator.everyNode == 4);  // root, two types, one feature
+}
+
+void a_custom_registry_receives_each_method_in_order() {
+  struct Registry final : cursiv::DefaultValidationRegistry {
+    using DefaultValidationRegistry::DefaultValidationRegistry;
+    std::vector<cursiv::ValidationCheckRegistration> checks;
+
+    void registerCheck(cursiv::ValidationCheckRegistration check,
+                       const cursiv::ValidationCategory* category) override {
+      CHECK(category == &cursiv::kSlow);
+      checks.push_back(std::move(check));
+    }
+  };
+  struct Checks : TestValidator {
+    mutable cursiv::CancellationToken received;
+    void interruptible(const ws::ast::Entity&, cursiv::ValidationAcceptor&,
+                       const cursiv::CancellationToken& token) const noexcept {
+      received = token;
+    }
+  };
+  const Checks validator;
+  World world;
+  Registry registry(*world.language);
+  cursiv::ValidationRegistry& api = registry;
+  api.registerChecks<&Checks::onType, &Checks::interruptible>(validator,
+                                                              &cursiv::kSlow);
+  api.registerExactChecks<&Checks::onExactType>(validator, &cursiv::kSlow);
+  CHECK(registry.checks.size() == 3);
+  if (registry.checks.size() != 3) return;
+  const auto* type = &cursiv::kAstTypeTag<ws::ast::Type>;
+  CHECK(registry.checks[0].target == type && !registry.checks[0].exactTypeOnly);
+  CHECK(registry.checks[1].target == &cursiv::kAstTypeTag<ws::ast::Entity>);
+  CHECK(registry.checks[2].target == type && registry.checks[2].exactTypeOnly);
+
+  const auto discard = [](cursiv::Diagnostic&&) {};
+  const auto* doc = world.add("file:///a.ws", "");
+  cursiv::ValidationAcceptor accept(discard, *doc, "test");
+  cursiv::CancellationTokenSource source;
+  ws::ast::Entity entity;
+  registry.checks[1].check(entity, accept, source.get_token());
+  CHECK(validator.received == source.get_token());
 }
 
 void an_unknown_check_target_is_refused() {
@@ -286,10 +330,12 @@ void a_wide_family_files_in_linear_time() {
   cursiv::AstNode node;
   for (const cursiv::AstTypeTag* const tag : family) {
     node.type = tag;
-    registry.runChecks(node, accept, {}, cursiv::kNoCancel);
+    cursiv::AstNode* row[] = {&node};
+    registry.runChecks(row, accept, {}, cursiv::kNoCancel);
   }
   node.type = &cursiv::kAstTypeTag<ws::ast::Entity>;
-  registry.runChecks(node, accept, {}, cursiv::kNoCancel);
+  cursiv::AstNode* row[] = {&node};
+  registry.runChecks(row, accept, {}, cursiv::kNoCancel);
   CHECK(ran == family.size());
 }
 
@@ -303,9 +349,8 @@ void the_node_hook_takes_a_node_or_its_subtree_out() {
     validator->skipEntity = skipEntity;
     validator->skipUnderEntity = skipUnderEntity;
     world.language->documentValidator = std::move(validator);
-    world.registry->registerCheck(
-        Registry::makeValidationCheck<&TestValidator::onEveryNode>(
-            world.validator));
+    world.registry->registerChecks<&TestValidator::onEveryNode>(
+        world.validator);
     const cursiv::Document* const document = world.build(
         "file:///a.ws", std::string(kSource), cursiv::BuildOptions{false, {}});
     (void)world.validate(*document);
@@ -322,12 +367,10 @@ void the_node_hook_takes_a_node_or_its_subtree_out() {
 // built-in half, `kBuiltIn` alone runs only that half, empty runs everything.
 void a_category_names_who_runs() {
   World world;
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEntity>(world.validator),
-      &cursiv::kFast);
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onFeature>(world.validator),
-      &cursiv::kSlow);
+  world.registry->registerChecks<&TestValidator::onEntity>(world.validator,
+                                                           &cursiv::kFast);
+  world.registry->registerChecks<&TestValidator::onFeature>(world.validator,
+                                                            &cursiv::kSlow);
   const cursiv::Document* const document =
       world.build("file:///a.ws", "datatype String\nentity A { x : Broken }\n");
 
@@ -337,6 +380,20 @@ void a_category_names_who_runs() {
   CHECK(find_message(diagnostics, "entity seen") != nullptr);
   CHECK(find_message(diagnostics, "feature seen") == nullptr);
   CHECK(find_code(diagnostics, cursiv::kLinkingError) == nullptr);  // gated too
+
+  const cursiv::ValidationCategory* const repeated[] = {&cursiv::kFast,
+                                                        &cursiv::kFast};
+  diagnostics = world.validate(*document, {.categories = repeated});
+  CHECK(diagnostics.size() == 1);
+  CHECK(find_message(diagnostics, "entity seen") != nullptr);
+
+  const cursiv::ValidationCategory* const both[] = {&cursiv::kSlow,
+                                                    &cursiv::kFast};
+  diagnostics = world.validate(*document, {.categories = both});
+  CHECK(diagnostics.size() == 2);
+  CHECK(find_message(diagnostics, "entity seen") != nullptr);
+  CHECK(find_message(diagnostics, "feature seen") != nullptr);
+  CHECK(find_code(diagnostics, cursiv::kLinkingError) == nullptr);
 
   const cursiv::ValidationCategory* const slowOnly[] = {&cursiv::kSlow};
   diagnostics = world.validate(*document, {.categories = slowOnly});
@@ -366,13 +423,23 @@ void absent_categories_skip_the_node_walk() {
   auto validator = std::make_unique<SelectiveValidator>(*world.language);
   const auto* measured = validator.get();
   world.language->documentValidator = std::move(validator);
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEveryNode>(world.validator),
-      &cursiv::kSlow);
-  const auto* document = world.build(
-      "file:///a.ws", std::string(kSource), cursiv::BuildOptions{false, {}});
+  world.registry->registerChecks<&TestValidator::onEveryNode>(world.validator,
+                                                              &cursiv::kSlow);
+  const auto* document = world.build("file:///a.ws", std::string(kSource),
+                                     cursiv::BuildOptions{false, {}});
   const cursiv::ValidationCategory* const fastOnly[] = {&cursiv::kFast};
   (void)world.validate(*document, {.categories = fastOnly});
+  CHECK(measured->optionsAsked == 0);
+  CHECK(world.validator.everyNode == 0);
+  int hooks = 0;
+  const auto count = [&](const cursiv::Document&, cursiv::ValidationAcceptor&,
+                         const cursiv::CancellationToken&) { ++hooks; };
+  world.registry->registerBeforeDocument(count);
+  world.registry->registerAfterDocument(count);
+  CHECK(world.registry->checkCount(fastOnly) == 0);
+  CHECK(world.registry->checkCount() == 1);
+  (void)world.validate(*document, {.categories = fastOnly});
+  CHECK(hooks == 2);
   CHECK(measured->optionsAsked == 0);
   CHECK(world.validator.everyNode == 0);
   (void)world.validate(*document);
@@ -387,14 +454,13 @@ void node_options_are_interruptible() {
   cursiv::CancellationTokenSource cancellation;
   validator->cancelOnOptions = &cancellation;
   world.language->documentValidator = std::move(validator);
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEveryNode>(world.validator));
-  const auto* document = world.build(
-      "file:///a.ws", std::string(kSource), cursiv::BuildOptions{false, {}});
+  world.registry->registerChecks<&TestValidator::onEveryNode>(world.validator);
+  const auto* document = world.build("file:///a.ws", std::string(kSource),
+                                     cursiv::BuildOptions{false, {}});
   std::vector<cursiv::Diagnostic> diagnostics;
   CHECK(support::throws<cursiv::OperationCancelled>([&] {
     world.language->documentValidator->validateDocument(
-        *document, diagnostics, {}, cancellation.get_token());
+        *document, diagnostics, cancellation.get_token());
   }));
   CHECK(measured->optionsAsked == 1);
   CHECK(world.validator.everyNode == 0);
@@ -406,8 +472,7 @@ void nested_pruning_preserves_checks_on_siblings() {
   validator->skipUnderPackage = true;
   validator->skipEntity = true;
   world.language->documentValidator = std::move(validator);
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEveryNode>(world.validator));
+  world.registry->registerChecks<&TestValidator::onEveryNode>(world.validator);
   const auto* document = world.build(
       "file:///a.ws",
       "datatype String package P { package Q { entity A { x : String } } "
@@ -422,10 +487,8 @@ void nested_pruning_preserves_checks_on_siblings() {
 void built_in_is_refused_at_registration() {
   World world;
   CHECK(support::throws<cursiv::ValidationRegistrationError>([&] {
-    world.registry->registerCheck(
-        Registry::makeValidationCheck<&TestValidator::onEntity>(
-            world.validator),
-        &cursiv::kBuiltIn);
+    world.registry->registerChecks<&TestValidator::onEntity>(world.validator,
+                                                             &cursiv::kBuiltIn);
   }));
 
   CHECK(support::throws<cursiv::ValidationRegistrationError>([&] {
@@ -456,8 +519,7 @@ void hooks_run_around_the_walk() {
         world.validator.events.emplace_back("slow-before");
       },
       &cursiv::kSlow);
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEntity>(world.validator));
+  world.registry->registerChecks<&TestValidator::onEntity>(world.validator);
   const cursiv::Document* const document =
       world.build("file:///a.ws", std::string(kSource));
 
@@ -482,8 +544,7 @@ void hooks_run_around_the_walk_with_no_ast() {
                const cursiv::CancellationToken&) {
         world.validator.events.emplace_back("after");
       });
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEntity>(world.validator));
+  world.registry->registerChecks<&TestValidator::onEntity>(world.validator);
   cursiv::Document* const document =
       world.build("file:///a.ws", std::string(kSource));
   document->parseResult.value = nullptr;
@@ -498,11 +559,8 @@ void hooks_run_around_the_walk_with_no_ast() {
 // and an observation at the sink, and every other check still runs.
 void a_crashing_check_costs_itself_not_the_pass() {
   World world;
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onDataTypeCrash>(
-          world.validator));
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEntity>(world.validator));
+  world.registry->registerChecks<&TestValidator::onDataTypeCrash,
+                                 &TestValidator::onEntity>(world.validator);
   const cursiv::Document* const document =
       world.build("file:///a.ws", std::string(kSource));
   world.sink->seen.clear();
@@ -530,8 +588,7 @@ void a_crashing_hook_costs_itself_not_the_pass() {
                                             const cursiv::CancellationToken&) {
     throw std::runtime_error("hook crashed");
   });
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEntity>(world.validator));
+  world.registry->registerChecks<&TestValidator::onEntity>(world.validator);
   const cursiv::Document* const document =
       world.build("file:///a.ws", std::string(kSource));
   world.sink->seen.clear();
@@ -565,9 +622,8 @@ void a_crash_says_what_was_running() {
                                            const cursiv::CancellationToken&) {
     throw std::runtime_error("hook after");
   });
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onDataTypeCrash>(
-          world.validator));
+  world.registry->registerChecks<&TestValidator::onDataTypeCrash>(
+      world.validator);
   const cursiv::Document* const document = world.build(
       "file:///a.ws", std::string(kSource), cursiv::BuildOptions{false, {}});
 
@@ -593,9 +649,10 @@ struct Rewording final : cursiv::DefaultValidationRegistry {
                        const cursiv::AstNode* node) const override {
     if (context.ends_with("tear-down of the validation"))
       std::rethrow_exception(failure);
-    accept.accept(node != nullptr ? accept.spanOf(*node) : cursiv::TextRange{},
-                  cursiv::DiagnosticSeverity::Warning,
-                  node != nullptr ? "a check broke" : "a hook broke");
+    accept.diagnostic(
+        node != nullptr ? accept.spanOf(*node) : cursiv::TextRange{},
+        cursiv::DiagnosticSeverity::Warning,
+        node != nullptr ? "a check broke" : "a hook broke");
   }
 };
 
@@ -609,9 +666,8 @@ void a_registry_rewords_what_a_crash_becomes() {
                                             const cursiv::CancellationToken&) {
     throw std::runtime_error("hook before");
   });
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onDataTypeCrash>(
-          world.validator));
+  world.registry->registerChecks<&TestValidator::onDataTypeCrash>(
+      world.validator);
   const cursiv::Document* const document = world.build(
       "file:///a.ws", std::string(kSource), cursiv::BuildOptions{false, {}});
 
@@ -689,7 +745,7 @@ void a_provider_rewords_the_shapes_it_overrides() {
   CHECK(published == expected);
 
   cursiv::Document* const broken = world.add("file:///b.ws", "!!");
-  broken->parseResult = world.language->parser->parse("!!");
+  broken->parseResult = world.language->parser->parse("!!", cursiv::kNoCancel);
   broken->parseResult.accepted = false;
   broken->parseResult.diagnostics.clear();
   CHECK(find_message(world.validate(*broken), "left over") != nullptr);
@@ -736,8 +792,7 @@ void the_validator_hooks_take_effect() {
       world.build("file:///a.ws", "datatype String\nentity A { x  String }\n",
                   cursiv::BuildOptions{false, {}});
   CHECK(find_message(world.validate(*document), "after seen") != nullptr);
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEntity>(world.validator));
+  world.registry->registerChecks<&TestValidator::onEntity>(world.validator);
   const cursiv::ValidationCategory* const slowOnly[] = {&cursiv::kSlow};
   CHECK(find_message(world.validate(*document, {.categories = slowOnly}),
                      "after seen") != nullptr);
@@ -754,8 +809,7 @@ void the_validator_hooks_take_effect() {
 // the built-in half's verdicts and skips the checks.
 void the_two_stops_skip_the_checks() {
   World world;
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEntity>(world.validator));
+  world.registry->registerChecks<&TestValidator::onEntity>(world.validator);
 
   const cursiv::Document* const repaired =
       world.build("file:///a.ws", "datatype String\nentity A { x  String }\n");
@@ -773,8 +827,8 @@ void the_two_stops_skip_the_checks() {
   const cursiv::ValidationCategory* const fastOnly[] = {&cursiv::kFast};
   for (const auto* document : {repaired, broken}) {
     diagnostics = world.validate(*document, {.categories = fastOnly,
-                                            .stopAfterParsingErrors = true,
-                                            .stopAfterLinkingErrors = true});
+                                             .stopAfterParsingErrors = true,
+                                             .stopAfterLinkingErrors = true});
     CHECK(find_message(diagnostics, "entity seen") != nullptr);
     CHECK(find_code(diagnostics, cursiv::kLinkingError) == nullptr);
     CHECK(find_code(diagnostics, cursiv::kParseRepaired) == nullptr);
@@ -785,9 +839,8 @@ void the_two_stops_skip_the_checks() {
   CHECK(find_message(diagnostics, "entity seen") != nullptr);
 }
 
-// A broken reference names its text, the class that declares the member, and
-// the member -- a code action reads which reference broke from `data`, never
-// from the prose.
+// A code action reads the failed name, concrete container type and property
+// from the diagnostic data.
 void a_linking_error_names_its_member() {
   World world;
   const cursiv::Document* const document = world.build(
@@ -797,14 +850,12 @@ void a_linking_error_names_its_member() {
       find_code(diagnostics, cursiv::kLinkingError);
   CHECK(error != nullptr);
   CHECK(error->message.find("Missing") != std::string::npos);
-  CHECK(error->data.has_value() && error->data->isObject());
-  const cursiv::JsonValue::Object& data = error->data->object();
-  const auto text = data.find(std::string(cursiv::kLinkingRefText));
-  CHECK(text != data.end() && text->second.string() == "Missing");
-  const auto owner = data.find(std::string(cursiv::kLinkingContainerType));
-  CHECK(owner != data.end() && owner->second.string() == "Feature");
-  const auto property = data.find(std::string(cursiv::kLinkingProperty));
-  CHECK(property != data.end() && property->second.string() == "type");
+  const auto* text = error->dataField(cursiv::kLinkingRefText);
+  CHECK(text && text->string() == "Missing");
+  const auto* owner = error->dataField(cursiv::kLinkingContainerType);
+  CHECK(owner && owner->string() == "Feature");
+  const auto* property = error->dataField(cursiv::kLinkingProperty);
+  CHECK(property && property->string() == "type");
 }
 
 // One diagnostic's fix rows, asked as a request of one.
@@ -812,16 +863,17 @@ cursiv::JsonValue::Array fixes_of(const cursiv::Document& document,
                                   const cursiv::Diagnostic& error) {
   const cursiv::Diagnostic* const one[] = {&error};
   unsigned spelt = 0;
-  return cursiv::detail::spelling_actions(document, one, spelt).front();
+  return cursiv::detail::spelling_actions(document, one, spelt,
+                                          cursiv::kNoCancel)
+      .front();
 }
 
 // The names a row set would write, nearest first.
 std::vector<std::string> names_in(const cursiv::JsonValue::Array& rows) {
   std::vector<std::string> names;
   for (const cursiv::JsonValue& row : rows) {
-    const auto text =
-        row.object().find(std::string(cursiv::detail::kNewTextField));
-    if (text != row.object().end()) names.push_back(text->second.string());
+    if (const auto* text = row.field(cursiv::detail::kNewTextField))
+      names.push_back(text->string());
   }
   return names;
 }
@@ -838,10 +890,10 @@ std::vector<std::string> spellings_of(const cursiv::Document& document,
 // others, or a name too short to compare.
 void a_misspelt_reference_offers_its_neighbours() {
   World world;
-  const cursiv::Document* const near = world.build(
-      "file:///a.ws",
-      "datatype String\ndatatype Stringy\ndatatype Far\n"
-      "entity A { x : Strng }\n");
+  const cursiv::Document* const near =
+      world.build("file:///a.ws",
+                  "datatype String\ndatatype Stringy\ndatatype Far\n"
+                  "entity A { x : Strng }\n");
   std::vector<cursiv::Diagnostic> diagnostics = world.validate(*near);
   const cursiv::Diagnostic* error =
       find_code(diagnostics, cursiv::kLinkingError);
@@ -866,9 +918,9 @@ void a_misspelt_reference_offers_its_neighbours() {
           static_cast<std::int64_t>(near->buildRevision));
   }
 
-  const cursiv::Document* const cased = world.build(
-      "file:///b.ws",
-      "datatype String\ndatatype Strin\nentity B { x : string }\n");
+  const cursiv::Document* const cased =
+      world.build("file:///b.ws",
+                  "datatype String\ndatatype Strin\nentity B { x : string }\n");
   diagnostics = world.validate(*cased);
   // `Stringy` stands in the other document: at one distance, this one first.
   CHECK((spellings_of(*cased, find_code(diagnostics, cursiv::kLinkingError)) ==
@@ -880,8 +932,8 @@ void a_misspelt_reference_offers_its_neighbours() {
   error = find_code(diagnostics, cursiv::kLinkingError);
   CHECK(error != nullptr && spellings_of(*unlike, error).empty());
 
-  const cursiv::Document* const tiny = world.build(
-      "file:///d.ws", "datatype Ab\nentity D { x : Ac }\n");
+  const cursiv::Document* const tiny =
+      world.build("file:///d.ws", "datatype Ab\nentity D { x : Ac }\n");
   diagnostics = world.validate(*tiny);
   error = find_code(diagnostics, cursiv::kLinkingError);
   CHECK(error != nullptr && spellings_of(*tiny, error).empty());
@@ -907,8 +959,8 @@ void the_validation_looks_up_no_neighbour() {
   auto counting = std::make_unique<Counting>(*world.language);
   const Counting* const scope = counting.get();
   world.language->scopeProvider = std::move(counting);
-  const cursiv::Document* const document = world.build(
-      "file:///a.ws", "datatype String\nentity A { x : Strng }\n");
+  const cursiv::Document* const document =
+      world.build("file:///a.ws", "datatype String\nentity A { x : Strng }\n");
   scope->walks = 0;
   const std::vector<cursiv::Diagnostic> diagnostics = world.validate(*document);
   const cursiv::Diagnostic* const error =
@@ -916,9 +968,7 @@ void the_validation_looks_up_no_neighbour() {
   CHECK(error != nullptr);
   if (error == nullptr) return;
   CHECK(scope->walks == 0);
-  CHECK(error->data.has_value() &&
-        !error->data->object().contains(
-            std::string(cursiv::detail::kDefaultCodeActionsKey)));
+  CHECK(!error->dataField(cursiv::detail::kDefaultCodeActionsKey));
   CHECK(fixes_of(*document, *error).size() == 1);
   CHECK(scope->walks == 1);
 }
@@ -935,20 +985,19 @@ void a_document_broken_everywhere_stops_being_spelt() {
   const std::vector<cursiv::Diagnostic> diagnostics = world.validate(*document);
   std::vector<const cursiv::Diagnostic*> broken;
   for (const cursiv::Diagnostic& d : diagnostics)
-    if (d.data.has_value() && d.data->isObject() &&
-        d.data->object().contains(std::string(cursiv::kLinkingRefText)))
-      broken.push_back(&d);
+    if (d.dataField(cursiv::kLinkingRefText)) broken.push_back(&d);
   unsigned spelt = 0;
   unsigned named = 0;
-  for (const cursiv::JsonValue::Array& rows :
-       cursiv::detail::spelling_actions(*document, broken, spelt))
+  for (const cursiv::JsonValue::Array& rows : cursiv::detail::spelling_actions(
+           *document, broken, spelt, cursiv::kNoCancel))
     if (!names_in(rows).empty()) ++named;
   CHECK(broken.size() == 70);
   CHECK(named == 64);
   // The bound holds over every call of one request: a later call of the same
   // request spells nothing, a request of its own spells the last site too.
   const cursiv::Diagnostic* const last[] = {broken.back()};
-  CHECK(cursiv::detail::spelling_actions(*document, last, spelt)
+  CHECK(cursiv::detail::spelling_actions(*document, last, spelt,
+                                         cursiv::kNoCancel)
             .front()
             .empty());
   CHECK(names_in(fixes_of(*document, *broken.back())).size() == 1);
@@ -1016,9 +1065,10 @@ void a_stop_during_the_scope_walk_ends_it() {
   cursiv::Document* const document = support::add(
       shared, "file:///s.ws", "datatype String\nentity E { f : Strng }\n");
   cursiv::Document* const set[] = {document};
-  shared.documentBuilder->build(set);
+  shared.documentBuilder->build(set, cursiv::kNoCancel);
   std::vector<cursiv::Diagnostic> diagnostics;
-  language.documentValidator->validateDocument(*document, diagnostics, {});
+  language.documentValidator->validateDocument(*document, diagnostics,
+                                               cursiv::kNoCancel);
   std::vector<const cursiv::Diagnostic*> all;
   for (const cursiv::Diagnostic& d : diagnostics) all.push_back(&d);
   armed = true;
@@ -1033,17 +1083,16 @@ void a_stop_during_the_scope_walk_ends_it() {
 // the stop, and with a refusal the syntax error is still reported.
 void a_bound_alone_is_no_parse_fault() {
   World world;
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEntity>(world.validator));
+  world.registry->registerChecks<&TestValidator::onEntity>(world.validator);
   const std::string text = "datatype String\nentity A extends String { }\n";
   cursiv::Document* const document = world.build("file:///a.ws", text);
   CHECK(document->parseResult.diagnostics.empty());
   cursiv::ParseDiagnostic bound;
   bound.kind = cursiv::DiagnosticKind::Bounded;
   document->parseResult.diagnostics.push_back(bound);
-  CHECK(find_message(
-            world.validate(*document, {.stopAfterParsingErrors = true}),
-            "entity seen") != nullptr);
+  CHECK(
+      find_message(world.validate(*document, {.stopAfterParsingErrors = true}),
+                   "entity seen") != nullptr);
   document->parseResult.accepted = false;
   CHECK(find_code(world.validate(*document), cursiv::kSyntaxError) != nullptr);
 }
@@ -1054,7 +1103,8 @@ void a_bound_alone_is_no_parse_fault() {
 void an_unrepaired_parse_is_one_syntax_error() {
   World world;
   cursiv::Document* const document = world.add("file:///a.ws", "!!");
-  document->parseResult = world.language->parser->parse("!!");
+  document->parseResult =
+      world.language->parser->parse("!!", cursiv::kNoCancel);
   // The recovery reads everything, so the silent refusal is staged: the
   // guard exists for a result no engine returns.
   CHECK(document->parseResult.accepted);
@@ -1094,11 +1144,9 @@ void a_never_entered_parse_names_the_whole_document() {
 // that wrote the member, `.keyword` on the spelling.
 void anchors_are_placed_where_the_grammar_wrote() {
   World world;
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEntity>(world.validator));
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEntityKeyword>(
-          world.validator));
+  world.registry->registerChecks<&TestValidator::onEntity>(world.validator);
+  world.registry->registerChecks<&TestValidator::onEntityKeyword>(
+      world.validator);
   const cursiv::Document* const document =
       world.build("file:///a.ws", std::string(kSource));
   const std::vector<cursiv::Diagnostic> diagnostics = world.validate(*document);
@@ -1143,9 +1191,7 @@ void a_deletion_offers_no_quick_fix() {
   if (repaired == nullptr) return;
   CHECK(repaired->message == "Unexpected ')', expecting 'datatype'.");
   CHECK(!repaired->code.has_value());
-  const cursiv::JsonValue::Object& data = repaired->data->object();
-  CHECK(data.find(std::string(cursiv::detail::kDefaultCodeActionsKey)) ==
-        data.end());
+  CHECK(!repaired->dataField(cursiv::detail::kDefaultCodeActionsKey));
 }
 
 // A construct given up keeps the text it read: its fix writes the token it
@@ -1153,7 +1199,7 @@ void a_deletion_offers_no_quick_fix() {
 void a_given_up_construct_keeps_its_text() {
   World world;
   const cursiv::ParseResult colonless = world.language->parser->parse(
-      "datatype String\nentity A { x  String }\n");
+      "datatype String\nentity A { x  String }\n", cursiv::kNoCancel);
   CHECK(!colonless.diagnostics.empty());
   if (colonless.diagnostics.empty()) return;
   const std::string text(kSource);
@@ -1180,21 +1226,16 @@ void a_given_up_construct_keeps_its_text() {
     const cursiv::Diagnostic* const repaired =
         find_code(diagnostics, cursiv::kParseRepaired);
     CHECK(repaired != nullptr);
-    if (repaired == nullptr || !repaired->data.has_value()) return;
+    if (repaired == nullptr) return;
     CHECK(repaired->message == message);
-    const auto rows = repaired->data->object().find(
-        std::string(cursiv::detail::kDefaultCodeActionsKey));
-    CHECK(rows != repaired->data->object().end());
-    if (rows == repaired->data->object().end()) return;
-    CHECK(rows->second.array().size() == 1);
-    for (const cursiv::JsonValue& row : rows->second.array()) {
-      const cursiv::JsonValue::Object& edit = row.object();
-      CHECK(edit.find(std::string(cursiv::detail::kTitleField))
-                ->second.string() == "Insert ':'");
-      CHECK(edit.find(std::string(cursiv::detail::kBeginField))
-                ->second.integer() == end);
-      CHECK(edit.find(std::string(cursiv::detail::kEndField))
-                ->second.integer() == end);
+    const auto* rows =
+        repaired->dataField(cursiv::detail::kDefaultCodeActionsKey);
+    CHECK(rows && rows->isArray() && rows->array().size() == 1);
+    if (!rows || !rows->isArray()) return;
+    for (const cursiv::JsonValue& row : rows->array()) {
+      CHECK(row.field(cursiv::detail::kTitleField)->string() == "Insert ':'");
+      CHECK(row.field(cursiv::detail::kBeginField)->integer() == end);
+      CHECK(row.field(cursiv::detail::kEndField)->integer() == end);
     }
   }
 }
@@ -1208,35 +1249,29 @@ void a_repairs_quick_fix_really_fixes() {
   const cursiv::Diagnostic* const repaired =
       find_code(document->diagnostics, cursiv::kParseRepaired);
   CHECK(repaired != nullptr);
-  CHECK(repaired->data.has_value() && repaired->data->isObject());
-  const cursiv::JsonValue* const rows = [&]() -> const cursiv::JsonValue* {
-    const auto it = repaired->data->object().find(
-        std::string(cursiv::detail::kDefaultCodeActionsKey));
-    return it == repaired->data->object().end() ? nullptr : &it->second;
-  }();
-  CHECK(rows != nullptr && rows->isArray() && !rows->array().empty());
+  if (!repaired) return;
+  const auto* rows =
+      repaired->dataField(cursiv::detail::kDefaultCodeActionsKey);
+  CHECK(rows && rows->isArray() && !rows->array().empty());
+  if (!rows || !rows->isArray() || rows->array().empty()) return;
 
-  // The row applied to the text is a document that parses clean.
-  const cursiv::JsonValue::Object& row = rows->array().front().object();
-  const auto begin =
-      row.find(std::string(cursiv::detail::kBeginField))->second.integer();
-  const auto end =
-      row.find(std::string(cursiv::detail::kEndField))->second.integer();
-  const auto newText =
-      row.find(std::string(cursiv::detail::kNewTextField))->second;
+  const auto& row = rows->array().front();
+  const auto begin = row.field(cursiv::detail::kBeginField)->integer();
+  const auto end = row.field(cursiv::detail::kEndField)->integer();
+  const auto& newText = *row.field(cursiv::detail::kNewTextField);
   std::string fixed = text;
   fixed.replace(static_cast<std::size_t>(begin),
                 static_cast<std::size_t>(end - begin), newText.string());
-  const cursiv::ParseResult reparsed = world.language->parser->parse(fixed);
+  const cursiv::ParseResult reparsed =
+      world.language->parser->parse(fixed, cursiv::kNoCancel);
   CHECK(static_cast<bool>(reparsed) && reparsed.diagnostics.empty());
 }
 
 // Equal offsets keep their emission order when two sorted runs merge.
 void the_answer_comes_back_in_document_order() {
   World world;
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&TestValidator::onEntityUnordered>(
-          world.validator));
+  world.registry->registerChecks<&TestValidator::onEntityUnordered>(
+      world.validator);
   const cursiv::Document* const document =
       world.build("file:///a.ws", "datatype String\nentity A { x : String }\n");
   const std::vector<cursiv::Diagnostic> diagnostics = world.validate(*document);
@@ -1259,10 +1294,13 @@ void large_walk_keeps_its_diagnostics_without_workers() {
     }
     void onEntity(const ws::ast::Entity& node,
                   cursiv::ValidationAcceptor& accept) const {
-      accept.warning(cursiv::TextRange{10, 11},
-                     "first " + std::string(node.name)).code("order");
-      accept.warning(cursiv::TextRange{10, 11},
-                     "second " + std::string(node.name)).code("order");
+      accept
+          .warning(cursiv::TextRange{10, 11}, "first " + std::string(node.name))
+          .code("order");
+      accept
+          .warning(cursiv::TextRange{10, 11},
+                   "second " + std::string(node.name))
+          .code("order");
       accept.hint(node, "name " + std::string(node.name))
           .property<&ws::ast::AbstractElement::name>();
     }
@@ -1271,14 +1309,12 @@ void large_walk_keeps_its_diagnostics_without_workers() {
   for (std::size_t i = 0; i < 1024; ++i)
     text += "entity E" + std::to_string(i) + " { x : String }\n";
   std::vector<cursiv::Diagnostic> serial;
-  for (const std::size_t workers : {0u, 1u, 4u}) {
+  for (const auto workers : kWorkerCounts) {
     World world;
     world.shared.taskScheduler =
         std::make_unique<cursiv::TaskScheduler>(workers);
-    world.registry->registerCheck(
-        Registry::makeValidationCheck<&Check::onRoot>(check));
-    world.registry->registerCheck(
-        Registry::makeValidationCheck<&Check::onEntity>(check));
+    world.registry->registerChecks<&Check::onRoot>(check);
+    world.registry->registerChecks<&Check::onEntity>(check);
     world.registry->registerBeforeDocument(
         [](const auto&, cursiv::ValidationAcceptor& accept, const auto&) {
           for (unsigned i = 0; i < 513; ++i)
@@ -1288,8 +1324,8 @@ void large_walk_keeps_its_diagnostics_without_workers() {
         [](const auto&, cursiv::ValidationAcceptor& accept, const auto&) {
           accept.hint(cursiv::TextRange{10, 11}, "after");
         });
-    const cursiv::Document* const document = world.build(
-        "file:///large.ws", text, cursiv::BuildOptions{false, {}});
+    const cursiv::Document* const document =
+        world.build("file:///large.ws", text, cursiv::BuildOptions{false, {}});
     CHECK(document->parseResult.nodes().size() > 1024);
     std::vector<cursiv::Diagnostic> diagnostics = world.validate(*document);
     constexpr std::size_t nodeDiagnostics = 1 + 3 * 1024;
@@ -1300,11 +1336,10 @@ void large_walk_keeps_its_diagnostics_without_workers() {
     CHECK(diagnostics[513].message == "root");
     CHECK(diagnostics[513 + 1 + 2 * 1024].message == "after");
 
-    if (workers == 1) {
+    if (workers <= 1) {
       struct Walk : cursiv::DefaultDocumentValidator {
         using DefaultDocumentValidator::DefaultDocumentValidator;
         using DefaultDocumentValidator::validateAstNodes;
-        std::string_view getSource() const noexcept override { return {}; }
       } walk(*world.language);
       std::size_t emitted = 0;
       const auto collect = [&](cursiv::Diagnostic&& diagnostic) {
@@ -1312,7 +1347,7 @@ void large_walk_keeps_its_diagnostics_without_workers() {
         ++emitted;
       };
       cursiv::ValidationAcceptor accept(collect, *document, "custom");
-      walk.validateAstNodes(*document, accept, {}, {});
+      walk.validateAstNodes(*document, accept, {}, cursiv::kNoCancel);
       CHECK(emitted == nodeDiagnostics);
     }
     if (workers == 0) {
@@ -1355,8 +1390,7 @@ void a_deep_chain_reports_every_node_in_linear_time() {
   text.append(kDepth, '}');
   World world;
   world.shared.taskScheduler = std::make_unique<cursiv::TaskScheduler>(0);
-  world.registry->registerCheck(
-      Registry::makeValidationCheck<&Check::onPackage>(check));
+  world.registry->registerChecks<&Check::onPackage>(check);
   const cursiv::Document* const document =
       world.add("file:///deep.ws", std::move(text));
   const auto begin = std::chrono::steady_clock::now();
@@ -1379,7 +1413,7 @@ void a_large_walk_honours_the_node_options() {
   std::string text = "datatype String\n";
   for (std::size_t i = 0; i < 1024; ++i)
     text += "entity E" + std::to_string(i) + " { x : String }\n";
-  for (const std::size_t workers : {0u, 4u}) {
+  for (const auto workers : kWorkerCounts) {
     World world;
     world.shared.taskScheduler =
         std::make_unique<cursiv::TaskScheduler>(workers);
@@ -1387,8 +1421,7 @@ void a_large_walk_honours_the_node_options() {
     validator->skipEntity = true;
     validator->skipUnderEntity = true;
     world.language->documentValidator = std::move(validator);
-    world.registry->registerCheck(
-        Registry::makeValidationCheck<&Check::onNode>(check));
+    world.registry->registerChecks<&Check::onNode>(check);
     const cursiv::Document* const document =
         world.build("file:///large.ws", text, cursiv::BuildOptions{false, {}});
     CHECK(world.validate(*document).size() == 2);  // the root and the type
@@ -1404,6 +1437,7 @@ void run() {
   node_options_are_interruptible();
   nested_pruning_preserves_checks_on_siblings();
   dispatch_follows_the_family_and_exact_stays_exact();
+  a_custom_registry_receives_each_method_in_order();
   an_unknown_check_target_is_refused();
   a_wide_family_files_in_linear_time();
   the_node_hook_takes_a_node_or_its_subtree_out();
@@ -1461,8 +1495,8 @@ struct Disk {
     auto disk = std::make_unique<cursiv::MemoryFileSystemProvider>();
     files = disk.get();
     return cursiv::createLanguage<ws::WorkspaceCoreServices,
-                                   ws::WorkspaceSharedCoreServices,
-                                   ws::install_core_module>(std::move(disk));
+                                  ws::WorkspaceSharedCoreServices,
+                                  ws::install_core_module>(std::move(disk));
   }
 
   void write(const std::vector<std::pair<std::string, std::string>>& written) {
@@ -1471,7 +1505,7 @@ struct Disk {
       files->addFile(uri, text);
       uris.emplace_back(uri);
     }
-    services.shared->documentBuilder->update(uris, {});
+    services.shared->documentBuilder->update(uris, {}, cursiv::kNoCancel);
   }
 
   [[nodiscard]] std::size_t cycles(std::string_view uri) const {
@@ -1611,8 +1645,8 @@ struct CountingGrammar final : cursiv::Grammar {
   std::string_view recordRule(const cursiv::CstNode&) const noexcept override {
     return {};
   }
-  std::string_view recordProperty(const cursiv::CstNode&) const
-      noexcept override {
+  std::string_view recordProperty(
+      const cursiv::CstNode&) const noexcept override {
     return {};
   }
   std::span<const std::string_view> terminalSpellings(
@@ -1655,8 +1689,8 @@ struct Fixture {
   cursiv::Document document;
 
   explicit Fixture(std::uint32_t pairs)
-      : document(cursiv::TextDocument::create(
-            "file:///anchors", "anchors", 0, repeated_pairs(pairs * 2))) {
+      : document(cursiv::TextDocument::create("file:///anchors", "anchors", 0,
+                                              repeated_pairs(pairs * 2))) {
     cursiv::Cst cst(document.textDocument().getText());
     cursiv::CstRun& run = cursiv::CstBuilder(cst).stream();
     const auto fill = [&](cursiv::AstNode& node, std::uint32_t begin) {
@@ -1700,8 +1734,8 @@ void indexed_anchors_reuse_their_collections() {
     CHECK(fixture.grammar.literals <= pairs * 2);
     check_span(accept.propertySpan(fixture.first, "items", pairs * 4),
                pairs * 2 - 1, pairs * 2);
-    check_span(accept.keywordSpan(fixture.first, "x", pairs * 4),
-               pairs * 2 - 2, pairs * 2 - 1);
+    check_span(accept.keywordSpan(fixture.first, "x", pairs * 4), pairs * 2 - 2,
+               pairs * 2 - 1);
   }
 }
 
@@ -1764,10 +1798,14 @@ void related_nodes_use_their_own_documents_cst() {
   cursiv::ValidationAcceptor accept(collect, source.document, "anchors");
   check_span(accept.spanOf(target.second), 16, 32);
   accept.error(source.first, "duplicate")
-      .relatedInformation(target.second, "other declaration", "file:///other");
+      .relatedInformation(target.second, "other declaration", "file:///other")
+      .relatedInformation(
+          {{"file:///a", "first", {2, 3}}, {"file:///b", "second", {4, 5}}});
   CHECK(diagnostics.size() == 1);
-  CHECK(diagnostics.front().relatedInformation.size() == 1);
-  const auto& related = diagnostics.front().relatedInformation.front();
+  const auto& rows = diagnostics.front().details.read().relatedInformation;
+  CHECK(rows.size() == 3);
+  CHECK(rows.back().message == "second");
+  const auto& related = rows.front();
   CHECK(related.uri == "file:///other");
   CHECK(related.range.begin == 16 && related.range.end == 32);
   check_span(accept.propertySpan(target.second, "items", 1), 17, 18);
@@ -1817,6 +1855,14 @@ void moved_builder_keeps_its_owned_message_and_emits_once() {
   CHECK(diagnostics.front().range.end == 4);
   CHECK(diagnostics.front().code == "moved");
   CHECK(diagnostics.front().source == "owned");
+
+  std::string borrowed = expected;
+  {
+    auto pending = accept.information({1, 2}, borrowed);
+    CHECK(borrowed == expected);
+    borrowed.clear();
+  }
+  CHECK(diagnostics.size() == 2 && diagnostics.back().message == expected);
 }
 
 void assigning_an_enriched_builder_emits_each_pending_value_once() {
@@ -1831,19 +1877,21 @@ void assigning_an_enriched_builder_emits_each_pending_value_once() {
   const std::string related(80, 'r');
   const std::string payload(80, 'p');
   {
-    auto pending = accept.warning(cursiv::TextRange{6, 4}, std::string(message));
+    auto pending =
+        accept.warning(cursiv::TextRange{6, 4}, std::string(message));
     pending.code("enriched", std::string_view(description))
         .tags({cursiv::DiagnosticTag::Unnecessary,
                cursiv::DiagnosticTag::Deprecated})
         .relatedInformation(cursiv::TextRange{1, 3}, related, "file:///related")
         .data(cursiv::JsonValue(payload));
-    auto previous = accept.error(cursiv::TextRange{1, 2}, "previous");
-    previous.code(std::int64_t{7});
+    auto previous = accept.error({1, 2}, {"previous!", 8});
+    previous.code("first", description).code(std::int64_t{7});
     previous = std::move(pending);
     CHECK(diagnostics.size() == 1);
     if (diagnostics.size() != 1) return;
     CHECK(diagnostics.front().message == "previous");
     CHECK(diagnostics.front().code == std::int64_t{7});
+    CHECK(!diagnostics.front().details.read().codeDescription);
     auto moved = std::move(previous);
     auto& same = moved;
     moved = std::move(same);
@@ -1857,31 +1905,44 @@ void assigning_an_enriched_builder_emits_each_pending_value_once() {
   CHECK(next.range.begin == 6 && next.range.end == 6);
   CHECK(next.source == "moves");
   CHECK(next.code == "enriched");
-  CHECK(next.codeDescription == description);
+  const auto& details = next.details.read();
+  CHECK(details.codeDescription == description);
   const std::vector<cursiv::DiagnosticTag> tags{
       cursiv::DiagnosticTag::Unnecessary, cursiv::DiagnosticTag::Deprecated};
-  CHECK(next.tags == tags);
-  CHECK(next.relatedInformation.size() == 1);
-  if (next.relatedInformation.size() == 1) {
-    const auto& other = next.relatedInformation.front();
+  CHECK(details.tags == tags);
+  CHECK(details.relatedInformation.size() == 1);
+  if (details.relatedInformation.size() == 1) {
+    const auto& other = details.relatedInformation.front();
     CHECK(other.uri == "file:///related");
     CHECK(other.message == related);
     CHECK(other.range.begin == 1 && other.range.end == 3);
   }
-  CHECK(next.data.has_value() && next.data->isString());
-  if (next.data.has_value() && next.data->isString())
-    CHECK(next.data->string() == payload);
+  CHECK(details.data && details.data->isString() &&
+        details.data->string() == payload);
+
+  auto copy = next;
+  copy.details.edit().tags.clear();
+  CHECK(details.tags == tags);
+  CHECK(copy.details.read().tags.empty());
+  copy = next;
+  setDataCode(copy, "replacement");
+  CHECK(dataCode(copy) == "replacement");
+  CHECK(details.data && details.data->isString());
+  copy = cursiv::Diagnostic{};
+  CHECK(!copy.details.read().data);
+  CHECK(copy.details.read().relatedInformation.empty());
 }
 
 void completed_batches_keep_their_storage_and_source() {
   Fixture fixture(2);
-  std::vector<std::vector<cursiv::Diagnostic>> batches(3), collected;
+  cursiv::ValidationAcceptor::Batches batches(3), collected;
   batches.front().emplace_back().source = "worker";
   batches.back().emplace_back();
   const auto* first = batches.front().data();
   const auto* last = batches.back().data();
   const auto unexpected = [](cursiv::Diagnostic&&) { CHECK(false); };
-  cursiv::ValidationAcceptor bulk(unexpected, fixture.document, "outer", collected);
+  cursiv::ValidationAcceptor bulk(unexpected, fixture.document, "outer",
+                                  &collected);
   bulk.acceptBatches(std::move(batches));
   CHECK(collected.size() == 2);
   if (collected.size() != 2) return;
@@ -1889,7 +1950,9 @@ void completed_batches_keep_their_storage_and_source() {
   CHECK(collected.back().data() == last);
 
   std::vector<std::string_view> sources;
-  const auto keep = [&](cursiv::Diagnostic&& d) { sources.push_back(d.source); };
+  const auto keep = [&](cursiv::Diagnostic&& d) {
+    sources.push_back(d.source);
+  };
   cursiv::ValidationAcceptor single(keep, fixture.document, "outer");
   single.acceptBatches(std::move(collected));
   CHECK((sources == std::vector<std::string_view>{"worker", ""}));
@@ -1945,7 +2008,7 @@ namespace {
 // Without a requested kind, use the first repair.
 std::string message_for(const cursiv::Parser& engine, std::string_view text,
                         std::optional<cursiv::DiagnosticKind> kind) {
-  const cursiv::ParseResult result = engine.parse(text);
+  const cursiv::ParseResult result = engine.parse(text, cursiv::kNoCancel);
   for (const cursiv::ParseDiagnostic& d : result.cst().diagnostics()) {
     if (kind && d.kind != *kind) continue;
     return cursiv::DefaultParserErrorMessageProvider{}.buildMessage(
@@ -1983,9 +2046,10 @@ void a_repair_reports_a_bound_that_stops_competing_readings() {
     std::string text = "series:0";
     for (unsigned i = 1; i < count; ++i) text += ",1";
     text += '.';
-    const auto parsed = engine->parse(text);
-    const auto bounded = std::ranges::find(parsed.diagnostics, cursiv::DiagnosticKind::Bounded,
-                                           &cursiv::ParseDiagnostic::kind);
+    const auto parsed = engine->parse(text, cursiv::kNoCancel);
+    const auto bounded =
+        std::ranges::find(parsed.diagnostics, cursiv::DiagnosticKind::Bounded,
+                          &cursiv::ParseDiagnostic::kind);
     CHECK((bounded != parsed.diagnostics.end()) == (count == 1500));
     if (bounded != parsed.diagnostics.end()) CHECK(bounded->begin == 7);
   }
@@ -2003,6 +2067,27 @@ void an_unwound_token_matching_the_expectation_is_not_echoed_twice() {
   CHECK(message == "Expecting NUM.");
 }
 
+// A terminal spelled by words is not named when the found text is one of them.
+void a_token_spelled_by_a_named_terminal_is_not_echoed() {
+  namespace g = tmsg::generated::MessageG;
+  const auto engine = g::createParser();
+  const auto& grammar = engine->getGrammar();
+  cursiv::ParseDiagnostic d;
+  d.kind = cursiv::DiagnosticKind::Deleted;
+  d.begin = 6;
+  d.end = 7;
+  for (std::uint16_t t = 0; t < g::kTables.terminalCount; ++t)
+    if (grammar.terminalName(t) == "SIGN") d.element = t;
+  CHECK(grammar.terminalName(d.element) == "SIGN");
+  const cursiv::DefaultParserErrorMessageProvider messages;
+  CHECK(messages.buildMessage(grammar, d, "sign: < > ;") == "Unexpected '<'.");
+  // Past the spellings a message names, and in another letter case.
+  CHECK(messages.buildMessage(grammar, d, "sign: ~ ;") == "Unexpected '~'.");
+  d.end = 9;
+  CHECK(messages.buildMessage(grammar, d, "sign: SGN ;") ==
+        "Unexpected 'SGN'.");
+}
+
 // Past 24 bytes the quote is cut back to a lead byte, never through a
 // multi-byte character's continuation bytes.
 void a_long_deletion_does_not_split_a_multibyte_character() {
@@ -2015,8 +2100,7 @@ void a_long_deletion_does_not_split_a_multibyte_character() {
 
 void quotes_trim_before_shortening_and_flatten_line_breaks() {
   const std::string_view breaks = " \t\r\na\nb\tc\rd\fe\vf  \n";
-  CHECK(deleted_over(breaks, 0, breaks.size()) ==
-        "Unexpected 'a b c d e f'.");
+  CHECK(deleted_over(breaks, 0, breaks.size()) == "Unexpected 'a b c d e f'.");
   const std::string tail = "short" + std::string(100000, ' ');
   CHECK(deleted_over(tail, 0, tail.size()) == "Unexpected 'short'.");
   const std::string blanks = "x" + std::string(100000, ' ');
@@ -2083,6 +2167,7 @@ void run() {
   a_tight_region_deletion_still_names_the_expectation();
   a_repair_reports_a_bound_that_stops_competing_readings();
   an_unwound_token_matching_the_expectation_is_not_echoed_twice();
+  a_token_spelled_by_a_named_terminal_is_not_echoed();
   a_long_deletion_does_not_split_a_multibyte_character();
   quotes_trim_before_shortening_and_flatten_line_breaks();
   a_refused_indentation_says_so();

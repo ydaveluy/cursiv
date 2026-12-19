@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "cursiv/text/Position.hpp"
@@ -41,22 +42,12 @@ class TextDocument {
   // itself, which is what makes a document non-copyable.
   TextDocument(const TextDocument&) = delete;
   TextDocument& operator=(const TextDocument&) = delete;
-  TextDocument(TextDocument&& o) noexcept
-      : _uri(std::move(o._uri)),
-        _languageId(std::move(o._languageId)),
-        _version(o._version),
-        _text(std::move(o._text)),
-        _lineStarts(std::move(o._lineStarts)),
-        _nonAsciiLines(std::move(o._nonAsciiLines)),
-        _malformedLines(std::move(o._malformedLines)),
-        _marks(std::move(o._marks)),
-        _lineIndexReady(o._lineIndexReady.load(std::memory_order_relaxed)) {
-    o.setText({});
-  }
+  TextDocument(TextDocument&& o) noexcept { *this = std::move(o); }
   TextDocument& operator=(TextDocument&& o) noexcept;
 
   // The URI, optional language ID and client version. Disk content starts at
-  // version 0. Text longer than `kMaxDocument` bytes throws `std::overflow_error`.
+  // version 0. Text longer than `kMaxDocument` bytes throws
+  // `std::overflow_error`.
   [[nodiscard]] static TextDocument create(std::string uri,
                                            std::string languageId,
                                            std::int64_t version,
@@ -124,7 +115,6 @@ class TextDocument {
   };
 
  private:
-
   void setText(std::string text);
   // Replaces `[from, to)` in place; a failure leaves the text as it was. A
   // built index is patched.
@@ -139,11 +129,10 @@ class TextDocument {
     return static_cast<TextOffset>(_text.size());
   }
 
-  // Count UTF-16 units up to `to` and advance `from` to the next decoding
-  // boundary. A scalar outside the BMP counts two, an ill-formed subpart one
-  // U+FFFD. The boundary can be past `to` when it lies inside a subpart.
-  [[nodiscard]] std::uint32_t advanceUtf16(TextOffset& from, TextOffset to,
-                                         bool wellFormed) const noexcept;
+  // Stop at the first decoding boundary reaching the byte or UTF-16 limit.
+  [[nodiscard]] std::uint32_t advanceUtf16(
+      TextOffset& from, TextOffset to, bool wellFormed,
+      std::uint32_t limit = UINT32_MAX) const noexcept;
 
   // Where a block of a long line that is not ASCII starts decoding, and the
   // line's column there: a column is counted from the last mark before it.
@@ -164,7 +153,8 @@ class TextDocument {
   // run on many threads, hence the mutex.
   void ensureLineIndex() const;
   // Scan from a line start to the next unchanged line or, when last, EOF.
-  // Append subsequent starts and record non-ASCII and malformed lines from bit 0.
+  // Append subsequent starts and record non-ASCII and malformed lines from bit
+  // 0.
   void scanLines(TextOffset from, TextOffset to, bool last,
                  std::vector<TextOffset>& starts,
                  std::vector<std::uint64_t>& nonAscii,

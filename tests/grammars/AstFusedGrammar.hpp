@@ -5,10 +5,10 @@
 
 #include <string_view>
 
-#include "cursiv/grammar/GrammarSpec.hpp"
-#include "cursiv/syntax-tree/AstNode.hpp"
 #include "IdentityGrammar.hpp"
 #include "MemConvGrammar.hpp"
+#include "cursiv/grammar/GrammarSpec.hpp"
+#include "cursiv/syntax-tree/AstNode.hpp"
 
 namespace tfused {
 
@@ -54,9 +54,9 @@ struct Base : cursiv::GrammarSpec {
   // These inline creations have the same type as their parent. A reference
   // already keeps their writes apart; spelling its body here must do so too.
   struct InlineNode
-      : rule<create<ast::Node>(assign<&ast::Node::child>(create<ast::Node>(
-            assign<&ast::Node::child>(create<ast::Node>(
-                assign<&ast::Node::name>(ref<ID>))))))> {};
+      : rule<create<ast::Node>(assign<&ast::Node::child>(
+            create<ast::Node>(assign<&ast::Node::child>(
+                create<ast::Node>(assign<&ast::Node::name>(ref<ID>))))))> {};
   struct InlineText
       : rule<create<ast::Node>(assign<&ast::Node::child>(
             create<ast::Node>(assign<&ast::Node::alias>(ref<ID>))))> {};
@@ -71,21 +71,19 @@ struct Base : cursiv::GrammarSpec {
       : rule<create<ast::Node>(option(assign<&ast::Node::child>(
             create<ast::Node>(assign<&ast::Node::name>(ref<ID>)))))> {};
   struct InlineNullable
-      : rule<create<ast::Node>(assign<&ast::Node::child>(create<ast::Node>(
-            option(assign<&ast::Node::name>(ref<ID>)))))> {};
-  struct InlineRegion
-      : rule<create<ast::Node>(
-            tight(assign<&ast::Node::child>(create<ast::Node>(
-                assign<&ast::Node::name>(ref<ID>) + lit<":"> +
-                assign<&ast::Node::alias>(ref<ID>)))) +
-            lit<";">)> {};
+      : rule<create<ast::Node>(assign<&ast::Node::child>(
+            create<ast::Node>(option(assign<&ast::Node::name>(ref<ID>)))))> {};
+  struct InlineRegion : rule<create<ast::Node>(
+                            tight(assign<&ast::Node::child>(create<ast::Node>(
+                                assign<&ast::Node::name>(ref<ID>) + lit<":"> +
+                                assign<&ast::Node::alias>(ref<ID>)))) +
+                            lit<";">)> {};
   struct InlineNests
       : rule<create<ast::Node>(assign<&ast::Node::child>(create<ast::Node>(
             assign<&ast::Node::name>(ref<ID>) +
             many(nest<ast::Wrap, &ast::Wrap::inner>(lit<"!">)))))> {};
-  struct Commit
-      : rule<(kw<"COMMIT"> | flag<&ast::Node::flagged>(kw<"END">)) +
-             option(kw<"TRANSACTION">)> {};
+  struct Commit : rule<(kw<"COMMIT"> | flag<&ast::Node::flagged>(kw<"END">)) +
+                       option(kw<"TRANSACTION">)> {};
   struct CommitAlias : rule<ref<Commit>> {};
   struct CommitHolder
       : rule<create<ast::Node>(assign<&ast::Node::child>(ref<CommitAlias>))> {};
@@ -96,16 +94,18 @@ struct Base : cursiv::GrammarSpec {
       : rule<create<ast::Node>(assign<&ast::Node::child>(ref<Alias2>))> {};
   struct AppendOnce
       : rule<create<ast::Node>(append<&ast::Node::texts>(ref<Text2>))> {};
-  struct AppendSequence
-      : rule<create<ast::Node>(append<&ast::Node::texts>(ref<Text2>) + lit<","> +
+  struct AppendSequence : rule<create<ast::Node>(
+                              append<&ast::Node::texts>(ref<Text2>) + lit<","> +
                               append<&ast::Node::texts>(ref<Text2>))> {};
   struct AppendMany
       : rule<create<ast::Node>(many(append<&ast::Node::texts>(ref<Text2>)))> {};
   struct AppendOption
-      : rule<create<ast::Node>(option(append<&ast::Node::texts>(ref<Text2>)))> {};
+      : rule<create<ast::Node>(option(append<&ast::Node::texts>(ref<Text2>)))> {
+  };
   struct NodeCommitOption
-      : rule<create<ast::Node>(option(commit(
-            lit<"+">, assign<&ast::Node::child>(ref<Alias2>))))> {};
+      : rule<create<ast::Node>(
+            option(commit(lit<"+">, assign<&ast::Node::child>(ref<Alias2>))))> {
+  };
   struct Root
       : rule<(kw<"$a"> + ref<Bang>) | (kw<"$b"> + ref<NamedBang>) |
              (kw<"$e"> + ref<NamedBangs>) | (kw<"$n"> + ref<InlineNode>) |
@@ -122,8 +122,8 @@ struct Base : cursiv::GrammarSpec {
 };
 
 struct Lr : Base {
-  struct Entry : rule<ref<Base::Root> | ref<tmemconv::G::Root> |
-                      ref<tident::G::S>> {};
+  struct Entry
+      : rule<ref<Base::Root> | ref<tmemconv::G::Root> | ref<tident::G::S>> {};
   using entry = Entry;
 };
 

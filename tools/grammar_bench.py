@@ -7,16 +7,15 @@
 
 `run` measures the `parse+index` stage of each language of a cursiv-grammar
 build, on the inputs its CLI test registers, and of the example languages of a
-Cursiv build, on a generated corpus. It prints the cycles per byte of each
-grammar with their mean, standard deviation, minimum and maximum.
+Cursiv build, on a generated corpus. The corpus rate divides total cycles by
+total bytes. The paired geometric mean gives each shared grammar equal weight.
 
 Cycle counts move with the machine's load and with the core, so two builds are
 only compared within one run: `keep` copies the benches of the build to compare
 against, and `run --base` then measures both builds grammar by grammar, one
 right after the other on the same CPU, alternating which goes first. Each side
-keeps its best pass. A change is good when the mean falls, and the deviation
-with it where slow grammars were the target. Run it on an idle machine, and
-give `--base` the build itself to see the noise of a run.
+keeps its best pass. Rebuild both sides and refresh the snapshot whenever
+the measurement code changes. Run on an idle machine.
 """
 
 import argparse
@@ -123,28 +122,33 @@ def per_byte(grammars, counter="cycles"):
     return {name: g[counter] / g["bytes"] for name, g in grammars.items()}
 
 
-def summary(per):
+def summary(grammars):
+    per = per_byte(grammars)
+    cycles = sum(g["cycles"] for g in grammars.values())
+    size = sum(g["bytes"] for g in grammars.values())
     values = list(per.values())
-    return {"mean": statistics.fmean(values),
-            "deviation": statistics.stdev(values) if len(values) > 1 else 0.0,
-            "min": min(values), "least": min(per, key=per.get),
-            "max": max(values), "most": max(per, key=per.get),
-            "median": statistics.median(values),
-            "geomean": math.exp(statistics.fmean(map(math.log, values)))}
+    return per, {
+        "corpus": cycles / size,
+        "deviation": statistics.stdev(values) if len(values) > 1 else 0.0,
+        "min": min(values), "least": min(per, key=per.get),
+        "max": max(values), "most": max(per, key=per.get),
+        "median": statistics.median(values),
+        "geomean": statistics.geometric_mean(values),
+    }
 
 
-ROWS = (("mean", "mean"), ("deviation", "standard deviation"), ("min", "min"),
+ROWS = (("corpus", "total cycles / total bytes"), ("deviation", "standard deviation"), ("min", "min"),
         ("max", "max"), ("median", "median"), ("geomean", "geometric mean"))
 
 
 def report(best, args):
     head = best["head"]
     if "base" not in best:
-        cycles, instructions = per_byte(head), per_byte(head, "instructions")
+        cycles, stats = summary(head)
+        instructions = per_byte(head, "instructions")
         print(f"{'grammar':28s} {'bytes':>9s} {'cycles/B':>10s} {'instr/B':>10s}")
         for name in sorted(cycles, key=cycles.get, reverse=True):
             print(f"{name:28s} {head[name]['bytes']:9d} {cycles[name]:10.2f} {instructions[name]:10.2f}")
-        stats = summary(cycles)
         print(f"\n{len(cycles)} grammars, cycles/B:")
         for key, label in ROWS:
             print(f"  {label:27s} {stats[key]:10.2f}")
@@ -153,16 +157,15 @@ def report(best, args):
     shared = sorted(set(best["base"]) & set(head))
     if not shared:
         sys.exit("the two builds share no grammar")
-    b = per_byte({n: best["base"][n] for n in shared})
-    h = per_byte({n: head[n] for n in shared})
-    before, after = summary(b), summary(h)
+    b, before = summary({n: best["base"][n] for n in shared})
+    h, after = summary({n: head[n] for n in shared})
     print(f"{len(shared)} grammars, cycles/B{'':10s} {'base':>10s} {'head':>10s} {'change':>8s}")
     for key, label in ROWS:
         change = 100 * (after[key] / before[key] - 1) if before[key] else 0.0
         print(f"  {label:27s} {before[key]:10.2f} {after[key]:10.2f} {change:+7.1f}%")
     print(f"  min is {after['least']}, max is {after['most']}")
     ratio = {n: h[n] / b[n] for n in shared}
-    paired = math.exp(statistics.fmean(math.log(r) for r in ratio.values()))
+    paired = statistics.geometric_mean(ratio.values())
     print(f"  grammar by grammar, head costs {100 * (paired - 1):+.1f}% (geometric mean of the ratios)")
     moved = [n for n in shared if abs(ratio[n] - 1) * 100 >= args.threshold]
     for title, names in (("slower", [n for n in moved if ratio[n] > 1]),

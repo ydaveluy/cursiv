@@ -30,13 +30,12 @@ struct Plain : cursiv::GrammarSpec {
   struct Stmt : rule<create<ast::Node>(
                     assign<&ast::Node::name>(ref<ID>) +
                     ((lit<":"> + ref<NEWLINE> + ref<INDENT> +
-                      some(append<&ast::Node::body>(ref<Stmt>)) +
-                      ref<DEDENT>) |
+                      some(append<&ast::Node::body>(ref<Stmt>)) + ref<DEDENT>) |
                      (lit<"["> + some(append<&ast::Node::body>(ref<Item>)) +
                       lit<"]"> + (ref<NEWLINE> | eof)) |
                      (ref<NEWLINE> | eof)))> {};
-  struct Root : rule<create<ast::Node>(
-                    many(append<&ast::Node::body>(ref<Stmt>)))> {};
+  struct Root
+      : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Stmt>)))> {};
   using entry = Root;
   using ignored = list<WS, NL>;
   using hidden = list<COMMENT>;
@@ -52,8 +51,10 @@ namespace folded {
 struct G : cursiv::GrammarSpec {
   struct WS : terminal<some(cr<R"( \t)">)> {};
   struct NEWLINE
-      : terminal<eol + many(many(cr<R"( \t)">) +
-                            option(lit<"#"> + many(cr<R"(^\r\n)">)) + eol)> {};
+      : terminal<eol +
+                 many(many(cr<R"( \t)">) +
+                      option(lit<"#"> + many(cr<R"(^\r\n)">)) + eol) +
+                 option(some(cr<R"( \t)">) + eof)> {};
   struct COMMENT : terminal<lit<"#"> + many(cr<R"(^\r\n)">)> {};
   using INDENT = Plain::INDENT;
   using DEDENT = Plain::DEDENT;
@@ -73,8 +74,24 @@ struct G : cursiv::GrammarSpec {
 };
 }  // namespace folded
 
+namespace carried {
+struct G : cursiv::GrammarSpec {
+  struct NEWLINE : terminal<(lit<"\r\n"> + &lit<"b">) |
+                            (lit<"\r"> + &lit<"c">) | (lit<"\n"> + &lit<"d">)> {
+  };
+  struct NOTE : terminal<through(lit<"/*">, lit<"*/">)> {};
+  using hidden = NOTE;
+  using indent_newline = NEWLINE;
+  static constexpr auto indent_newline_in = ref<NOTE>;
+  struct Root : rule<create<ast::Node>(lit<"a"> + ref<NEWLINE> + cr<"b-d">)> {};
+  using entry = Root;
+};
+}  // namespace carried
+
 namespace repaired {
-inline constexpr auto bracket = [](std::string_view) { return std::string_view("["); };
+inline constexpr auto bracket = [](std::string_view) {
+  return std::string_view("[");
+};
 // Three-byte delimiters can be re-read with two unchanged bytes and one
 // typo. The following statement must still see its own newline and level.
 struct G : cursiv::GrammarSpec {
@@ -91,23 +108,28 @@ struct G : cursiv::GrammarSpec {
                      (lit<"[[["> + some(append<&ast::Node::body>(ref<Item>)) +
                       lit<"]]]"> + (ref<NEWLINE> | eof)) |
                      (ref<NEWLINE> | eof)))> {};
-  struct Root : rule<create<ast::Node>(
-                    many(append<&ast::Node::body>(ref<Stmt>)))> {};
+  struct Root
+      : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Stmt>)))> {};
   // Behind `$`, indentation tokens that convert what they read: the indent
   // spells a bracket in the text of a data rule, the dedent counts one.
   struct OPEN : terminal<as<bracket>(indent)> {};
   struct CLOSE : terminal<as<std::int64_t{1}>(dedent)> {};
   struct Head : rule<ref<OPEN> + ref<ID>> {};
   struct Converted
-      : rule<create<ast::Counted>(lit<"$"> + ref<NEWLINE> + assign<&ast::Node::name>(ref<Head>) +
-                                  ref<NEWLINE> + assign<&ast::Counted::dedents>(ref<CLOSE>))> {};
+      : rule<create<ast::Counted>(
+            lit<"$"> + ref<NEWLINE> + assign<&ast::Node::name>(ref<Head>) +
+            ref<NEWLINE> + assign<&ast::Counted::dedents>(ref<CLOSE>))> {};
   struct Alternative
       : rule<lit<"|"> + assign<&ast::Node::name>(ref<ID>) + ref<NEWLINE>> {};
-  struct Definition : rule<assign<&ast::Node::name>(ref<ID>) + lit<":"> + ref<NEWLINE> +
-                           indent + some(append<&ast::Node::body>(ref<Alternative>)) + dedent> {};
-  struct Case : rule<ref<Root> | ref<Converted> |
-                     create<ast::Node>(lit<"%rules"> + ref<NEWLINE> +
-                                       some(append<&ast::Node::body>(ref<Definition>)) + eof)> {};
+  struct Definition
+      : rule<assign<&ast::Node::name>(ref<ID>) + lit<":"> + ref<NEWLINE> +
+             indent + some(append<&ast::Node::body>(ref<Alternative>)) +
+             dedent> {};
+  struct Case
+      : rule<ref<Root> | ref<Converted> |
+             create<ast::Node>(lit<"%rules"> + ref<NEWLINE> +
+                               some(append<&ast::Node::body>(ref<Definition>)) +
+                               eof)> {};
   using entry = Case;
   using ignored = list<WS, NL>;
   static constexpr auto indent_open = lit<"[[[">;
@@ -137,11 +159,12 @@ struct G : cursiv::GrammarSpec {
   struct Top : rule<create<ast::Node>(
                    kw<"top"> + assign<&ast::Node::name>(ref<ID>) + lit<":"> +
                    ref<NEWLINE> + ref<INDENT> +
-                   some(append<&ast::Node::body>(ref<Inner>)) + ref<DEDENT>)> {};
-  struct Root : rule<create<ast::Node>(
-                    many(append<&ast::Node::body>(ref<Stmt>)))> {};
-  struct Tops : rule<create<ast::Node>(
-                    many(append<&ast::Node::body>(ref<Top>)))> {};
+                   some(append<&ast::Node::body>(ref<Inner>)) + ref<DEDENT>)> {
+  };
+  struct Root
+      : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Stmt>)))> {};
+  struct Tops
+      : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Top>)))> {};
   struct Case : rule<ref<Root> | (kw<"suites"> + ref<Tops>)> {};
   using entry = Case;
   using ignored = WS;
@@ -206,8 +229,9 @@ struct G : tindent::joined::Words {
   struct Root
       : rule<(lit<"["> + ((ref<First> + lit<"]"> + ref<NEWLINE> + ref<ID>) |
                           (ref<Second> + lit<"]"> + ref<ID> + lit<"!">))) |
-             create<Node>(lit<"suite"> + ref<NEWLINE> + flag<&Node::first>(indent) +
-                          ref<ID> + flag<&Node::second>(dedent))> {};
+             create<Node>(lit<"suite"> + ref<NEWLINE> +
+                          flag<&Node::first>(indent) + ref<ID> +
+                          flag<&Node::second>(dedent))> {};
 };
 }  // namespace tvirtual::indented
 
@@ -224,30 +248,28 @@ struct G : Words {
   struct Expr : rule<create<ast::Node>(
                     assign<&ast::Node::name>(ref<ID>) +
                     option(lit<"["> +
-                           many(append<&ast::Node::body>(ref<Expr>),
-                                lit<",">) +
+                           many(append<&ast::Node::body>(ref<Expr>), lit<",">) +
                            lit<"]">))> {};
   struct Stmt;
   struct Stmt : rule<create<ast::Node>(
                     append<&ast::Node::body>(ref<Expr>) +
                     ((lit<":"> + ref<NEWLINE> + ref<INDENT> +
-                      some(append<&ast::Node::body>(ref<Stmt>)) +
-                      ref<DEDENT>) |
+                      some(append<&ast::Node::body>(ref<Stmt>)) + ref<DEDENT>) |
                      ref<NEWLINE>))> {};
-  struct Open : rule<create<Bracket>(lit<"["> +
-                                     assign<&ast::Node::name>(ref<ID>))> {};
-  struct Head : rule<create<Suite>(kw<"block"> +
-                                   assign<&ast::Node::name>(ref<ID>) +
-                                   lit<":"> + ref<NEWLINE> + ref<INDENT>)> {};
+  struct Open
+      : rule<create<Bracket>(lit<"["> + assign<&ast::Node::name>(ref<ID>))> {};
+  struct Head
+      : rule<create<Suite>(kw<"block"> + assign<&ast::Node::name>(ref<ID>) +
+                           lit<":"> + ref<NEWLINE> + ref<INDENT>)> {};
   struct Split;
-  struct Split : rule<create<ast::Node>(
-                     (append<&ast::Node::body>(ref<Open>) + lit<","> +
-                      (kw<"pass"> | (ref<NEWLINE> + kw<"other">)) +
-                      lit<"]"> + ref<NEWLINE>) |
-                     (append<&ast::Node::body>(ref<Head>) +
-                      some(append<&ast::Node::body>(ref<Split>)) +
-                      ref<DEDENT>) |
-                     (kw<"pass"> + ref<NEWLINE>))> {};
+  struct Split
+      : rule<create<ast::Node>((append<&ast::Node::body>(ref<Open>) + lit<","> +
+                                (kw<"pass"> | (ref<NEWLINE> + kw<"other">)) +
+                                lit<"]"> + ref<NEWLINE>) |
+                               (append<&ast::Node::body>(ref<Head>) +
+                                some(append<&ast::Node::body>(ref<Split>)) +
+                                ref<DEDENT>) |
+                               (kw<"pass"> + ref<NEWLINE>))> {};
   struct Root : rule<create<ast::Node>(
                     many(append<&ast::Node::body>(ref<Stmt> | ref<Split>)))> {};
   // Behind its keyword, the bracketed name above.
@@ -267,17 +289,16 @@ namespace guarded {
 struct G : joined::Words {
   struct Stmt;
   struct Item : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>))> {};
-  struct Stmt : rule<create<ast::Node>(
-                    assign<&ast::Node::name>(ref<ID>) +
-                    ((lit<":"> + ref<NEWLINE> + ref<INDENT> +
-                      some(append<&ast::Node::body>(ref<Stmt>)) +
-                      ref<DEDENT>) |
-                     (gap::none + lit<"["> +
-                      some(append<&ast::Node::body>(ref<Item>)) + lit<"]"> +
-                      (ref<NEWLINE> | eof)) |
-                     (ref<NEWLINE> | eof)))> {};
-  struct Root : rule<create<ast::Node>(
-                    many(append<&ast::Node::body>(ref<Stmt>)))> {};
+  struct Stmt
+      : rule<create<ast::Node>(
+            assign<&ast::Node::name>(ref<ID>) +
+            ((lit<":"> + ref<NEWLINE> + ref<INDENT> +
+              some(append<&ast::Node::body>(ref<Stmt>)) + ref<DEDENT>) |
+             (gap::none + lit<"["> + some(append<&ast::Node::body>(ref<Item>)) +
+              lit<"]"> + (ref<NEWLINE> | eof)) |
+             (ref<NEWLINE> | eof)))> {};
+  struct Root
+      : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Stmt>)))> {};
   using entry = Root;
   using ignored = list<WS, NL>;
   static constexpr auto indent_open = lit<"[">;
@@ -302,13 +323,12 @@ struct G : cursiv::GrammarSpec {
   struct Item;
   struct Para : rule<create<ast::Node>(assign<&ast::Node::name>(ref<Text>) +
                                        ref<EOL>)> {};
-  struct Def : rule<create<Term>(assign<&ast::Node::name>(ref<Key>) +
-                                 ref<EOL> + ref<INDENT> +
-                                 some(append<&ast::Node::body>(ref<Item>)) +
-                                 ref<DEDENT>)> {};
+  struct Def : rule<create<Term>(
+                   assign<&ast::Node::name>(ref<Key>) + ref<EOL> + ref<INDENT> +
+                   some(append<&ast::Node::body>(ref<Item>)) + ref<DEDENT>)> {};
   struct Item : rule<ref<Def> | ref<Para>> {};
-  struct Root : rule<create<ast::Node>(
-                    many(append<&ast::Node::body>(ref<Item>)))> {};
+  struct Root
+      : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Item>)))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -333,19 +353,17 @@ struct G : joined::Words {
   struct Stmt;
   struct HeadA : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>))> {};
   struct HeadB : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>))> {};
-  static constexpr auto suite =
-      lit<":"> + ref<NEWLINE> + ref<INDENT> +
-      some(append<&ast::Node::body>(ref<Stmt>)) + ref<DEDENT>;
+  static constexpr auto suite = lit<":"> + ref<NEWLINE> + ref<INDENT> +
+                                some(append<&ast::Node::body>(ref<Stmt>)) +
+                                ref<DEDENT>;
   static constexpr auto end = ref<NEWLINE> | eof;
-  struct Stmt : rule<create<ast::Node>(
-                    (append<&ast::Node::body>(ref<HeadA>) + suite + lit<"!"> +
-                     end) |
-                    (append<&ast::Node::body>(ref<HeadB>) + suite + lit<"?"> +
-                     end) |
-                    (assign<&ast::Node::name>(ref<ID>) + option(ref<LINK>) +
-                     end))> {};
-  struct Root : rule<create<ast::Node>(
-                    many(append<&ast::Node::body>(ref<Stmt>)))> {};
+  struct Stmt
+      : rule<create<ast::Node>(
+            (append<&ast::Node::body>(ref<HeadA>) + suite + lit<"!"> + end) |
+            (append<&ast::Node::body>(ref<HeadB>) + suite + lit<"?"> + end) |
+            (assign<&ast::Node::name>(ref<ID>) + option(ref<LINK>) + end))> {};
+  struct Root
+      : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Stmt>)))> {};
 };
 }  // namespace heads
 
@@ -383,14 +401,15 @@ struct G : joined::Words {
   static constexpr auto suite = lit<":"> + ref<NEWLINE> + ref<INDENT> +
                                 some(append<&ast::Node::body>(ref<Stmt>)) +
                                 ref<DEDENT>;
-  struct Stmt : rule<create<ast::Node>(
-                    (append<&ast::Node::body>(ref<Plus>) + suite + lit<"+"> +
-                     (ref<NEWLINE> | eof)) |
-                    (append<&ast::Node::body>(ref<Minus>) + suite + lit<"-"> +
-                     (ref<NEWLINE> | eof)) |
-                    (assign<&ast::Node::name>(ref<ID>) + (ref<NEWLINE> | eof)))> {};
-  struct Root : rule<create<ast::Node>(
-                    many(append<&ast::Node::body>(ref<Stmt>)))> {};
+  struct Stmt
+      : rule<create<ast::Node>(
+            (append<&ast::Node::body>(ref<Plus>) + suite + lit<"+"> +
+             (ref<NEWLINE> | eof)) |
+            (append<&ast::Node::body>(ref<Minus>) + suite + lit<"-"> +
+             (ref<NEWLINE> | eof)) |
+            (assign<&ast::Node::name>(ref<ID>) + (ref<NEWLINE> | eof)))> {};
+  struct Root
+      : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Stmt>)))> {};
 };
 }  // namespace marked
 
@@ -401,14 +420,18 @@ struct G : joined::Words {
   struct Stmt;
   struct Head : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>))> {};
   static constexpr auto suite = lit<":"> + ref<NEWLINE> + ref<INDENT> +
-                                some(append<&ast::Node::body>(ref<Stmt>)) + ref<DEDENT>;
-  struct Stmt : rule<create<ast::Node>(
-                    (append<&ast::Node::body>(ref<Head>) + lit<"="> + lit<"a"> + lit<"b"> +
-                     ref<NEWLINE>) |
-                    (append<&ast::Node::body>(ref<Head>) + suite + lit<"+"> + ref<NEWLINE>) |
-                    (assign<&ast::Node::name>(ref<ID>) +
-                     (suite | (option(lit<"="> + lit<"ab">) + ref<NEWLINE>))))> {};
-  struct Root : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Stmt>)))> {};
+                                some(append<&ast::Node::body>(ref<Stmt>)) +
+                                ref<DEDENT>;
+  struct Stmt
+      : rule<create<ast::Node>(
+            (append<&ast::Node::body>(ref<Head>) + lit<"="> + lit<"a"> +
+             lit<"b"> + ref<NEWLINE>) |
+            (append<&ast::Node::body>(ref<Head>) + suite + lit<"+"> +
+             ref<NEWLINE>) |
+            (assign<&ast::Node::name>(ref<ID>) +
+             (suite | (option(lit<"="> + lit<"ab">) + ref<NEWLINE>))))> {};
+  struct Root
+      : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Stmt>)))> {};
 };
 }  // namespace apart
 
@@ -417,15 +440,20 @@ struct G : joined::Words {
 namespace picked {
 struct G : marked::G {
   struct Line;
-  struct Line : rule<ref<ID> + ref<NEWLINE> + option(ref<INDENT> + some(ref<Line>) + ref<DEDENT>)> {};
+  struct Line : rule<ref<ID> + ref<NEWLINE> +
+                     option(ref<INDENT> + some(ref<Line>) + ref<DEDENT>)> {};
   struct First : rule<create<ast::Node>(assign<&ast::Node::name>(lit<"x">))> {};
-  struct Pick : rule<create<ast::Node>(
-                    (append<&ast::Node::body>(ref<First>) + lit<"q"> + lit<"a"> + lit<"b">) |
-                    (assign<&ast::Node::name>(lit<"x">) + lit<"q"> + lit<"ab">))> {};
-  static constexpr auto rest = ref<NEWLINE> + ref<INDENT> + some(ref<Line>) + ref<DEDENT> +
+  struct Pick : rule<create<ast::Node>((append<&ast::Node::body>(ref<First>) +
+                                        lit<"q"> + lit<"a"> + lit<"b">) |
+                                       (assign<&ast::Node::name>(lit<"x">) +
+                                        lit<"q"> + lit<"ab">))> {};
+  static constexpr auto rest = ref<NEWLINE> + ref<INDENT> + some(ref<Line>) +
+                               ref<DEDENT> +
                                append<&ast::Node::body>(ref<Pick>);
-  struct Root : rule<create<ast::Node>((append<&ast::Node::body>(ref<Plus>) + rest + lit<"!">) |
-                                       (append<&ast::Node::body>(ref<Minus>) + rest + lit<"?">))> {};
+  struct Root : rule<create<ast::Node>(
+                    (append<&ast::Node::body>(ref<Plus>) + rest + lit<"!">) |
+                    (append<&ast::Node::body>(ref<Minus>) + rest + lit<"?">))> {
+  };
 };
 }  // namespace picked
 
@@ -434,20 +462,18 @@ struct G : marked::G {
 namespace named {
 struct G : Plain {
   struct Stmt;
-  struct Named : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) +
-                                        lit<"="> +
-                                        append<&ast::Node::body>(ref<Item>))> {
-  };
+  struct Named
+      : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) + lit<"="> +
+                               append<&ast::Node::body>(ref<Item>))> {};
   struct Arg : rule<ref<Named> | ref<Item>> {};
   struct Stmt : rule<create<ast::Node>(
                     assign<&ast::Node::name>(ref<ID>) +
                     ((lit<":"> + ref<NEWLINE> + ref<INDENT> +
-                      some(append<&ast::Node::body>(ref<Stmt>)) +
-                      ref<DEDENT>) |
+                      some(append<&ast::Node::body>(ref<Stmt>)) + ref<DEDENT>) |
                      (lit<"["> + some(append<&ast::Node::body>(ref<Arg>)) +
                       lit<"]"> + (ref<NEWLINE> | eof))))> {};
-  struct Root : rule<create<ast::Node>(
-                    many(append<&ast::Node::body>(ref<Stmt>)))> {};
+  struct Root
+      : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Stmt>)))> {};
 };
 }  // namespace named
 
@@ -457,22 +483,27 @@ struct G : Plain {
 // Behind `loose`, a body that may stand indented, with suites that take a
 // bare newline as a statement.
 struct G : Plain {
-  struct LEAD : terminal<some(many(cr<R"( \t)">) + lit<";"> + many(cr<R"(^\r\n)">) + eol)> {};
+  struct LEAD : terminal<some(many(cr<R"( \t)">) + lit<";"> +
+                              many(cr<R"(^\r\n)">) + eol)> {};
   struct Loose;
-  struct Loose : rule<create<ast::Node>(
-                     assign<&ast::Node::name>(ref<ID>) +
-                     ((lit<":"> + ref<NEWLINE> + ref<INDENT> +
-                       some(append<&ast::Node::body>(ref<Loose>) | ref<NEWLINE>) + ref<DEDENT>) |
-                      ref<NEWLINE> | eof))> {};
+  struct Loose
+      : rule<create<ast::Node>(
+            assign<&ast::Node::name>(ref<ID>) +
+            ((lit<":"> + ref<NEWLINE> + ref<INDENT> +
+              some(append<&ast::Node::body>(ref<Loose>) | ref<NEWLINE>) +
+              ref<DEDENT>) |
+             ref<NEWLINE> | eof))> {};
   static constexpr auto loose = some(append<&ast::Node::body>(ref<Loose>));
-  struct Case : rule<ref<Plain::Root> | (kw<"joined"> + ref<joined::G::Top>) |
-                     (kw<"guarded"> + ref<guarded::G::Root>) |
-                     (kw<"single"> + ref<single::G::Root>) |
-                     (kw<"named"> + ref<named::G::Root>) |
-                     (kw<"lead"> + ref<NEWLINE> + option(ref<NEWLINE>) + option(ref<LEAD>) +
-                      ref<Plain::Root>) |
-                     (kw<"loose"> + ref<NEWLINE> + option(ref<NEWLINE>) +
-                      create<ast::Node>((ref<INDENT> + loose + ref<DEDENT>) | loose))> {};
+  struct Case
+      : rule<ref<Plain::Root> | (kw<"joined"> + ref<joined::G::Top>) |
+             (kw<"guarded"> + ref<guarded::G::Root>) |
+             (kw<"single"> + ref<single::G::Root>) |
+             (kw<"named"> + ref<named::G::Root>) |
+             (kw<"lead"> + ref<NEWLINE> + option(ref<NEWLINE>) +
+              option(ref<LEAD>) + ref<Plain::Root>) |
+             (kw<"loose"> + ref<NEWLINE> + option(ref<NEWLINE>) +
+              create<ast::Node>((ref<INDENT> + loose + ref<DEDENT>) | loose))> {
+  };
   using entry = Case;
 };
 
@@ -486,33 +517,41 @@ struct Cases : G {
   struct Chunk : terminal<some(cr<R"(^"{})">)> {};
   struct Quote : rule<lit<"\"">> {};
   struct Word : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>))> {};
-  static constexpr auto text = many(ref<Chunk> | (lit<"{"> + append<&ast::Node::body>(ref<Word>) + lit<"}">));
+  static constexpr auto text = many(
+      ref<Chunk> | (lit<"{"> + append<&ast::Node::body>(ref<Word>) + lit<"}">));
   // Both readings of the opening quote survive until the closing delimiter.
-  static constexpr auto quoted = tight((assign<&ast::Node::name>(ref<Quote>) + text + lit<"\"">) |
-                                       (lit<"\""> + text + lit<"}">));
+  static constexpr auto quoted =
+      tight((assign<&ast::Node::name>(ref<Quote>) + text + lit<"\"">) |
+            (lit<"\""> + text + lit<"}">));
   // After a tilde the mark may belong to the loop or to its guarded caller.
-  struct Empty : rule<create<ast::Node>(option(assign<&ast::Node::name>(lit<"~">) +
-                                               many(lit<"!"> | lit<"?"> | lit<";">)))> {};
-  struct Case : rule<ref<G::Root> |
-                     (kw<"validation"> + ref<validation::G::Root>) |
-                     (kw<"quoted"> + create<ast::Node>(
-                         ref<NEWLINE> + indent + (quoted | (lit<"("> + quoted + lit<")">)) +
-                         ref<NEWLINE> + append<&ast::Node::body>(ref<Word>) +
-                         ref<NEWLINE> + dedent + append<&ast::Node::body>(ref<Word>))) |
-                     (kw<"crlf"> + skip(ignore<WS, CRLF>, hide<>,
-                                        create<ast::Node>(lit<"("> +
-                                                          append<&ast::Node::body>(ref<Word>) +
-                                                          lit<")"> + ref<NEWLINE>))) |
-                     (kw<"touch"> +
-                      skip(ignore<WS>, hide<COMMENT, NOTE>,
-                           create<ast::Node>(
-                               lit<"("> + append<&ast::Node::body>(ref<Word>) +
-                               append<&ast::Node::body>(ref<Empty>) +
-                               ((gap::none + lit<"!">) | (gap::is(eol) + lit<"?">) |
-                                (gap::has(lit<"*/\n/*">) + lit<";">) |
-                                (implied(lit<"@">, gap::is(eol) + &(lit<"%"> + lit<"%">)) +
-                                 lit<"%"> + lit<"%">)) +
-                               lit<")"> + ref<NEWLINE>)))> {};
+  struct Empty
+      : rule<create<ast::Node>(option(assign<&ast::Node::name>(lit<"~">) +
+                                      many(lit<"!"> | lit<"?"> | lit<";">)))> {
+  };
+  struct Case
+      : rule<ref<G::Root> | (kw<"validation"> + ref<validation::G::Root>) |
+             (kw<"quoted"> +
+              create<ast::Node>(
+                  ref<NEWLINE> + indent +
+                  (quoted | (lit<"("> + quoted + lit<")">)) + ref<NEWLINE> +
+                  append<&ast::Node::body>(ref<Word>) + ref<NEWLINE> + dedent +
+                  append<&ast::Node::body>(ref<Word>))) |
+             (kw<"crlf"> +
+              skip(ignore<WS, CRLF>, hide<>,
+                   create<ast::Node>(lit<"("> +
+                                     append<&ast::Node::body>(ref<Word>) +
+                                     lit<")"> + ref<NEWLINE>))) |
+             (kw<"touch"> +
+              skip(ignore<WS>, hide<COMMENT, NOTE>,
+                   create<ast::Node>(
+                       lit<"("> + append<&ast::Node::body>(ref<Word>) +
+                       append<&ast::Node::body>(ref<Empty>) +
+                       ((gap::none + lit<"!">) | (gap::is(eol) + lit<"?">) |
+                        (gap::has(lit<"*/\n/*">) + lit<";">) |
+                        (implied(lit<"@">,
+                                 gap::is(eol) + &(lit<"%"> + lit<"%">)) +
+                         lit<"%"> + lit<"%">)) +
+                       lit<")"> + ref<NEWLINE>)))> {};
   using entry = Case;
   static constexpr auto indent_open = lit<"(">;
   static constexpr auto indent_close = lit<")">;
@@ -531,11 +570,10 @@ struct G : cursiv::GrammarSpec {
   struct Two : terminal<some(cr<"A">)> {};
   struct HeadOne : rule<lit<"h">> {};
   struct HeadTwo : rule<lit<"h">> {};
-  struct Suite
-      : rule<((ref<One> + many(lit<"+">) + lit<"%">) |
-              (ref<Two> + many(lit<"+">) + lit<"&">)) +
-             lit<":"> + ref<NEWLINE> + ref<INDENT> + lit<"b"> + ref<NEWLINE> +
-             ref<DEDENT>> {};
+  struct Suite : rule<((ref<One> + many(lit<"+">) + lit<"%">) |
+                       (ref<Two> + many(lit<"+">) + lit<"&">)) +
+                      lit<":"> + ref<NEWLINE> + ref<INDENT> + lit<"b"> +
+                      ref<NEWLINE> + ref<DEDENT>> {};
   struct Root : rule<create<ast::Node>(
                     (ref<HeadOne> + ref<NEWLINE> + ref<Suite> + lit<"!">) |
                     (ref<HeadTwo> + ref<NEWLINE> + ref<Suite> + lit<"?">))> {};
@@ -574,13 +612,16 @@ struct G : joined::Words {
 // document's, which `!indent` refuses as `!ref<INDENT>` does.
 namespace bare {
 struct G : joined::Words {
-  struct Line : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) + ref<NEWLINE>)> {};
-  struct Directive : rule<create<ast::Node>(kw<"dir"> + assign<&ast::Node::name>(ref<ID>) +
-                                            ref<NEWLINE> + !indent)> {};
-  struct Quote : rule<create<ast::Node>(ref<INDENT> + some(append<&ast::Node::body>(ref<Line>)) +
-                                        ref<DEDENT>)> {};
-  struct Root : rule<create<ast::Node>(
-                    some(append<&ast::Node::body>(ref<Directive> | ref<Line> | ref<Quote>)))> {};
+  struct Line : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) +
+                                       ref<NEWLINE>)> {};
+  struct Directive
+      : rule<create<ast::Node>(kw<"dir"> + assign<&ast::Node::name>(ref<ID>) +
+                               ref<NEWLINE> + !indent)> {};
+  struct Quote : rule<create<ast::Node>(
+                     ref<INDENT> + some(append<&ast::Node::body>(ref<Line>)) +
+                     ref<DEDENT>)> {};
+  struct Root : rule<create<ast::Node>(some(append<&ast::Node::body>(
+                    ref<Directive> | ref<Line> | ref<Quote>)))> {};
 };
 }  // namespace bare
 
@@ -588,19 +629,21 @@ namespace synthetic {
 struct Cases : G {
   struct FirstLine : rule<flag<&tvirtual::Node::first>(ref<NEWLINE>)> {};
   struct SecondLine : rule<flag<&tvirtual::Node::second>(ref<NEWLINE>)> {};
-  static constexpr auto closings = ref<NEWLINE> + indent + lit<"b"> + ref<NEWLINE> + indent + lit<"c"> +
+  static constexpr auto closings =
+      ref<NEWLINE> + indent + lit<"b"> + ref<NEWLINE> + indent + lit<"c"> +
       ((ref<FirstLine> + dedent + dedent + lit<"d">) |
-       (ref<SecondLine> + dedent + lit<"d"> + ref<NEWLINE> + dedent + lit<"e">));
-  struct Case : rule<ref<G::Case> | (kw<"fork"> + ref<fork::G::Root>) |
-                     (kw<"closings"> + closings) |
-                     (kw<"tied"> + ref<tied::G::Root>) |
-                     (kw<"dotted"> + ref<dotted::G::Root>) |
-                     (kw<"heads"> + ref<heads::G::Root>) |
-                     (kw<"marked"> + ref<marked::G::Root>) |
-                     (kw<"apart"> + ref<apart::G::Root>) |
-                     (kw<"picked"> + ref<picked::G::Root>) |
-                     (kw<"ending"> + ref<ending::G::Root>) |
-                     (kw<"bare"> + ref<bare::G::Root>)> {};
+       (ref<SecondLine> + dedent + lit<"d"> + ref<NEWLINE> + dedent +
+        lit<"e">));
+  struct Case
+      : rule<ref<G::Case> | (kw<"fork"> + ref<fork::G::Root>) |
+             (kw<"closings"> + closings) | (kw<"tied"> + ref<tied::G::Root>) |
+             (kw<"dotted"> + ref<dotted::G::Root>) |
+             (kw<"heads"> + ref<heads::G::Root>) |
+             (kw<"marked"> + ref<marked::G::Root>) |
+             (kw<"apart"> + ref<apart::G::Root>) |
+             (kw<"picked"> + ref<picked::G::Root>) |
+             (kw<"ending"> + ref<ending::G::Root>) |
+             (kw<"bare"> + ref<bare::G::Root>)> {};
   using entry = Case;
 };
 }  // namespace synthetic

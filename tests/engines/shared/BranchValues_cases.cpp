@@ -7,11 +7,11 @@
 #include <vector>
 
 #include "branchvalueslr/generated/Suite/Module.hpp"
+#include "cursiv/Check.hpp"
 #include "cursiv/grammar/NextFeature.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/AstBuildError.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
 #include "engines/shared/BranchValuesGrammar.hpp"
 
 namespace branch_values_cases {
@@ -56,7 +56,7 @@ std::string items(const cursiv::ParseResult& r) {
 template <class Show>
 void built(std::string_view text, std::string_view want, Show show) {
   const std::string source(text);
-  const cursiv::ParseResult r = parser().parse(source);
+  const cursiv::ParseResult r = parser().parse(source, cursiv::kNoCancel);
   const auto* in = r.valueAs<ast::Items>();
   std::string got = r.diagnostics.empty() ? "clean " : "";
   if (in != nullptr)
@@ -75,7 +75,7 @@ std::string reading_of(const ast::Item& i) {
 
 void values(std::string_view text, std::string_view want) {
   const std::string source(text);
-  const std::string got = items(parser().parse(source));
+  const std::string got = items(parser().parse(source, cursiv::kNoCancel));
   if (got != want)
     std::printf("[%s]: got [%s], wanted [%s]\n", source.c_str(), got.c_str(),
                 std::string(want).c_str());
@@ -94,15 +94,16 @@ std::vector<std::string> features(const cursiv::Parser& parser,
   while (from > 0 && word(body[from - 1])) --from;
   while (to < body.size() && word(body[to])) ++to;
   const std::string text = std::string(prefix) + std::string(body);
-  const cursiv::ParseResult parsed = parser.parse(text);
+  const cursiv::ParseResult parsed = parser.parse(text, cursiv::kNoCancel);
   std::vector<cursiv::NextFeature> next;
-  parser.nextFeaturesAt(
-      parsed.cst(), static_cast<cursiv::TextOffset>(prefix.size() + from),
-      static_cast<cursiv::TextOffset>(prefix.size() + to), next);
+  parser.nextFeaturesAt(parsed.cst(),
+                        static_cast<cursiv::TextOffset>(prefix.size() + from),
+                        static_cast<cursiv::TextOffset>(prefix.size() + to),
+                        next, cursiv::kNoCancel);
   std::vector<std::string> out;
   const auto& g = parser.getGrammar();
   for (const cursiv::NextFeature& f : next) {
-    const std::string member = ':' + std::string(f.property);
+    const std::string member = ':' + std::string(f.propertyName());
     const auto spellings = g.terminalSpellings(f.feature);
     for (const std::string_view spelled : spellings)
       out.push_back(std::string(spelled) + member);
@@ -145,7 +146,7 @@ void same_carets(std::string_view document) {
 // rule around them.
 void records(std::string_view text, std::string_view want) {
   const std::string source(text);
-  const cursiv::ParseResult r = parser().parse(source);
+  const cursiv::ParseResult r = parser().parse(source, cursiv::kNoCancel);
   const cursiv::Cst& cst = r.cst();
   const auto& g = parser().getGrammar();
   std::string got;
@@ -157,8 +158,7 @@ void records(std::string_view text, std::string_view want) {
     got += '[' + std::string(cst.text(id)) + '|' + std::string(rule) + '|' +
            std::string(member) + ']';
   }
-  if (got != want)
-    std::printf("[%s]: got [%s]\n", source.c_str(), got.c_str());
+  if (got != want) std::printf("[%s]: got [%s]\n", source.c_str(), got.c_str());
   CHECK(got == want);
 }
 
@@ -192,9 +192,10 @@ void run() {
 
   // A misspelled word gives the constant of the word it is read as, in every
   // form.
-  built("flag: a ! TRUR; b ! fAlSr; c ~ TRUR; d ~ fAlSr; e * TRUR; f * fAlSr; "
-        "g ? YAS;",
-        "a=true b=false c=true d=false e=true f=false g=true ", flag_of);
+  built(
+      "flag: a ! TRUR; b ! fAlSr; c ~ TRUR; d ~ fAlSr; e * TRUR; f * fAlSr; "
+      "g ? YAS;",
+      "a=true b=false c=true d=false e=true f=false g=true ", flag_of);
 
   // A dropped token beside the value takes nothing from what the rule passes.
   built("gated: a = TRUE; b = OFF;", "clean a=true b=false ", flag_of);
@@ -205,7 +206,8 @@ void run() {
   built("faced: a faced;", "clean a=23 ", count_of);
 
   // One record a word, naming the rule written there, if any.
-  records("doc: a = TRUE;", "[a|ID|name][TRUE|DocumentedBool|flag][a = TRUE;||items]");
+  records("doc: a = TRUE;",
+          "[a|ID|name][TRUE|DocumentedBool|flag][a = TRUE;||items]");
   records("rule: a = TRUE;", "[a|ID|name][TRUE|Bool|flag][a = TRUE;||items]");
   records("inline: a = TRUE;", "[a|ID|name][TRUE||flag][a = TRUE;||items]");
   records("flag: a ! TRUE; c ? no;",
@@ -229,12 +231,14 @@ void run() {
   // The record a left recursion hands over keeps its place once the test
   // before it is gone.
   const std::string chained = "link: do a.b !";
-  const cursiv::ParseResult r = parser().parse(chained);
+  const cursiv::ParseResult r = parser().parse(chained, cursiv::kNoCancel);
   const auto* in = r.valueAs<ast::Items>();
-  const ast::Link* link =
-      clean(r) && in != nullptr && in->items.size() == 1 ? in->items[0]->link : nullptr;
+  const ast::Link* link = clean(r) && in != nullptr && in->items.size() == 1
+                              ? in->items[0]->link
+                              : nullptr;
   CHECK(link != nullptr && link->op == "." && link->left != nullptr &&
-        link->left->name == "a" && link->right != nullptr && link->right->name == "b");
+        link->left->name == "a" && link->right != nullptr &&
+        link->right->name == "b");
 }
 
 }  // namespace branch_values_cases

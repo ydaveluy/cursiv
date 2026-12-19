@@ -25,9 +25,9 @@ template <class T>
 void wait_while_equal(const std::atomic<T>& word, T old,
                       std::memory_order order) noexcept {
 #if defined(__wasm__) && defined(__wasm_atomics__)
-  static_assert(sizeof(std::atomic<T>) == sizeof(T) &&
-                    (sizeof(T) == 4 || sizeof(T) == 8),
-                "a wasm futex waits on a 32- or 64-bit word");
+  static_assert(
+      sizeof(std::atomic<T>) == sizeof(T) && (sizeof(T) == 4 || sizeof(T) == 8),
+      "a wasm futex waits on a 32- or 64-bit word");
   // A futex wake takes tens of microseconds under a wasm engine, longer than
   // many waits last. So the first microseconds are polled, yielding between
   // reads, as libc++ polls before it sleeps.
@@ -69,8 +69,9 @@ void wake_one(std::atomic<T>& word) noexcept {
 template <class T>
 void wake_all(std::atomic<T>& word) noexcept {
 #if defined(__wasm__) && defined(__wasm_atomics__)
-  __builtin_wasm_memory_atomic_notify(reinterpret_cast<std::int32_t*>(&word),
-                                      std::numeric_limits<std::uint32_t>::max());
+  __builtin_wasm_memory_atomic_notify(
+      reinterpret_cast<std::int32_t*>(&word),
+      std::numeric_limits<std::uint32_t>::max());
 #else
   word.notify_all();
 #endif

@@ -29,27 +29,25 @@ class DocumentFactory {
 
   [[nodiscard]] virtual std::shared_ptr<Document> fromTextDocument(
       TextDocument textDocument,
-      const CancellationToken& cancelToken = kNoCancel) const = 0;
+      const CancellationToken& cancelToken) const = 0;
 
   [[nodiscard]] virtual std::shared_ptr<Document> fromString(
       std::string text, std::string_view uri,
-      const CancellationToken& cancelToken = kNoCancel) const = 0;
+      const CancellationToken& cancelToken) const = 0;
 
   // The file behind `uri`, read once. Throws when no language claims it or
   // nothing readable is there.
   [[nodiscard]] virtual std::shared_ptr<Document> fromUri(
-      std::string_view uri,
-      const CancellationToken& cancelToken = kNoCancel) const = 0;
+      std::string_view uri, const CancellationToken& cancelToken) const = 0;
 
   // Refresh the text and parse it. A parser exception leaves the document at
   // `Changed` with the failure recorded in its diagnostics.
-  virtual Document& update(
-      Document& document,
-      const CancellationToken& cancelToken = kNoCancel) const = 0;
+  virtual Document& update(Document& document,
+                           const CancellationToken& cancelToken) const = 0;
 
-  // Replaces the text of the same document object, so its id and index rows
-  // stay, and takes it back to `Changed`: the builder rebuilds it. Called by
-  // the layer that holds the new text.
+  // Replaces the text of the same document object, so its id stays, and takes
+  // it back to `Changed`: its index rows go and the builder rebuilds it. Called
+  // by the layer that holds the new text.
   virtual Document& attachTextDocument(Document& document,
                                        TextDocument textDocument) const = 0;
 

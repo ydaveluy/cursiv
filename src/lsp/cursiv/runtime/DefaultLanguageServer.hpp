@@ -102,7 +102,7 @@ class DefaultLanguageServer : public LanguageServer,
   void willSave(const lsp::WillSaveTextDocumentParams&) override;
   [[nodiscard]] std::vector<lsp::TextEdit> willSaveWaitUntil(
       const lsp::WillSaveTextDocumentParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
   void didSave(const lsp::DidSaveTextDocumentParams&) override;
   void didOpenNotebookDocument(
       const lsp::DidOpenNotebookDocumentParams&) override;
@@ -124,127 +124,117 @@ class DefaultLanguageServer : public LanguageServer,
   void didRenameFiles(const lsp::RenameFilesParams&) override;
   void didDeleteFiles(const lsp::DeleteFilesParams&) override;
   [[nodiscard]] std::optional<lsp::WorkspaceEdit> willCreateFiles(
-      const lsp::CreateFilesParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::CreateFilesParams&, const CancellationToken&) const override;
   [[nodiscard]] std::optional<lsp::WorkspaceEdit> willRenameFiles(
-      const lsp::RenameFilesParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::RenameFilesParams&, const CancellationToken&) const override;
   [[nodiscard]] std::optional<lsp::WorkspaceEdit> willDeleteFiles(
-      const lsp::DeleteFilesParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::DeleteFilesParams&, const CancellationToken&) const override;
 
   [[nodiscard]] std::vector<lsp::DocumentSymbol> documentSymbol(
       const lsp::DocumentSymbolParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
 
   [[nodiscard]] std::vector<lsp::LocationLink> definition(
-      const lsp::DefinitionParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::DefinitionParams&, const CancellationToken&) const override;
   [[nodiscard]] std::vector<lsp::LocationLink> declaration(
-      const lsp::DeclarationParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::DeclarationParams&, const CancellationToken&) const override;
   [[nodiscard]] std::vector<lsp::LocationLink> typeDefinition(
       const lsp::TypeDefinitionParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
   [[nodiscard]] std::vector<lsp::LocationLink> implementation(
       const lsp::ImplementationParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
 
   [[nodiscard]] std::vector<lsp::Location> references(
-      const lsp::ReferenceParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::ReferenceParams&, const CancellationToken&) const override;
 
   [[nodiscard]] std::optional<lsp::Range> prepareRename(
-      const lsp::PrepareRenameParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::PrepareRenameParams&, const CancellationToken&) const override;
   [[nodiscard]] std::optional<lsp::WorkspaceEdit> rename(
-      const lsp::RenameParams&, const CancellationToken& = {}) const override;
+      const lsp::RenameParams&, const CancellationToken&) const override;
 
   [[nodiscard]] std::vector<lsp::DocumentHighlight> documentHighlight(
       const lsp::DocumentHighlightParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
 
   [[nodiscard]] lsp::SemanticTokens semanticTokensFull(
       const lsp::SemanticTokensParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
   [[nodiscard]] lsp::SemanticTokens semanticTokensRange(
       const lsp::SemanticTokensRangeParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
   [[nodiscard]] lsp::OneOf<lsp::SemanticTokens, lsp::SemanticTokensDelta>
   semanticTokensFullDelta(const lsp::SemanticTokensDeltaParams&,
-                          const CancellationToken& = {}) const override;
+                          const CancellationToken&) const override;
 
   [[nodiscard]] std::vector<lsp::InlayHint> inlayHint(
-      const lsp::InlayHintParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::InlayHintParams&, const CancellationToken&) const override;
 
   [[nodiscard]] std::vector<lsp::FoldingRange> foldingRange(
-      const lsp::FoldingRangeParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::FoldingRangeParams&, const CancellationToken&) const override;
 
   [[nodiscard]] std::vector<lsp::SelectionRange> selectionRange(
       const lsp::SelectionRangeParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
   [[nodiscard]] std::optional<lsp::Hover> hover(
-      const lsp::HoverParams&, const CancellationToken& = {}) const override;
+      const lsp::HoverParams&, const CancellationToken&) const override;
   [[nodiscard]] lsp::CompletionList completion(
-      const lsp::CompletionParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::CompletionParams&, const CancellationToken&) const override;
   [[nodiscard]] std::optional<lsp::SignatureHelp> signatureHelp(
-      const lsp::SignatureHelpParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::SignatureHelpParams&, const CancellationToken&) const override;
   [[nodiscard]] std::vector<lsp::CodeAction> codeAction(
-      const lsp::CodeActionParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::CodeActionParams&, const CancellationToken&) const override;
+  [[nodiscard]] lsp::CodeAction codeActionResolve(
+      const lsp::CodeAction&, const CancellationToken&) const override;
   [[nodiscard]] std::vector<lsp::DocumentLink> documentLink(
-      const lsp::DocumentLinkParams&,
-      const CancellationToken& = {}) const override;
+      const lsp::DocumentLinkParams&, const CancellationToken&) const override;
   [[nodiscard]] std::vector<lsp::CodeLens> codeLens(
-      const lsp::CodeLensParams&, const CancellationToken& = {}) const override;
+      const lsp::CodeLensParams&, const CancellationToken&) const override;
+  [[nodiscard]] lsp::CodeLens codeLensResolve(
+      const lsp::CodeLens&, const CancellationToken&) const override;
 
   [[nodiscard]] std::vector<lsp::CallHierarchyItem> prepareCallHierarchy(
       const lsp::CallHierarchyPrepareParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
   [[nodiscard]] std::vector<lsp::CallHierarchyIncomingCall> incomingCalls(
       const lsp::CallHierarchyIncomingCallsParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
   [[nodiscard]] std::vector<lsp::CallHierarchyOutgoingCall> outgoingCalls(
       const lsp::CallHierarchyOutgoingCallsParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
 
   [[nodiscard]] std::vector<lsp::TypeHierarchyItem> prepareTypeHierarchy(
       const lsp::TypeHierarchyPrepareParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
   [[nodiscard]] std::vector<lsp::TypeHierarchyItem> supertypes(
       const lsp::TypeHierarchySupertypesParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
   [[nodiscard]] std::vector<lsp::TypeHierarchyItem> subtypes(
       const lsp::TypeHierarchySubtypesParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
 
   [[nodiscard]] std::vector<lsp::TextEdit> formatting(
       const lsp::DocumentFormattingParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
   [[nodiscard]] std::vector<lsp::TextEdit> rangeFormatting(
       const lsp::DocumentRangeFormattingParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
   [[nodiscard]] std::vector<lsp::TextEdit> onTypeFormatting(
       const lsp::DocumentOnTypeFormattingParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
 
   [[nodiscard]] std::vector<lsp::WorkspaceSymbol> workspaceSymbol(
       const lsp::WorkspaceSymbolParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
   [[nodiscard]] lsp::WorkspaceSymbol workspaceSymbolResolve(
-      const lsp::WorkspaceSymbol&,
-      const CancellationToken& = {}) const override;
+      const lsp::WorkspaceSymbol&, const CancellationToken&) const override;
   [[nodiscard]] std::optional<lsp::LSPAny> executeCommand(
       const lsp::ExecuteCommandParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
 
   [[nodiscard]] std::optional<lsp::TextDocumentContentResult>
   textDocumentContent(const lsp::TextDocumentContentParams&,
-                      const CancellationToken& = {}) const override;
+                      const CancellationToken&) const override;
 
  private:
   void updateVersion(Document& document, std::int64_t version);
@@ -259,12 +249,22 @@ class DefaultLanguageServer : public LanguageServer,
                   TextChanges& changes);
   void closeText(std::string_view uri, TextChanges& changes) const;
 
-  void readDocument(std::string_view uri, ServiceRequirement, const CancellationToken&,
-                    FunctionRef<void(const LspServices&, const Document&)>) const;
+  void readDocument(
+      std::string_view uri, ServiceRequirement, const CancellationToken&,
+      FunctionRef<void(const LspServices&, const Document&)>) const;
   template <class Service, class Result, class... Params, class... Args>
-  Result routeDocument(const lsp::DocumentUri&, ServiceRequirement, const CancellationToken&,
-                       std::unique_ptr<const Service> LspServices::*, Result (Service::*)(Params...) const,
+  Result routeDocument(const lsp::DocumentUri&, ServiceRequirement,
+                       const CancellationToken&,
+                       std::unique_ptr<const Service> LspServices::*,
+                       Result (Service::*)(Params...) const,
                        const Args&... args) const;
+  template <class Item, class Provider>
+  Item resolveDeferred(const Item&, ServiceRequirement,
+                       const CancellationToken&,
+                       std::unique_ptr<const Provider> LspServices::*,
+                       Item (Provider::*)(const Document&, Item,
+                                          const CancellationToken&) const)
+      const;
 
   // Waits outside the read, which would block the writer it waits for. False
   // means answer empty: cancelled, excluded from the build, or the build
@@ -337,8 +337,11 @@ class DefaultLanguageServer : public LanguageServer,
   bool _announceAll = false;
   // Negotiated at initialization for edits computed from open buffers.
   bool _versionedEdits = false;
-  // Client preferences negotiated at initialization.
+  // Client preferences negotiated at initialization. An eager property is one
+  // the client cannot resolve, so the server resolves it before answering.
   bool _eagerSymbolRanges = false;
+  bool _eagerCodeActionEdits = false;
+  bool _eagerCodeLensCommands = false;
   bool _markdownHover = false;
   bool _markdownCompletion = false;
   std::vector<std::function<void(const lsp::InitializeParams&)>> _onInitialize;

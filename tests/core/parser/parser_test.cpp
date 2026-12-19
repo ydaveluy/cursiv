@@ -2,7 +2,6 @@
 #include <cstring>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -14,7 +13,10 @@
 #endif
 
 #include "core/parser/TranslationGrammar.hpp"
+#include "cursiv/Check.hpp"
 #include "cursiv/parser/Parser.hpp"
+#include "cursiv/services/CoreServices.hpp"
+#include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/syntax-tree/AstBuildError.hpp"
 #include "cursiv/syntax-tree/CstUtils.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
@@ -22,7 +24,6 @@
 #include "cursiv/text/scalar_at.hpp"
 #include "cursiv/validation/ValidationAcceptor.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/Check.hpp"
 #include "support/Throws.hpp"
 #include "support/World.hpp"
 #include "translatelr/generated/Base/Module.hpp"
@@ -42,7 +43,8 @@ const cursiv::Parser& service() {
 // that does not know the grammar's type can ask.
 void the_grammar_is_reachable_without_the_template() {
   const cursiv::Grammar& g = service().getGrammar();
-  const cursiv::ParseResult r = service().parse("datatype String\n");
+  const cursiv::ParseResult r =
+      service().parse("datatype String\n", cursiv::kNoCancel);
   CHECK(static_cast<bool>(r));
   const cursiv::Cst& cst = r.cst();
   // The root converts nothing; the name's leaf converts its terminal.
@@ -57,14 +59,15 @@ void the_grammar_is_reachable_without_the_template() {
 
 void a_parse_through_the_interface_builds_the_tree() {
   const std::string src = "datatype String\nentity A { x : String }\n";
-  const cursiv::ParseResult through = service().parse(src);
+  const cursiv::ParseResult through = service().parse(src, cursiv::kNoCancel);
   CHECK(static_cast<bool>(through));
   CHECK(through.value != nullptr);
   CHECK(through.diagnostics.empty());
 
   // The document declares one reference, and the result gives its handle.
   CHECK(through.references != nullptr);
-  CHECK(through.references != nullptr && through.references->handles.size() == 1);
+  CHECK(through.references != nullptr &&
+        through.references->handles.size() == 1);
   CHECK(through.error == cursiv::AstBuildError::None && through.accepted);
 }
 
@@ -76,9 +79,11 @@ void a_parse_reads_only_the_borrowed_view() {
       "datatype String\nentity \xE2\x82",
       std::string("datatype String\n// a") + '\0' + "b\n"};
   for (const std::string& text : cases) {
-    const cursiv::ParseResult reference = service().parse(text);
+    const cursiv::ParseResult reference =
+        service().parse(text, cursiv::kNoCancel);
     const auto check = [&](std::string_view view) {
-      const cursiv::ParseResult actual = service().parse(view);
+      const cursiv::ParseResult actual =
+          service().parse(view, cursiv::kNoCancel);
       CHECK(actual.accepted == reference.accepted);
       CHECK(actual.cst().text().data() == view.data());
       CHECK(actual.cst().text() == view);
@@ -117,14 +122,14 @@ void a_parse_reads_only_the_borrowed_view() {
     CHECK(munmap(region, 2 * page) == 0);
 #endif
   }
-  const cursiv::ParseResult empty = service().parse({});
+  const cursiv::ParseResult empty = service().parse({}, cursiv::kNoCancel);
   CHECK(empty.cst().text().empty() && empty.cst().text().data() != nullptr);
 }
 
 // A repair reports through the interface exactly as it does under it.
 void a_broken_text_still_answers() {
   const std::string src = "datatype String\nentity A { x  String }\n";
-  const cursiv::ParseResult r = service().parse(src);
+  const cursiv::ParseResult r = service().parse(src, cursiv::kNoCancel);
   CHECK(!r.diagnostics.empty());
   CHECK(r.value != nullptr);
   // The result's list is the tree's repairs, not a second bookkeeping.
@@ -141,9 +146,8 @@ void a_broken_text_still_answers() {
 void a_cancelled_token_stops_the_parse() {
   cursiv::CancellationTokenSource source;
   source.request_stop();
-  CHECK(support::throws<cursiv::OperationCancelled>([&] {
-    (void)service().parse("datatype String\n", source.get_token());
-  }));
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { (void)service().parse("datatype String\n", source.get_token()); }));
 }
 
 // Ordinary reads keep their hot loop free of cancellation polling.
@@ -152,14 +156,13 @@ void a_long_reading_runs_whole_and_the_service_still_cancels() {
   for (int i = 0; i < 20000; ++i)
     src += "entity E" + std::to_string(i) + " { x : String }\n";
 
-  const cursiv::ParseResult whole = service().parse(src);
+  const cursiv::ParseResult whole = service().parse(src, cursiv::kNoCancel);
   CHECK(whole.accepted && whole.diagnostics.empty());
 
   cursiv::CancellationTokenSource source;
   source.request_stop();
-  CHECK(support::throws<cursiv::OperationCancelled>([&] {
-    (void)service().parse(src, source.get_token());
-  }));
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { (void)service().parse(src, source.get_token()); }));
 }
 
 }  // namespace
@@ -175,9 +178,9 @@ void run() {
 
 }  // namespace parser_service
 
-// A translating parser against the same parser reading the decoded text:
-// every record, diagnostic and completion is the decoded parse's, at the
-// document's offsets.
+// A document read through a translator against the same parser reading the
+// decoded text: every record, diagnostic and completion is the decoded
+// parse's, at the document's offsets.
 namespace source_translation {
 
 namespace {
@@ -190,73 +193,122 @@ unsigned hex(char c) {
 }
 
 // Java's escape, reduced: a backslash, one `u` or more, four hex digits.
-void unicode_escapes(std::string_view source, cursiv::SourceTranslation& out) {
-  for (auto at = source.find("\\u"); at != std::string_view::npos;
-       at = source.find("\\u", at)) {
-    std::size_t p = at + 1;
-    while (p < source.size() && source[p] == 'u') ++p;
-    unsigned value = 0;
-    unsigned digits = 0;
-    for (; digits < 4 && p < source.size() &&
-           std::string_view("0123456789abcdefABCDEF").find(source[p]) !=
-               std::string_view::npos;
-         ++digits, ++p)
-      value = value * 16 + hex(source[p]);
-    std::string spelling;
-    if (digits == 4)
-      cursiv::appendScalar(spelling, value);
-    else
-      out.error(at, p, "malformed escape");
-    out.replace(at, p, spelling);
-    at = p;
+class UnicodeEscapeTranslator final : public cursiv::SourceTranslator {
+ public:
+  void translate(std::string_view /*uri*/, std::string_view source,
+                 cursiv::SourceTranslation& out,
+                 const cursiv::CancellationToken& /*stop*/) const override {
+    for (auto at = source.find("\\u"); at != std::string_view::npos;
+         at = source.find("\\u", at)) {
+      std::size_t p = at + 1;
+      while (p < source.size() && source[p] == 'u') ++p;
+      unsigned value = 0;
+      unsigned digits = 0;
+      for (; digits < 4 && p < source.size() &&
+             std::string_view("0123456789abcdefABCDEF").find(source[p]) !=
+                 std::string_view::npos;
+           ++digits, ++p)
+        value = value * 16 + hex(source[p]);
+      std::string spelling;
+      if (digits == 4)
+        cursiv::appendScalar(spelling, value);
+      else
+        out.error(at, p, "malformed escape");
+      out.replace(at, p, spelling);
+      at = p;
+    }
   }
-}
+};
 
 // C's line splice: a backslash before a line break joins the two lines.
-void line_splices(std::string_view source, cursiv::SourceTranslation& out) {
-  for (auto at = source.find("\\\n"); at != std::string_view::npos;
-       at = source.find("\\\n", at + 2))
-    out.replace(at, at + 2, "");
-}
+class LineSpliceTranslator final : public cursiv::SourceTranslator {
+ public:
+  void translate(std::string_view /*uri*/, std::string_view source,
+                 cursiv::SourceTranslation& out,
+                 const cursiv::CancellationToken& /*stop*/) const override {
+    for (auto at = source.find("\\\n"); at != std::string_view::npos;
+         at = source.find("\\\n", at + 2))
+      out.replace(at, at + 2, "");
+  }
+};
 
 // A sigil that spells a keyword and the blank after it, one piece and two
 // tokens; another spells a declaration missing its name, which a repair
 // inserts inside the piece.
-void class_sigils(std::string_view source, cursiv::SourceTranslation& out) {
-  for (auto at = source.find_first_of("$%"); at != std::string_view::npos;
-       at = source.find_first_of("$%", at + 1))
-    out.replace(at, at + 1, source[at] == '$' ? "class " : "class ;");
-}
+class ClassSigilTranslator final : public cursiv::SourceTranslator {
+ public:
+  void translate(std::string_view /*uri*/, std::string_view source,
+                 cursiv::SourceTranslation& out,
+                 const cursiv::CancellationToken& /*stop*/) const override {
+    for (auto at = source.find_first_of("$%"); at != std::string_view::npos;
+         at = source.find_first_of("$%", at + 1))
+      out.replace(at, at + 1, source[at] == '$' ? "class " : "class ;");
+  }
+};
 
 // A declaration after another may leave out its keyword, which is inserted
 // after the semicolon.
-void implied_keywords(std::string_view source, cursiv::SourceTranslation& out) {
-  for (auto at = source.find("; "); at != std::string_view::npos;
-       at = source.find("; ", at + 1))
-    out.replace(at + 1, at + 1, "class");
-}
+class ImpliedKeywordTranslator final : public cursiv::SourceTranslator {
+ public:
+  void translate(std::string_view /*uri*/, std::string_view source,
+                 cursiv::SourceTranslation& out,
+                 const cursiv::CancellationToken& /*stop*/) const override {
+    for (auto at = source.find("; "); at != std::string_view::npos;
+         at = source.find("; ", at + 1))
+      out.replace(at + 1, at + 1, "class");
+  }
+};
 
-std::string decoded(std::string_view text, cursiv::SourceTranslator translate) {
-  cursiv::SourceTranslation t(text);
-  translate(text, t);
-  t.finish();
-  return std::string(t.text());
-}
+// A language whose documents are read through its translator.
+class TranslatingLanguage {
+ public:
+  TranslatingLanguage(
+      std::unique_ptr<const cursiv::Parser> parser,
+      std::unique_ptr<const cursiv::SourceTranslator> translator) {
+    _services.parser = std::move(parser);
+    _services.sourceTranslator = std::move(translator);
+  }
+  [[nodiscard]] cursiv::ParseResult parse(
+      std::string_view text,
+      const cursiv::CancellationToken& stop = cursiv::kNoCancel) const {
+    return cursiv::parseDocumentText(_services, "file:///t", text, stop);
+  }
+  [[nodiscard]] const cursiv::Parser& parser() const {
+    return *_services.parser;
+  }
+  // The text the translator makes of `text`.
+  [[nodiscard]] std::string decoded(std::string_view text) const {
+    cursiv::SourceTranslation t(text);
+    _services.sourceTranslator->translate("file:///t", text, t,
+                                          cursiv::kNoCancel);
+    t.finish();
+    return std::string(t.text());
+  }
+
+ private:
+  cursiv::SharedCoreServices _shared;
+  cursiv::CoreServices _services{_shared};
+};
 
 struct Engine {
   std::unique_ptr<const cursiv::Parser> plain;
-  std::unique_ptr<const cursiv::Parser> unicode;
-  std::unique_ptr<const cursiv::Parser> splices;
-  std::unique_ptr<const cursiv::Parser> sigils;
-  std::unique_ptr<const cursiv::Parser> implied;
+  std::unique_ptr<const TranslatingLanguage> unicode;
+  std::unique_ptr<const TranslatingLanguage> splices;
+  std::unique_ptr<const TranslatingLanguage> sigils;
+  std::unique_ptr<const TranslatingLanguage> implied;
 };
 
 template <class Make>
 Engine engine(Make make) {
-  return {make(), cursiv::translatingParser(make(), unicode_escapes),
-          cursiv::translatingParser(make(), line_splices),
-          cursiv::translatingParser(make(), class_sigils),
-          cursiv::translatingParser(make(), implied_keywords)};
+  return {make(),
+          std::make_unique<TranslatingLanguage>(
+              make(), std::make_unique<UnicodeEscapeTranslator>()),
+          std::make_unique<TranslatingLanguage>(
+              make(), std::make_unique<LineSpliceTranslator>()),
+          std::make_unique<TranslatingLanguage>(
+              make(), std::make_unique<ClassSigilTranslator>()),
+          std::make_unique<TranslatingLanguage>(
+              make(), std::make_unique<ImpliedKeywordTranslator>())};
 }
 
 std::vector<std::string> names(const cursiv::ParseResult& r) {
@@ -284,20 +336,19 @@ std::vector<cursiv::NextFeature> features(const cursiv::Parser& p,
                                           const cursiv::Cst& cst,
                                           TextOffset at) {
   std::vector<cursiv::NextFeature> out;
-  p.nextFeaturesAt(cst, at, at, out);
+  p.nextFeaturesAt(cst, at, at, out, cursiv::kNoCancel);
   return out;
 }
 
 // The translated parse is the decoded parse at the document's offsets: same
 // records, repairs and AST, and completion answers the decoded text's except
 // strictly inside a replaced piece.
-cursiv::ParseResult check_against_decoded(const Engine& e,
-                                          const cursiv::Parser& translating,
-                                          cursiv::SourceTranslator translate,
-                                          const std::string& text) {
+cursiv::ParseResult check_against_decoded(
+    const Engine& e, const TranslatingLanguage& translating,
+    const std::string& text) {
   cursiv::ParseResult r = translating.parse(text);
-  const std::string plainText = decoded(text, translate);
-  const cursiv::ParseResult p = e.plain->parse(plainText);
+  const std::string plainText = translating.decoded(text);
+  const cursiv::ParseResult p = e.plain->parse(plainText, cursiv::kNoCancel);
   const cursiv::SourceTranslation* t = r.cst().translation();
   CHECK(t != nullptr);
   if (t == nullptr) return r;
@@ -331,7 +382,7 @@ cursiv::ParseResult check_against_decoded(const Engine& e,
   }
   for (TextOffset at = 0; at <= text.size(); ++at) {
     const auto inText = t->translated(at);
-    const auto got = features(translating, rc, at);
+    const auto got = features(translating.parser(), rc, at);
     if (!inText)
       CHECK(got.empty());
     else
@@ -341,23 +392,21 @@ cursiv::ParseResult check_against_decoded(const Engine& e,
 }
 
 void a_keyword_spelled_with_an_escape(const Engine& e) {
-  const auto r = check_against_decoded(e, *e.unicode, unicode_escapes,
-                                       "cl\\u0061ss A;");
+  const auto r = check_against_decoded(e, *e.unicode, "cl\\u0061ss A;");
   CHECK(r && names(r) == std::vector<std::string>{"A"});
   CHECK(leaf_at(r.cst(), 0).end == 10);
   CHECK(r.diagnostics.empty());
 }
 
 void an_escape_ends_a_line_comment(const Engine& e) {
-  const auto r = check_against_decoded(e, *e.unicode, unicode_escapes,
-                                       "// note\\u000aclass B;");
+  const auto r = check_against_decoded(e, *e.unicode, "// note\\u000aclass B;");
   CHECK(r && names(r) == std::vector<std::string>{"B"});
   CHECK(leaf_at(r.cst(), 0).end == 7);
   CHECK(leaf_at(r.cst(), 13).end == 18);
 }
 
 void an_escape_inside_an_identifier(const Engine& e) {
-  const auto r = check_against_decoded(e, *e.unicode, unicode_escapes,
+  const auto r = check_against_decoded(e, *e.unicode,
                                        "class f\\u006fo; class caf\\uu00e9;");
   CHECK(r && names(r) == std::vector<std::string>{"foo", "caf\xc3\xa9"});
   CHECK(leaf_at(r.cst(), 6).end == 14);
@@ -365,8 +414,7 @@ void an_escape_inside_an_identifier(const Engine& e) {
 }
 
 void a_malformed_escape_is_reported_where_it_stands(const Engine& e) {
-  const auto r = check_against_decoded(e, *e.unicode, unicode_escapes,
-                                       "class A\\u00zz;");
+  const auto r = check_against_decoded(e, *e.unicode, "class A\\u00zz;");
   CHECK(names(r) == std::vector<std::string>{"Azz"});
   CHECK(r.diagnostics.size() == 1);
   if (r.diagnostics.size() == 1) {
@@ -378,42 +426,45 @@ void a_malformed_escape_is_reported_where_it_stands(const Engine& e) {
 
 void a_repair_after_an_escape_is_reported_in_the_document(const Engine& e) {
   const std::string text = "class \\u0041\\u0042 class C;";
-  const auto r = check_against_decoded(e, *e.unicode, unicode_escapes, text);
+  const auto r = check_against_decoded(e, *e.unicode, text);
   CHECK(!r.diagnostics.empty());
   for (const auto& d : r.diagnostics) CHECK(d.begin >= 18 && d.end >= 18);
 }
 
 void completion_refuses_a_caret_inside_an_escape(const Engine& e) {
   const std::string text = "cl\\u0061ss A; ";
-  const auto r = check_against_decoded(e, *e.unicode, unicode_escapes, text);
-  CHECK(!features(*e.unicode, r.cst(), 2).empty());
-  CHECK(features(*e.unicode, r.cst(), 3).empty());
-  CHECK(!features(*e.unicode, r.cst(), 8).empty());
-  CHECK(!features(*e.unicode, r.cst(), TextOffset(text.size())).empty());
+  const auto r = check_against_decoded(e, *e.unicode, text);
+  CHECK(!features(e.unicode->parser(), r.cst(), 2).empty());
+  CHECK(features(e.unicode->parser(), r.cst(), 3).empty());
+  CHECK(!features(e.unicode->parser(), r.cst(), 8).empty());
+  CHECK(
+      !features(e.unicode->parser(), r.cst(), TextOffset(text.size())).empty());
 }
 
 void a_translated_completion_requires_a_document_range(const Engine& e) {
-  const auto joined = e.splices->parse("\\\n");
-  CHECK(!features(*e.splices, joined.cst(), 0).empty());
+  const auto joined = e.splices->parse("\\\n", cursiv::kNoCancel);
+  CHECK(!features(e.splices->parser(), joined.cst(), 0).empty());
   std::vector<cursiv::NextFeature> out;
-  e.splices->nextFeaturesAt(joined.cst(), 2, 0, out);
+  e.splices->parser().nextFeaturesAt(joined.cst(), 2, 0, out,
+                                     cursiv::kNoCancel);
   CHECK(out.empty());
 
-  const auto expanded = e.sigils->parse("$A;");
+  const auto expanded = e.sigils->parse("$A;", cursiv::kNoCancel);
   const auto past = static_cast<TextOffset>(cursiv::kMaxDocument);
   CHECK(!expanded.cst().translation()->translated(past));
-  CHECK(features(*e.sigils, expanded.cst(), past).empty());
+  CHECK(features(e.sigils->parser(), expanded.cst(), past).empty());
 }
 
 // A stopped completion throws wherever the caret stands, inside an escape too.
 void a_stopped_completion_throws(const Engine& e) {
-  const auto r = e.unicode->parse("cl\\u0061ss A; ");
+  const auto r = e.unicode->parse("cl\\u0061ss A; ", cursiv::kNoCancel);
   cursiv::CancellationTokenSource source;
   source.request_stop();
   for (const TextOffset at : {TextOffset(2), TextOffset(3)}) {
     std::vector<cursiv::NextFeature> out;
     CHECK(support::throws<cursiv::OperationCancelled>([&] {
-      e.unicode->nextFeaturesAt(r.cst(), at, at, out, source.get_token());
+      e.unicode->parser().nextFeaturesAt(r.cst(), at, at, out,
+                                         source.get_token());
     }));
   }
 }
@@ -421,7 +472,8 @@ void a_stopped_completion_throws(const Engine& e) {
 void a_name_span_maps_back_to_the_document(const Engine& e) {
   cursiv::Document document(cursiv::TextDocument::create(
       "file:///t", "t", 0, "class f\\u006fo; class bar;"));
-  document.parseResult = e.unicode->parse(document.textDocument().getText());
+  document.parseResult =
+      e.unicode->parse(document.textDocument().getText(), cursiv::kNoCancel);
   const auto* unit = document.parseResult.valueAs<ttrans::Unit>();
   CHECK(unit != nullptr && unit->decls.size() == 2);
   if (unit == nullptr || unit->decls.size() != 2) return;
@@ -438,10 +490,11 @@ void a_name_span_maps_back_to_the_document(const Engine& e) {
 // A keyword is found by the text the parser read: written with an escape, or
 // inside a piece that spells several tokens.
 void a_keyword_anchor_reads_the_parsed_spelling(const Engine& e) {
-  const auto anchor = [](const cursiv::Parser& parser, std::string text) {
+  const auto anchor = [](const auto& parser, std::string text) {
     cursiv::Document document(
         cursiv::TextDocument::create("file:///t", "t", 0, std::move(text)));
-    document.parseResult = parser.parse(document.textDocument().getText());
+    document.parseResult =
+        parser.parse(document.textDocument().getText(), cursiv::kNoCancel);
     const auto* unit = document.parseResult.valueAs<ttrans::Unit>();
     CHECK(unit != nullptr && unit->decls.size() == 1);
     std::optional<TextRange> found;
@@ -465,24 +518,22 @@ void a_keyword_anchor_reads_the_parsed_spelling(const Engine& e) {
 // one: an escape that spells `;` is punctuation, one that spells `o` a letter.
 void a_word_is_read_in_the_parsed_spelling(const Engine& e) {
   const std::string punctuation = "class A\\u003b";
-  const auto p = e.unicode->parse(punctuation);
+  const auto p = e.unicode->parse(punctuation, cursiv::kNoCancel);
   CHECK(!cursiv::detail::word_at(p.cst(), TextOffset(punctuation.size())));
   const std::string letter = "class f\\u006f";
-  const auto l = e.unicode->parse(letter);
+  const auto l = e.unicode->parse(letter, cursiv::kNoCancel);
   CHECK(cursiv::detail::word_at(l.cst(), TextOffset(letter.size())));
 }
 
 void line_splices_join_tokens_and_comments(const Engine& e) {
-  const auto keyword = check_against_decoded(e, *e.splices, line_splices,
-                                             "cla\\\nss A;");
+  const auto keyword = check_against_decoded(e, *e.splices, "cla\\\nss A;");
   CHECK(keyword && names(keyword) == std::vector<std::string>{"A"});
   CHECK(leaf_at(keyword.cst(), 0).end == 7);
-  const auto name = check_against_decoded(e, *e.splices, line_splices,
-                                          "class B\\\nC;");
+  const auto name = check_against_decoded(e, *e.splices, "class B\\\nC;");
   CHECK(name && names(name) == std::vector<std::string>{"BC"});
   CHECK(leaf_at(name.cst(), 6).end == 10);
-  const auto comment = check_against_decoded(
-      e, *e.splices, line_splices, "// x \\\nclass C;\nclass D;");
+  const auto comment =
+      check_against_decoded(e, *e.splices, "// x \\\nclass C;\nclass D;");
   CHECK(comment && names(comment) == std::vector<std::string>{"D"});
 }
 
@@ -491,16 +542,16 @@ void line_splices_join_tokens_and_comments(const Engine& e) {
 // wrote, so it answers as the decoded text does.
 void a_piece_spelling_several_tokens_completes_as_decoded(const Engine& e) {
   const std::string text = "$A; $B; ";
-  const auto r = check_against_decoded(e, *e.sigils, class_sigils, text);
+  const auto r = check_against_decoded(e, *e.sigils, text);
   CHECK(r && names(r) == std::vector<std::string>{"A", "B"});
   CHECK(leaf_at(r.cst(), 0).end == 1);
   const auto keyword = cursiv::detail::word_at(r.cst(), 0);
   CHECK(keyword && keyword.end == 1 && r.cst().spelling(keyword.id) == "class");
   const auto name = cursiv::detail::word_at(r.cst(), 1);
   CHECK(name && name.begin == 1 && r.cst().spelling(name.id) == "A");
-  CHECK(!features(*e.sigils, r.cst(), TextOffset(text.size())).empty());
-  const auto repaired =
-      check_against_decoded(e, *e.sigils, class_sigils, "% $B; ");
+  CHECK(
+      !features(e.sigils->parser(), r.cst(), TextOffset(text.size())).empty());
+  const auto repaired = check_against_decoded(e, *e.sigils, "% $B; ");
   CHECK(!cursiv::detail::word_at(repaired.cst(), 1));
   CHECK(repaired.diagnostics.size() == 1);
   if (repaired.diagnostics.size() == 1)
@@ -512,19 +563,20 @@ void a_piece_spelling_several_tokens_completes_as_decoded(const Engine& e) {
 // each still spells what the parser read.
 void an_inserted_keyword_keeps_the_spans_around_it(const Engine& e) {
   const std::string text = "class A; B; C";
-  const auto r = check_against_decoded(e, *e.implied, implied_keywords, text);
+  const auto r = check_against_decoded(e, *e.implied, text);
   CHECK(names(r) == std::vector<std::string>{"A", "B", "C"});
   CHECK(leaf_at(r.cst(), 7).end == 8);
   CHECK(!cursiv::detail::word_at(r.cst(), 8));
-  CHECK(!features(*e.implied, r.cst(), TextOffset(text.size())).empty());
+  CHECK(
+      !features(e.implied->parser(), r.cst(), TextOffset(text.size())).empty());
 }
 
 // Untouched text takes the plain parser's path: no translation, and the very
 // result the plain parser gives.
 void untouched_text_is_parsed_as_it_is(const Engine& e) {
   const std::string text = "class A; // plain\nclass B";
-  const auto r = e.unicode->parse(text);
-  const auto p = e.plain->parse(text);
+  const auto r = e.unicode->parse(text, cursiv::kNoCancel);
+  const auto p = e.plain->parse(text, cursiv::kNoCancel);
   CHECK(r.cst().translation() == nullptr);
   CHECK(names(r) == names(p) && r.accepted == p.accepted);
   CHECK(r.cst().size() == p.cst().size());
@@ -536,36 +588,8 @@ void untouched_text_is_parsed_as_it_is(const Engine& e) {
        ++i)
     CHECK(same(r.diagnostics[i], p.diagnostics[i]));
   for (TextOffset at = 0; at <= text.size(); ++at)
-    CHECK(features(*e.unicode, r.cst(), at) == features(*e.plain, p.cst(), at));
-}
-
-template <class F>
-bool refused(F f) {
-  try {
-    f();
-  } catch (const std::invalid_argument&) {
-    return true;
-  }
-  return false;
-}
-
-// A translating parser refuses another one wrapped inside it, at construction,
-// or at the first parse when a parser in between hides it.
-template <class Make>
-void translations_do_not_nest(Make make) {
-  CHECK(refused([&] {
-    (void)cursiv::translatingParser(
-        cursiv::translatingParser(make(), unicode_escapes), line_splices);
-  }));
-  const auto hidden = cursiv::translatingParser(
-      std::make_unique<support::CountingParser>(
-          cursiv::translatingParser(make(), unicode_escapes)),
-      line_splices);
-  CHECK(refused([&] { (void)hidden->parse("cl\\u0061ss A\\\nB;"); }));
-  CHECK(names(hidden->parse("cl\\u0061ss A;")) ==
-        std::vector<std::string>{"A"});
-  CHECK(names(hidden->parse("class A\\\nB;")) ==
-        std::vector<std::string>{"AB"});
+    CHECK(features(e.unicode->parser(), r.cst(), at) ==
+          features(*e.plain, p.cst(), at));
 }
 
 void run_engine(const Engine& e) {
@@ -586,19 +610,59 @@ void run_engine(const Engine& e) {
   untouched_text_is_parsed_as_it_is(e);
 }
 
-}  // namespace
-
-void run() {
-  const auto make = &ttrans::generated::Base::createParser;
-  run_engine(engine(make));
-  translations_do_not_nest(make);
-  auto stopped = cursiv::translatingParser(make(), [](std::string_view, cursiv::SourceTranslation&) {
-    CHECK(false && "a cancelled parse must not start translation");
-  });
+// A cancelled read throws before the translator starts.
+void a_cancelled_read_does_not_translate() {
+  class RefusingTranslator final : public cursiv::SourceTranslator {
+   public:
+    void translate(std::string_view /*uri*/, std::string_view /*source*/,
+                   cursiv::SourceTranslation& /*out*/,
+                   const cursiv::CancellationToken& /*stop*/) const override {
+      CHECK(false && "a cancelled parse must not start translation");
+    }
+  };
+  const TranslatingLanguage stopped(ttrans::generated::Base::createParser(),
+                                    std::make_unique<RefusingTranslator>());
   cursiv::CancellationTokenSource source;
   source.request_stop();
   CHECK(support::throws<cursiv::OperationCancelled>(
-      [&] { (void)stopped->parse("class A;", source.get_token()); }));
+      [&] { (void)stopped.parse("class A;", source.get_token()); }));
+}
+
+// The document factory hands the translator the URI of the document it reads.
+void the_translator_reads_the_document_uri() {
+  class RecordingTranslator final : public cursiv::SourceTranslator {
+   public:
+    explicit RecordingTranslator(std::vector<std::string>& uris)
+        : _uris(uris) {}
+    void translate(std::string_view uri, std::string_view /*source*/,
+                   cursiv::SourceTranslation& /*out*/,
+                   const cursiv::CancellationToken& /*stop*/) const override {
+      _uris.emplace_back(uri);
+    }
+
+   private:
+    std::vector<std::string>& _uris;
+  };
+  std::vector<std::string> uris;
+  support::World<> world;
+  (void)support::add_language<cursiv::CoreServices>(
+      world.shared, {"ttrans", {".t"}, {}},
+      ttrans::generated::Base::createParser(),
+      ttrans::generated::Base::createAstReflection(),
+      [&](cursiv::CoreServices& services) {
+        services.sourceTranslator = std::make_unique<RecordingTranslator>(uris);
+      });
+  const cursiv::Document* const document =
+      world.built("file:///w/a.t", "class A;");
+  CHECK(uris == std::vector<std::string>{document->uri});
+}
+
+}  // namespace
+
+void run() {
+  run_engine(engine(&ttrans::generated::Base::createParser));
+  a_cancelled_read_does_not_translate();
+  the_translator_reads_the_document_uri();
 }
 
 }  // namespace source_translation

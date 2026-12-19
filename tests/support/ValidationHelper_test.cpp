@@ -20,8 +20,6 @@
 #include <vector>
 
 #include "cursiv/AstAssertions.hpp"
-#include "cursiv/TestWorkspace.hpp"
-#include "workspace/core/WorkspaceGrammar.hpp"
 #include "cursiv/Check.hpp"
 #include "cursiv/CodeActionResult.hpp"
 #include "cursiv/DecodedSemanticTokens.hpp"
@@ -44,6 +42,7 @@
 #include "cursiv/ParseHelper.hpp"
 #include "cursiv/RangeUtils.hpp"
 #include "cursiv/ReplacedIndices.hpp"
+#include "cursiv/TestWorkspace.hpp"
 #include "cursiv/TextDocumentParams.hpp"
 #include "cursiv/TextPredicate.hpp"
 #include "cursiv/VirtualFileSystemProvider.hpp"
@@ -52,20 +51,21 @@
 #include "cursiv/navigation/DeclarationProvider.hpp"
 #include "cursiv/navigation/DefinitionProvider.hpp"
 #include "cursiv/navigation/ImplementationProvider.hpp"
-#include "cursiv/navigation/TypeDefinitionProvider.hpp"
 #include "cursiv/navigation/RenameProvider.hpp"
+#include "cursiv/navigation/TypeDefinitionProvider.hpp"
 #include "cursiv/semantic/InlayHintProvider.hpp"
 #include "cursiv/semantic/SemanticTokenProvider.hpp"
-#include "cursiv/text/LspPosition.hpp"
-#include "cursiv/validation/Diagnostic.hpp"
 #include "cursiv/services/ServiceRegistry.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
+#include "cursiv/text/LspPosition.hpp"
+#include "cursiv/validation/Diagnostic.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/FileSystemProvider.hpp"
 #include "support/Throws.hpp"
 #include "support/WorkspaceModule.hpp"
 #include "support/World.hpp"
+#include "workspace/core/WorkspaceGrammar.hpp"
 #include "workspace/lsp/LspModule.hpp"
 #include "workspace/lsp/LspServices.hpp"
 
@@ -357,8 +357,8 @@ void the_findings_are_filtered_by_what_the_check_names() {
       result.document->textDocument().getText().size());
   eof.range = {end, end};
   eof.source = "my-language";
-  eof.tags = {cursiv::DiagnosticTag::Unnecessary,
-              cursiv::DiagnosticTag::Deprecated};
+  eof.details.edit().tags = {cursiv::DiagnosticTag::Unnecessary,
+                             cursiv::DiagnosticTag::Deprecated};
   result.diagnostics = {eof};
   CHECK(passes([&] {
     ct::expectIssue(result,
@@ -914,6 +914,53 @@ void a_repair_is_judged_on_its_own_document() {
   }
 }
 
+// The language's own actions without their edits, which a resolve computes
+// again from the request they were offered for.
+struct Deferring final : cursiv::CodeActionProvider {
+  const cursiv::CodeActionProvider& inner;
+  mutable lsp::CodeActionParams asked;
+
+  explicit Deferring(const cursiv::CodeActionProvider& provider)
+      : inner(provider) {}
+
+  [[nodiscard]] std::vector<lsp::CodeAction> getCodeActions(
+      const cursiv::Document& document, const lsp::CodeActionParams& params,
+      const cursiv::CancellationToken& cancel) const override {
+    asked = params;
+    std::vector<lsp::CodeAction> actions =
+        inner.getCodeActions(document, params, cancel);
+    for (lsp::CodeAction& action : actions) action.edit.reset();
+    return actions;
+  }
+  [[nodiscard]] bool resolvesCodeActions() const noexcept override {
+    return true;
+  }
+  [[nodiscard]] lsp::CodeAction resolveCodeAction(
+      const cursiv::Document& document, lsp::CodeAction action,
+      const cursiv::CancellationToken& cancel) const override {
+    for (lsp::CodeAction& full : inner.getCodeActions(document, asked, cancel))
+      if (full.title == action.title) return full;
+    return action;
+  }
+};
+
+// An action offered without its edit is resolved before its fix is judged.
+void a_deferred_repair_is_resolved_and_fixes() {
+  constexpr std::string_view kBroken =
+      "datatype String\nentity A { x  String }\n";
+  constexpr std::string_view kFixed =
+      "datatype String\nentity A { x:  String }\n";
+  World world;
+  const std::unique_ptr<const cursiv::CodeActionProvider> language =
+      std::move(world.language.codeActionProvider);
+  world.language.codeActionProvider = std::make_unique<Deferring>(*language);
+  CHECK(passes([&] {
+    ct::CodeActionResult result = ct::testCodeAction(
+        world.language, std::string(kBroken), "parse-repaired", kFixed);
+    result.dispose();
+  }));
+}
+
 // `edit` as a client that reads versioned edits receives it.
 void as_document_changes(lsp::WorkspaceEdit& edit) {
   if (!edit.changes.has_value()) return;
@@ -1014,9 +1061,8 @@ void the_virtual_file_system_answers_like_a_disk() {
 
   CHECK(files.stat("file:///w/a.ws").isFile);
   CHECK(files.stat("file:///w/sub").isDirectory);
-  CHECK(support::throws<cursiv::FileSystemError>([&] {
-    (void)files.stat("file:///w/missing.ws");
-  }));
+  CHECK(support::throws<cursiv::FileSystemError>(
+      [&] { (void)files.stat("file:///w/missing.ws"); }));
 
   const std::vector<cursiv::FileSystemNode> under =
       files.readDirectory("file:///w");
@@ -1070,13 +1116,18 @@ void named_markers_link_and_rename_a_workspace() {
   auto docs =
       fixture.parse({{use, "entity É { f: <|def><|refs:String|> }\n"},
                      {more, "entity G { y: <|refs:String|> }\n"},
-                     {lib, "datatype <|refs><|rename><|def:String|>\n"}});
+                     {lib, "datatype <|refs><|rename><|def:String|>\n"}},
+                    cursiv::kNoCancel);
   CHECK(docs.size() == 3 && docs.front()->uri == use);
   CHECK(!docs.front()->hasLinkingErrors());
-  CHECK(passes([&] { fixture.expectDefinition(use, "def"); }));
-  CHECK(passes([&] { fixture.expectReferences(lib, "refs"); }));
-  CHECK(!passes([&] { fixture.expectReferences(lib, "refs", true); }));
-  CHECK(!passes([&] { fixture.expectDefinition(use, "unknown"); }));
+  CHECK(
+      passes([&] { fixture.expectDefinition(use, "def", cursiv::kNoCancel); }));
+  CHECK(passes(
+      [&] { fixture.expectReferences(lib, "refs", cursiv::kNoCancel); }));
+  CHECK(!passes(
+      [&] { fixture.expectReferences(lib, "refs", cursiv::kNoCancel, true); }));
+  CHECK(!passes(
+      [&] { fixture.expectDefinition(use, "unknown", cursiv::kNoCancel); }));
   const auto& file = fixture.at(use);
   CHECK(file.lspRange("refs").start.character == 14);
   using Ref = cursiv::reference<ws::ast::Type>;
@@ -1086,11 +1137,11 @@ void named_markers_link_and_rename_a_workspace() {
         fixture.at(lib).findNode<ws::ast::DataType>("String"));
   CHECK(!passes([&] {
     (void)ct::requireFound(file.findNode<ws::ast::DataType>(),
-                            "local datatype");
+                           "local datatype");
   }));
   CHECK(file.findNode<ws::ast::Feature>({}, file.range("refs").begin) !=
         nullptr);
-  auto tokens = file.semanticTokens("refs");
+  auto tokens = file.semanticTokens("refs", cursiv::kNoCancel);
   CHECK(passes([&] {
     ct::expectSemanticToken(tokens,
                             {.tokenType = "variable", .tokenModifiers = 0});
@@ -1124,33 +1175,37 @@ void named_markers_link_and_rename_a_workspace() {
   auto versioned = std::make_unique<VersionedRename>(*original);
   auto* control = versioned.get();
   world.language.renameProvider = std::move(versioned);
-  CHECK(!passes([&] { fixture.rename(lib, "rename", "LongerName"); }));
+  CHECK(!passes(
+      [&] { fixture.rename(lib, "rename", "LongerName", cursiv::kNoCancel); }));
   CHECK(docs[0]->textDocument().version() == 0 &&
         docs[2]->textDocument().version() == 0);
   control->version = 0;
-  fixture.rename(lib, "rename", "LongerName");
+  fixture.rename(lib, "rename", "LongerName", cursiv::kNoCancel);
   CHECK(docs[0]->textDocument().getText() == "entity É { f: LongerName }\n");
   CHECK(docs[1]->textDocument().getText() == "entity G { y: LongerName }\n");
   CHECK(docs[2]->textDocument().getText() == "datatype LongerName\n");
   CHECK(!docs[0]->hasLinkingErrors());
   CHECK(passes([&] {
-    fixture.expectDefinition(use, "def");
-    fixture.expectReferences(lib, "refs");
+    fixture.expectDefinition(use, "def", cursiv::kNoCancel);
+    fixture.expectReferences(lib, "refs", cursiv::kNoCancel);
   }));
   CHECK(passes(
       [&] { ct::expectSemanticToken(tokens, {.tokenType = "variable"}); }));
   CHECK(!passes([&] { (void)fixture.at(lib).range("absent"); }));
   world.language.renameProvider = std::move(original);
-  fixture.rename(lib, "rename", "Y");
+  fixture.rename(lib, "rename", "Y", cursiv::kNoCancel);
   CHECK(docs[1]->textDocument().getText() == "entity G { y: Y }\n");
-  CHECK(passes([&] { fixture.expectDefinition(use, "def"); }));
+  CHECK(
+      passes([&] { fixture.expectDefinition(use, "def", cursiv::kNoCancel); }));
   fixture.erase(more);
   CHECK(!world.shared.documents->hasDocument(more));
-  CHECK(passes([&] { fixture.expectReferences(lib, "refs"); }));
+  CHECK(passes(
+      [&] { fixture.expectReferences(lib, "refs", cursiv::kNoCancel); }));
   auto outside = ct::parseDocument(world.language, "datatype Outside\n");
   CHECK(support::throws<cursiv::DocumentStoreError>([&] {
     fixture.parse({{"file:///w/added.ws", "datatype New"},
-                   {outside->uri, "datatype Duplicate"}});
+                   {outside->uri, "datatype Duplicate"}},
+                  cursiv::kNoCancel);
   }));
   CHECK(!world.shared.documents->hasDocument("file:///w/added.ws"));
   fixture.clear();
@@ -1177,7 +1232,8 @@ void named_markers_and_ast_values_are_checked() {
   auto trees = fixture.parse(
       {{"file:///w/a.ws", "package a { datatype X entity E { many f: X } }"},
        {"file:///w/b.ws", "package b { datatype X entity E { many f: X } }"},
-       {"file:///w/c.ws", "package c { datatype X entity E { f: X } }"}});
+       {"file:///w/c.ws", "package c { datatype X entity E { f: X } }"}},
+      cursiv::kNoCancel);
   const auto get = [&](std::size_t i) {
     return fixture.at(trees[i]->uri).findNode<ws::ast::Entity>();
   };
@@ -1185,8 +1241,7 @@ void named_markers_and_ast_values_are_checked() {
   const auto* one = fixture.at(trees[0]->uri).findNode<ws::ast::DataType>();
   const auto* two = fixture.at(trees[1]->uri).findNode<ws::ast::DataType>();
   CHECK(passes([&] { ct::expectEqualAst<ws::Workspace>(*one, *two); }));
-  CHECK(
-      !passes([&] { ct::expectEqualAst<ws::Workspace>(*get(0), *get(2)); }));
+  CHECK(!passes([&] { ct::expectEqualAst<ws::Workspace>(*get(0), *get(2)); }));
   CHECK(!passes([&] { ct::expectEqualAst<ws::Workspace>(*one, *get(0)); }));
   CHECK(!passes([&] {
     ct::expectEqualAst<ws::Workspace>(
@@ -1202,40 +1257,48 @@ void named_markers_and_ast_values_are_checked() {
   cursiv::CancellationTokenSource stop;
   stop.request_stop();
   CHECK(support::throws<cursiv::OperationCancelled>([&] {
-    fixture.parse({{"file:///w/cancelled.ws", "datatype X"}}, {}, {},
-                  stop.get_token());
+    fixture.parse({{"file:///w/cancelled.ws", "datatype X"}}, stop.get_token());
   }));
   CHECK(!world.shared.documents->hasDocument("file:///w/cancelled.ws"));
   auto editorDocs = fixture.parse(
       {{"file:///w/doc.ws",
         "datatype <|hi><|hi:Str|>\n<|fold:entity Local {\n  f: Str|>\n}\n"},
        {"file:///w/symbol.ws", "entity Container { <|sym:f: Str|> }\n"},
-       {"file:///w/assist.ws", "entity Edit { f: <|assist> }\n"}});
+       {"file:///w/assist.ws", "entity Edit { f: <|assist> }\n"}},
+      cursiv::kNoCancel);
   const auto& local = fixture.at(editorDocs.front()->uri);
-  const auto items =
-      fixture.at("file:///w/assist.ws").completion("assist").items;
+  const auto items = fixture.at("file:///w/assist.ws")
+                         .completion("assist", cursiv::kNoCancel)
+                         .items;
   CHECK(std::ranges::find(items, "Str", &lsp::CompletionItem::label) !=
         items.end());
-  CHECK(passes([&] { local.expectFolding("fold"); }));
+  CHECK(passes([&] { local.expectFolding("fold", cursiv::kNoCancel); }));
   // 'Str' occurs twice locally and in another file. A missing local highlight
   // fails.
-  CHECK(!passes([&] { local.expectHighlights("hi"); }));
-  const auto sym = fixture.at("file:///w/symbol.ws").symbol("sym");
+  CHECK(!passes([&] { local.expectHighlights("hi", cursiv::kNoCancel); }));
+  const auto sym =
+      fixture.at("file:///w/symbol.ws").symbol("sym", cursiv::kNoCancel);
   CHECK(sym && sym->name == "f");
   CHECK(passes([&] {
     ct::expectNoIssues(*editorDocs[1],
                        {.severity = cursiv::DiagnosticSeverity::Error});
   }));
   fixture.parse({{"file:///w/full.ws", "<|full:datatype Unique|>  <|blank>\n"},
-                 {"file:///w/read.ws", "entity Read { f: <|full>Unique }"}});
-  CHECK(passes(
-      [&] { fixture.expectDefinition("file:///w/read.ws", "full", true); }));
-  CHECK(
-      !passes([&] { fixture.expectDefinition("file:///w/read.ws", "full"); }));
-  CHECK(!fixture.at("file:///w/full.ws").hover("blank"));
+                 {"file:///w/read.ws", "entity Read { f: <|full>Unique }"}},
+                cursiv::kNoCancel);
+  CHECK(passes([&] {
+    fixture.expectDefinition("file:///w/read.ws", "full", cursiv::kNoCancel,
+                             true);
+  }));
+  CHECK(!passes([&] {
+    fixture.expectDefinition("file:///w/read.ws", "full", cursiv::kNoCancel);
+  }));
+  CHECK(!fixture.at("file:///w/full.ws").hover("blank", cursiv::kNoCancel));
   fixture.parse({{"file:///w/uses.ws",
-                  "entity More { a: <|uses:Unique|> b: <|uses:Unique|> }"}});
-  const auto painted = fixture.at("file:///w/uses.ws").semanticTokens("uses");
+                  "entity More { a: <|uses:Unique|> b: <|uses:Unique|> }"}},
+                cursiv::kNoCancel);
+  const auto painted =
+      fixture.at("file:///w/uses.ws").semanticTokens("uses", cursiv::kNoCancel);
   CHECK(painted.ranges.size() == 2);
   CHECK(passes([&] { painted.expectAll("variable", 0); }));
   CHECK(!passes([&] { painted.expectAll("variable", 1); }));
@@ -1252,8 +1315,10 @@ void marked_editor_requests_reach_their_providers() {
   fixture.parse(
       {{use, "entity É { f: <|decl><|impl><|type><|hint:A|> }<|none>"},
        {targets,
-        "datatype <|decl:A|>\n<|impl:datatype B|>\ndatatype <|type:C|>"}});
-  CHECK(!passes([&] { fixture.expectDeclaration(use, "none"); }));
+        "datatype <|decl:A|>\n<|impl:datatype B|>\ndatatype <|type:C|>"}},
+      cursiv::kNoCancel);
+  CHECK(!passes(
+      [&] { fixture.expectDeclaration(use, "none", cursiv::kNoCancel); }));
   struct Destinations final : cursiv::DeclarationProvider,
                               cursiv::ImplementationProvider,
                               cursiv::TypeDefinitionProvider {
@@ -1286,12 +1351,14 @@ void marked_editor_requests_reach_their_providers() {
   world.language.declarationProvider = std::make_unique<Destinations>();
   world.language.implementationProvider = std::make_unique<Destinations>();
   world.language.typeDefinitionProvider = std::make_unique<Destinations>();
-  fixture.expectDeclaration(use, "decl");
-  fixture.expectImplementation(use, "impl", true);
-  fixture.expectTypeDefinition(use, "type");
-  fixture.expectTypeDefinition(use, "none");
-  CHECK(!passes([&] { fixture.expectDeclaration(use, "type"); }));
-  CHECK(!passes([&] { fixture.expectImplementation(use, "impl"); }));
+  fixture.expectDeclaration(use, "decl", cursiv::kNoCancel);
+  fixture.expectImplementation(use, "impl", cursiv::kNoCancel, true);
+  fixture.expectTypeDefinition(use, "type", cursiv::kNoCancel);
+  fixture.expectTypeDefinition(use, "none", cursiv::kNoCancel);
+  CHECK(!passes(
+      [&] { fixture.expectDeclaration(use, "type", cursiv::kNoCancel); }));
+  CHECK(!passes(
+      [&] { fixture.expectImplementation(use, "impl", cursiv::kNoCancel); }));
 
   struct Hints final : cursiv::InlayHintProvider {
     std::vector<lsp::InlayHint> getInlayHints(
@@ -1304,9 +1371,9 @@ void marked_editor_requests_reach_their_providers() {
     }
   };
   const auto& file = fixture.at(use);
-  CHECK(!passes([&] { (void)file.inlayHints("hint"); }));
+  CHECK(!passes([&] { (void)file.inlayHints("hint", cursiv::kNoCancel); }));
   world.language.inlayHintProvider = std::make_unique<Hints>();
-  const auto hints = file.inlayHints("hint");
+  const auto hints = file.inlayHints("hint", cursiv::kNoCancel);
   CHECK(hints.size() == 1 && hints.front().position.character == 15 &&
         std::get<std::string>(hints.front().label) == "A");
   cursiv::CancellationTokenSource stop;
@@ -1321,12 +1388,14 @@ void a_selection_requires_the_exact_chain() {
   for (const auto* text : {"datatype <|A<|>|>", "<|datatype <|A<|>|>|><||>",
                            "datatype A<|><|>", "datatype A"}) {
     CHECK(!passes([&] {
-      (void)ct::expectSelectionRanges(world.language, {.text = text});
+      (void)ct::expectSelectionRanges(world.language, {.text = text},
+                                      cursiv::kNoCancel);
     }));
     CHECK(world.shared.documents->all().empty());
   }
   (void)ct::expectSelectionRanges(
-      world.language, {.text = "<|<|>|>", .disposeAfterCheck = true});
+      world.language, {.text = "<|<|>|>", .disposeAfterCheck = true},
+      cursiv::kNoCancel);
 }
 
 void a_disposable_runs_once() {
@@ -1364,6 +1433,7 @@ int main() {
   the_workspace_query_reads_the_index();
   a_repair_is_offered_and_really_fixes();
   a_repair_is_judged_on_its_own_document();
+  a_deferred_repair_is_resolved_and_fixes();
   an_edit_filed_as_document_changes_is_read();
   a_failed_check_leaves_no_document();
   the_virtual_file_system_answers_like_a_disk();

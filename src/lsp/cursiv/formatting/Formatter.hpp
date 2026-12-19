@@ -22,7 +22,7 @@ class Formatter {
   // client; the workspace is not written.
   [[nodiscard]] virtual std::vector<lsp::TextEdit> formatDocument(
       const Document& document, const lsp::DocumentFormattingParams& params,
-      const CancellationToken& = {}) const = 0;
+      const CancellationToken&) const = 0;
 
   // The same rules for the lines of a range. An edit is kept when its lines lie
   // within the range's lines or cover its last line; columns do not narrow the
@@ -30,14 +30,14 @@ class Formatter {
   [[nodiscard]] virtual std::vector<lsp::TextEdit> formatDocumentRange(
       const Document& document,
       const lsp::DocumentRangeFormattingParams& params,
-      const CancellationToken& = {}) const = 0;
+      const CancellationToken&) const = 0;
 
   // Formatting in reaction to a keystroke. The defaults advertise no trigger
   // character, so no client sends the request unless a language opts in.
   [[nodiscard]] virtual std::vector<lsp::TextEdit> formatDocumentOnType(
       const Document& document,
       const lsp::DocumentOnTypeFormattingParams& params,
-      const CancellationToken& = {}) const {
+      const CancellationToken&) const {
     (void)document;
     (void)params;
     return {};

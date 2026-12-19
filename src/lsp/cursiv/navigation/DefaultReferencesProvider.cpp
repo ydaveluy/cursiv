@@ -4,15 +4,15 @@
 
 #include <vector>
 
+#include "cursiv/navigation/ReferenceLocation.hpp"
 #include "cursiv/references/References.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
+#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentId.hpp"
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/ReferenceDescription.hpp"
-#include "cursiv/navigation/ReferenceLocation.hpp"
-#include "cursiv/text/LspPosition.hpp"
 
 namespace cursiv {
 

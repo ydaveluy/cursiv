@@ -17,12 +17,12 @@ class DefaultReferences : public References, protected DefaultCoreService {
 
   [[nodiscard]] Declaration findDeclarations(
       const Document& document, TextOffset offset,
-      const CancellationToken& cancelToken = kNoCancel) const override;
+      const CancellationToken& cancelToken) const override;
 
   [[nodiscard]] std::vector<ReferenceDescription> findReferences(
       std::span<const AstNode* const> targets,
       const FindReferencesOptions& options,
-      const CancellationToken& cancelToken = kNoCancel) const override;
+      const CancellationToken& cancelToken) const override;
 
   ~DefaultReferences() noexcept override = default;
 
@@ -33,8 +33,8 @@ class DefaultReferences : public References, protected DefaultCoreService {
   [[nodiscard]] virtual std::vector<const AstNode*> getSelfNodes(
       const AstNode& node, const CancellationToken& cancelToken) const;
 
-  // One row per declaration site of `node`'s group, described as a local
-  // reference to itself so callers see one row type.
+  // One row per member with a declaration site: its name, or its own record.
+  // findReferences keeps the first at each site.
   [[nodiscard]] virtual std::vector<ReferenceDescription> getSelfReferences(
       const AstNode& node, const CancellationToken& cancelToken) const;
 

@@ -23,13 +23,11 @@ class DomainModelScopeComputation final
 
   [[nodiscard]] std::vector<cursiv::AstNodeDescription> collectExportedSymbols(
       const cursiv::Document& document,
-      const cursiv::CancellationToken& cancelToken =
-          cursiv::kNoCancel) const override;
+      const cursiv::CancellationToken& cancelToken) const override;
 
   [[nodiscard]] cursiv::LocalSymbols collectLocalSymbols(
       const cursiv::Document& document,
-      const cursiv::CancellationToken& cancelToken =
-          cursiv::kNoCancel) const override;
+      const cursiv::CancellationToken& cancelToken) const override;
 
  protected:
   // Exported under the name the outside world spells: qualified by the
@@ -44,7 +42,7 @@ class DomainModelScopeComputation final
   void processContainer(const cursiv::AstNode& root,
                         std::span<ast::AbstractElement* const> elements,
                         const cursiv::Document& document,
-                        cursiv::LocalSymbols& symbols,
+                        cursiv::LocalSymbols::Builder& symbols,
                         const cursiv::CancellationToken& cancelToken) const;
 
   const DomainModelCoreServices& _dm;

@@ -6,7 +6,7 @@
 namespace cursiv {
 struct SharedCoreServices;
 struct Document;
-}
+}  // namespace cursiv
 
 namespace arith {
 

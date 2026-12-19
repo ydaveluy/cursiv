@@ -5,227 +5,174 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
-#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "cursiv/syntax-tree/AstNode.hpp"
-#include "cursiv/utils/AtomicWait.hpp"
 #include "cursiv/workspace/AstNodeDescription.hpp"
 #include "cursiv/workspace/Document.hpp"
 
 namespace cursiv {
 
-void LocalSymbols::clear() noexcept {
-  _entries.clear();
-  _groups.clear();
-  _names.clear();
-  _nameMask = 0;
-  _nextSameName.clear();
-  _held.reset();
-  _shortcuts.reset();
-}
-
-void LocalSymbols::reserve(std::size_t entries) { _entries.reserve(entries); }
-
-void LocalSymbols::add(const AstNode* container,
-                       AstNodeDescription description) {
-  // A null container marks an empty group.
+void LocalSymbols::Builder::add(const AstNode* container,
+                                AstNodeDescription description) {
   assert(container != nullptr && "a local symbol needs a container");
-  if (_groups.empty() || _groups.back().container != container)
-    _groups.push_back(
-        {container, static_cast<std::uint32_t>(_entries.size()), 0});
-  _entries.push_back(std::move(description));
+  if (_open.runs.empty() || _open.runs.back().container != container)
+    _open.runs.push_back(
+        {container, static_cast<std::uint32_t>(_open.entries.size())});
+  _open.entries.push_back(std::move(description));
 }
 
-void LocalSymbols::buildIndex() {
-  const std::size_t count = _entries.size();
-  if (count == 0 || !_names.empty()) return;
-  if (count > (std::size_t{1} << 31u) || count > _names.max_size() / 2)
+std::string_view LocalSymbols::Builder::keepParts(
+    std::span<const std::string_view> parts) {
+  if (_texts.empty()) _texts.push_back(std::make_unique<detail::BlockArena>());
+  return detail::keepJoined(*_texts.back(), parts, &_last);
+}
+
+void LocalSymbols::Builder::append(Builder&& next) {
+  if (!_open.entries.empty()) _parts.push_back(std::exchange(_open, {}));
+  for (auto& part : next._parts) _parts.push_back(std::move(part));
+  if (!next._open.entries.empty()) _parts.push_back(std::move(next._open));
+  for (auto& texts : next._texts) _texts.push_back(std::move(texts));
+  next = {};
+}
+
+LocalSymbols LocalSymbols::Builder::build() {
+  if (!_open.entries.empty()) _parts.push_back(std::move(_open));
+  LocalSymbols table;
+  table.index(std::move(_parts));
+  table._texts = std::move(_texts);
+  *this = {};
+  return table;
+}
+
+void LocalSymbols::index(std::vector<Part> parts) {
+  std::size_t count = 0;
+  for (const Part& part : parts) count += part.entries.size();
+  if (count == 0) return;
+  if (count > (std::size_t{1} << 31u) || count > _names.max_size())
     throw std::length_error("cursiv: too many local symbols in one document");
 
-  // Link disjoint runs of the same scope, preserving declaration order.
-  std::vector<std::uint32_t> slots;
   {
-    auto runs = std::move(_groups);
-    std::vector<std::uint32_t> last(detail::table_size(runs.size()), kNone);
-    std::vector<std::uint32_t> next;
-    for (std::uint32_t i = 0; i < runs.size(); ++i) {
-      Group& run = runs[i];
-      run.count = (i + 1 < runs.size() ? runs[i + 1].begin : count) - run.begin;
-      std::size_t at = mix(run.container) & (last.size() - 1);
-      while (last[at] != kNone && runs[last[at]].container != run.container)
-        at = (at + 1) & (last.size() - 1);
-      if (last[at] == kNone) {
-        slots.push_back(i);
-      } else {
-        if (next.empty()) next.assign(runs.size(), kNone);
-        next[last[at]] = i;
+    // Every run in order, each linked to the next run of its container.
+    struct Span {
+      const AstNode* container;
+      const AstNodeDescription* from;
+      std::uint32_t size;
+      std::uint32_t next;
+    };
+    std::vector<Span> runs;
+    for (const Part& part : parts)
+      for (std::size_t i = 0; i < part.runs.size(); ++i) {
+        const std::size_t end = i + 1 < part.runs.size()
+                                    ? part.runs[i + 1].begin
+                                    : part.entries.size();
+        runs.push_back(
+            {part.runs[i].container, part.entries.data() + part.runs[i].begin,
+             static_cast<std::uint32_t>(end - part.runs[i].begin), kNone});
       }
-      last[at] = i;
+    std::vector<std::uint32_t> first(detail::table_size(runs.size()), kNone);
+    std::size_t scopes = 0;
+    for (auto i = static_cast<std::uint32_t>(runs.size()); i-- > 0;) {
+      auto& run = runs[i];
+      std::size_t at = mix(run.container) & (first.size() - 1);
+      while (first[at] != kNone && runs[first[at]].container != run.container)
+        at = (at + 1) & (first.size() - 1);
+      run.next = std::exchange(first[at], i);
+      if (run.next == kNone) ++scopes;
     }
 
-    _groups.assign(detail::table_size(slots.size()), Group{});
+    _groups.assign(detail::table_size(scopes), {});
     const auto mask = _groups.size() - 1;
-    const std::size_t words = _groups.size() / 2;
+    const auto words = _groups.size() / 2;
     _held = std::make_unique<std::uint64_t[]>(1 + words);
     _held[0] = words * 64 - 1;
-    std::vector<AstNodeDescription> grouped;
-    const bool interleaved = !next.empty();
-    if (interleaved) grouped.reserve(count);
-    for (auto& slot : slots) {
-      const auto first = slot;
-      Group group = runs[first];
-      if (interleaved) {
-        group.begin = static_cast<std::uint32_t>(grouped.size());
-        for (auto i = first; i != kNone; i = next[i]) {
-          const auto begin = _entries.begin() + runs[i].begin;
-          grouped.insert(grouped.end(), begin, begin + runs[i].count);
-        }
-        group.count = static_cast<std::uint32_t>(grouped.size()) - group.begin;
-      }
-      std::size_t at = mix(group.container) & mask;
-      while (_groups[at].container != nullptr) at = (at + 1) & mask;
-      _groups[at] = group;
-      slot = static_cast<std::uint32_t>(at);
-      const std::size_t bit = heldBit(group.container, _held[0]);
-      _held[1 + (bit >> 6u)] |= std::uint64_t{1} << (bit & 63u);
-    }
-    if (grouped.empty())
-      _entries.shrink_to_fit();
+    // One part holding one run per container is grouped already.
+    const bool grouped = parts.size() == 1 && scopes == runs.size();
+    if (grouped)
+      _entries = std::move(parts.front().entries);
     else
-      _entries = std::move(grouped);
-  }
-
-  _names.resize(detail::table_size(count));
-  _nameMask = _names.size() - 1;
-  for (const auto slotIndex : slots) {
-    const Group& group = _groups[slotIndex];
-    const auto scopeHash = mix(group.container);
-    for (auto i = group.begin + group.count; i-- > group.begin;) {
-      const auto name = _entries[i].name;
-      const auto hash = scopeHash ^ hashName(name);
-      const auto at = nameSlot(group.container, hash, name).first;
-      auto& slot = _names[at];
-      if (slot.first != kNone) {
-        if (_nextSameName.empty()) _nextSameName.assign(count, kNone);
-        _nextSameName[i] = slot.first;
+      _entries.reserve(count);
+    for (const auto start : first) {
+      if (start == kNone) continue;
+      const auto* container = runs[start].container;
+      std::size_t at = mix(container) & mask;
+      while (_groups[at].container) at = (at + 1) & mask;
+      Group& scope = _groups[at];
+      scope.container = container;
+      const auto bit = heldBit(container, _held[0]);
+      _held[1 + (bit >> 6u)] |= std::uint64_t{1} << (bit & 63u);
+      scope.begin = static_cast<std::uint32_t>(
+          grouped ? runs[start].from - _entries.data() : _entries.size());
+      for (auto i = start; i != kNone; i = runs[i].next) {
+        scope.count += runs[i].size;
+        if (!grouped)
+          _entries.insert(_entries.end(), runs[i].from,
+                          runs[i].from + runs[i].size);
       }
-      slot = {group.container, i, static_cast<std::uint32_t>(hash >> 32u)};
     }
   }
 
   _shortcuts = std::make_unique<Shortcuts>();
-}
-
-namespace {
-
-// Hands `keep` every node at a depth that is a multiple of `stride` with at
-// least `stride` levels below it, with the nearest node at or above it that
-// `holds`. False when the nodes are not in postorder below `top`.
-template <class Holds, class Keep>
-bool each_shortcut(std::span<AstNode* const> nodes, const AstNode* top,
-                   std::uint32_t stride, Holds&& holds, Keep&& keep) {
-  // The path from the top to the node being read, with each node's nearest
-  // holder, depth, and deepest level below.
-  struct Step {
-    const AstNode* node;
-    const AstNode* holder;
-    std::uint32_t depth;
-    std::uint32_t deepest;
-  };
-  std::vector<Step> path;
-  const auto leave = [&] {
-    const Step step = path.back();
-    path.pop_back();
-    if (step.depth % stride == 0 && step.deepest - step.depth >= stride)
-      keep(step.node, step.holder);
-    if (!path.empty())
-      path.back().deepest = std::max(path.back().deepest, step.deepest);
-  };
-  // Postorder read backwards: each node comes after its parent, and a subtree
-  // is read whole before the next one.
-  for (auto at = nodes.rbegin(); at != nodes.rend(); ++at) {
-    const AstNode* const node = *at;
-    while (!path.empty() && path.back().node != node->parent) leave();
-    if (path.empty() && node->parent != top && node->parent != nullptr)
-      return false;
-    const Step* const above = path.empty() ? nullptr : &path.back();
-    const AstNode* const holder = holds(node)        ? node
-                                  : above != nullptr ? above->holder
-                                                     : nullptr;
-    const std::uint32_t depth = above != nullptr ? above->depth + 1 : 0;
-    path.push_back(Step{node, holder, depth, depth});
-  }
-  while (!path.empty()) leave();
-  return true;
-}
-
-}  // namespace
-
-const LocalSymbols::Shortcut* LocalSymbols::shortcut(
-    const AstNode* node, const AstNode* document) const noexcept {
-  Shortcuts* const shortcuts = _shortcuts.get();
-  if (shortcuts == nullptr) return nullptr;
-  std::uint32_t state = shortcuts->state.load(std::memory_order_acquire);
-  // Only the document the walk ends at is read; a walk ending elsewhere uses no
-  // shortcut.
-  const Document* const tree =
-      state == Shortcuts::kUnread ? ast_cast<Document>(document) : nullptr;
-  if (state == Shortcuts::kUnread && tree == nullptr) return nullptr;
-  // One walk builds the table in one pass; the others wait for it.
-  if (state == Shortcuts::kUnread &&
-      shortcuts->state.compare_exchange_strong(state, Shortcuts::kReading,
-                                               std::memory_order_acquire)) {
-    try {
-      std::vector<Shortcut> found;
-      if (!each_shortcut(
-              tree->parseResult.nodes(), document, kStride,
-              [&](const AstNode* at) { return group(at) != nullptr; },
-              [&](const AstNode* at, const AstNode* holder) {
-                found.push_back(Shortcut{at, holder});
-              }))
-        found.clear();
-      shortcuts->top = document;
-      if (!found.empty()) {
-        shortcuts->table.assign(detail::table_size(found.size()), Shortcut{});
-        shortcuts->mask = shortcuts->table.size() - 1;
-        for (const Shortcut& entry : found) {
-          std::size_t at =
-              static_cast<std::size_t>(mix(entry.node)) & shortcuts->mask;
-          while (shortcuts->table[at].node != nullptr)
-            at = (at + 1) & shortcuts->mask;
-          shortcuts->table[at] = entry;
-        }
-      }
-    } catch (...) {
-      // Memory refused: the table stays empty, and walks go up level by level.
+  _names.resize(count);
+  for (const auto& scope : _groups) {
+    if (!scope.container) continue;
+    if (ast_cast<Document>(scope.container->parent))
+      _shortcuts->root = scope.container;
+    else
+      _shortcuts->lastNested =
+          std::max(_shortcuts->lastNested, scope.container->cstNodeId);
+    // Prepend backwards so the first declaration wins, even on collisions.
+    for (auto i = scope.begin + scope.count; i-- > scope.begin;) {
+      const auto hash = foldedHash(_entries[i].name);
+      _names[i].key = nameKey(scope.container, hash);
+      auto& head = _names[bucket(scope.container, hash)].first;
+      _names[i].next = std::exchange(head, i);
     }
-    shortcuts->state.store(Shortcuts::kRead, std::memory_order_release);
-    detail::wake_all(shortcuts->state);
-  } else if (state == Shortcuts::kReading) {
-    detail::wait_while_equal(shortcuts->state,
-                             std::uint32_t{Shortcuts::kReading},
-                             std::memory_order_acquire);
-  }
-  if (document != shortcuts->top || shortcuts->table.empty()) return nullptr;
-  std::size_t at = static_cast<std::size_t>(mix(node)) & shortcuts->mask;
-  for (;;) {
-    const Shortcut& entry = shortcuts->table[at];
-    if (entry.node == nullptr) return nullptr;
-    if (entry.node == node) return &entry;
-    at = (at + 1) & shortcuts->mask;
   }
 }
 
-LocalSymbols::NameMatches LocalSymbols::find(
-    const AstNode* container, std::string_view name,
-    std::uint64_t nameHash) const noexcept {
-  if (!mayHold(container)) return {};
-  const auto at = nameSlot(container, mix(container) ^ nameHash, name).first;
-  return {this, _names[at].first};
+const AstNode* LocalSymbols::shortcut(const AstNode* node,
+                                      const AstNode* document) const {
+  const auto* tree = ast_cast<Document>(document);
+  if (!tree) return node;
+  auto& cache = *_shortcuts;
+  std::call_once(cache.once, [&] {
+    try {
+      // Read postorder backwards. Record a shortcut only when a descendant
+      // reaches it from at least one stride below.
+      struct Step {
+        const AstNode* node;
+        const AstNode* holder;
+      };
+      std::vector<Step> path;
+      const auto nodes = tree->parseResult.nodes();
+      for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+        const auto* current = *it;
+        while (!path.empty() && path.back().node != current->parent)
+          path.pop_back();
+        if (path.empty() && current->parent && current->parent != document)
+          return;
+        const auto depth = path.size();
+        if (depth && depth % kStride == 0) {
+          const auto& above = path[depth - kStride];
+          cache.holders.try_emplace(above.node, above.holder);
+        }
+        const auto* parent = path.empty() ? nullptr : path.back().holder;
+        path.push_back({current, group(current) ? current : parent});
+      }
+      cache.top = document;
+    } catch (const std::bad_alloc&) {
+      // An incomplete map stays unused. The walk follows parent links.
+      cache.holders.clear();
+    }
+  });
+  if (cache.top != document) return node;
+  const auto found = cache.holders.find(node);
+  return found == cache.holders.end() ? node : found->second;
 }
 
 std::span<const AstNodeDescription> LocalSymbols::forContainer(

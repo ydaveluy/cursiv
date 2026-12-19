@@ -29,23 +29,17 @@ class ParseResult {
   };
 
  private:
-  // The tree, where the nodes live on its pool, and every node the builder
-  // created, sorted by `cstNodeId`. Held by pointer so the result can move;
-  // member order is teardown order: the tree outlives what lives on its
-  // pool.
+  // The CST owns the storage for the AST and its node list in record order.
+  // Declare it first so its pool outlives the list.
   struct Tree {
-    explicit Tree(Cst&& tree) : cst(std::move(tree)), nodes(cst._pool.get()) {}
+    explicit Tree(Cst&& tree) : cst(std::move(tree)), nodes(pool()) {}
+    [[nodiscard]] detail::BlockArena* pool() const noexcept {
+      return cst._pool.get();
+    }
+
     Cst cst;
     std::pmr::vector<AstNode*> nodes;
     std::vector<PropertyOrigin> origins;
-
-    struct Joined {
-      std::span<char> storage;
-      std::string_view text;
-    };
-
-    // Successive joins may extend the last view into unused space on either side.
-    std::string_view keepText(std::span<const std::string_view> parts, Joined* last = nullptr) const;
   };
   std::shared_ptr<const Grammar> _grammarOwner;
   std::unique_ptr<Tree> _tree;  // destroyed before its grammar
@@ -59,8 +53,7 @@ class ParseResult {
   ParseResult(ParseResult&&) noexcept;
   ~ParseResult();
 
-  // The map dies before the tree on assignment too: the defaulted operator
-  // would free the pool it lives on first.
+  // Destroy the current nodes before releasing their tree and leave src empty.
   ParseResult& operator=(ParseResult&& src) noexcept;
 
   // Const only: `Cst::reset` on a mutable tree would free the pool the AST
@@ -70,7 +63,7 @@ class ParseResult {
   // grammar from the tree.
   void bindGrammar(const Grammar& grammar) noexcept;
   void bindGrammar(std::shared_ptr<const Grammar> grammar) noexcept;
-  // Called by a translating parser: the tree and diagnostics move to the
+  // Called by `parseDocumentText`: the tree and diagnostics move to the
   // document's offsets, and the translator's errors join them. A failure
   // leaves the result fit only to be destroyed.
   void bindTranslation(std::string_view document,
@@ -94,7 +87,8 @@ class ParseResult {
   }
 
   // Former records that directly filled an adopted node, in record order.
-  [[nodiscard]] std::span<const PropertyOrigin> propertyOrigins() const noexcept {
+  [[nodiscard]] std::span<const PropertyOrigin> propertyOrigins()
+      const noexcept {
     if (!_tree) return {};
     return _tree->origins;
   }

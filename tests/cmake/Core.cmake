@@ -4,7 +4,7 @@ cursiv_test(CliUtils_test cli/CliUtils_test.cpp cursiv::cli cursiv::lsp wsCore)
 target_compile_definitions(CliUtils_test PRIVATE
     CURSIV_TEST_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 
-cursiv_test(text_test core/text/text_test.cpp cursiv::gen)
+cursiv_test(text_test core/text/text_test.cpp cursiv::gen translatelrGenerated)
 
 cursiv_test(grammar_test core/grammar/grammar_test.cpp cursiv::lsp cursiv::gen duallrGenerated spellplainGenerated
     spelldashedGenerated sentblobGenerated sentwordGenerated sentfreeGenerated derivebaseGenerated
@@ -45,11 +45,13 @@ cursiv_grammar(passes grammars/PassesGrammar.hpp tpasses::G)
 cursiv_grammar(astfusedlr grammars/AstFusedGrammar.hpp tfused::Lr)
 cursiv_grammar(indent grammars/IndentGrammar.hpp tindent::G)
 cursiv_grammar(indentfolded grammars/IndentGrammar.hpp tindent::folded::Cases)
+cursiv_grammar(indentcarried grammars/IndentGrammar.hpp tindent::carried::G)
 cursiv_grammar(indentrepaired grammars/IndentGrammar.hpp tindent::repaired::G)
 cursiv_grammar(indentimplied grammars/IndentGrammar.hpp tindent::synthetic::Cases)
 cursiv_test(Indent_test grammars/Indent_test.cpp
     indentGenerated
     indentfoldedGenerated
+    indentcarriedGenerated
     indentrepairedGenerated
     indentimpliedGenerated)
 # A namespace holding its own `cursiv` and `std`: generated code must name both

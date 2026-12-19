@@ -20,10 +20,10 @@ struct Document;
 // construction. An empty view for a node no document holds, or one whose
 // record that tree does not have.
 [[nodiscard]] CstNodeView cstNodeOf(const AstNode& node,
-                                      const Document* document = nullptr);
+                                    const Document* document = nullptr);
 
 // The records of `node`'s own construction that write `property`, in
-// document order. A record that opens a node of its own ends the search down
+// document order. A record that holds a node of its own ends the search down
 // that branch. Empty for a tree that names no grammar.
 [[nodiscard]] std::vector<CstNodeView> findNodesForProperty(
     const AstNode& node, std::string_view property,
@@ -38,7 +38,7 @@ struct Document;
 
 // Every visible record of `node`'s own construction that spells `keyword`
 // (in any case where the grammar allows), or `node`'s own record when it is
-// that keyword. A record that opens a node of its own ends the search.
+// that keyword. A record that holds a node of its own ends the search.
 [[nodiscard]] std::vector<CstNodeView> findNodesForKeyword(
     const AstNode& node, std::string_view keyword,
     const Document* document = nullptr);
@@ -62,8 +62,7 @@ struct Document;
 
 // The last visible leaf ending at or before `offset`. Trivia and repaired
 // leaves are stepped over: the author wrote neither at a grammar position.
-[[nodiscard]] CstLeaf findLeafBeforeOffset(const Cst& cst,
-                                              TextOffset offset);
+[[nodiscard]] CstLeaf findLeafBeforeOffset(const Cst& cst, TextOffset offset);
 
 // The innermost node owning `leaf`, or null when nothing owns it.
 [[nodiscard]] AstNode* ownerOfLeaf(const Cst& cst, NodeId leaf);

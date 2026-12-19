@@ -13,7 +13,7 @@ namespace cursiv::engine {
 // was read as the entry rule. A stop leaves `cst` empty and throws
 // `OperationCancelled`.
 bool parse(const Tables& tables, std::string_view text, Cst& cst,
-           const CancellationToken& cancelToken = kNoCancel);
+           const CancellationToken& cancelToken);
 
 // Reserves in `tape` the room the records of a text of `bytes` take.
 void reserve_for(CstRun& tape, std::size_t bytes);

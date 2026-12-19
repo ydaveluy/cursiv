@@ -58,6 +58,7 @@ in parentheses. The following excerpts identify the part to simplify.
 | Message excerpt | What to change |
 |---|---|
 | `a section closes on more than one token` | Use a single closing token in `section<G>(open, close)`. |
+| `a recursive chain of sections` | Give at least one section in each cycle a closing token that needs no lookahead, such as a plain literal. |
 | `the grammar reaches the same token` | Make alternatives distinguish the section before its contents begin. |
 | `on a token that the embedded grammar` | Pick a delimiter that cannot match or start an embedded token. |
 | `the grammar uses indentation and embeds a grammar`, `cannot use indentation` | Use indentation-free grammars on both sides of a section. |
@@ -87,6 +88,7 @@ arguments. These are excerpts from the checks in the grammar DSL.
 | `this override builds a class outside`, `this override gives a value of another type` | Return a compatible node or keep the data rule’s original value type. |
 | `must be a character class`, `must be one character class` | Set `word_boundary` to one class or a union of classes. |
 | `lit<> needs a non-empty literal`, `the guard G must be a grammar expression` | Supply text to `lit` and a grammar expression for its optional guard. |
+| `scan<F> needs a function returning std::size_t` | Give `scan` a function that takes a `std::string_view` and returns the number of bytes it reads. |
 | `Min must not exceed Max`, `Max must be at least one`, `an unordered group needs at least two items` | Check the bounds of `repeat` and the number of unordered items. |
 | `must be the direct item of option`, `a commit is allowed in a rule` | Put `commit(prefix, body)` directly inside a quantifier that can stop early. |
 | `levels(...) takes only precedence levels`, `an infix rule names zero or three members` | Supply precedence levels in binding order. Give all three binary member pointers when overriding the defaults. Unary member pointers must belong to the level's class or one of its bases. |
@@ -132,8 +134,6 @@ for examples.
 | `the grammar has too many ties of terminals` | Reduce the terminals that can read the same text in one place. |
 | `the grammar has too many kernels`, `the grammar takes too many kinds of steps`, `the grammar takes too many unit reductions`, `a rule is called from too many kinds of places`, `a state has too many actions on one token`, `the grammar predicts its splits in too many ways` | The parser tables are full. Lower the [state limit](cmake.md#cursiv_generate_language), or merge rules that differ only in the node they build. |
 | `the grammar has too many records`, `the grammar publishes too many actions`, `the grammar names too many members and rules`, `the grammar names too many AST classes or members` | The grammar holds more rules, properties or directives than the tables can number; a grammar publishes at most 16384 actions. Factor repeated directives into named rules. |
-| `a reference narrows to too many classes` | Narrow the target types of the reference, or give them a common base. |
 
 For a limit on rules, properties or actions, factor repeated directives into
-named rules. For a limit on reference candidates, narrow the target types of
-the affected reference.
+named rules.

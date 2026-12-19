@@ -12,6 +12,8 @@
 #include "cursiv/grammar/Grammar.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/references/NameProvider.hpp"
+#include "cursiv/semantic/AbstractSemanticTokenProvider.hpp"
+#include "cursiv/symbols/NamedNodes.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstLeaf.hpp"
@@ -25,8 +27,6 @@
 #include "cursiv/text/word_scalar.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/semantic/AbstractSemanticTokenProvider.hpp"
-#include "cursiv/symbols/NamedNodes.hpp"
 
 namespace cursiv {
 
@@ -178,13 +178,13 @@ void GrammarSemanticTokenProvider::computeHighlighting(
     };
     const auto resolved = [&](TextOffset lo, TextOffset hi, const AstNode&,
                               bool) { reference(lo, hi); };
-    const auto unresolved = [&](RefState, TextOffset lo, TextOffset hi,
+    const auto unresolved = [&](LinkingErrorKind, TextOffset lo, TextOffset hi,
                                 const ReferenceInfo&) { reference(lo, hi); };
     if (whole) {
-      refs->visitResolved(cst, resolved);
-      refs->visitUnresolved(cst, unresolved);
+      refs->visitResolved(refs->handles, resolved);
+      refs->visitUnresolved(unresolved);
     } else {
-      refs->visitIn(cst, begin, end, resolved, unresolved);
+      refs->visitIn(begin, end, resolved, unresolved);
     }
   }
 

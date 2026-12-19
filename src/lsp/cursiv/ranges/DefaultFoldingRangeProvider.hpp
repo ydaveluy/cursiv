@@ -8,10 +8,10 @@
 #include <optional>
 #include <vector>
 
-#include "cursiv/utils/Cancellation.hpp"
-#include "cursiv/workspace/Document.hpp"
 #include "cursiv/ranges/FoldingRangeProvider.hpp"
 #include "cursiv/services/LspServices.hpp"
+#include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/workspace/Document.hpp"
 
 namespace cursiv {
 
@@ -24,8 +24,7 @@ class DefaultFoldingRangeProvider : public FoldingRangeProvider {
       : services(services) {}
 
   [[nodiscard]] std::vector<lsp::FoldingRange> getFoldingRanges(
-      const Document& document,
-      const CancellationToken& token = {}) const override;
+      const Document& document, const CancellationToken& token) const override;
 
  protected:
   // A walk polls the request's token at each node and record it visits.

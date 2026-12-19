@@ -12,7 +12,8 @@
 namespace cursiv::engine {
 
 struct Repairer {
-  // A repaired token was inserted or respelled. A source token keeps its spelling.
+  // A repaired token was inserted or respelled. A source token keeps its
+  // spelling.
   Repairer(Machine& machine, bool repairs)
       : m(machine),
         resume(machine.resume),
@@ -29,22 +30,31 @@ struct Repairer {
   // kept small.
   CURSIV_ALWAYS_INLINE Machine& lexing() { return m; }
   CURSIV_NOINLINE void push(std::uint32_t state, NodeCount open,
-                             Token = {nullptr, 0}) {
+                            Token = {nullptr, 0}) {
     m.push(state, open);
   }
-  CURSIV_NOINLINE NodeCount pop(std::uint32_t count, std::uint32_t) { return m.pop(count); }
-  CURSIV_NOINLINE std::uint32_t under(std::uint32_t depth = 0) const { return m.under(depth); }
-  CURSIV_NOINLINE NodeCount here(std::uint32_t prod) const { return m.here(prod); }
+  CURSIV_NOINLINE NodeCount pop(std::uint32_t count, std::uint32_t) {
+    return m.pop(count);
+  }
+  CURSIV_NOINLINE std::uint32_t under(std::uint32_t depth = 0) const {
+    return m.under(depth);
+  }
+  CURSIV_NOINLINE NodeCount here(std::uint32_t prod) const {
+    return m.here(prod);
+  }
   // What waits is written when the token is shifted, past the reductions it
   // makes: `shift` says.
   CURSIV_ALWAYS_INLINE void settle() {}
   static constexpr bool flushed() { return true; }
-  CURSIV_ALWAYS_INLINE bool roomy(bool frame, bool record) const { return m.roomy(frame, record); }
+  CURSIV_ALWAYS_INLINE bool roomy(bool frame, bool record) const {
+    return m.roomy(frame, record);
+  }
   void make_room() { m.make_room(); }
   CURSIV_NOINLINE void forget(const char* from) { m.forget(from); }
   // Reading resumes at the token's end. An empty token stands past the trivia
   // written before it; the CST places empty leaves when the tree closes.
-  CURSIV_NOINLINE void shift(std::uint32_t state, std::uint32_t entry, Token token) {
+  CURSIV_NOINLINE void shift(std::uint32_t state, std::uint32_t entry,
+                             Token token) {
     TextOffset begin = token.begin(m);
     auto end = static_cast<TextOffset>(token.end - m.src);
     const NodeCount open = m.settle();
@@ -60,12 +70,13 @@ struct Repairer {
     m.at = m.src + end;
   }
   template <unsigned Shapes, class Fuse = std::nullptr_t>
-  CURSIV_NOINLINE NodeCount close(NodeCount open, std::uint32_t entry, const char* where,
-                                  Fuse fuse = nullptr) {
+  CURSIV_NOINLINE NodeCount close(NodeCount open, std::uint32_t entry,
+                                  const char* where, Fuse fuse = nullptr) {
     return m.template close<Shapes>(open, entry, where, fuse);
   }
   template <class Fuse>
-  CURSIV_ALWAYS_INLINE void take(std::uint32_t at, std::uint32_t size, Fuse&& fuse) {
+  CURSIV_ALWAYS_INLINE void take(std::uint32_t at, std::uint32_t size,
+                                 Fuse&& fuse) {
     m.take(at, size, fuse);
   }
   CURSIV_ALWAYS_INLINE void accept() { m.accept(); }

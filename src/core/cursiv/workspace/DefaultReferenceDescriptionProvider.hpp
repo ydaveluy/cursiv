@@ -2,8 +2,8 @@
 
 #include "cursiv/services/DefaultCoreService.hpp"
 #include "cursiv/utils/Cancellation.hpp"
-#include "cursiv/workspace/ReferenceDescription.hpp"
 #include "cursiv/workspace/ReferenceDescriptionProvider.hpp"
+#include "cursiv/workspace/ReferenceDescriptions.hpp"
 
 // Grammar-free: references are read off the document's `DocumentReferences`.
 // It only reads, so indexing a document never triggers its linking.
@@ -15,9 +15,9 @@ class DefaultReferenceDescriptionProvider : public ReferenceDescriptionProvider,
  public:
   using DefaultCoreService::DefaultCoreService;
 
-  [[nodiscard]] std::vector<ReferenceDescription> createDescriptions(
+  [[nodiscard]] ReferenceDescriptions createDescriptions(
       const Document& document,
-      const CancellationToken& cancelToken = kNoCancel) const override;
+      const CancellationToken& cancelToken) const override;
 };
 
 }  // namespace cursiv

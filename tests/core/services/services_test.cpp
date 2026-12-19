@@ -64,8 +64,8 @@ void install_workspace(cursiv::CoreServices& services) {
 void create_language_builds_a_workspace_of_its_own() {
   const cursiv::CoreLanguage<cursiv::CoreServices, cursiv::SharedCoreServices>
       built = cursiv::createLanguage<cursiv::CoreServices,
-                                      cursiv::SharedCoreServices,
-                                      install_workspace>();
+                                     cursiv::SharedCoreServices,
+                                     install_workspace>();
   CHECK(built.language.languageMetaData.languageId == "workspace");
   CHECK(&built.language ==
         &built.shared->serviceRegistry->getServices("file:///a.ws", {}));
@@ -81,8 +81,8 @@ void register_language_throws_instead_of_answering_false() {
 
   bool threw = false;
   try {
-    (void)cursiv::registerLanguage<
-        cursiv::CoreServices, cursiv::SharedCoreServices, install_nothing>(
+    (void)cursiv::registerLanguage<cursiv::CoreServices,
+                                   cursiv::SharedCoreServices, install_nothing>(
         shared);
   } catch (const cursiv::ServiceRegistrationError&) {
     threw = true;
@@ -128,8 +128,8 @@ void what_is_written_is_no_longer_missing() {
   s.astReflection = ws::generated::Workspace::createAstReflection();
   CHECK(s.firstMissingService() == "nameProvider");
   s.nameProvider = std::make_unique<cursiv::DefaultNameProvider>(s);
-  // The node locator is optional: nothing in the framework reads it.
-  CHECK(s.astNodeLocator == nullptr);
+  CHECK(s.firstMissingService() == "astNodeLocator");
+  s.astNodeLocator = std::make_unique<cursiv::DefaultAstNodeLocator>(s);
   CHECK(s.firstMissingService() == "astNodeDescriptionProvider");
 
   // A module that pre-installed a service keeps it: the defaults fill holes,
@@ -150,7 +150,8 @@ void the_container_s_parser_is_the_engine() {
   s.languageMetaData = meta();
   s.parser = ws::generated::Workspace::createParser();
 
-  const cursiv::ParseResult r = s.parser->parse("datatype String\n");
+  const cursiv::ParseResult r =
+      s.parser->parse("datatype String\n", cursiv::kNoCancel);
   CHECK(static_cast<bool>(r));
   CHECK(&s.shared() == &shared);
 }
@@ -203,8 +204,7 @@ struct FacadeB : virtual cursiv::CoreServices {
 };
 struct Both final : FacadeA, FacadeB {
   explicit Both(cursiv::SharedCoreServices& sharedServices)
-      : FacadeA(sharedServices),
-        FacadeB(sharedServices) {}
+      : FacadeA(sharedServices), FacadeB(sharedServices) {}
 };
 
 void the_diamond_holds_one_container() {
@@ -495,9 +495,8 @@ void a_uri_routes_by_extension() {
   // with a null; `getServices` throws, because its caller asked for a language.
   CHECK(registry.findServices("file:///a/b.txt") == nullptr);
   CHECK(!registry.hasServices("file:///a/b.txt"));
-  CHECK(support::throws<cursiv::ServiceRegistryError>([&] {
-    (void)registry.getServices("file:///a/b.txt");
-  }));
+  CHECK(support::throws<cursiv::ServiceRegistryError>(
+      [&] { (void)registry.getServices("file:///a/b.txt"); }));
 }
 
 // The registration spelling and the URI spelling must map to the same row.
@@ -746,9 +745,7 @@ void a_combined_container_emits_each_row_once() {
 
 }  // namespace
 
-void run() {
-  a_combined_container_emits_each_row_once();
-}
+void run() { a_combined_container_emits_each_row_once(); }
 
 }  // namespace shared_core_services
 
@@ -795,10 +792,11 @@ void an_observation_is_one_line() {
   CHECK(flat.ends_with("uri=file:/// w"));
   // DEL and the C1 controls, a line break and an escape among them, are
   // control characters too; a letter that shares their bytes is kept.
-  controls.message = "a\x7f"
-                     "b\xC2\x85"
-                     "c\xC2\x9B"
-                     "2Jd \xC3\xA9\xC4\x80";
+  controls.message =
+      "a\x7f"
+      "b\xC2\x85"
+      "c\xC2\x9B"
+      "2Jd \xC3\xA9\xC4\x80";
   CHECK(cursiv::formatObservation(controls).find(
             "a b c 2Jd \xC3\xA9\xC4\x80") != std::string::npos);
 }
@@ -957,7 +955,7 @@ void a_refused_root_is_said_and_the_others_are_read() {
       {"file:///gone", "gone"}, {"file:///w", "w"}};
   bool thrown = false;
   try {
-    shared.workspaceManager->initializeWorkspace(folders);
+    shared.workspaceManager->initializeWorkspace(folders, cursiv::kNoCancel);
   } catch (const cursiv::FileSystemError&) {
     thrown = true;
   }
@@ -985,7 +983,7 @@ void a_refused_subfolder_is_said_and_stepped_over() {
   (void)support::add_workspace<cursiv::CoreServices>(shared);
 
   const std::vector<cursiv::WorkspaceFolder> folders = {{"file:///w", "w"}};
-  shared.workspaceManager->initializeWorkspace(folders);
+  shared.workspaceManager->initializeWorkspace(folders, cursiv::kNoCancel);
 
   CHECK(shared.documents->getDocument("file:///w/a.ws") != nullptr);
   CHECK(shared.documents->getDocument("file:///w/other/c.ws") != nullptr);
@@ -1008,7 +1006,7 @@ void an_unreadable_file_is_said_and_the_others_are_read() {
   (void)support::add_workspace<cursiv::CoreServices>(shared);
 
   const std::vector<cursiv::WorkspaceFolder> folders = {{"file:///w", "w"}};
-  shared.workspaceManager->initializeWorkspace(folders);
+  shared.workspaceManager->initializeWorkspace(folders, cursiv::kNoCancel);
 
   CHECK(shared.documents->getDocument("file:///w/a.ws") != nullptr);
   CHECK(shared.documents->getDocument("file:///w/b.ws") == nullptr);
@@ -1031,11 +1029,11 @@ void a_changed_folder_no_update_can_list_is_a_folder() {
   auto& [shared, capture] = world;
   (void)support::add_workspace<cursiv::CoreServices>(shared);
   const std::vector<cursiv::WorkspaceFolder> folders = {{"file:///w", "w"}};
-  shared.workspaceManager->initializeWorkspace(folders);
+  shared.workspaceManager->initializeWorkspace(folders, cursiv::kNoCancel);
   capture->seen.clear();
 
   const std::string_view changed[] = {"file:///w/sub"};
-  shared.documentBuilder->update(changed, {}, {});
+  shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   CHECK(capture->seen.size() == 1);
   CHECK(!capture->seen.empty() &&
         capture->seen[0].code ==

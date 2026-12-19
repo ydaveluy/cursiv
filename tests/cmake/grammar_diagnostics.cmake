@@ -34,7 +34,7 @@ unset(ENV{CURSIV_CONFLICTS})
 report(FLAGS)
 if(NOT warnings MATCHES "option\\(flag<&Decl::isConst>\\(e\\)\\)"
     OR NOT warnings MATCHES "Counted::Root sets Decl::isStatic"
-    OR warnings MATCHES "Turned::Root sets Decl::raw")
+    OR warnings MATCHES "Turned::Root sets Decl::(raw|isStatic)")
   message(FATAL_ERROR "Incorrect nullable flag warnings: ${warnings}")
 endif()
 report(INDENT)

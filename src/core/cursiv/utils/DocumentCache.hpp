@@ -1,7 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -61,10 +60,9 @@ class DocumentCache : private DocumentPhaseListener,
                           Provider&& provider) const
     requires(!std::is_void_v<V>)
   {
-    if (document == kNoDocument)
-      return std::invoke(std::forward<Provider>(provider));
-    return valuesOf(document).findOrCompute(key,
-                                            std::forward<Provider>(provider));
+    if (Values* values = valuesOf(document, true))
+      return values->findOrCompute(key, std::forward<Provider>(provider));
+    return std::invoke(std::forward<Provider>(provider));
   }
 
   // What the cache holds for `key` now, if anything: nothing is computed. A
@@ -74,7 +72,7 @@ class DocumentCache : private DocumentPhaseListener,
                                          const K& key) const
     requires(!std::is_void_v<V>)
   {
-    const Values* const values = find_values(document);
+    const Values* const values = valuesOf(document);
     return values != nullptr ? values->find(key) : std::nullopt;
   }
 
@@ -82,15 +80,15 @@ class DocumentCache : private DocumentPhaseListener,
   [[nodiscard]] Value get(DocumentId document, Provider&& provider) const
     requires(std::is_void_v<V>)
   {
-    if (document == kNoDocument)
-      return std::invoke(std::forward<Provider>(provider));
-    return valuesOf(document).get(std::forward<Provider>(provider));
+    if (Values* values = valuesOf(document, true))
+      return values->get(std::forward<Provider>(provider));
+    return std::invoke(std::forward<Provider>(provider));
   }
 
   [[nodiscard]] std::optional<Value> get(DocumentId document) const
     requires(std::is_void_v<V>)
   {
-    const Values* const values = find_values(document);
+    const Values* const values = valuesOf(document);
     return values != nullptr ? values->find() : std::nullopt;
   }
 
@@ -99,16 +97,14 @@ class DocumentCache : private DocumentPhaseListener,
                  Consumer&& consumer) const
     requires(std::is_void_v<V>)
   {
-    if (document == kNoDocument) {
-      const Value computed = std::invoke(std::forward<Provider>(provider));
-      std::invoke(std::forward<Consumer>(consumer), computed);
-      return;
-    }
-    valuesOf(document).withValue(std::forward<Provider>(provider),
-                                 std::forward<Consumer>(consumer));
+    if (Values* values = valuesOf(document, true))
+      return values->withValue(std::forward<Provider>(provider),
+                               std::forward<Consumer>(consumer));
+    const Value computed = std::invoke(std::forward<Provider>(provider));
+    std::invoke(std::forward<Consumer>(consumer), computed);
   }
 
-  // Emptied for a rebuild, the document keeps the room its entries took.
+  // Empties the document's entries; a keyed cache keeps their table size.
   void clear(DocumentId document) { clear(document, true); }
 
   void clear() {
@@ -118,7 +114,7 @@ class DocumentCache : private DocumentPhaseListener,
  private:
   void onDocumentPhase(Document& document, DocumentState reached,
                        const CancellationToken&) override {
-    if (_state.has_value() && reached == *_state) clear(document.id);
+    if (_state == reached) clear(document.id);
   }
 
   void onReset(const Document& document, DocumentState state) override {
@@ -139,51 +135,43 @@ class DocumentCache : private DocumentPhaseListener,
     }
   }
 
-  using Values = std::conditional_t<
-      std::is_void_v<V>, detail::ConcurrentValue<Value>,
-      detail::ConcurrentTable<K, V, Hash, KeyEqual>>;
-  struct DocumentHash {
-    [[nodiscard]] std::size_t operator()(DocumentId document) const noexcept {
-      return static_cast<std::uint32_t>(document);
-    }
-  };
+  using Values =
+      std::conditional_t<std::is_void_v<V>, detail::ConcurrentValue<Value>,
+                         detail::ConcurrentTable<K, V, Hash, KeyEqual>>;
 
   struct Last {
     std::uint64_t serial = 0;
     DocumentId document = kNoDocument;
     Values* values = nullptr;
   };
-  // The partition of `document`, or null: a lookup makes none.
-  [[nodiscard]] Values* find_values(DocumentId document) const {
-    // The document this thread read last from a cache of this type. The serial
-    // tells this cache from one built later at the same address.
+  // A lookup alone makes no partition. The serial distinguishes caches
+  // constructed at the same address.
+  [[nodiscard]] Values* valuesOf(DocumentId document,
+                                 bool create = false) const {
     thread_local Last last;
     if (last.serial == _serial && last.document == document) [[likely]]
       return last.values;
-    const std::optional<Values*> found = _documents.find(document);
-    if (!found) return nullptr;
-    last = Last{_serial, document, *found};
-    return *found;
+    if (document == kNoDocument) return nullptr;
+    Values* const found = findOrCreate(document, create);
+    if (found) last = Last{_serial, document, found};
+    return found;
   }
 
-  // Made on the first read with a provider, and kept: a clear empties a
-  // partition in place.
-  [[nodiscard]] Values& valuesOf(DocumentId document) const {
-    if (Values* const found = find_values(document)) [[likely]]
-      return *found;
-    Values* values = nullptr;
-    {
-      const std::scoped_lock lock(_creating);
-      const std::optional<Values*> found = _documents.find(document);
-      values = found ? *found : &_owned.emplace_back();
+  [[nodiscard]] Values* findOrCreate(DocumentId document, bool create) const {
+    auto found = _documents.find(document);
+    if (!found && create) {
+      Values* values;
+      {
+        const std::lock_guard lock(_creating);
+        values = &_owned.emplace_back();
+      }
+      // A growth may collect values that reenter this cache. Publish outside
+      // the lock and remember only the winner of concurrent first reads.
+      found = _documents.insert(0, document, values);
     }
-    // Stored with no lock held: the insert's growth may free a value that reads
-    // this cache. Of partitions made at once, the first stored is kept and the
-    // others stay unused until the cache goes.
-    const std::optional<Values*> kept = _documents.insert(0, document, values);
-    assert(kept.has_value() && "the document table is never cleared");
-    return **kept;
+    return found.value_or(nullptr);
   }
+
   [[nodiscard]] static std::uint64_t next_serial() noexcept {
     static std::atomic<std::uint64_t> serials{0};
     return serials.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -198,7 +186,7 @@ class DocumentCache : private DocumentPhaseListener,
   // document's stays empty. Kept where nothing moves them, and found by id.
   mutable std::deque<Values> _owned;
   mutable std::mutex _creating;
-  mutable detail::ConcurrentTable<DocumentId, Values*, DocumentHash> _documents;
+  mutable detail::ConcurrentTable<DocumentId, Values*> _documents;
 };
 
 template <class K, class V, class Hash, class KeyEqual>

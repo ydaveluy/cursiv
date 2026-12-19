@@ -15,6 +15,7 @@
 #include "cursiv/references/DefaultScopeProvider.hpp"
 #include "cursiv/services/ServiceSlot.hpp"
 #include "cursiv/syntax-tree/AstReflection.hpp"
+#include "cursiv/syntax-tree/SourceTranslation.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/validation/DefaultDocumentValidator.hpp"
 #include "cursiv/validation/DefaultValidationRegistry.hpp"
@@ -35,10 +36,11 @@ void CoreServices::visitServices(
     cursiv::FunctionRef<void(const ServiceSlot&)> yield) const {
   yield({"languageMetaData", true, !languageMetaData.languageId.empty()});
   yield({"parser", true, parser != nullptr});
+  yield({"sourceTranslator", false, sourceTranslator != nullptr});
   yield({"grammarSource", false, grammarSource != nullptr});
   yield({"astReflection", true, astReflection != nullptr});
   yield({"nameProvider", true, nameProvider != nullptr});
-  yield({"astNodeLocator", false, astNodeLocator != nullptr});
+  yield({"astNodeLocator", true, astNodeLocator != nullptr});
   yield({"astNodeDescriptionProvider", true,
          astNodeDescriptionProvider != nullptr});
   yield({"referenceDescriptionProvider", true,

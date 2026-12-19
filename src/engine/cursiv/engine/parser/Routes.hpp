@@ -9,20 +9,25 @@
 
 namespace cursiv::engine {
 
-// The ways down the stack where nodes stand for others. A walk follows
-// `path`, the pins of the nodes it takes from the top where one tells; the
-// pins of the other ways wait in `forks` until the reduction under way is
-// over, then in `entries` to be read from that reduction again.
+// A pin selects a member of a shared stack. Parent links keep all paths.
+// Only the active one links its pins forward, from head to tail.
 struct Routes {
-  // The node taken at `first`, after the pin `parent`.
-  struct Pin { std::uint32_t node, first, parent, depth; };
+  struct Pin {
+    std::uint32_t node, first, parent, next;
+  };
   std::vector<Pin> pins;
-  std::vector<std::uint32_t> path, forks;
+  std::vector<std::uint32_t> forks;
+  std::uint32_t head = kNoStack, tail = kNoStack;
   // As the reduction under way began: the node its reading stood on and the
   // split action it had still to derive; and whether a guard looked below.
   std::uint32_t top = kNoStack;
   std::uint32_t arm = kNoStack;
   bool inspected = false;
+  // A budgeted search keeps the cost of replaying later forks.
+  bool share = false;
+  // Whether this step may follow a new parent and whether it did.
+  enum class Propagation { off, allowed, followed };
+  Propagation propagation = Propagation::off;
   // A step to take again along the way `pin` ends; with no step, the way a
   // reading goes down as it reads on again.
   struct Again {
@@ -37,22 +42,48 @@ struct Routes {
     TextOffset invented;
     Again again;
     std::uint32_t path = kNoStack;
+    // A split shares one reading across the arms in [reading.resume, armEnd).
+    std::uint32_t armEnd = 0;
   };
   std::vector<Entry> entries;
 
+  CURSIV_NOINLINE void branch(const Explorer& x, State<Explorer>* again,
+                              const char* p, NodeCount cell, Token tok);
+  CURSIV_NOINLINE void replay(const Cactus& stacks, const char* src,
+                              std::uint32_t node);
+
   // The pin of `node`, taken at `first` after `parent`.
-  std::uint32_t pin(std::uint32_t node, std::uint32_t first, std::uint32_t parent) {
-    pins.push_back({node, first, parent, parent == kNoStack ? 1 : pins[parent].depth + 1});
+  std::uint32_t pin(std::uint32_t node, std::uint32_t first,
+                    std::uint32_t parent) {
+    pins.push_back({node, first, parent, kNoStack});
     return static_cast<std::uint32_t>(pins.size() - 1);
   }
-  [[nodiscard]] std::uint32_t last() const { return path.empty() ? kNoStack : path.back(); }
 
-  // The walks of the next step follow the way `pin` ends.
-  CURSIV_ALWAYS_INLINE void follow(std::uint32_t pin) {
+  // Extend the active path without revisiting its prefix.
+  void take(std::uint32_t node, std::uint32_t first) {
+    const auto at = pin(node, first, tail);
+    if (tail == kNoStack)
+      head = at;
+    else
+      pins[tail].next = at;
+    tail = at;
+  }
+
+  std::uint32_t save(Cactus& stacks) {
+    if (const auto node = stacks.take_member(); node != kNoStack)
+      take(node, stacks.first_of(node));
+    return tail;
+  }
+
+  // Restore the path ending at this pin, cutting off any old continuation.
+  CURSIV_ALWAYS_INLINE void follow(std::uint32_t at) {
     inspected = false;
-    if (pin == kNoStack && path.empty()) return;
-    path.resize(pin == kNoStack ? 0 : pins[pin].depth, kNoStack);
-    for (auto i = path.size(); i != 0; pin = pins[pin].parent) path[--i] = pin;
+    tail = at;
+    head = kNoStack;
+    for (; at != kNoStack; at = pins[at].parent) {
+      pins[at].next = head;
+      head = at;
+    }
   }
 };
 

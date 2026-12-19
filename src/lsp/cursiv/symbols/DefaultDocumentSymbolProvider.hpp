@@ -7,13 +7,13 @@
 #include <string_view>
 #include <vector>
 
+#include "cursiv/services/LspServices.hpp"
+#include "cursiv/symbols/DocumentSymbolProvider.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/CstNodeView.hpp"
 #include "cursiv/text/TextRange.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/services/LspServices.hpp"
-#include "cursiv/symbols/DocumentSymbolProvider.hpp"
 
 namespace cursiv {
 
@@ -23,8 +23,7 @@ class DefaultDocumentSymbolProvider : public DocumentSymbolProvider {
       : services(core) {}
 
   [[nodiscard]] std::vector<lsp::DocumentSymbol> getSymbols(
-      const Document& document,
-      const CancellationToken& token = {}) const override;
+      const Document& document, const CancellationToken& token) const override;
 
  protected:
   // One symbol, before it is placed in the tree. An empty `computedName` is

@@ -16,8 +16,8 @@ namespace {
 
 constexpr auto kRegister =
     &cursiv::registerLanguage<dm::DomainModelCoreServices,
-                               dm::DomainModelSharedCoreServices,
-                               dm::install_core_module>;
+                              dm::DomainModelSharedCoreServices,
+                              dm::install_core_module>;
 
 int generate(const cursiv::Document& document, std::string_view path,
              std::optional<std::string_view> destination) {

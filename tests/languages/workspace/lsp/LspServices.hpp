@@ -10,7 +10,7 @@
 namespace ws {
 
 struct WorkspaceSharedServices : WorkspaceSharedCoreServices,
-                                   cursiv::SharedLspServices {};
+                                 cursiv::SharedLspServices {};
 
 struct WorkspaceServices final
     : cursiv::LspServicesFor<WorkspaceCoreServices, WorkspaceSharedServices> {

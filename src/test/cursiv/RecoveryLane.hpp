@@ -28,7 +28,7 @@ namespace cursiv::test {
 
 inline std::string document(std::string_view name) {
   return readFile(std::string(CURSIV_RECOVERY_CORPUS) + "/" +
-                   std::string(name));
+                  std::string(name));
 }
 
 // The tokens a tree carries: the visible leaves, trivia and error spans
@@ -52,8 +52,8 @@ struct Proj {
 
 namespace detail {
 
-inline constexpr std::string_view kKind[] = {"ins", "del", "rep", "eof",
-                                             "conv", "bnd"};
+inline constexpr std::string_view kKind[] = {"ins", "del",  "rep",
+                                             "eof", "conv", "bnd"};
 
 // The name of what a repair expected: a terminal's spelling, or its name. A
 // repair inserts bytes the lexer would match, never a node of a tree above.
@@ -111,7 +111,7 @@ inline Proj project(const cursiv::Grammar& grammar, const cursiv::Cst& cst,
 // Through the type-erased `Parser`, like every other lane: naming the grammar
 // here would compile its engine a second time.
 inline Proj project(const cursiv::Parser& engine, const std::string& text) {
-  const cursiv::ParseResult result = engine.parse(text);
+  const cursiv::ParseResult result = engine.parse(text, cursiv::kNoCancel);
   Proj p = detail::project(engine.getGrammar(), result.cst(), text);
   p.value = result.value != nullptr;
   return p;

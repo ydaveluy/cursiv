@@ -50,7 +50,7 @@ class References {
   // last character is still on the word, as a CST span is half-open.
   [[nodiscard]] virtual Declaration findDeclarations(
       const Document& document, TextOffset offset,
-      const CancellationToken& cancelToken = kNoCancel) const = 0;
+      const CancellationToken& cancelToken) const = 0;
 
   // Every target's references, each site once, ordered by (document, offset)
   // so a rename's edits come in a stable order. A site several targets reach
@@ -58,7 +58,7 @@ class References {
   [[nodiscard]] virtual std::vector<ReferenceDescription> findReferences(
       std::span<const AstNode* const> targets,
       const FindReferencesOptions& options,
-      const CancellationToken& cancelToken = kNoCancel) const = 0;
+      const CancellationToken& cancelToken) const = 0;
 };
 
 }  // namespace cursiv

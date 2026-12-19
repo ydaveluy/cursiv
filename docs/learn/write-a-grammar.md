@@ -274,7 +274,7 @@ if (model.statements.size() != 4)
 
 // `1 + 2 * 3` must group as `1 + (2 * 3)`.
 const cursiv::ParseResult sum =
-    language.language.parser->parse("1 + 2 * 3;");
+    language.language.parser->parse("1 + 2 * 3;", cursiv::kNoCancel);
 const auto* tree = cursiv::ast_cast<calc::ast::Model>(sum.value);
 if (tree == nullptr || tree->statements.size() != 1)
   return fail("1 + 2 * 3 is not one statement");

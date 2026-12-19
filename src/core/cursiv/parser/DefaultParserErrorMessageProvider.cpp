@@ -10,6 +10,7 @@
 #include "cursiv/grammar/ElementId.hpp"
 #include "cursiv/grammar/Grammar.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
+#include "cursiv/utils/CaseFold.hpp"
 
 namespace cursiv {
 
@@ -116,14 +117,23 @@ Wording wording(const Grammar& grammar, const ParseDiagnostic& d,
   // "Unexpected '+'." says it all.
   const std::vector<std::string_view> named =
       expectedSpellings(grammar, d, kMaxNamed);
-  if (const bool echoes =
-          !w.found.empty() &&
-          std::ranges::find(named, std::string_view(w.found)) != named.end();
-      !echoes)
-    w.expected = spell_expected(named);
+  const auto spells_found = [&](ElementId element) {
+    return element != kNoElement &&
+           std::ranges::any_of(
+               grammar.terminalSpellings(element), [&](std::string_view s) {
+                 return s == w.found ||
+                        (grammar.spellingFolds(s) && foldedEqual(s, w.found));
+               });
+  };
+  const bool echoes =
+      !w.found.empty() && !named.empty() &&
+      (spells_found(d.element) || std::ranges::any_of(d.also, spells_found));
   // A position with no spelling is named by its terminal or rule:
   // "Expecting STRING." says more than "Syntax error".
-  if (w.expected.empty()) w.expected = named_below(grammar, d.element);
+  if (named.empty())
+    w.expected = named_below(grammar, d.element);
+  else if (!echoes)
+    w.expected = spell_expected(named);
   return w;
 }
 

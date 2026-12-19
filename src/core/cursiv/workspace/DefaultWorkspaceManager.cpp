@@ -51,7 +51,7 @@ bool DefaultWorkspaceManager::isIncluded(const FileSystemNode& entry) const {
   // Held by a workspace folder or by its root: an entry inside a folder but
   // outside its root is one the scan never reaches.
   bool held = false;
-  for (const WorkspaceFolder& folder : _folders) {
+  for (const WorkspaceFolder& folder : workspaceFolders()) {
     const std::string root = getRootFolder(folder);
     const bool inRoot = containsUri(root, entry.uri);
     if (!inRoot && !containsUri(folder.uri, entry.uri)) continue;
@@ -96,12 +96,12 @@ std::vector<std::string> DefaultWorkspaceManager::searchFolder(
       // be listed must not hide the others. A folder an update saw change is no
       // root.
       const bool root = std::ranges::any_of(
-          _folders, [&](const WorkspaceFolder& open) {
+          workspaceFolders(), [&](const WorkspaceFolder& open) {
             return getRootFolder(open) == normalizeUri(folder);
           });
       shared.observabilitySink->publish(
-          {.severity = root ? ObservationSeverity::Error
-                            : ObservationSeverity::Warning,
+          {.severity =
+               root ? ObservationSeverity::Error : ObservationSeverity::Warning,
            .code = root ? ObservationCode::WorkspaceBootstrapFailed
                         : ObservationCode::WorkspaceDirectoryReadFailed,
            .message = root ? "failure to read the workspace root"
@@ -147,9 +147,8 @@ void DefaultWorkspaceManager::initializeWorkspace(
   // than the disk it came from.
   const auto add = [&](std::string_view uri, std::string text) {
     if (store.getDocument(uri) == nullptr)
-      store.addDocument(factory.fromString(std::move(text), uri));
+      store.addDocument(factory.fromString(std::move(text), uri, kNoCancel));
   };
-
 
   std::exception_ptr failure;
   try {
@@ -161,7 +160,8 @@ void DefaultWorkspaceManager::initializeWorkspace(
     // (2) Load on the pool and add in scan order. Cancellation applies to
     // the build below.
     for (const WorkspaceFolder& folder : folders) {
-      const std::vector<std::string> uris = searchFolder(getRootFolder(folder));
+      const std::vector<std::string> uris =
+          searchFolder(getRootFolder(folder), kNoCancel);
       std::vector<std::size_t> unheld;
       for (std::size_t i = 0; i < uris.size(); ++i)
         if (store.getDocument(uris[i]) == nullptr) unheld.push_back(i);
@@ -169,7 +169,7 @@ void DefaultWorkspaceManager::initializeWorkspace(
       std::vector<std::exception_ptr> failures(uris.size());
       shared.taskScheduler->parallelFor(kNoCancel, unheld, [&](std::size_t i) {
         try {
-          loaded[i] = factory.fromUri(uris[i]);
+          loaded[i] = factory.fromUri(uris[i], kNoCancel);
         } catch (...) {
           failures[i] = std::current_exception();
         }
@@ -213,7 +213,7 @@ void DefaultWorkspaceManager::initializeWorkspace(
                                              DocumentState::ComputedScopes);
       all.push_back(document.get());
     }
-    shared.documentBuilder->build(all, _initialBuildOptions, cancelToken);
+    shared.documentBuilder->build(all, cancelToken, _initialBuildOptions);
   } catch (...) {
     if (failure == nullptr) throw;
   }

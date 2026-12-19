@@ -2,13 +2,11 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
 #include <string_view>
 
 #include "cursiv/syntax-tree/AstMetaData.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
-#include "cursiv/syntax-tree/ReferenceInfo.hpp"
 
 namespace cursiv {
 
@@ -35,9 +33,7 @@ TypeMetaData DefaultAstReflection::getTypeMetaData(
   if (i == kNoType)
     return TypeMetaData{
         type != nullptr ? type->name : std::string_view{}, {}, {}};
-  const detail::PropertyRow properties = _f.propertyRows[i];
-  return TypeMetaData{type->name, type->directBases(),
-                      {properties.at, properties.count}};
+  return {type->name, type->directBases(), _f.propertyRows[i]};
 }
 
 std::span<const AstTypeTag* const> DefaultAstReflection::getAllTypes()
@@ -49,99 +45,7 @@ std::span<const AstTypeTag* const> DefaultAstReflection::getAllSubTypes(
     const AstTypeTag* type) const noexcept {
   const std::uint16_t i = typeIndexOf(type);
   if (i == kNoType) return {};
-  const detail::TagSet set = _f.subtypes[i];
-  return {set.tags, set.count};
-}
-
-const AstTypeTag* DefaultAstReflection::typeTagOf(
-    std::uint16_t type) const noexcept {
-  return _f.tag_of(type);
-}
-
-std::string_view DefaultAstReflection::propertyName(
-    std::uint16_t propertyIndex) const noexcept {
-  return propertyIndex < _f.fieldCount ? _f.fields[propertyIndex].name
-                                       : std::string_view{};
-}
-
-std::uint16_t DefaultAstReflection::referenceIndexOf(
-    const AstTypeTag* referenceType) const noexcept {
-  if (referenceType != nullptr)
-    for (const auto i : _f.referenceFields)
-      if (_f.referenceTags[i] == referenceType) return i;
-  return kNoReference;
-}
-
-std::uint16_t DefaultAstReflection::referenceIndexOf(
-    const AstTypeTag* container, std::string_view property) const noexcept {
-  const std::uint16_t owner = typeIndexOf(container);
-  if (owner == kNoType || property.empty() || _f.referenceBound == 0)
-    return kNoReference;
-  // The row holds the references the class's member names find, inherited ones
-  // included unless a member of the same name hides them.
-  for (const auto f : _f.referenceRows[owner])
-    if (_f.fields[f].name == property) return f;
-  return kNoReference;
-}
-
-bool DefaultAstReflection::isMultiReference(
-    std::uint16_t reference) const noexcept {
-  return reference < _f.referenceBound && _f.refOps[reference].multi;
-}
-
-bool DefaultAstReflection::hasMultiReference() const noexcept {
-  return _f.anyMultiReference;
-}
-
-std::span<const std::uint16_t> DefaultAstReflection::referenceTargets(
-    std::uint16_t reference) const noexcept {
-  if (reference >= _f.fieldCount) return {};
-  const detail::FieldDesc& f = _f.fields[reference];
-  return {f.targets, f.target_count};
-}
-
-const AstTypeTag* DefaultAstReflection::referenceNarrowTarget(
-    std::uint16_t reference, std::uint8_t narrow) const noexcept {
-  if (reference >= _f.referenceBound) return nullptr;
-  const detail::RefOps& ops = _f.refOps[reference];
-  return narrow < ops.narrow_count ? ops.narrow_tags[narrow] : nullptr;
-}
-
-const AstTypeTag* DefaultAstReflection::referenceOwner(
-    std::uint16_t reference) const noexcept {
-  return reference < _f.fieldCount ? _f.tag_of(_f.fields[reference].owner)
-                                   : nullptr;
-}
-
-std::string_view DefaultAstReflection::referenceProperty(
-    std::uint16_t reference) const noexcept {
-  return propertyName(reference);
-}
-
-AcceptSet DefaultAstReflection::referenceAccepts(
-    std::uint16_t reference) const noexcept {
-  return reference < _f.referenceBound
-             ? AcceptSet(_f.acceptBits + std::size_t{reference} * _f.typeWords,
-                         _f.typeWords)
-             : AcceptSet{};
-}
-
-ReferenceInfo DefaultAstReflection::referenceInfo(
-    const detail::RefHandle& handle, std::string_view text) const {
-  if (handle.field >= _f.referenceBound || handle.owner == nullptr) return {};
-  const detail::RefOps& ops = _f.refOps[handle.field];
-  return {
-      .container = handle.owner,
-      .referenceText = text,
-      .property = propertyName(handle.field),
-      .index = _f.fields[handle.field].storage == detail::FieldStorage::vector
-                   ? std::optional<std::uint32_t>(handle.index)
-                   : std::nullopt,
-      // The work list already names the row; nothing to look up.
-      .reference = handle.field,
-      .narrow = ops.narrow_count != 0
-                    ? ops.narrow_of(*handle.owner, handle.index)
-                    : kNoNarrow};
+  return _f.subtypes[i];
 }
 
 }  // namespace cursiv

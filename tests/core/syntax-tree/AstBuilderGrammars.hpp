@@ -588,8 +588,7 @@ struct All : cursiv::GrammarSpec {
   struct WrapperRoot : rule<create<wrapper::Inner>(
                            assign<&wrapper::Inner::name>(ref<WrapperID>) +
                            nest<wrapper::Wrap, &wrapper::Wrap::child>(kw<"!">) +
-                           option(flag<&wrapper::Wrap::flag>(kw<"?">)))> {
-  };
+                           option(flag<&wrapper::Wrap::flag>(kw<"?">)))> {};
 
   // Each wrapper holds a list of what its own `!` reads.
   struct ListedRoot
@@ -674,7 +673,8 @@ struct All : cursiv::GrammarSpec {
                          assign<&textlaw::N::annotated>(ref<TextNUM>) +
                          assign<&textlaw::N::built>(ref<TextLOWER>) +
                          option(lit<":"> + assign<&textlaw::N::name>(
-                             ref<TextID> | ref<TextName> | ref<TextLOWER>))> {};
+                                               ref<TextID> | ref<TextName> |
+                                               ref<TextLOWER>))> {};
 
   struct OwnPCT : terminal<as<own::Percent>(some(d))> {};
   struct OwnRoot
@@ -683,9 +683,8 @@ struct All : cursiv::GrammarSpec {
   struct OwnDIGITS : terminal<some(d)> {};
   struct OwnPlain
       : rule<create<own::Node>(assign<&own::Node::share>(ref<OwnDIGITS>))> {};
-  struct OwnLevel : rule<create<own::Node>(
-                        assign<&own::Node::level>(as<own::Level>(ikw<"high">)))> {
-  };
+  struct OwnLevel : rule<create<own::Node>(assign<&own::Node::level>(
+                        as<own::Level>(ikw<"high">)))> {};
 
   struct OptID : terminal<some(cr<"a-z">)> {};
   struct OptIt
@@ -713,8 +712,7 @@ struct All : cursiv::GrammarSpec {
       : rule<assign<&deferred::Pet::name>(ref<DeferID>) +
              many(kw<"#"> + append<&deferred::Pet::tags>(ref<DeferID>)) +
              (create<deferred::Dog>(
-                  kw<"dog"> +
-                  option(flag<&deferred::Dog::good>(kw<"!">))) |
+                  kw<"dog"> + option(flag<&deferred::Dog::good>(kw<"!">))) |
               create<deferred::Cat>(kw<"cat">)) +
              many(kw<"@"> + append<&deferred::Pet::tags>(ref<DeferID>))> {};
   struct DeferRoot
@@ -722,10 +720,9 @@ struct All : cursiv::GrammarSpec {
   };
 
   struct UnnamedID : terminal<some(cr<"a-z">)> {};
-  struct UnnamedRoot
-      : rule<create<unnamed::Bottom> +
-             assign<&unnamed::Top::name>(ref<UnnamedID>) +
-             option(flag<&unnamed::Bottom::marked>(kw<"!">))> {};
+  struct UnnamedRoot : rule<create<unnamed::Bottom> +
+                            assign<&unnamed::Top::name>(ref<UnnamedID>) +
+                            option(flag<&unnamed::Bottom::marked>(kw<"!">))> {};
 
   struct Entry
       : rule<ref<hier::G::Root> | ref<WiringDoc> | ref<VocabRoot> |

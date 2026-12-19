@@ -6,9 +6,9 @@
 #include "cursiv/semantic/GrammarSemanticTokenProvider.hpp"
 #include "cursiv/services/ServiceRegistry.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
+#include "cursiv/services/SharedLspServices.hpp"
 #include "cursiv/workspace/EmptyFileSystemProvider.hpp"
 #include "cursiv/workspace/FileSystemProvider.hpp"
-#include "cursiv/services/SharedLspServices.hpp"
 #include "requirements/CoreModule.hpp"
 #include "requirements/RequirementsFormatter.hpp"
 

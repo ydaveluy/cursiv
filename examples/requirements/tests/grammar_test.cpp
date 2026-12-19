@@ -57,7 +57,8 @@ struct World {
   std::vector<std::shared_ptr<cursiv::Document>> opened;
 
   void add(const std::string& uri, std::string text) {
-    auto document = shared.documentFactory->fromString(std::move(text), uri);
+    auto document = shared.documentFactory->fromString(std::move(text), uri,
+                                                       cursiv::kNoCancel);
     shared.documents->addDocument(document);
     opened.push_back(std::move(document));
   }
@@ -67,7 +68,7 @@ struct World {
     set.reserve(opened.size());
     for (const std::shared_ptr<cursiv::Document>& document : opened)
       set.push_back(document.get());
-    shared.documentBuilder->build(set, options);
+    shared.documentBuilder->build(set, cursiv::kNoCancel, options);
   }
 
   // What one of the built documents reported, in the shape the checks read it.
@@ -106,8 +107,9 @@ constexpr std::string_view kRequirements =
 void each_requirement_keeps_its_own_environment_sites(bool missing) {
   World world;
   constexpr std::size_t count = 33'001;
-  std::string source = "environment A: 'first'\nenvironment B: 'second'\n"
-                       "req R1 'empty'\nreq R2 'many' applicable for B /* first */";
+  std::string source =
+      "environment A: 'first'\nenvironment B: 'second'\n"
+      "req R1 'empty'\nreq R2 'many' applicable for B /* first */";
   for (std::size_t i = 1; i < count; ++i) {
     if (missing && i == count - 2) source += ',';
     source += i % 2 ? ", A" : ", B";
@@ -118,19 +120,26 @@ void each_requirement_keeps_its_own_environment_sites(bool missing) {
   const auto& result = world.opened.front()->parseResult;
   CHECK(result.cst().recovered() == missing);
   const auto* model = result.valueAs<req::ast::RequirementModel>();
-  CHECK(model && model->requirements.size() == 3 && model->environments.size() == 2);
-  if (!model || model->requirements.size() != 3 || model->environments.size() != 2) return;
+  CHECK(model && model->requirements.size() == 3
+        && model->environments.size() == 2);
+  if (!model || model->requirements.size() != 3
+      || model->environments.size() != 2)
+    return;
   const auto& many = *model->requirements[1];
   CHECK(model->requirements[0]->environments.empty());
-  CHECK(many.name == "R2" && many.text == "many" && many.environments.size() == count);
+  CHECK(many.name == "R2" && many.text == "many"
+        && many.environments.size() == count);
   CHECK(model->requirements[2]->environments.size() == 1);
-  if (many.environments.size() != count || model->requirements[2]->environments.size() != 1) return;
+  if (many.environments.size() != count
+      || model->requirements[2]->environments.size() != 1)
+    return;
   for (std::size_t i = 0; i < many.environments.size(); ++i) {
     const auto* target = model->environments[i % 2 ? 0 : 1];
     CHECK(many.environments[i].refText == target->name);
     CHECK(many.environments[i].get() == target);
   }
-  CHECK(model->requirements[2]->environments[0].get() == model->environments[0]);
+  CHECK(model->requirements[2]->environments[0].get()
+        == model->environments[0]);
 }
 
 // The `.req` half: a name with no digit, and a requirement no test names.
@@ -236,12 +245,12 @@ struct Disk {
   void write(std::string_view uri, std::string text) {
     files->addFile(uri, std::move(text));
     const std::string_view changed[] = {uri};
-    services.shared->documentBuilder->update(changed, {});
+    services.shared->documentBuilder->update(changed, {}, cursiv::kNoCancel);
   }
 
   void remove(std::string_view uri) {
     const std::string_view deleted[] = {uri};
-    services.shared->documentBuilder->update({}, deleted);
+    services.shared->documentBuilder->update({}, deleted, cursiv::kNoCancel);
   }
 
   [[nodiscard]] std::size_t said(std::string_view uri,
@@ -255,8 +264,6 @@ struct Disk {
   }
 };
 
-// A `.req` names no `.tst`, so a test written, edited or deleted relinks no
-// requirement document: the coverage it reports follows all the same.
 void coverage_follows_the_tests_that_change() {
   constexpr std::string_view kReq = "file:///w/a.req";
   constexpr std::string_view kTst = "file:///w/a.tst";
@@ -265,6 +272,18 @@ void coverage_follows_the_tests_that_change() {
   Disk disk;
   disk.write(kReq, "req R1 \"covered later\"\n");
   CHECK(disk.said(kReq, kUncovered) == 1);
+  struct Phases : cursiv::DocumentPhaseListener {
+    int validations = 0;
+    void onDocumentPhase(cursiv::Document& document,
+                         cursiv::DocumentState state,
+                         const cursiv::CancellationToken&) override {
+      if (!document.uri.ends_with(".req")) return;
+      CHECK(state == cursiv::DocumentState::Validated);
+      ++validations;
+    }
+  } phases;
+  auto& builder = *disk.services.shared->documentBuilder;
+  builder.addDocumentPhaseListener(phases);
   disk.write(kTst, "tst T1 tests R1\n");
   CHECK(disk.said(kReq, kUncovered) == 0);
   disk.write(kTst, "tst T1 tests R2\n");
@@ -273,6 +292,8 @@ void coverage_follows_the_tests_that_change() {
   CHECK(disk.said(kReq, kUncovered) == 0);
   disk.remove(kTst);
   CHECK(disk.said(kReq, kUncovered) == 1);
+  builder.removeDocumentPhaseListener(phases);
+  CHECK(phases.validations == 4);
 }
 
 // The test stays unchanged while a `.req` is reparsed: coverage must follow
@@ -350,13 +371,13 @@ void a_failed_coverage_scan_can_be_retried() {
     mutable int scans = 0;
     bool counting = false;
 
-    std::vector<std::shared_ptr<cursiv::Document>> all() const override {
+    void visit(Visitor visitor) const override {
       if (counting) {
         ++scans;
         if (std::exchange(failNext, false))
           throw std::runtime_error("coverage scan failed");
       }
-      return cursiv::DefaultDocuments::all();
+      cursiv::DefaultDocuments::visit(visitor);
     }
   };
   World world;
@@ -407,7 +428,7 @@ void coverage_follows_a_test_built_later() {
 
   world.add("file:///w/a.tst", "tst T1 tests R1\n");
   cursiv::Document* const test = world.opened.back().get();
-  world.shared.documentBuilder->build(std::span(&test, 1));
+  world.shared.documentBuilder->build(std::span(&test, 1), cursiv::kNoCancel);
   const std::shared_ptr<cursiv::Document> requirements =
       world.shared.documents->getDocument("file:///w/a.req");
   CHECK(requirements->state.load() == cursiv::DocumentState::Validated);
@@ -477,13 +498,13 @@ void simultaneous_coverage_checks_scan_the_workspace_once() {
     bool counting = false;
     mutable std::atomic<int> scans{0};
 
-    std::vector<std::shared_ptr<cursiv::Document>> all() const override {
+    void visit(Visitor visitor) const override {
       if (counting) {
         ++scans;
         // Keep the first miss open while the other validators arrive.
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
       }
-      return cursiv::DefaultDocuments::all();
+      cursiv::DefaultDocuments::visit(visitor);
     }
   };
 
@@ -524,7 +545,7 @@ void simultaneous_coverage_checks_scan_the_workspace_once() {
   // trees intact but invalidates a workspace answer, just as a changed URI
   // does.
   counted.counting = false;
-  world.shared.documentBuilder->build({}, options);
+  world.shared.documentBuilder->build({}, cursiv::kNoCancel, options);
   counted.scans.store(0);
   counted.counting = true;
   checkTogether();
@@ -535,7 +556,8 @@ void simultaneous_coverage_checks_scan_the_workspace_once() {
 
 int main() {
   cursiv::test::countExpectations();
-  for (bool missing : {false, true}) each_requirement_keeps_its_own_environment_sites(missing);
+  for (bool missing : {false, true})
+    each_requirement_keeps_its_own_environment_sites(missing);
   a_requirement_says_what_it_lacks();
   an_uncovered_requirement_is_the_workspace_speaking();
   a_test_says_what_it_lacks();

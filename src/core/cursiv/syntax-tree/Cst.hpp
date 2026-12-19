@@ -1,13 +1,11 @@
 #pragma once
 
 #include <algorithm>
-#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <memory>
-#include <mutex>
 #include <numeric>
 #include <span>
 #include <stdexcept>
@@ -23,10 +21,9 @@
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/syntax-tree/SourceTranslation.hpp"
 #include "cursiv/text/TextOffset.hpp"
-#include "cursiv/utils/macros.hpp"
 
 // The concrete syntax tree: a postorder run of 16-byte records, indexed by
-// node id. A `const Cst&` changes only the index built on first use.
+// node id. A `const Cst&` never changes.
 
 namespace cursiv {
 
@@ -34,11 +31,6 @@ namespace cursiv {
 // complete.
 class ReverseNodeRange;
 
-class Cst;
-namespace detail {
-template <bool, class Match, class Take>
-void walk_cst(const Cst&, NodeId, const Match&, const Take&);
-}
 class CstBuilder;
 
 struct Grammar;
@@ -50,7 +42,7 @@ class Cst {
   // movable.
   Cst()
       : _text(&kEmptyDocumentByte, std::size_t{0}),
-        _pool(std::make_unique<detail::BlockArena>(kFirstBuffer)) {
+        _pool(std::make_unique<detail::BlockArena>()) {
     _stream.bind(_pool.get());
   }
   explicit Cst(std::string_view text) : Cst() { setText(text); }
@@ -67,8 +59,6 @@ class Cst {
     _stream = std::move(other._stream);
     _grammar = other._grammar;
     _owned = other._owned;
-    _nodeRecords = std::move(other._nodeRecords);
-    _nodeIndex = other._nodeIndex;
     _translation = std::move(other._translation);
     other.clear();
     return *this;
@@ -82,7 +72,7 @@ class Cst {
     if (_pool != nullptr)
       _pool->release();
     else
-      _pool = std::make_unique<detail::BlockArena>(kFirstBuffer);
+      _pool = std::make_unique<detail::BlockArena>();
     _stream.bind(_pool.get());
     clear();
     setText(text);
@@ -103,8 +93,6 @@ class Cst {
     _stream.clear();
     _grammar = nullptr;
     _owned = {};
-    _nodeRecords.clear();
-    _nodeIndex = 0;
     _translation.reset();
   }
 
@@ -141,7 +129,9 @@ class Cst {
     return {_diagnostics.data(), _diagnostics.size()};
   }
   NodeId entryRoot() const { return _entryRoot; }
-  NodeId entryBegin() const { return hasEntry() ? subtreeBegin(_entryRoot) : 0; }
+  NodeId entryBegin() const {
+    return hasEntry() ? subtreeBegin(_entryRoot) : 0;
+  }
   NodeId entryEnd() const { return hasEntry() ? _entryRoot + 1 : 0; }
 
   const CstNode& operator[](NodeId id) const { return node(id); }
@@ -182,8 +172,7 @@ class Cst {
     return _translation.get();
   }
 
-  // The leaves in document order, without the index: a linear consumer pays
-  // nothing for a record it does not read. `f` takes a `const CstLeaf&`.
+  // The leaves in document order. `f` takes a `const CstLeaf&`.
   template <class F>
   void visitLeaves(F&& f) const {
     for (NodeId id = 0; id < size(); ++id) {
@@ -232,7 +221,6 @@ class Cst {
   // The only writer: an engine finishes the tree through the builder.
   friend class CstBuilder;
 
-
   void bindEntry(NodeId root) {
     // What `leafAfter` bisects on, checked once a parse is over.
     assert(std::ranges::is_sorted(size() != 0
@@ -249,8 +237,6 @@ class Cst {
   void bindModel(const Grammar& grammar, OwnedNodes owned) {
     _grammar = std::addressof(grammar);
     _owned = owned;
-    _nodeRecords.clear();
-    _nodeIndex = 0;
   }
   // Moves a parse of the translated text to the document's offsets, and
   // keeps the text its AST points into. The text is bound first: a node's
@@ -271,33 +257,6 @@ class Cst {
     return CstLeaf{id, n.begin, n.end, n.isHidden(), n.isRecovered()};
   }
 
-  template <bool, class Match, class Take>
-  friend void detail::walk_cst(const Cst&, NodeId, const Match&, const Take&);
-
-  // The records a node of `owned()` was built from, a bit a record: a walk
-  // asks once, then reads the bits at no search.
-  [[nodiscard]] const std::uint64_t* nodeRecords() const {
-    if (!published(_nodeIndex)) [[unlikely]]
-      indexNodes();
-    return _nodeRecords.data();
-  }
-  // Builds that index once and publishes it. Defined in `CstUtils.cpp`, where
-  // `AstNode` is complete and the walks that read it live.
-  CURSIV_NOINLINE void indexNodes() const;
-
-  // Whether the index a reader depends on is already visible to it. A plain
-  // byte spun through `atomic_ref` and not a `std::atomic` member, which the
-  // tree's move constructor could not carry.
-  static bool published(std::uint8_t& flag) noexcept {
-    return std::atomic_ref<std::uint8_t>(flag).load(
-               std::memory_order_acquire) != 0;
-  }
-  static void publish(std::uint8_t& flag) noexcept {
-    std::atomic_ref<std::uint8_t>(flag).store(1, std::memory_order_release);
-  }
-
-  static constexpr std::size_t kFirstBuffer =
-      static_cast<std::size_t>(64 * 1024);
   static constexpr char kEmptyDocumentByte = '\0';
 
   std::string_view _text;
@@ -310,12 +269,6 @@ class Cst {
   CstRun _stream;
   const Grammar* _grammar = nullptr;
   OwnedNodes _owned;
-  // Built on the first walk of `CstUtils` and never after: bit `id` says a
-  // node of `_owned` was built from record `id`.
-  mutable std::vector<std::uint64_t> _nodeRecords;
-  mutable std::uint8_t _nodeIndex = 0;
-  // Held only while an index is built. Neither moved nor reset.
-  mutable std::mutex _indexLock;
   // The translated text the AST points into, and its map to the document.
   std::unique_ptr<const SourceTranslation> _translation;
 };

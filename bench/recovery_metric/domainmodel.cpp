@@ -25,7 +25,8 @@ const metric::Registered kLanguage{{
     .documents =
         [] {
           return std::vector<std::string>{
-              metric::source_file("examples/domainmodel/tests/recovery/valid.dmodel"),
+              metric::source_file(
+                  "examples/domainmodel/tests/recovery/valid.dmodel"),
               metric::source_file("examples/domainmodel/example/blog.dmodel"),
               metric::source_file("examples/domainmodel/example.dmodel"),
               bench::generateDomainModelSource(3072)};

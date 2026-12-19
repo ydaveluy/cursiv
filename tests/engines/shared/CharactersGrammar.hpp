@@ -90,13 +90,12 @@ struct Base : cursiv::GrammarSpec {
               arm<"nd:", NonDigit> | arm<"nnd:", NotNonDigit> |
               arm<"kw:", Name> | arm<"kwe:", KwThenScalar> |
               arm<"kwr:", KwRest> | arm<"kwl:", KwRun> |
-              arm<"kwg:", KwThenRefusal> |
-              arm<"thr:", Closed> | arm<"here:", Heredoc> |
-              arm<"run:", Letters> | arm<"first:", AcuteFirst> |
-              then<"rna:", RunNotA> | then<"rne:", RunNotAcute> |
-              then<"xa:", XThenAcute> | then<"xo:", XThenOther> |
-              then<"xu:", XThenUpper> | then<"xg:", XGuarded> |
-              (lit<"rn1:"> + !~cr<"é"> + item<Acute>) |
+              arm<"kwg:", KwThenRefusal> | arm<"thr:", Closed> |
+              arm<"here:", Heredoc> | arm<"run:", Letters> |
+              arm<"first:", AcuteFirst> | then<"rna:", RunNotA> |
+              then<"rne:", RunNotAcute> | then<"xa:", XThenAcute> |
+              then<"xo:", XThenOther> | then<"xu:", XThenUpper> |
+              then<"xg:", XGuarded> | (lit<"rn1:"> + !~cr<"é"> + item<Acute>) |
               (lit<"rn2:"> + &~cr<"é"> + item<One>) |
               (lit<"kwt:"> + item<Name> + many(item<One>)) |
               (lit<"chars:"> + some(item<One>)) |
@@ -122,8 +121,10 @@ struct Gaps : cursiv::GrammarSpec {
   struct Root
       : rule<create<ast::Doc> +
              ((lit<"lines"> + lit<"a"> + gap::has(eol + eol) + lit<"b">) |
-              (lit<"unless"> + lit<"a"> + gap::has(lit<"0", !lit<"1">>) + lit<"b">) |
-              (lit<"ahead"> + lit<"a"> + gap::is(lit<"0", &lit<"1">> + lit<"1">) + lit<"b">) |
+              (lit<"unless"> + lit<"a"> + gap::has(lit<"0", !lit<"1">>) +
+               lit<"b">) |
+              (lit<"ahead"> + lit<"a"> +
+               gap::is(lit<"0", &lit<"1">> + lit<"1">) + lit<"b">) |
               (lit<"hasword"> + lit<"a"> + gap::has(kw<"0">) + lit<"b">) |
               (lit<"isword"> + lit<"a"> + gap::is(kw<"0">) + lit<"b">) |
               (lit<"hn"> + lit<"a"> + gap::has(cr<"^é">) + lit<"b">) |
@@ -177,20 +178,22 @@ namespace tchars {
 struct Suite : Base {
   struct Entry : rule<ref<Base::Root> |
                       (lit<"gaps:"> + skip(ignore<Gaps::Blank>, hide<>,
-                          ref<Gaps::Root> + eof)) |
-                      (lit<"unicode:"> + skip(ignore<trepeatedunicode::Base::WS>,
-                          hide<>, ref<trepeatedunicode::Base::Root> + eof))> {};
+                                           ref<Gaps::Root> + eof)) |
+                      (lit<"unicode:"> +
+                       skip(ignore<trepeatedunicode::Base::WS>, hide<>,
+                            ref<trepeatedunicode::Base::Root> + eof))> {};
   using entry = Entry;
 };
 struct Lr : Suite {
   struct Decimal : terminal<some(uc::Nd)> {};
   struct Where : terminal<kw<"où">> {};
   struct Entry : rule<ref<Suite::Entry> |
-      (lit<"lex:"> + skip(ignore<tunicode::Cases::WS>, hide<>,
-                          ref<tunicode::Cases::Entry> + eof)) |
-      (create<ast::Doc> + ((lit<"digits:"> + item<Decimal>) |
-                           (lit<"where:"> + item<Where> + many(item<One>))) +
-       eof)> {};
+                      (lit<"lex:"> + skip(ignore<tunicode::Cases::WS>, hide<>,
+                                          ref<tunicode::Cases::Entry> + eof)) |
+                      (create<ast::Doc> +
+                       ((lit<"digits:"> + item<Decimal>) |
+                        (lit<"where:"> + item<Where> + many(item<One>))) +
+                       eof)> {};
   using entry = Entry;
   static constexpr auto word_boundary = uc::XID_Continue | cr<"_$">;
 };

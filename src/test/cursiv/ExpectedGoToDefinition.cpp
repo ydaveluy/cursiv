@@ -49,8 +49,8 @@ Disposable expectGoToDefinition(
   if (const auto* caret =
           detail::markerAt(marked.indices, expectedGoToDefinition.index))
     detail::check_navigation(services, *document, *caret,
-                             detail::NavigationQuery::Definition,
-                             targets, kNoCancel, true);
+                             detail::NavigationQuery::Definition, targets,
+                             kNoCancel, true);
 
   if (expectedGoToDefinition.disposeAfterCheck) disposable.dispose();
   return disposable;

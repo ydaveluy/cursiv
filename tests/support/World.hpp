@@ -15,15 +15,15 @@
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/LanguageMetaData.hpp"
+#include "cursiv/services/LspServices.hpp"
 #include "cursiv/services/ServiceRegistry.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
+#include "cursiv/services/SharedLspServices.hpp"
 #include "cursiv/syntax-tree/AstReflection.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentBuilder.hpp"
 #include "cursiv/workspace/DocumentFactory.hpp"
 #include "cursiv/workspace/Documents.hpp"
-#include "cursiv/services/LspServices.hpp"
-#include "cursiv/services/SharedLspServices.hpp"
 
 namespace support {
 
@@ -51,7 +51,8 @@ Services& add_language(Shared& shared, cursiv::LanguageMetaData meta,
 // Adds a document without building it.
 inline cursiv::Document* add(const cursiv::SharedCoreServices& shared,
                              std::string_view uri, std::string text) {
-  auto document = shared.documentFactory->fromString(std::move(text), uri);
+  auto document = shared.documentFactory->fromString(std::move(text), uri,
+                                                     cursiv::kNoCancel);
   cursiv::Document* const raw = document.get();
   shared.documents->addDocument(std::move(document));
   return raw;
@@ -61,7 +62,7 @@ inline cursiv::Document* add(const cursiv::SharedCoreServices& shared,
 inline cursiv::Document* built(const cursiv::SharedCoreServices& shared,
                                std::string_view uri, std::string text) {
   cursiv::Document* const set[] = {add(shared, uri, std::move(text))};
-  shared.documentBuilder->build(set);
+  shared.documentBuilder->build(set, cursiv::kNoCancel);
   return set[0];
 }
 
@@ -72,7 +73,7 @@ inline std::vector<cursiv::Document*> built(
   std::vector<cursiv::Document*> documents;
   for (auto& [uri, text] : sources)
     documents.push_back(add(shared, uri, std::move(text)));
-  shared.documentBuilder->build(documents);
+  shared.documentBuilder->build(documents, cursiv::kNoCancel);
   return documents;
 }
 

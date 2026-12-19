@@ -1,4 +1,5 @@
-// Compare CST records by span, size and flags, and AST nodes by class and member or span.
+// Compare CST records by span, size and flags, and AST nodes by class and
+// member or span.
 #pragma once
 
 #include <cstdint>

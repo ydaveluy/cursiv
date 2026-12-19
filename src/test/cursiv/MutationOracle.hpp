@@ -5,11 +5,11 @@
 #include <string>
 #include <string_view>
 
+#include "cursiv/Check.hpp"
+#include "cursiv/RecoveryLane.hpp"
 #include "cursiv/grammar/Grammar.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
-#include "cursiv/RecoveryLane.hpp"
 
 // The mutation oracle: every one-byte mutation of a valid document is
 // accepted, with an AST, a tree that reaches its last byte, and record ends
@@ -35,7 +35,8 @@ inline std::string mutation_name(char op, std::size_t pos, char byte) {
 }
 
 // Checks one mutated document against the rules above.
-inline void mutation_floor(std::string_view lang, const cursiv::Grammar& grammar,
+inline void mutation_floor(std::string_view lang,
+                           const cursiv::Grammar& grammar,
                            const cursiv::ParseResult& r, const std::string& doc,
                            const std::string& what) {
   const char* broken = nullptr;
@@ -59,7 +60,7 @@ inline void mutation_floor(std::string_view lang, const cursiv::Grammar& grammar
 }  // namespace detail
 
 inline void mutationOracle(const cursiv::Parser& engine, std::string_view lang,
-                            const std::string& seed) {
+                           const std::string& seed) {
   const Proj valid = project(engine, seed);
   if (!valid.accepted || valid.recovered) {
     std::printf("FAIL %.*s oracle: the seed is not taken cleanly\n",
@@ -70,8 +71,8 @@ inline void mutationOracle(const cursiv::Parser& engine, std::string_view lang,
   const cursiv::Grammar& grammar = engine.getGrammar();
   const auto judge = [&](const std::string& doc, char op, std::size_t pos,
                          char byte) {
-    detail::mutation_floor(lang, grammar, engine.parse(doc), doc,
-                           detail::mutation_name(op, pos, byte));
+    detail::mutation_floor(lang, grammar, engine.parse(doc, cursiv::kNoCancel),
+                           doc, detail::mutation_name(op, pos, byte));
   };
   for (std::size_t pos = 0; pos <= seed.size(); ++pos) {
     for (const char c : std::string_view(detail::kMutationAlphabet)) {

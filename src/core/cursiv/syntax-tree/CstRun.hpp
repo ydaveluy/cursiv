@@ -5,8 +5,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <memory_resource>
 #include <limits>
+#include <memory_resource>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -69,10 +69,12 @@ class CstRun {
   }
 
   // Copies the records into an empty run in cancellable blocks.
-  std::span<CstNode> copyFrom(const CstRun& source, const CancellationToken& stop) {
+  std::span<CstNode> copyFrom(const CstRun& source,
+                              const CancellationToken& stop) {
     assert(empty());
     reserveRecords(source._records);
-    for (std::size_t offset = 0; offset < source._records; offset += kWatchedRecords) {
+    for (std::size_t offset = 0; offset < source._records;
+         offset += kWatchedRecords) {
       throwIfCancelled(stop);
       const auto count = std::min(source._records - offset, kWatchedRecords);
       std::memcpy(_r + offset, source._r + offset, count * sizeof(CstNode));
@@ -116,7 +118,8 @@ class CstRun {
   [[nodiscard]] const CstNode* data() const { return _r; }
   [[nodiscard]] std::size_t capacity() const { return _cap; }
 
-  // Whether the next records fit before the next capacity or cancellation check.
+  // Whether the next records fit before the next capacity or cancellation
+  // check.
   [[nodiscard]] bool room(std::size_t n = 1) const {
     return _records <= _mark && n <= _mark - _records;
   }
@@ -138,7 +141,7 @@ class CstRun {
     put(begin, end, 1, element, true, false);
   }
   CURSIV_ALWAYS_INLINE void repairedLeaf(TextOffset begin, TextOffset end,
-                                          std::uint32_t element) {
+                                         std::uint32_t element) {
     put(begin, end, 1, element, false, true);
   }
   template <bool Roomed = false>
@@ -192,16 +195,19 @@ class CstRun {
     if (need > kMaxRecords) [[unlikely]]
       throw std::overflow_error("cursiv: CST exceeds the node-id space");
     // Only the arena jumps to 1 024, since it keeps every step it leaves.
-    const std::size_t twice =
-        _cap == 0 ? 64 : _cap < 1024 ? 1024 : _cap * 2;
+    const std::size_t twice = _cap == 0 ? 64 : _cap < 1024 ? 1024 : _cap * 2;
     std::size_t want = twice;
     if (const TextOffset read = _records == 0 ? 0 : _r[_records - 1].end;
         _reserveHint > _cap && read != 0) {
-      // Forecast from the observed density. On 32-bit targets grow past 16 MiB in steps.
-      const double whole = static_cast<double>(_records) * 1.125 * _reserveHint / read;
-      want = static_cast<std::size_t>(std::min<double>(_reserveHint, std::max<double>(twice, whole)));
+      // Forecast from the observed density. On 32-bit targets grow past 16 MiB
+      // in steps.
+      const double whole =
+          static_cast<double>(_records) * 1.125 * _reserveHint / read;
+      want = static_cast<std::size_t>(
+          std::min<double>(_reserveHint, std::max<double>(twice, whole)));
       if constexpr (sizeof(std::size_t) == 4)
-        want = std::min(want, std::max(twice, (std::size_t{16} << 20) / sizeof(CstNode)));
+        want = std::min(
+            want, std::max(twice, (std::size_t{16} << 20) / sizeof(CstNode)));
     }
     reallocate(want < need ? need : want < kMaxRecords ? want : kMaxRecords);
   }

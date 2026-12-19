@@ -3,8 +3,6 @@
 #include <string_view>
 
 #include "arithmetics/ast.hpp"
-#include "cursiv/services/DefaultCoreService.hpp"
-#include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/validation/ValidationAcceptor.hpp"
 
 // The six checks of this language. The last one folds constants and carries the
@@ -18,14 +16,15 @@ namespace arith {
 inline constexpr std::string_view kExpressionNormalizable =
     "expression-normalizable";
 
-class ArithmeticsValidator final : public cursiv::DefaultCoreService {
- public:
-  using cursiv::DefaultCoreService::DefaultCoreService;
+struct ArithmeticsCoreServices;
 
-  // Document-level: one walk evaluates every divisor within a step limit.
-  void checkDivisionsByZero(const cursiv::Document& document,
-                            cursiv::ValidationAcceptor& accept,
-                            const cursiv::CancellationToken& token) const;
+class ArithmeticsValidator final {
+ public:
+  explicit ArithmeticsValidator(const ArithmeticsCoreServices& services)
+      : _services(services) {}
+
+  void checkDivByZero(const ast::BinaryExpression& binary,
+                      cursiv::ValidationAcceptor& accept) const;
   void checkUniqueParameters(const ast::Definition& definition,
                              cursiv::ValidationAcceptor& accept) const;
   void checkUniqueDefinitions(const ast::Module& module,
@@ -36,6 +35,9 @@ class ArithmeticsValidator final : public cursiv::DefaultCoreService {
                               cursiv::ValidationAcceptor& accept) const;
   void checkNormalizable(const ast::Definition& definition,
                          cursiv::ValidationAcceptor& accept) const;
+
+ private:
+  const ArithmeticsCoreServices& _services;
 };
 
 }  // namespace arith

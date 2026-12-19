@@ -24,7 +24,8 @@ namespace cursiv::fuzzer::detail {
 class GrammarReading final : public DecisionSource {
  public:
   GrammarReading(const GrammarModel& g, const GrammarLexicon& lex,
-                 const GrammarActions& act, std::span<const GrammarToken> tokens)
+                 const GrammarActions& act,
+                 std::span<const GrammarToken> tokens)
       : tokens(tokens), _g(g), _lex(lex), _act(act) {}
 
   const std::span<const GrammarToken> tokens;

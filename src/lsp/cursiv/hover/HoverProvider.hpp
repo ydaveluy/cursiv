@@ -19,7 +19,7 @@ class HoverProvider {
   // Precondition: called under the workspace read lock.
   [[nodiscard]] virtual std::optional<lsp::Hover> getHoverContent(
       const Document& document, lsp::Position position,
-      const CancellationToken& = {}) const = 0;
+      const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

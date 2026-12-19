@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <sstream>
@@ -123,20 +124,21 @@ void a_pool_without_workers_still_runs_everything() {
   CHECK(calls.load() == 1'000);
 }
 
-// The return is a join: no body is still running when the call returns. A
-// counter incremented on entry and decremented on exit is zero only if that
-// holds.
+// A worker finishes last, including on the next use of the same pool.
 void the_call_returns_after_the_last_body() {
-  cursiv::TaskScheduler tasks{kWorkers};
-  const auto range = indices(4'000);
-  std::atomic<int> inside{0};
-
-  tasks.parallelFor(cursiv::kNoCancel, range, [&](std::size_t) {
-    inside.fetch_add(1);
-    inside.fetch_sub(1);
-  });
-
-  CHECK(inside.load() == 0);
+  cursiv::TaskScheduler tasks{1};
+  const auto publisher = std::this_thread::get_id();
+  std::barrier both(2);
+  for (int pass = 0; pass < 4; ++pass) {
+    std::atomic<bool> finished{false};
+    tasks.parallelFor(cursiv::kNoCancel, indices(2), [&](std::size_t) {
+      both.arrive_and_wait();
+      if (std::this_thread::get_id() == publisher) return;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      finished = true;
+    });
+    CHECK(finished);
+  }
 }
 
 // The first item blocks until the second starts, which only another thread
@@ -216,23 +218,21 @@ void a_stopped_run_hands_out_no_more_items() {
 }
 
 void inline_runs_report_cancellation_from_the_last_body() {
-  const auto check = [](std::size_t workers, const auto& range,
-                        std::size_t minParallelCount) {
+  const auto check = [](std::size_t workers, const auto& range) {
     cursiv::TaskScheduler tasks{workers};
     cursiv::CancellationTokenSource source;
     std::size_t calls = 0;
     CHECK(support::throws<cursiv::OperationCancelled>([&] {
       tasks.parallelFor(source.get_token(), range, [&](std::size_t) {
         if (++calls == range.size()) source.request_stop();
-      }, minParallelCount);
+      });
     }));
     CHECK(calls == range.size());
   };
 
-  check(0, indices(2), 2);
-  check(kWorkers, indices(1), 2);
-  check(kWorkers, indices(2), 3);
-  check(kWorkers, std::list<std::size_t>{0, 1}, 2);
+  check(0, indices(2));
+  check(kWorkers, indices(1));
+  check(kWorkers, std::list<std::size_t>{0, 1});
 }
 
 // Nesting must not deadlock, and the outer count is deliberately above the
@@ -250,29 +250,21 @@ void a_body_may_run_another_parallel_for() {
   CHECK(calls.load() == 64 * 64);
 }
 
-// One more level of nesting than WorkerPool::kCells (64): the deepest calls
-// find every cell taken and fall back to running their two indices in
-// series -- the tally still has to come out right.
-void recurse_past_the_cell_count(cursiv::TaskScheduler& tasks,
-                                 std::size_t depth, std::atomic<int>& leaves) {
-  const auto pair = indices(2);
-  tasks.parallelFor(cursiv::kNoCancel, pair, [&](std::size_t index) {
-    if (index == 0 && depth > 0) {
-      recurse_past_the_cell_count(tasks, depth - 1, leaves);
-      return;
-    }
-    leaves.fetch_add(1, std::memory_order_relaxed);
-  });
-}
-
+// The last cell must still admit a helper. Deeper runs execute inline.
 void a_full_pool_of_cells_still_runs_every_body() {
-  constexpr std::size_t kDepth = 70;  // 71 nested runs, past kCells (64)
   cursiv::TaskScheduler tasks{kWorkers};
-  std::atomic<int> leaves{0};
-
-  recurse_past_the_cell_count(tasks, kDepth, leaves);
-
-  CHECK(leaves.load() == static_cast<int>(kDepth) + 2);
+  const auto pair = indices(2);
+  std::barrier both(2);
+  std::atomic<int> calls{0};
+  const auto nested = [&](auto&& self, unsigned level) -> void {
+    tasks.parallelFor(cursiv::kNoCancel, pair, [&](std::size_t index) {
+      ++calls;
+      if (level == 64) both.arrive_and_wait();
+      if (index == 0 && level < 70) self(self, level + 1);
+    });
+  };
+  nested(nested, 1);
+  CHECK(calls == 70 * 2);
 }
 
 // Two threads may fan out on one scheduler at once -- what a shared workspace
@@ -280,16 +272,17 @@ void a_full_pool_of_cells_still_runs_every_body() {
 void two_threads_share_one_scheduler() {
   cursiv::TaskScheduler tasks{kWorkers};
   const auto range = indices(2'000);
-  std::atomic<int> calls{0};
   const auto run = [&] {
-    for (int pass = 0; pass < 5; ++pass)
+    std::vector<std::atomic<int>> calls(range.size());
+    for (int pass = 0; pass < 5; ++pass) {
       tasks.parallelFor(cursiv::kNoCancel, range,
-                        [&](std::size_t) { ++calls; });
+                        [&](std::size_t i) { ++calls[i]; });
+      for (const auto& count : calls) CHECK(count == pass + 1);
+    }
   };
   std::thread other(run);
   run();
   other.join();
-  CHECK(calls.load() == 2 * 5 * 2'000);
 }
 
 // A range that is not sized and random-access still runs -- inline.
@@ -298,10 +291,11 @@ void a_list_runs_inline() {
   std::list<int> range;
   for (int i = 0; i < 100; ++i) range.push_back(i);
   std::atomic<int> calls{0};
+  const auto caller = std::this_thread::get_id();
   std::atomic<bool> offThread{false};
   tasks.parallelFor(cursiv::kNoCancel, range, [&](int) {
     ++calls;
-    if (tasks.onWorkerThread()) offThread = true;
+    if (std::this_thread::get_id() != caller) offThread = true;
   });
   CHECK(calls.load() == 100);
   CHECK(!offThread.load());
@@ -437,17 +431,17 @@ std::shared_ptr<const Payload> payload(int value) {
 }
 
 void a_fresh_slot_reads_nothing() {
-  const cursiv::detail::Published<Payload> slot;
-  const auto read = slot.read();
+  const cursiv::detail::Published<Payload, 1> slot;
+  const auto read = slot.read(0);
   CHECK(!read);
   CHECK(read.get() == nullptr);
 }
 
 void what_is_published_is_what_is_read() {
-  cursiv::detail::Published<Payload> slot;
-  slot.publish(payload(7));
+  cursiv::detail::Published<Payload, 1> slot;
+  slot.publish(0, payload(7));
 
-  const auto read = slot.read();
+  const auto read = slot.read(0);
   CHECK(static_cast<bool>(read));
   CHECK(read->seed == 7);
   CHECK((*read).mirror == 14);
@@ -456,51 +450,56 @@ void what_is_published_is_what_is_read() {
 // Replacing is not freeing: a reader that took the pointer before the swap
 // keeps reading the value it took.
 void a_held_read_keeps_the_replaced_value_alive() {
-  cursiv::detail::Published<Payload> slot;
-  slot.publish(payload(1));
+  cursiv::detail::Published<Payload, 1> slot;
+  slot.publish(0, payload(1));
 
-  const auto held = slot.read();
+  const auto held = slot.read(0);
   const int liveBefore = Payload::live.load();
-  slot.publish(payload(2));
+  slot.publish(0, payload(2));
 
   CHECK(held->seed == 1);                         // still the old one...
   CHECK(held->intact());                          // ...and still whole.
   CHECK(Payload::live.load() == liveBefore + 1);  // both are alive
-  CHECK(slot.retainedCount() == 1);
-  CHECK(slot.read()->seed == 2);  // ...while a new reader gets the new one
+  CHECK(slot.read(0)->seed == 2);  // ...while a new reader gets the new one
 }
 
-// ...and once the reader is gone, the next publication lets it go. Without
-// this, an editing session would keep every snapshot it ever built.
-void nothing_is_retained_once_the_readers_leave() {
-  cursiv::detail::Published<Payload> slot;
-  for (int round = 0; round < 50; ++round) {
-    slot.publish(payload(round));
-    CHECK(slot.retainedCount() == 0);
+// A newer reader keeps its version alive while the first one is reclaimed.
+void old_values_are_reclaimed_as_readers_leave() {
+  cursiv::detail::Published<Payload, 1> slot;
+  std::optional<decltype(slot.read(0))> newer;
+  slot.publish(0, payload(0));
+  {
+    const auto held = slot.read(0);
+    slot.publish(0, payload(1));
+    std::thread([&] { newer.emplace(slot.read(0)); }).join();
+    for (int round = 2; round <= 50; ++round) slot.publish(0, payload(round));
+    CHECK(held->seed == 0);
+    CHECK(Payload::live.load() == 51);
   }
-  // The live one, and nothing else.
+  slot.publish(0, payload(51));
+  CHECK(Payload::live.load() == 51);
+  CHECK((*newer)->seed == 1);
+  newer.reset();
+  slot.publish(0, payload(52));
   CHECK(Payload::live.load() == 1);
 }
 
 // A value is freed with no lock of its slot held: its destructor may use the
 // slot again.
 void a_freed_value_may_use_its_slot() {
-  cursiv::detail::Published<int> slot;
-  std::size_t retained = 1;
-  slot.publish(std::shared_ptr<const int>(new int(1), [&](const int* value) {
-    delete value;
-    retained = slot.retainedCount();
-    slot.publish(std::make_shared<const int>(3));
-  }));
-  slot.publish(std::make_shared<const int>(2));
-  CHECK(retained == 0);
-  CHECK(*slot.read() == 3);
+  cursiv::detail::Published<int, 1> slot;
+  slot.publish(0, std::shared_ptr<const int>(new int(1), [&](const int* value) {
+                 delete value;
+                 slot.publish(0, std::make_shared<const int>(3));
+               }));
+  slot.publish(0, std::make_shared<const int>(2));
+  CHECK(*slot.read(0) == 3);
 }
 
 void a_reader_that_outlives_the_slot_is_not_the_contract() {
   {
-    cursiv::detail::Published<Payload> slot;
-    slot.publish(payload(3));
+    cursiv::detail::Published<Payload, 1> slot;
+    slot.publish(0, payload(3));
     CHECK(Payload::live.load() == 1);
   }
   CHECK(Payload::live.load() == 0);
@@ -509,8 +508,8 @@ void a_reader_that_outlives_the_slot_is_not_the_contract() {
 // Readers spin on `read()` while writers replace the value under them; a value
 // freed too early shows as a broken payload here, and as a sanitizer report.
 void readers_and_writers_race() {
-  cursiv::detail::Published<Payload> slot;
-  slot.publish(payload(0));
+  cursiv::detail::Published<Payload, 1> slot;
+  slot.publish(0, payload(0));
 
   std::atomic<bool> stop{false};
   std::atomic<long> reads{0};
@@ -523,7 +522,7 @@ void readers_and_writers_race() {
     threads.emplace_back([&] {
       long seen = 0;
       while (!stop.load(std::memory_order_relaxed)) {
-        const auto read = slot.read();
+        const auto read = slot.read(0);
         if (!read) {
           ++empty;
           continue;
@@ -538,7 +537,7 @@ void readers_and_writers_race() {
   for (int writer = 0; writer < 2; ++writer)
     threads.emplace_back([&] {
       for (int round = 0; !stop.load(std::memory_order_relaxed); ++round)
-        slot.publish(payload(round % 1000));
+        slot.publish(0, payload(round % 1000));
     });
 
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -554,30 +553,33 @@ void readers_and_writers_race() {
 // Clearing is what an invalidation does, and a reader must see the
 // absence rather than a stale value.
 void clearing_leaves_nothing_to_read() {
-  cursiv::detail::Published<Payload> slot;
-  slot.publish(payload(5));
-  slot.clear();
-  CHECK(!slot.read());
+  cursiv::detail::Published<Payload, 2> slot;
+  slot.publish(0, payload(5));
+  slot.publish(1, payload(6));
+  const auto held = slot.read(0);
+  slot.clear(0);
+  CHECK(!slot.read(0));
+  CHECK(slot.read(1)->seed == 6);
+  CHECK(held->seed == 5);
 }
 
 // A slot hammered by writers with no reader must not grow: the reclamation runs
 // on the publication path, so it has to keep up on its own.
 void a_write_only_slot_does_not_grow() {
-  cursiv::detail::Published<Payload> slot;
+  cursiv::detail::Published<Payload, 1> slot;
   std::atomic<bool> stop{false};
   std::vector<std::thread> writers;
   writers.reserve(4);
   for (int writer = 0; writer < 4; ++writer)
     writers.emplace_back([&] {
       for (int round = 0; !stop.load(std::memory_order_relaxed); ++round)
-        slot.publish(payload(round));
+        slot.publish(0, payload(round));
     });
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   stop.store(true);
   for (std::thread& writer : writers) writer.join();
 
-  slot.publish(payload(0));
-  CHECK(slot.retainedCount() == 0);
+  slot.publish(0, payload(0));
   CHECK(Payload::live.load() == 1);
 }
 
@@ -587,7 +589,7 @@ void run() {
   a_fresh_slot_reads_nothing();
   what_is_published_is_what_is_read();
   a_held_read_keeps_the_replaced_value_alive();
-  nothing_is_retained_once_the_readers_leave();
+  old_values_are_reclaimed_as_readers_leave();
   a_freed_value_may_use_its_slot();
   a_reader_that_outlives_the_slot_is_not_the_contract();
   clearing_leaves_nothing_to_read();
@@ -615,7 +617,7 @@ void a_write_runs_and_a_read_sees_it() {
   int value = 0;
   lock.write([&](const cursiv::CancellationToken&) { value = 1; });
   bool seen = false;
-  CHECK(lock.read([&] { seen = value == 1; }));
+  CHECK(lock.read([&] { seen = value == 1; }, cursiv::kNoCancel));
   CHECK(seen);
 }
 
@@ -712,7 +714,7 @@ void a_read_inside_a_write_runs_inline() {
   cursiv::DefaultWorkspaceLock lock;
   bool inner = false;
   lock.write([&](const cursiv::CancellationToken&) {
-    CHECK(lock.read([&] { inner = true; }));
+    CHECK(lock.read([&] { inner = true; }, cursiv::kNoCancel));
   });
   CHECK(inner);
 }
@@ -756,10 +758,12 @@ void an_immediate_read_runs_beside_a_write_that_allows_it() {
   wait_for(allowed);
 
   std::jthread normal([&] {
-    (void)lock.read([&] {}, {}, WorkspaceLock::ReadPriority::Normal);
+    (void)lock.read([&] {}, cursiv::kNoCancel,
+                    WorkspaceLock::ReadPriority::Normal);
     normalDone = true;
   });
-  CHECK(lock.read([&] {}, {}, WorkspaceLock::ReadPriority::Immediate));
+  CHECK(lock.read([&] {}, cursiv::kNoCancel,
+                  WorkspaceLock::ReadPriority::Immediate));
   immediateDone = true;
 
   // The write still holds: the immediate read came through, the normal one
@@ -792,7 +796,7 @@ void an_immediate_read_waits_until_the_write_allows_it() {
   wait_for(writing);
 
   std::jthread reader([&] {
-    (void)lock.read([&] { readEntered = true; }, {},
+    (void)lock.read([&] { readEntered = true; }, cursiv::kNoCancel,
                     WorkspaceLock::ReadPriority::Immediate);
   });
   // Give the reader every chance to get in early; it must not.
@@ -818,7 +822,7 @@ void a_write_waits_for_immediate_readers() {
           reading = true;
           while (!release.load()) std::this_thread::yield();
         },
-        {}, WorkspaceLock::ReadPriority::Immediate);
+        cursiv::kNoCancel, WorkspaceLock::ReadPriority::Immediate);
   });
   wait_for(reading);
 
@@ -851,7 +855,7 @@ void only_the_writer_allows_immediate_reads() {
   lock.allowImmediateReads();  // not the writer's thread: a no-op
 
   std::jthread reader([&] {
-    (void)lock.read([&] { readEntered = true; }, {},
+    (void)lock.read([&] { readEntered = true; }, cursiv::kNoCancel,
                     WorkspaceLock::ReadPriority::Immediate);
   });
   for (int i = 0; i < 1000; ++i) std::this_thread::yield();
@@ -964,7 +968,7 @@ void zero_and_colliding_hashes_are_kept() {
   CHECK(names.snapshot() == expected);
 }
 
-void clear_forgets_cached_hashes() {
+void clear_forgets_every_hash() {
   cursiv::ImportedNames names;
   for (std::uint64_t hash = 0; hash < 32; ++hash) names.record(hash);
   CHECK(names.snapshot().size() == 32);
@@ -1016,7 +1020,7 @@ void concurrent_recording_and_snapshots_keep_every_name() {
 
 void run() {
   zero_and_colliding_hashes_are_kept();
-  clear_forgets_cached_hashes();
+  clear_forgets_every_hash();
   concurrent_recording_and_snapshots_keep_every_name();
 }
 

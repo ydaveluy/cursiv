@@ -5,11 +5,11 @@
 
 #include "cursiv/validation/ValidationRegistry.hpp"
 #include "domainmodel/CoreServices.hpp"
+#include "domainmodel/generated/DomainModel/Module.hpp"
 #include "domainmodel/references/DomainModelScopeComputation.hpp"
 #include "domainmodel/references/DomainModelScopeProvider.hpp"
 #include "domainmodel/references/QualifiedNameProvider.hpp"
 #include "domainmodel/validation/DomainModelValidator.hpp"
-#include "domainmodel/generated/DomainModel/Module.hpp"
 
 namespace dm {
 
@@ -25,12 +25,10 @@ void install_core_module(DomainModelCoreServices& services) {
 
   using V = DomainModelValidator;
   services.validator = std::make_unique<const V>(services);
-  using R = cursiv::ValidationRegistry;
-  const V& v = *services.validator;
-  services.validationRegistry->registerChecks(
-      {R::makeValidationCheck<&V::checkEntityNameStartsWithCapital>(v),
-       R::makeValidationCheck<&V::checkDataTypeNameStartsWithCapital>(v),
-       R::makeValidationCheck<&V::checkEntityDoesNotExtendItself>(v)});
+  services.validationRegistry
+      ->registerChecks<&V::checkEntityNameStartsWithCapital,
+                       &V::checkDataTypeNameStartsWithCapital,
+                       &V::checkEntityDoesNotExtendItself>(*services.validator);
 }
 
 }  // namespace dm

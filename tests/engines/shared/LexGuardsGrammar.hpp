@@ -35,8 +35,7 @@ struct Main : cursiv::GrammarSpec {
   struct TAIL : terminal<cr<"a-z"> + cr<"λ">> {};
   // More scalars of one width than a recognizer tests one by one, none next to
   // another: `u` stands before one of them, `v` before `q` where none follows.
-  static constexpr auto Scalars =
-      cr<"αγεηιμοςυχωБГЕЗЙЛНПСУХЧЩЫЭЯбгезйлнпсух">;
+  static constexpr auto Scalars = cr<"αγεηιμοςυχωБГЕЗЙЛНПСУХЧЩЫЭЯбгезйлнпсух">;
   struct CHOSEN : terminal<lit<"u"> + &Scalars + some(cr<"^ ;">)> {};
   struct UNCHOSEN
       : terminal<lit<"v"> + &(lit<"q"> + !Scalars) + some(cr<"^ ;">)> {};
@@ -73,15 +72,15 @@ struct Overtake : cursiv::GrammarSpec {
   struct ARROW : terminal<lit<"->", ref<NAME>>> {};
   struct FAT : terminal<lit<"="> + &lit<">"> + lit<">">> {};
   struct Step : rule<create<Link>(assign<&Link::from>(ref<NAME>) +
-                                  option((lit<"-"> | lit<"=">) + lit<">"> +
+                                  option((lit<"-"> | lit<"=">)+lit<">"> +
                                          assign<&Link::to>(ref<NAME>)))> {};
   struct Root
-      : rule<create<Links>((kw<"arrow"> + append<&Links::links>(ref<Step>) +
-                            ref<ARROW> + append<&Links::links>(ref<Step>)) |
-                           (kw<"fat"> + append<&Links::links>(ref<Step>) +
-                            ref<FAT> + append<&Links::links>(ref<Step>)) |
-                           (kw<"pair"> + append<&Links::links>(ref<Step>) +
-                            lit<";">))> {};
+      : rule<create<Links>(
+            (kw<"arrow"> + append<&Links::links>(ref<Step>) + ref<ARROW> +
+             append<&Links::links>(ref<Step>)) |
+            (kw<"fat"> + append<&Links::links>(ref<Step>) + ref<FAT> +
+             append<&Links::links>(ref<Step>)) |
+            (kw<"pair"> + append<&Links::links>(ref<Step>) + lit<";">))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -90,13 +89,30 @@ struct Overtake : cursiv::GrammarSpec {
 // of `!` are its own, not an ignored run crossed ahead of the token. A tab is
 // dropped alone, and with the `!` behind it.
 struct BlankHead : cursiv::GrammarSpec {
-  struct WS : terminal<some(cr<" ">)> {};
+  static constexpr auto word_boundary = w | cr<":α">;
+  struct Tail : terminal<cr<"0-?">> {};
+  struct Greek : terminal<cr<"α-γ">> {};
+  struct WS : terminal<some(cr<" "> | (lit<"&\n"> + &cr<"a-z">)) | lit<"\n">> {
+  };
   struct TAB : terminal<lit<"\t">> {};
   struct TABBED : terminal<lit<"\t!">> {};
   struct NAME : terminal<some(cr<"a-z">)> {};
+  struct KEY : terminal<ref<NAME> + &(many(lit<" ">) + lit<":">)> {};
+  struct BREAK : terminal<lit<"\n"> + &(many(lit<" ">) + ref<NAME>)> {};
   struct BANG : terminal<&lit<" "> + some(cr<" ">) + lit<"!">> {};
-  struct Root
-      : rule<create<Doc>(many(append<&Doc::items>(ref<NAME> | ref<BANG>)))> {};
+  struct HEAD : terminal<lit<"<"> + ref<NAME> + lit<">"> +
+                         &(many(lit<" ">) + lit<"::=">)> {};
+  struct NUM : terminal<some(cr<"0-9">)> {};
+  struct RAW : terminal<!(lit<"["> + ref<NUM> + lit<":]">)+lit<"["> +
+                        some(cr<"0-9:">)> {};
+  struct Root : rule<create<Doc>(
+                    many(append<&Doc::items>(ref<NAME> | ref<BANG>)) |
+                    (ref<KEY> + lit<":"> + ref<NAME>) |
+                    (lit<"!"> + ((ref<BREAK> + ref<NAME>) | lit<":">)) |
+                    (ref<HEAD> + (lit<"::="> | lit<"=">)+ref<NAME>) |
+                    (lit<"["> + ref<NUM> + lit<":"> + lit<"]">) |
+                    (ref<RAW> + lit<";">) | (lit<"@"> + kw<"if"> + ref<Tail>) |
+                    (lit<"#"> + kw<"if"> + ref<Greek>))> {};
   using entry = Root;
   using ignored = list<WS, TAB, TABBED>;
 };

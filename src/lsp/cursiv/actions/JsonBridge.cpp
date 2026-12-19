@@ -17,9 +17,9 @@ namespace cursiv::detail {
 
 namespace {
 
-// The two scales match by name, not by number: `Severity` is the wire
-// value, `lsp::DiagnosticSeverity` a zero-based index into the table
-// that emits it -- a cast would shift every squiggle one level.
+// The two scales match by name, not by number: `cursiv::DiagnosticSeverity`
+// is the wire value, `lsp::DiagnosticSeverity` a zero-based index into the
+// table that emits it -- a cast would shift every squiggle one level.
 [[nodiscard]] lsp::DiagnosticSeverity to_lsp_severity(
     DiagnosticSeverity severity) {
   switch (severity) {
@@ -89,41 +89,41 @@ lsp::Diagnostic to_lsp_diagnostic(const Document& document, const Diagnostic& d,
   published.severity = to_lsp_severity(d.severity);
   if (!d.source.empty()) published.source = std::string(d.source);
   // `DiagnosticCode` is LSP's `integer | string`; the wire narrows the
-  // integer to `int` here, the one place that handles both shapes.
+  // integer to `int`.
   if (d.code.has_value()) {
     if (d.code->isString())
       published.code = d.code->string();
     else
       published.code = static_cast<int>(d.code->integer());
   }
-  // `data` comes back untouched in `codeAction` requests: it carries the
-  // quick fixes.
-  if (d.data.has_value()) published.data = to_lsp_any(*d.data);
-  if (d.codeDescription.has_value()) {
+  const auto& details = d.details.read();
+  if (details.data) published.data = to_lsp_any(*details.data);
+  if (details.codeDescription.has_value()) {
     lsp::CodeDescription description;
-    description.href = lsp::Uri::parse(*d.codeDescription);
+    description.href = lsp::Uri::parse(*details.codeDescription);
     published.codeDescription = std::move(description);
   }
-  if (!d.tags.empty()) {
+  if (!details.tags.empty()) {
     std::vector<lsp::DiagnosticTagEnum> tags;
-    tags.reserve(d.tags.size());
-    for (const DiagnosticTag tag : d.tags) tags.emplace_back(to_lsp_tag(tag));
+    tags.reserve(details.tags.size());
+    for (const DiagnosticTag tag : details.tags)
+      tags.emplace_back(to_lsp_tag(tag));
     published.tags = std::move(tags);
   }
   // Each row names its own document (an empty `uri` means this one), whose
   // index places it. An unheld document answers nothing.
-  if (!d.relatedInformation.empty()) {
+  if (!details.relatedInformation.empty()) {
     std::vector<lsp::DiagnosticRelatedInformation> related;
-    related.reserve(d.relatedInformation.size());
-    for (const DiagnosticRelatedInformation& row : d.relatedInformation) {
+    related.reserve(details.relatedInformation.size());
+    for (const DiagnosticRelatedInformation& row : details.relatedInformation) {
       const std::shared_ptr<Document> held =
           row.uri.empty() ? nullptr : documents.getDocument(row.uri);
       const Document* target = row.uri.empty() ? &document : held.get();
       if (target == nullptr) continue;
       lsp::DiagnosticRelatedInformation info;
       info.location.uri = lsp::Uri::parse(target->uri);
-      info.location.range = toLsp(
-          target->textDocument().rangeAt(row.range.begin, row.range.end));
+      info.location.range =
+          toLsp(target->textDocument().rangeAt(row.range.begin, row.range.end));
       info.message = row.message;
       related.push_back(std::move(info));
     }

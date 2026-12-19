@@ -167,15 +167,13 @@ using readers_t =
 template <class E>
 struct sequence_builds_node;
 
-// A region, a mark or doc text adds to what it holds and takes nothing from it.
+// A region or a mark adds to what it holds and takes nothing from it.
 template <class E>
 inline constexpr bool is_wrapper = false;
 template <class I, class H, class E>
 inline constexpr bool is_wrapper<Skip<I, H, E>> = true;
 template <class Tag, class E>
 inline constexpr bool is_wrapper<Mark<Tag, E>> = true;
-template <class E, str T>
-inline constexpr bool is_wrapper<Doc<E, T>> = true;
 
 // A sequence of several reading elements is a data rule written in place.
 // With `Complete`, a sequence that builds a node stays as it is.
@@ -393,8 +391,6 @@ inline constexpr bool is_self_resolving<Flag<P, E>> = is_self_resolving<E>;
 // wrap their children, never into a directive's payload or a lookahead.
 template <class E>
 inline constexpr bool wraps_calls = false;
-template <class E, str T>
-inline constexpr bool wraps_calls<Doc<E, T>> = true;
 template <class Tag, class E>
 inline constexpr bool wraps_calls<Mark<Tag, E>> = true;
 template <auto P, class E>
@@ -452,15 +448,15 @@ struct calls_closure<Calls, Seen, TypeList<>> {
 };
 template <template <class> class Calls, class Seen, class... Fs>
 struct calls_closure<Calls, Seen, TypeList<Fs...>> {
-  using fresh = typename tl_minus<
-      dedupe_t<tl_cat_t<typename Calls<Fs>::type...>>, Seen>::type;
+  using fresh =
+      typename tl_minus<dedupe_t<tl_cat_t<typename Calls<Fs>::type...>>,
+                        Seen>::type;
   using type =
       typename calls_closure<Calls, tl_cat_t<Seen, fresh>, fresh>::type;
 };
 template <template <class> class Calls, class R>
 struct reached_by
-    : calls_closure<Calls, typename Calls<R>::type, typename Calls<R>::type> {
-};
+    : calls_closure<Calls, typename Calls<R>::type, typename Calls<R>::type> {};
 
 // The rules of R's component, in the order R reaches them: those it reaches
 // that reach it back, R among them, or none when R is on no cycle. A rule R
@@ -645,8 +641,8 @@ inline constexpr bool is_callable_constant =
 
 // What `as<X>` makes of a constant X. A callable is a converter, and what it
 // reads is what its signature accepts; any other constant is the value.
-template <auto X, bool Callable = is_callable_constant<
-                      std::remove_cv_t<decltype(X)>>>
+template <auto X,
+          bool Callable = is_callable_constant<std::remove_cv_t<decltype(X)>>>
 struct as_conv {
   using type = value_conv<X>;
 };
@@ -680,7 +676,8 @@ constexpr auto as_with() {
 }
 
 // A conversion around the whole body belongs to the rule itself.
-template <template <auto, class...> class R, auto Body, class E = std::remove_cv_t<decltype(Body)>>
+template <template <auto, class...> class R, auto Body,
+          class E = std::remove_cv_t<decltype(Body)>>
 struct rule_of {
   using type = R<Body>;
 };
@@ -741,23 +738,6 @@ concept ConvertsNothing = requires { R::convert(); };
 template <class R>
 concept HasConverter =
     ConvertsText<R> || ConvertsParts<R> || ConvertsNothing<R>;
-
-// The type a text converter, or one that reads nothing, returns.
-template <class R>
-struct convert_result {
-  using type = decltype(R::convert(std::string_view{}));
-};
-template <class R>
-  requires(!ConvertsText<R> && ConvertsNothing<R>)
-struct convert_result<R> {
-  using type = decltype(R::convert());
-};
-
-// The type a parts converter returns.
-template <class R>
-struct convert_parts_result {
-  using type = decltype(R::convert(std::declval<Parts>()));
-};
 
 // A converter answering `ConversionResult<T>` produces a T: unwrapped here,
 // once, so every reader sees the same type.
@@ -867,9 +847,8 @@ struct cands<Append<P, E>> {
   using type = TypeList<typename Append<P, E>::node_type>;
 };
 template <auto P, class E>
-struct cands<Flag<P, E>>
-    : tl_cat<TypeList<typename Flag<P, E>::node_type>, typename cands<E>::type> {
-};
+struct cands<Flag<P, E>> : tl_cat<TypeList<typename Flag<P, E>::node_type>,
+                                  typename cands<E>::type> {};
 
 // First R in the list such that every element is a base of R.
 template <class L, class All = L>
@@ -887,7 +866,8 @@ struct keep_bases;
 template <class... Rs, class... Bs>
 struct keep_bases<TypeList<Rs...>, TypeList<Bs...>> {
   template <class R>
-  using kept = cond_t<(std::is_base_of_v<R, Bs> && ...), TypeList<R>, TypeList<>>;
+  using kept =
+      cond_t<(std::is_base_of_v<R, Bs> && ...), TypeList<R>, TypeList<>>;
   using type = tl_cat_t<kept<Rs>...>;
 };
 
@@ -1035,8 +1015,6 @@ template <class In, class I, class H, class E, bool Check>
 struct in_hand<In, Skip<I, H, E>, Check> : in_hand<In, E, Check> {};
 template <class In, class G, class E, bool Check>
 struct in_hand<In, Embed<G, E>, Check> : in_hand<In, E, Check> {};
-template <class In, class E, str T, bool Check>
-struct in_hand<In, Doc<E, T>, Check> : in_hand<In, E, Check> {};
 template <class In, class T, class E, bool Check>
 struct in_hand<In, Create<T, E>, Check> : in_hand<TypeList<T>, E, Check> {};
 template <class In, class T, auto P, class E, bool Check>
@@ -1104,16 +1082,13 @@ inline constexpr bool must_adopt<Choice<Es...>> = (must_adopt<Es> && ...);
 template <class... Es>
 inline constexpr bool must_adopt<Unordered<Es...>> = (must_adopt<Es> || ...);
 template <std::size_t Mn, std::size_t Mx, class E>
-inline constexpr bool must_adopt<Repeat<Mn, Mx, E>> =
-    Mn > 0 && must_adopt<E>;
+inline constexpr bool must_adopt<Repeat<Mn, Mx, E>> = Mn > 0 && must_adopt<E>;
 template <class I, class H, class E>
 inline constexpr bool must_adopt<Skip<I, H, E>> = must_adopt<E>;
 template <auto P, class E>
 inline constexpr bool must_adopt<Flag<P, E>> = must_adopt<E>;
 template <class G, class E>
 inline constexpr bool must_adopt<Embed<G, E>> = must_adopt<E>;
-template <class E, str T>
-inline constexpr bool must_adopt<Doc<E, T>> = must_adopt<E>;
 
 // The classes declaring the members written ahead of any wrapper: the head a
 // path that adopts and creates nothing implies.
@@ -1211,8 +1186,9 @@ struct path_body : path_alt<B> {};
 template <class... As>
 struct path_body<Choice<As...>> {
   using L = typename drop_void<TypeList<typename path_alt<As>::type...>>::type;
-  using type = typename cond_t<std::is_same_v<L, TypeList<>>,
-                               std::type_identity<void>, common_base_of<L>>::type;
+  using type =
+      typename cond_t<std::is_same_v<L, TypeList<>>, std::type_identity<void>,
+                      common_base_of<L>>::type;
 };
 template <class I, class H, class E>
 struct path_body<Skip<I, H, E>> : path_body<E> {};
@@ -1310,7 +1286,8 @@ struct adopt_cands<Ref<R0>, Seen> {
                             std::type_identity<void>>::type;
   using type = cond_t<std::is_void_v<T>, TypeList<>, TypeList<T>>;
   static constexpr bool cycles = [] {
-    if constexpr (onPath || (is_node_rule<R> && !std::is_same_v<Seen, TypeList<>>))
+    if constexpr (onPath ||
+                  (is_node_rule<R> && !std::is_same_v<Seen, TypeList<>>))
       return std::is_void_v<typename adopted_type<R, Seen, onPath>::type>;
     return false;
   }();
@@ -1331,9 +1308,9 @@ struct branch_type_from<A, Seen, TypeList<>, false> {
   static_assert(!std::is_same_v<L, TypeList<>> || cycles,
                 "cannot find the class this alternative builds: it has no "
                 "create<>, assign<>, append<> or flag<>. Add create<T>");
-  using type = typename cond_t<std::is_same_v<L, TypeList<>>,
-                               std::type_identity<void>,
-                               common_base_of<L>>::type;
+  using type =
+      typename cond_t<std::is_same_v<L, TypeList<>>, std::type_identity<void>,
+                      common_base_of<L>>::type;
   static_assert(std::is_same_v<L, TypeList<>> || !std::is_void_v<type>,
                 "the nodes this alternative adopts have no common base: add "
                 "create<T> to say which class to build");
@@ -1352,17 +1329,16 @@ struct body_value;
 // Whether a rule passes on a value other than text: a data rule with no slot,
 // or an override with no slot over one that does.
 template <class R, bool Over = is_overridden<R>,
-          bool Data = std::is_same_v<typename R::kind, node_kind> &&
-                      slot_empty<R> && !kind_is_node<R>>
+          bool Data = is_data_rule<R> && slot_empty<R>>
 struct passes_value : std::false_type {};
 template <class R>
 struct passes_value<R, false, true>
-    : std::bool_constant<!std::is_same_v<typename rule_type<R>::type,
-                                         std::string_view>> {};
+    : std::bool_constant<
+          !std::is_same_v<typename rule_type<R>::type, std::string_view>> {};
 template <class R, bool Data>
 struct passes_value<R, true, Data>
-    : cond_t<slot_empty<R>, passes_value<inherited_of_t<R>>,
-             std::false_type> {};
+    : cond_t<slot_empty<R>, passes_value<inherited_of_t<R>>, std::false_type> {
+};
 
 // An override with no slot keeps the type of the rule it replaces, and where
 // that rule passes a value on, its new body passes the same type.
@@ -1392,8 +1368,6 @@ template <class... Es, class Seen>
   requires(tl_size<readers_t<Es...>>::value == 1)
 struct value_flow<Seq<Es...>, Seen>
     : value_flow<tl_at_t<0, readers_t<Es...>>, Seen> {};
-template <class E, str T, class Seen>
-struct value_flow<Doc<E, T>, Seen> : value_flow<E, Seen> {};
 template <class I, class H, class E, class Seen>
 struct value_flow<Skip<I, H, E>, Seen> : value_flow<E, Seen> {};
 // The one type the branches of a choice pass.
@@ -1433,8 +1407,8 @@ struct value_flow<Ref<R0>, Seen>
 
 template <class... Bs, class Seen>
 struct value_flow<Choice<Bs...>, Seen>
-    : one_value<typename drop_void<
-          TypeList<value_flow_t<Bs, Seen>...>>::type> {};
+    : one_value<typename drop_void<TypeList<value_flow_t<Bs, Seen>...>>::type> {
+};
 
 template <class R, class Seen>
 struct body_value {
@@ -1449,21 +1423,20 @@ template <class R, class Kind, class Seen>
 struct rule_type {
   using Cv = conv_t<R>;
   static consteval auto pick() {
-    if constexpr (std::is_same_v<typename R::kind, node_kind> &&
-                  !slot_empty<R>)
+    if constexpr (std::is_same_v<typename R::kind, node_kind> && !slot_empty<R>)
       static_assert(
           !builds_node<std::remove_cv_t<decltype(R::body)>>,
           "as<X>(e) converts text, but this e builds an AST node: convert "
           "the text inside the node rule, not the rule itself");
     if constexpr (ConvertsParts<Cv>) {
-      // A parts converter is not callable with text; its result is probed
-      // against the forward-declared `Parts` instead.
-      using Conv = unwrap_result_t<typename convert_parts_result<Cv>::type>;
+      // A parts converter's result type.
+      using Conv =
+          unwrap_result_t<decltype(Cv::convert(std::declval<Parts>()))>;
       return std::type_identity<Conv>{};
     } else if constexpr (ConvertsText<Cv>) {
       // A `ConversionResult<T>` is a T that may also carry a positioned
       // failure, so the rule's type is T.
-      using Conv = unwrap_result_t<typename convert_result<Cv>::type>;
+      using Conv = unwrap_result_t<decltype(Cv::convert(std::string_view{}))>;
       return std::type_identity<Conv>{};
     } else if constexpr (ConvertsNothing<Cv>) {
       using Conv = unwrap_result_t<decltype(Cv::convert())>;
@@ -1505,7 +1478,8 @@ using rule_type_t = typename rule_type<R>::type;
 
 }  // namespace detail
 
-// Each dialect declares its own replacements and inherits its parents' effective rules.
+// Each dialect declares its own replacements and inherits its parents'
+// effective rules.
 template <class... Parents>
 struct extends : Parents... {
   using parents = TypeList<Parents...>;
@@ -1619,20 +1593,18 @@ struct GrammarSpec {
     return detail::Choice<Tok, detail::Implied<Tok, std::remove_cvref_t<C>>>{};
   }
 
-  // `left`, `right` and `nonassoc` yield a table of one level; `levels(...)`
-  // lists several. `levels(left(a), right(b))` is
-  // `Levels<LeftAssoc<a>, RightAssoc<b>>`; operators match longest first.
+  // Each operator group is a single level. `levels(...)` combines them.
   static constexpr auto left = [](detail::Expr auto op) {
     return detail::Levels<
-        detail::LeftAssoc<std::remove_cvref_t<decltype(op)>>>{};
+        detail::BinaryLevel<Association::Left, decltype(op)>>{};
   };
   static constexpr auto right = [](detail::Expr auto op) {
     return detail::Levels<
-        detail::RightAssoc<std::remove_cvref_t<decltype(op)>>>{};
+        detail::BinaryLevel<Association::Right, decltype(op)>>{};
   };
   static constexpr auto nonassoc = [](detail::Expr auto op) {
     return detail::Levels<
-        detail::NonAssoc<std::remove_cvref_t<decltype(op)>>>{};
+        detail::BinaryLevel<Association::Non, decltype(op)>>{};
   };
   // `prefix<&U::op, &U::operand>(op)` builds the class declaring `op`;
   // `prefix<U>(op)` builds `U` through its members `op` and `operand`.

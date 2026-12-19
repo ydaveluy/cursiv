@@ -66,7 +66,8 @@ struct Parsed {
       : document(cursiv::TextDocument::create("file:///t.t", "t", 1,
                                               std::move(text))),
         result(document.parseResult) {
-    result = services().parser->parse(document.textDocument().getText());
+    result = services().parser->parse(document.textDocument().getText(),
+                                      cursiv::kNoCancel);
     if (result.value != nullptr) result.value->parent = &document;
   }
 
@@ -99,7 +100,8 @@ void comments_read_without_the_file_before_them() {
 
 void a_comment_node_gives_its_tags_their_place() {
   const std::string text =
-      "entity Before { } /** @first é one\r\n * @second two\n */ entity Person { }\n";
+      "entity Before { } /** @first é one\r\n * @second two\n */ entity Person "
+      "{ }\n";
   const Parsed p(text);
   const std::vector<std::string> names{"ML_COMMENT"};
   const cursiv::NodeId id =
@@ -110,7 +112,8 @@ void a_comment_node_gives_its_tags_their_place() {
   CHECK(cst.text(id).starts_with("/** @first"));
   const cursiv::DocComment doc = cursiv::parseDocComment(p.document, id);
   const auto spelled = [&](const cursiv::DocCommentRange& range) {
-    return text.substr(range.start.offset, range.end.offset - range.start.offset);
+    return text.substr(range.start.offset,
+                       range.end.offset - range.start.offset);
   };
   const cursiv::DocCommentNode* const first = doc.getTag("first");
   CHECK(first != nullptr);
@@ -344,8 +347,7 @@ void whitespace_is_bytes() {
   // U+00A0, a blank to a Unicode reader, is not one here: a trailing NBSP
   // stays in the rendered line.
   CHECK(!is_doc("\xC2\xA0/** x */"));
-  CHECK(cursiv::parseDocComment("/** A\xC2\xA0 */").toString() ==
-        "A\xC2\xA0");
+  CHECK(cursiv::parseDocComment("/** A\xC2\xA0 */").toString() == "A\xC2\xA0");
 }
 
 // The markers are configurable, field by field: an omitted field keeps its
@@ -435,11 +437,12 @@ void unfinished_inline_tags_leave_the_following_line_readable() {
   CHECK(rendered.starts_with(unfinished));
   CHECK(rendered.ends_with("[shown](https://example.org)"));
   CHECK(cursiv::parseDocComment("/** {@link x\r {@link https://a label} */")
-            .toMarkdown().ends_with("[label](https://a)"));
+            .toMarkdown()
+            .ends_with("[label](https://a)"));
   // A lone CR ends the line as LF does, so the tag it splits stays text.
   for (const std::string_view eol : {"\n", "\r"})
     CHECK(cursiv::parseDocComment("/** {@bad x {@link " + std::string(eol) +
-                                    "https://a label} */")
+                                  "https://a label} */")
               .toMarkdown() == "{@bad x {@link\nhttps://a label}");
 }
 
@@ -592,8 +595,7 @@ void a_start_position_offsets_every_range() {
 }
 
 void the_inline_tag_splits_into_line_tag_line() {
-  const cursiv::DocComment c =
-      cursiv::parseDocComment("/** A {@link B} C */");
+  const cursiv::DocComment c = cursiv::parseDocComment("/** A {@link B} C */");
   CHECK(c.elements.size() == 1);
   const cursiv::DocCommentNode& para = c.elements[0];
   CHECK(para.children.size() == 3);
@@ -625,8 +627,8 @@ void a_range_covers_its_children() {
   CHECK(see.toMarkdown() == "*@see* — A");
 }
 
-// A tag name is a letter, then letters and numbers, in any script. A name that cannot open stays an empty-named tag with its word as
-// content.
+// A tag name is a letter, then letters and numbers, in any script. A name that
+// cannot open stays an empty-named tag with its word as content.
 void a_tag_name_is_letters_in_any_script() {
   const cursiv::DocComment accent =
       cursiv::parseDocComment("/** @\xC3\xA9tat2 oui */");
@@ -677,19 +679,18 @@ void links_render_to_markdown() {
         "[`https://example.org/`](https://example.org/)");
   CHECK(cursiv::parseDocComment("/** {@link Value} */").toMarkdown() ==
         "Value");
-  CHECK(cursiv::parseDocComment("/** {@link https://x/|shown} */")
-            .toMarkdown() == "[shown](https://x/)");
+  CHECK(
+      cursiv::parseDocComment("/** {@link https://x/|shown} */").toMarkdown() ==
+      "[shown](https://x/)");
   // A bare `://` carries no scheme: text, never a link.
-  CHECK(cursiv::parseDocComment("/** {@link ://x} */").toMarkdown() ==
-        "://x");
+  CHECK(cursiv::parseDocComment("/** {@link ://x} */").toMarkdown() == "://x");
+  CHECK(cursiv::parseDocComment("/** {@link x:////a label} */").toMarkdown() ==
+        "x:////a");
   CHECK(
-      cursiv::parseDocComment("/** {@link x:////a label} */").toMarkdown() ==
-      "x:////a");
-  CHECK(cursiv::parseDocComment("/** {@link x:%2f%2fa label} */")
-            .toMarkdown() == "x:%2f%2fa");
-  CHECK(
-      cursiv::parseDocComment("/** {@link x:/%2Fa label} */").toMarkdown() ==
-      "x:/%2Fa");
+      cursiv::parseDocComment("/** {@link x:%2f%2fa label} */").toMarkdown() ==
+      "x:%2f%2fa");
+  CHECK(cursiv::parseDocComment("/** {@link x:/%2Fa label} */").toMarkdown() ==
+        "x:/%2Fa");
   CHECK(cursiv::parseDocComment("/** {@link x://host//a label} */")
             .toMarkdown() == "[label](x://host//a)");
   CHECK(cursiv::parseDocComment("/** {@link file:relative label} */")
@@ -701,8 +702,9 @@ void links_render_to_markdown() {
             .toMarkdown() == "[label](https://x/\\(a\\))");
   CHECK(cursiv::parseDocComment("/** {@link https://x/a\\( label} */")
             .toMarkdown() == "[label](https://x/a\\\\\\()");
-  CHECK(cursiv::parseDocComment("/** {@link mailto:a)b label} */")
-            .toMarkdown() == "[label](mailto:a\\)b)");
+  CHECK(
+      cursiv::parseDocComment("/** {@link mailto:a)b label} */").toMarkdown() ==
+      "[label](mailto:a\\)b)");
 }
 
 void inline_link_trims_and_falls_back_on_empty_display() {
@@ -762,8 +764,9 @@ void a_custom_tag_renderer_overrides_every_tag() {
     return std::optional<std::string>("<" + std::string(name) + ":" +
                                       std::string(content) + ">");
   };
-  CHECK(cursiv::parseDocComment("/** @deprecated soon */")
-            .toMarkdown(options) == "<deprecated:soon>");
+  CHECK(
+      cursiv::parseDocComment("/** @deprecated soon */").toMarkdown(options) ==
+      "<deprecated:soon>");
   CHECK(cursiv::parseDocComment("/** {@link target shown} */")
             .toMarkdown(options) == "<link:target shown>");
 }
@@ -816,11 +819,12 @@ struct World : support::CoreWorkspace {
   // resolution reads.
   std::shared_ptr<cursiv::Document> built(const std::string& uri,
                                           std::string text) const {
-    auto document = shared.documentFactory->fromString(std::move(text), uri);
+    auto document = shared.documentFactory->fromString(std::move(text), uri,
+                                                       cursiv::kNoCancel);
     shared.documents->addDocument(document);
-    shared.indexManager->updateContent(*document);
+    shared.indexManager->updateContent(*document, cursiv::kNoCancel);
     document->localSymbols =
-        ws->scopeComputation->collectLocalSymbols(*document);
+        ws->scopeComputation->collectLocalSymbols(*document, cursiv::kNoCancel);
     document->state = cursiv::DocumentState::ComputedScopes;
     return document;
   }
@@ -957,11 +961,12 @@ void a_link_uses_the_target_documents_language_id() {
   const World w;
   const auto target = w.shared.documentFactory->fromTextDocument(
       cursiv::TextDocument::create("file:///no-extension", "workspace", 1,
-                                   "datatype Remote\n"));
+                                   "datatype Remote\n"),
+      cursiv::kNoCancel);
   w.shared.documents->addDocument(target);
-  w.shared.indexManager->updateContent(*target);
+  w.shared.indexManager->updateContent(*target, cursiv::kNoCancel);
   const auto doc = w.built("file:///w/b.ws",
-      "/** See {@link Remote}. */\nentity Person { }\n");
+                           "/** See {@link Remote}. */\nentity Person { }\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
   const auto text = docs.getDocumentation(*w.element(*doc, 0));
   CHECK(text && *text == "See [Remote](file:///no-extension#L1%2C10).");
@@ -979,6 +984,22 @@ void a_local_name_beats_a_global_one() {
       docs.getDocumentation(*w.element(*doc, 0), doc.get());
   CHECK(text.has_value() && *text == "See [Dup](file:///w/b.ws#L3%2C10).");
   (void)lib;
+}
+
+// Below ComputedScopes a link reads no local symbol: the builder may still be
+// writing them.
+void a_link_reads_no_local_symbol_below_computed_scopes() {
+  const World w;
+  const auto doc =
+      w.built("file:///w/b.ws",
+              "/** See {@link Inner}. */\npackage p { datatype Inner }\n");
+  const cursiv::DefaultDocumentationProvider docs(*w.ws);
+  const cursiv::AstNode& package = *w.element(*doc, 0);
+  CHECK(docs.getDocumentation(package, doc.get())
+            .value_or("")
+            .starts_with("See [Inner]("));
+  doc->state = cursiv::DocumentState::IndexedContent;
+  CHECK(docs.getDocumentation(package, doc.get()) == "See Inner.");
 }
 
 // {@linkcode}: the label is code inside the link, styled before rendering.
@@ -1049,6 +1070,7 @@ void run() {
   a_link_replaces_the_targets_fragment();
   a_link_uses_the_target_documents_language_id();
   a_local_name_beats_a_global_one();
+  a_link_reads_no_local_symbol_below_computed_scopes();
   a_linkcode_keeps_its_backticks();
   an_empty_doc_comment_says_nothing();
   a_node_without_a_record_says_nothing();

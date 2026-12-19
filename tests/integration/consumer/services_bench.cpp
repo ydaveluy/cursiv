@@ -58,5 +58,5 @@ void register_language(cursiv::SharedCoreServices& shared) {
 
 int main(int argc, char** argv) {
   return cursiv::bench::runLanguage<cursiv::SharedLspServices,
-                                     register_language>(argc, argv);
+                                    register_language>(argc, argv);
 }

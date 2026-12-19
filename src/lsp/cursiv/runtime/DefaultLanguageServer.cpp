@@ -190,6 +190,60 @@ void merge_semantic_tokens_options(
   return false;
 }
 
+// Whether a client's `resolveSupport` lets it ask for `property` later.
+[[nodiscard]] bool resolves_later(const auto& support,
+                                  std::string_view property) {
+  return support.has_value() &&
+         std::ranges::find(support->properties, property) !=
+             support->properties.end();
+}
+
+// A deferred item's `data` travels in an envelope naming the document and the
+// build revision it was made from: its resolve goes back to the same provider,
+// which sees its own `data` again.
+constexpr std::string_view kDeferredKey = "cursivResolve";
+
+struct Deferred {
+  std::string uri;
+  std::uint64_t revision = 0;
+  std::optional<lsp::LSPAny> data;
+
+  [[nodiscard]] bool madeFrom(const Document& document) const {
+    return document.buildRevision == revision;
+  }
+};
+
+[[nodiscard]] lsp::LSPAny defer(const Document& document,
+                                std::optional<lsp::LSPAny> data) {
+  lsp::LSPObject origin;
+  origin["uri"] = document.uri;
+  origin["revision"] = document.buildRevision;
+  lsp::LSPObject envelope;
+  envelope[kDeferredKey] = std::move(origin);
+  if (data.has_value()) envelope["data"] = std::move(*data);
+  return envelope;
+}
+
+// Empty for data no envelope holds: the item was not deferred here.
+[[nodiscard]] std::optional<Deferred> deferred_origin(
+    const std::optional<lsp::LSPAny>& data) {
+  if (!data.has_value() || !data->isObject()) return std::nullopt;
+  const lsp::LSPObject& envelope = data->object();
+  const lsp::LSPAny* origin = envelope.find(kDeferredKey);
+  if (origin == nullptr || !origin->isObject()) return std::nullopt;
+  const lsp::LSPAny* uri = origin->object().find("uri");
+  const lsp::LSPAny* revision = origin->object().find("revision");
+  if (uri == nullptr || !uri->isString() || revision == nullptr ||
+      !revision->isNumber())
+    return std::nullopt;
+  const lsp::LSPAny* own = envelope.find("data");
+  return Deferred{
+      .uri = uri->string(),
+      .revision = static_cast<std::uint64_t>(revision->number()),
+      .data = own != nullptr ? std::optional(*own) : std::nullopt,
+  };
+}
+
 // Labels the providers' markdown as plain text, for a client that does not
 // read markdown.
 void as_plain_text(lsp::MarkupContent& content) {
@@ -262,7 +316,8 @@ lsp::InitializeResult DefaultLanguageServer::initialize(
   _folders.clear();
   if (params.workspaceFolders.has_value()) {
     if (!params.workspaceFolders->isNull())
-      for (const lsp::WorkspaceFolder& folder : params.workspaceFolders->value())
+      for (const lsp::WorkspaceFolder& folder :
+           params.workspaceFolders->value())
         _folders.emplace_back(folder.uri.toString(), folder.name);
   } else if (!params.rootUri.isNull()) {
     const std::string uri = params.rootUri->toString();
@@ -302,7 +357,7 @@ lsp::InitializeResult DefaultLanguageServer::initialize(
 
   lsp::InitializeResult result;
   // The options form, not the bare enum, whose numeric form omits `openClose`.
-  // `Incremental` is what `Document::applyEdits` needs.
+  // `Incremental` changes are what `TextDocument::update` applies.
   lsp::TextDocumentSyncOptions sync;
   sync.openClose = true;
   sync.change =
@@ -329,6 +384,11 @@ lsp::InitializeResult DefaultLanguageServer::initialize(
   std::set<std::string> completionTriggers;
   std::set<std::string> completionCommits;
   std::optional<lsp::SemanticTokensOptions> semanticTokens;
+  // A resolve step is announced when one language's provider has one.
+  bool hasCodeAction = false;
+  bool resolvesCodeActions = false;
+  bool hasCodeLens = false;
+  bool resolvesCodeLenses = false;
   for (const CoreServices* language : _shared.serviceRegistry->all()) {
     const auto* services = dynamic_cast<const LspServices*>(language);
     if (services == nullptr) continue;
@@ -358,7 +418,7 @@ lsp::InitializeResult DefaultLanguageServer::initialize(
         signatureRetriggers.insert(options.retriggerCharacters->begin(),
                                    options.retriggerCharacters->end());
     }
-    // `resolveProvider` stays false: none of the three has a resolve step.
+    // `resolveProvider` stays false: neither has a resolve step.
     if (services->inlayHintProvider != nullptr) {
       lsp::InlayHintOptions options;
       options.resolveProvider = false;
@@ -369,10 +429,9 @@ lsp::InitializeResult DefaultLanguageServer::initialize(
       options.resolveProvider = false;
       result.capabilities.documentLinkProvider = options;
     }
-    if (services->codeLensProvider != nullptr) {
-      lsp::CodeLensOptions options;
-      options.resolveProvider = false;
-      result.capabilities.codeLensProvider = options;
+    if (const CodeLensProvider* lenses = services->codeLensProvider.get()) {
+      hasCodeLens = true;
+      resolvesCodeLenses = resolvesCodeLenses || lenses->resolvesCodeLenses();
     }
     if (services->referencesProvider != nullptr)
       result.capabilities.referencesProvider = true;
@@ -408,8 +467,11 @@ lsp::InitializeResult DefaultLanguageServer::initialize(
       completionCommits.insert(options.allCommitCharacters.begin(),
                                options.allCommitCharacters.end());
     }
-    if (services->codeActionProvider != nullptr)
-      result.capabilities.codeActionProvider = true;
+    if (const CodeActionProvider* actions = services->codeActionProvider.get()) {
+      hasCodeAction = true;
+      resolvesCodeActions =
+          resolvesCodeActions || actions->resolvesCodeActions();
+    }
 
     // Document and range formatting travel together -- one formatter
     // answers both. On-type is separate and opt-in: it needs the
@@ -426,6 +488,30 @@ lsp::InitializeResult DefaultLanguageServer::initialize(
   }
   if (semanticTokens.has_value())
     result.capabilities.semanticTokensProvider = std::move(*semanticTokens);
+  // `CodeActionOptions` is only for a client that reads code action literals,
+  // and an edit is deferred only to a client that gives `data` back.
+  const auto& text = params.capabilities.textDocument;
+  const lsp::CodeActionClientCapabilities* actionsAsked =
+      text && text->codeAction ? &*text->codeAction : nullptr;
+  if (resolvesCodeActions && actionsAsked != nullptr &&
+      actionsAsked->codeActionLiteralSupport.has_value()) {
+    lsp::CodeActionOptions options;
+    options.resolveProvider = true;
+    result.capabilities.codeActionProvider = options;
+  } else if (hasCodeAction) {
+    result.capabilities.codeActionProvider = true;
+  }
+  _eagerCodeActionEdits =
+      !(actionsAsked != nullptr && actionsAsked->dataSupport.value_or(false) &&
+        resolves_later(actionsAsked->resolveSupport, "edit"));
+  if (hasCodeLens) {
+    lsp::CodeLensOptions options;
+    options.resolveProvider = resolvesCodeLenses;
+    result.capabilities.codeLensProvider = options;
+  }
+  _eagerCodeLensCommands =
+      !(text && text->codeLens &&
+        resolves_later(text->codeLens->resolveSupport, "command"));
   if (hasSignatureHelp) {
     lsp::SignatureHelpOptions options;
     if (!signatureTriggers.empty())
@@ -454,13 +540,10 @@ lsp::InitializeResult DefaultLanguageServer::initialize(
     lsp::WorkspaceSymbolOptions options;
     options.resolveProvider = symbols->resolvesSymbols();
     const auto& workspace = params.capabilities.workspace;
-    _eagerSymbolRanges = *options.resolveProvider;
-    if (_eagerSymbolRanges && workspace && workspace->symbol &&
-        workspace->symbol->resolveSupport) {
-      const auto& properties = workspace->symbol->resolveSupport->properties;
-      _eagerSymbolRanges =
-          std::ranges::find(properties, "location.range") == properties.end();
-    }
+    _eagerSymbolRanges =
+        *options.resolveProvider &&
+        !(workspace && workspace->symbol &&
+          resolves_later(workspace->symbol->resolveSupport, "location.range"));
     result.capabilities.workspaceSymbolProvider = options;
   }
   // The names are asked once, here: a command the handshake never
@@ -520,9 +603,9 @@ void DefaultLanguageServer::initialized() {
     configuration->initialized(_shared.languageClient.get());
   registerFileWatcher();
 
-  // One write for the whole scan and its publications, so a racing `didOpen`
-  // runs wholly before or after it. A bootstrap failure is reported: a
-  // notification's exception would leave an empty workspace looking healthy.
+  // One protected write: an edit queued meanwhile cuts the initial build, never
+  // the scan. A bootstrap failure is reported: a notification's exception would
+  // leave an empty workspace looking healthy.
   try {
     _shared.workspaceLock->write(
         [&](const CancellationToken& token) {
@@ -870,9 +953,9 @@ void DefaultLanguageServer::onConfigurationSectionUpdate(
               document->language->languageMetaData.languageId != section)
             continue;
           affected = true;
-          builder.resetToState(
-              *document,
-              std::min(document->state.load(), DocumentState::IndexedReferences));
+          builder.resetToState(*document,
+                               std::min(document->state.load(),
+                                        DocumentState::IndexedReferences));
         }
         if (affected) buildUpdate({}, {}, token);
       },
@@ -967,7 +1050,8 @@ bool DefaultLanguageServer::awaitScan(const CancellationToken& token,
 // A state that is cancelled, unreachable or lost to a failed build answers
 // empty; the runtime turns a cancelled token into the protocol's refusal.
 void DefaultLanguageServer::readDocument(
-    std::string_view uri, ServiceRequirement requirement, const CancellationToken& token,
+    std::string_view uri, ServiceRequirement requirement,
+    const CancellationToken& token,
     FunctionRef<void(const LspServices&, const Document&)> read) const {
   const bool workspace =
       requirement.type == ServiceRequirement::Type::Workspace;
@@ -992,13 +1076,19 @@ void DefaultLanguageServer::readDocument(
                                [&] { (void)answer(); });
     return;
   }
-  // An id survives document replacement; resolve it under the lock, then wait outside it.
-  if (!_shared.workspaceLock->read([&] { id = _shared.documents->getDocumentId(uri); }, token,
-                                   WorkspaceLock::ReadPriority::Immediate)) return;
-  while (_shared.documentBuilder->waitUntil(requirement.state, id, token) == WaitOutcome::Reached) {
+  // An id survives document replacement; resolve it under the lock, then wait
+  // outside it.
+  if (!_shared.workspaceLock->read(
+          [&] { id = _shared.documents->getDocumentId(uri); }, token,
+          WorkspaceLock::ReadPriority::Immediate))
+    return;
+  while (_shared.documentBuilder->waitUntil(requirement.state, id, token) ==
+         WaitOutcome::Reached) {
     bool answered = false;
     if (!_shared.workspaceLock->read([&] { answered = answer(); }, token,
-                                     WorkspaceLock::ReadPriority::Immediate) || answered) return;
+                                     WorkspaceLock::ReadPriority::Immediate) ||
+        answered)
+      return;
   }
 }
 
@@ -1023,19 +1113,23 @@ bool DefaultLanguageServer::readAtWorkspaceState(
 
 template <class Service, class Result, class... Params, class... Args>
 Result DefaultLanguageServer::routeDocument(
-    const lsp::DocumentUri& uri, ServiceRequirement requirement, const CancellationToken& token,
-    std::unique_ptr<const Service> LspServices::* slot, Result (Service::*method)(Params...) const,
-    const Args&... args) const {
+    const lsp::DocumentUri& uri, ServiceRequirement requirement,
+    const CancellationToken& token,
+    std::unique_ptr<const Service> LspServices::* slot,
+    Result (Service::*method)(Params...) const, const Args&... args) const {
   Result result{};
-  readDocument(uri.toString(), requirement, token, [&](const LspServices& services, const Document& d) {
-    if (const auto& provider = services.*slot) {
-      if constexpr (std::is_invocable_v<decltype(method), const Service&, const Document&,
-                                        const Args&..., const CancellationToken&>)
-        result = ((*provider).*method)(d, args..., token);
-      else
-        result = ((*provider).*method)(args..., token);
-    }
-  });
+  readDocument(
+      uri.toString(), requirement, token,
+      [&](const LspServices& services, const Document& d) {
+        if (const auto& provider = services.*slot) {
+          if constexpr (std::is_invocable_v<decltype(method), const Service&,
+                                            const Document&, const Args&...,
+                                            const CancellationToken&>)
+            result = ((*provider).*method)(d, args..., token);
+          else
+            result = ((*provider).*method)(args..., token);
+        }
+      });
   return result;
 }
 
@@ -1043,7 +1137,8 @@ std::vector<lsp::DocumentSymbol> DefaultLanguageServer::documentSymbol(
     const lsp::DocumentSymbolParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.documentSymbol, token,
-                       &LspServices::documentSymbolProvider, &DocumentSymbolProvider::getSymbols);
+                       &LspServices::documentSymbolProvider,
+                       &DocumentSymbolProvider::getSymbols);
 }
 
 // The provider gets only the asking document: a target in another document,
@@ -1051,8 +1146,8 @@ std::vector<lsp::DocumentSymbol> DefaultLanguageServer::documentSymbol(
 std::vector<lsp::LocationLink> DefaultLanguageServer::definition(
     const lsp::DefinitionParams& params, const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.definition, token,
-                       &LspServices::definitionProvider, &DefinitionProvider::getDefinition,
-                       params.position)
+                       &LspServices::definitionProvider,
+                       &DefinitionProvider::getDefinition, params.position)
       .value_or(std::vector<lsp::LocationLink>{});
 }
 
@@ -1060,8 +1155,8 @@ std::vector<lsp::LocationLink> DefaultLanguageServer::declaration(
     const lsp::DeclarationParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.declaration, token,
-                       &LspServices::declarationProvider, &DeclarationProvider::getDeclaration,
-                       params.position)
+                       &LspServices::declarationProvider,
+                       &DeclarationProvider::getDeclaration, params.position)
       .value_or(std::vector<lsp::LocationLink>{});
 }
 
@@ -1069,7 +1164,8 @@ std::vector<lsp::LocationLink> DefaultLanguageServer::typeDefinition(
     const lsp::TypeDefinitionParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.typeDefinition, token,
-                       &LspServices::typeDefinitionProvider, &TypeDefinitionProvider::getTypeDefinition,
+                       &LspServices::typeDefinitionProvider,
+                       &TypeDefinitionProvider::getTypeDefinition,
                        params.position)
       .value_or(std::vector<lsp::LocationLink>{});
 }
@@ -1078,7 +1174,8 @@ std::vector<lsp::LocationLink> DefaultLanguageServer::implementation(
     const lsp::ImplementationParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.implementation, token,
-                       &LspServices::implementationProvider, &ImplementationProvider::getImplementation,
+                       &LspServices::implementationProvider,
+                       &ImplementationProvider::getImplementation,
                        params.position)
       .value_or(std::vector<lsp::LocationLink>{});
 }
@@ -1086,16 +1183,17 @@ std::vector<lsp::LocationLink> DefaultLanguageServer::implementation(
 std::vector<lsp::Location> DefaultLanguageServer::references(
     const lsp::ReferenceParams& params, const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.references, token,
-                       &LspServices::referencesProvider, &ReferencesProvider::findReferences,
-                       params.position, params.context.includeDeclaration);
+                       &LspServices::referencesProvider,
+                       &ReferencesProvider::findReferences, params.position,
+                       params.context.includeDeclaration);
 }
 
 std::optional<lsp::Range> DefaultLanguageServer::prepareRename(
     const lsp::PrepareRenameParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.rename, token,
-                       &LspServices::renameProvider, &RenameProvider::prepareRename,
-                       params.position);
+                       &LspServices::renameProvider,
+                       &RenameProvider::prepareRename, params.position);
 }
 
 // A rename is a read action: the client applies the edits and sends
@@ -1107,7 +1205,7 @@ std::optional<lsp::WorkspaceEdit> DefaultLanguageServer::rename(
                [&](const LspServices& services, const Document& d) {
                  if (const auto& provider = services.renameProvider) {
                    edit = provider->rename(d, params.position, params.newName,
-                                          token);
+                                           token);
                    addDocumentVersions(edit);
                  }
                });
@@ -1117,8 +1215,9 @@ std::optional<lsp::WorkspaceEdit> DefaultLanguageServer::rename(
 std::vector<lsp::DocumentHighlight> DefaultLanguageServer::documentHighlight(
     const lsp::DocumentHighlightParams& params,
     const CancellationToken& token) const {
-  return routeDocument(params.textDocument.uri, _states.documentHighlight, token,
-                       &LspServices::documentHighlightProvider, &DocumentHighlightProvider::getDocumentHighlight,
+  return routeDocument(params.textDocument.uri, _states.documentHighlight,
+                       token, &LspServices::documentHighlightProvider,
+                       &DocumentHighlightProvider::getDocumentHighlight,
                        params.position);
 }
 
@@ -1126,16 +1225,16 @@ lsp::SemanticTokens DefaultLanguageServer::semanticTokensFull(
     const lsp::SemanticTokensParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.semanticTokens, token,
-                       &LspServices::semanticTokenProvider, &SemanticTokenProvider::semanticHighlight,
-                       params);
+                       &LspServices::semanticTokenProvider,
+                       &SemanticTokenProvider::semanticHighlight, params);
 }
 
 lsp::SemanticTokens DefaultLanguageServer::semanticTokensRange(
     const lsp::SemanticTokensRangeParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.semanticTokens, token,
-                       &LspServices::semanticTokenProvider, &SemanticTokenProvider::semanticHighlightRange,
-                       params);
+                       &LspServices::semanticTokenProvider,
+                       &SemanticTokenProvider::semanticHighlightRange, params);
 }
 
 // A document nothing colours answers the empty tokens whole, as `full` does.
@@ -1144,37 +1243,39 @@ DefaultLanguageServer::semanticTokensFullDelta(
     const lsp::SemanticTokensDeltaParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.semanticTokens, token,
-                       &LspServices::semanticTokenProvider, &SemanticTokenProvider::semanticHighlightDelta,
-                       params);
+                       &LspServices::semanticTokenProvider,
+                       &SemanticTokenProvider::semanticHighlightDelta, params);
 }
 
 std::vector<lsp::InlayHint> DefaultLanguageServer::inlayHint(
     const lsp::InlayHintParams& params, const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.inlayHint, token,
-                       &LspServices::inlayHintProvider, &InlayHintProvider::getInlayHints,
-                       params.range);
+                       &LspServices::inlayHintProvider,
+                       &InlayHintProvider::getInlayHints, params.range);
 }
 
 std::vector<lsp::FoldingRange> DefaultLanguageServer::foldingRange(
     const lsp::FoldingRangeParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.foldingRange, token,
-                       &LspServices::foldingRangeProvider, &FoldingRangeProvider::getFoldingRanges);
+                       &LspServices::foldingRangeProvider,
+                       &FoldingRangeProvider::getFoldingRanges);
 }
 
 std::vector<lsp::SelectionRange> DefaultLanguageServer::selectionRange(
     const lsp::SelectionRangeParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.selectionRange, token,
-                       &LspServices::selectionRangeProvider, &SelectionRangeProvider::getSelectionRanges,
+                       &LspServices::selectionRangeProvider,
+                       &SelectionRangeProvider::getSelectionRanges,
                        params.positions);
 }
 
 std::optional<lsp::Hover> DefaultLanguageServer::hover(
     const lsp::HoverParams& params, const CancellationToken& token) const {
   auto hover = routeDocument(params.textDocument.uri, _states.hover, token,
-                       &LspServices::hoverProvider, &HoverProvider::getHoverContent,
-                       params.position);
+                             &LspServices::hoverProvider,
+                             &HoverProvider::getHoverContent, params.position);
   if (hover.has_value() && !_markdownHover)
     if (auto* const content = std::get_if<lsp::MarkupContent>(&hover->contents))
       as_plain_text(*content);
@@ -1204,34 +1305,104 @@ std::optional<lsp::SignatureHelp> DefaultLanguageServer::signatureHelp(
     const lsp::SignatureHelpParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.signatureHelp, token,
-                       &LspServices::signatureHelpProvider, &SignatureHelpProvider::provideSignatureHelp,
-                       params);
+                       &LspServices::signatureHelpProvider,
+                       &SignatureHelpProvider::provideSignatureHelp, params);
 }
 
+// An enabled action a resolving provider left without an edit is resolved now
+// for a client that cannot ask later, and otherwise deferred.
 std::vector<lsp::CodeAction> DefaultLanguageServer::codeAction(
     const lsp::CodeActionParams& params, const CancellationToken& token) const {
   std::vector<lsp::CodeAction> actions;
-  readDocument(params.textDocument.uri.toString(), _states.codeAction, token,
-               [&](const LspServices& services, const Document& d) {
-                 if (const auto& provider = services.codeActionProvider) {
-                   actions = provider->getCodeActions(d, params, token);
-                   for (auto& action : actions) addDocumentVersions(action.edit);
-                 }
-               });
+  readDocument(
+      params.textDocument.uri.toString(), _states.codeAction, token,
+      [&](const LspServices& services, const Document& d) {
+        const auto& provider = services.codeActionProvider;
+        if (provider == nullptr) return;
+        actions = provider->getCodeActions(d, params, token);
+        const bool resolves = provider->resolvesCodeActions();
+        for (lsp::CodeAction& action : actions) {
+          if (resolves && !action.edit.has_value() &&
+              !action.disabled.has_value()) {
+            if (_eagerCodeActionEdits)
+              action = provider->resolveCodeAction(d, std::move(action), token);
+            else
+              action.data = defer(d, std::move(action.data));
+          }
+          addDocumentVersions(action.edit);
+        }
+      });
   return actions;
+}
+
+// A deferred item goes back to the provider of the document it was made from,
+// with its own data, unless that document was parsed again since; any other
+// item comes back as it came.
+template <class Item, class Provider>
+Item DefaultLanguageServer::resolveDeferred(
+    const Item& item, ServiceRequirement requirement,
+    const CancellationToken& token,
+    std::unique_ptr<const Provider> LspServices::* slot,
+    Item (Provider::*resolve)(const Document&, Item, const CancellationToken&)
+        const) const {
+  Item resolved = item;
+  const std::optional<Deferred> origin = deferred_origin(item.data);
+  if (!origin.has_value()) return resolved;
+  readDocument(origin->uri, requirement, token,
+               [&](const LspServices& services, const Document& d) {
+                 const auto& provider = services.*slot;
+                 if (provider == nullptr || !origin->madeFrom(d)) return;
+                 Item asked = item;
+                 asked.data = origin->data;
+                 resolved = ((*provider).*resolve)(d, std::move(asked), token);
+                 if constexpr (requires { resolved.edit; })
+                   addDocumentVersions(resolved.edit);
+               });
+  return resolved;
+}
+
+lsp::CodeAction DefaultLanguageServer::codeActionResolve(
+    const lsp::CodeAction& action, const CancellationToken& token) const {
+  return resolveDeferred(action, _states.codeAction, token,
+                         &LspServices::codeActionProvider,
+                         &CodeActionProvider::resolveCodeAction);
 }
 
 std::vector<lsp::DocumentLink> DefaultLanguageServer::documentLink(
     const lsp::DocumentLinkParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.documentLink, token,
-                       &LspServices::documentLinkProvider, &DocumentLinkProvider::getDocumentLinks);
+                       &LspServices::documentLinkProvider,
+                       &DocumentLinkProvider::getDocumentLinks);
 }
 
+// As for code actions, with a lens's command in place of an action's edit.
 std::vector<lsp::CodeLens> DefaultLanguageServer::codeLens(
     const lsp::CodeLensParams& params, const CancellationToken& token) const {
-  return routeDocument(params.textDocument.uri, _states.codeLens, token,
-                       &LspServices::codeLensProvider, &CodeLensProvider::provideCodeLens);
+  std::vector<lsp::CodeLens> lenses;
+  readDocument(
+      params.textDocument.uri.toString(), _states.codeLens, token,
+      [&](const LspServices& services, const Document& d) {
+        const auto& provider = services.codeLensProvider;
+        if (provider == nullptr) return;
+        lenses = provider->provideCodeLens(d, token);
+        if (!provider->resolvesCodeLenses()) return;
+        for (lsp::CodeLens& lens : lenses) {
+          if (lens.command.has_value()) continue;
+          if (_eagerCodeLensCommands)
+            lens = provider->resolveCodeLens(d, std::move(lens), token);
+          else
+            lens.data = defer(d, std::move(lens.data));
+        }
+      });
+  return lenses;
+}
+
+lsp::CodeLens DefaultLanguageServer::codeLensResolve(
+    const lsp::CodeLens& lens, const CancellationToken& token) const {
+  return resolveDeferred(lens, _states.codeLens, token,
+                         &LspServices::codeLensProvider,
+                         &CodeLensProvider::resolveCodeLens);
 }
 
 // One slot and one state for the three arms, one call each.
@@ -1274,7 +1445,8 @@ std::vector<lsp::CallHierarchyItem> DefaultLanguageServer::prepareCallHierarchy(
     const lsp::CallHierarchyPrepareParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.callHierarchy, token,
-                       &LspServices::callHierarchyProvider, &CallHierarchyProvider::prepareCallHierarchy,
+                       &LspServices::callHierarchyProvider,
+                       &CallHierarchyProvider::prepareCallHierarchy,
                        params.position);
 }
 
@@ -1283,8 +1455,8 @@ DefaultLanguageServer::incomingCalls(
     const lsp::CallHierarchyIncomingCallsParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.item.uri, _states.callHierarchy, token,
-                       &LspServices::callHierarchyProvider, &CallHierarchyProvider::incomingCalls,
-                       params.item);
+                       &LspServices::callHierarchyProvider,
+                       &CallHierarchyProvider::incomingCalls, params.item);
 }
 
 std::vector<lsp::CallHierarchyOutgoingCall>
@@ -1292,15 +1464,16 @@ DefaultLanguageServer::outgoingCalls(
     const lsp::CallHierarchyOutgoingCallsParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.item.uri, _states.callHierarchy, token,
-                       &LspServices::callHierarchyProvider, &CallHierarchyProvider::outgoingCalls,
-                       params.item);
+                       &LspServices::callHierarchyProvider,
+                       &CallHierarchyProvider::outgoingCalls, params.item);
 }
 
 std::vector<lsp::TypeHierarchyItem> DefaultLanguageServer::prepareTypeHierarchy(
     const lsp::TypeHierarchyPrepareParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.textDocument.uri, _states.typeHierarchy, token,
-                       &LspServices::typeHierarchyProvider, &TypeHierarchyProvider::prepareTypeHierarchy,
+                       &LspServices::typeHierarchyProvider,
+                       &TypeHierarchyProvider::prepareTypeHierarchy,
                        params.position);
 }
 
@@ -1308,16 +1481,16 @@ std::vector<lsp::TypeHierarchyItem> DefaultLanguageServer::supertypes(
     const lsp::TypeHierarchySupertypesParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.item.uri, _states.typeHierarchy, token,
-                       &LspServices::typeHierarchyProvider, &TypeHierarchyProvider::supertypes,
-                       params.item);
+                       &LspServices::typeHierarchyProvider,
+                       &TypeHierarchyProvider::supertypes, params.item);
 }
 
 std::vector<lsp::TypeHierarchyItem> DefaultLanguageServer::subtypes(
     const lsp::TypeHierarchySubtypesParams& params,
     const CancellationToken& token) const {
   return routeDocument(params.item.uri, _states.typeHierarchy, token,
-                       &LspServices::typeHierarchyProvider, &TypeHierarchyProvider::subtypes,
-                       params.item);
+                       &LspServices::typeHierarchyProvider,
+                       &TypeHierarchyProvider::subtypes, params.item);
 }
 
 // A query is about no document, so the state waited for is the workspace's:
@@ -1373,29 +1546,28 @@ std::optional<lsp::LSPAny> DefaultLanguageServer::executeCommand(
 // reaches the build.
 void DefaultLanguageServer::writeAndPublish(
     std::size_t most, cursiv::FunctionRef<void(TextChanges&)> mutate) {
-  _shared.workspaceLock->write(
-      [&](const CancellationToken& token) {
-        TextChanges changes;
-        std::vector<std::string_view> changed;
-        std::vector<std::string_view> deleted;
-        std::exception_ptr failure;
-        try {
-          changed.reserve(most);
-          deleted.reserve(most);
-          mutate(changes);
-        } catch (...) {
-          failure = std::current_exception();
-        }
-        // Past the room made, a copy that cannot grow leaves its records out.
-        try {
-          for (const auto& [uri, gone] : changes)
-            (gone ? deleted : changed).push_back(uri);
-        } catch (...) {
-          if (failure == nullptr) failure = std::current_exception();
-        }
-        buildUpdate(changed, deleted, token);
-        if (failure) std::rethrow_exception(failure);
-      });
+  _shared.workspaceLock->write([&](const CancellationToken& token) {
+    TextChanges changes;
+    std::vector<std::string_view> changed;
+    std::vector<std::string_view> deleted;
+    std::exception_ptr failure;
+    try {
+      changed.reserve(most);
+      deleted.reserve(most);
+      mutate(changes);
+    } catch (...) {
+      failure = std::current_exception();
+    }
+    // Past the room made, a copy that cannot grow leaves its records out.
+    try {
+      for (const auto& [uri, gone] : changes)
+        (gone ? deleted : changed).push_back(uri);
+    } catch (...) {
+      if (failure == nullptr) failure = std::current_exception();
+    }
+    buildUpdate(changed, deleted, token);
+    if (failure) std::rethrow_exception(failure);
+  });
 }
 
 void DefaultLanguageServer::buildUpdate(
@@ -1412,8 +1584,8 @@ void DefaultLanguageServer::buildUpdate(
       try {
         const std::string name =
             changed.size() + deleted.size() != 1 ? "the workspace"
-            : changed.empty() ? uriFileName(deleted.front())
-                              : uriFileName(changed.front());
+            : changed.empty()                    ? uriFileName(deleted.front())
+                                                 : uriFileName(changed.front());
         const char* const why = dynamic_cast<const std::bad_alloc*>(&failure)
                                     ? "out of memory"
                                     : failure.what();

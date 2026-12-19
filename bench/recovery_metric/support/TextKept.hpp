@@ -71,7 +71,8 @@ struct TextKept {
       const bool there = it != live.end() && it->begin == b && it->end == e;
       // Leaves never overlap, so the last skipped one starting before `e` is
       // the only one that can reach past `b`.
-      const auto sk = std::lower_bound(skipped.begin(), skipped.end(), e, byBegin);
+      const auto sk =
+          std::lower_bound(skipped.begin(), skipped.end(), e, byBegin);
       const bool swallowed = sk != skipped.begin() && std::prev(sk)->end > b;
       if (there && !abandoned(b, e))
         t.kept += width;
@@ -93,12 +94,12 @@ struct TextKept {
     std::vector<Hole> holes;
     for (const FaultWindow& w : windows)
       for (std::uint32_t i = w.coreFirst; i < w.coreLast && i < n; ++i) {
-        const TextOffset lo =
-            i == 0 ? 0 : c.place(twin[i - 1].end, true);
+        const TextOffset lo = i == 0 ? 0 : c.place(twin[i - 1].end, true);
         const TextOffset hi = i + 1 < n
                                   ? c.place(twin[i + 1].begin, false)
                                   : static_cast<TextOffset>(c.text.size());
-        holes.push_back(Hole{i, std::min(lo, w.at), std::max(hi, w.end), false});
+        holes.push_back(
+            Hole{i, std::min(lo, w.at), std::max(hi, w.end), false});
       }
     const auto fill = [&](TextOffset b, TextOffset e, ElementId expected) {
       for (Hole& h : holes)

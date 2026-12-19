@@ -25,8 +25,7 @@ struct LexBase : cursiv::GrammarSpec {
   struct HEX : terminal<lit<"\\u"> + repeat<4>(cr<"0-9a-f">)> {};
   struct AT : terminal<lit<"@", !d>> {};
   struct Doc : rule<create<ast::Node>((ikw<"entity"> + ref<ID>) |
-                                      some(ref<ID>, lit<",">) |
-                                      some(ref<HEX>) |
+                                      some(ref<ID>, lit<",">) | some(ref<HEX>) |
                                       some(ref<AT> + ref<ID>, lit<",">))> {};
   using entry = Doc;
   using ignored = list<WS, ML>;
@@ -55,16 +54,24 @@ struct InfixG : cursiv::GrammarSpec {
   struct RightPrimary
       : rule<create<ast::Expr>(assign<&ast::Expr::value>(ref<NUM>))> {};
   struct RightExpr : infix<RightPrimary, ast::Expr, right(lit<"^">)> {};
-  struct Wrapped : rule<create<ast::Expr>(assign<&ast::Expr::left>(
-      create<ast::Expr>(assign<&ast::Expr::value>(lit<"v">))))> {};
-  struct Adopted : rule<lit<"@"> + ref<Wrapped> + assign<&ast::Expr::op>(lit<"!">)> {};
-  struct Chained : rule<lit<"{"> + ref<Adopted> + assign<&ast::Expr::value>(lit<"}">)> {};
-  struct Repeated : rule<create<ast::Expr>(assign<&ast::Expr::left>(create<ast::Expr>(
-      assign<&ast::Expr::left>(create<ast::Expr>(assign<&ast::Expr::value>(lit<"w">))))))> {};
-  struct Bracketed : rule<create<ast::Expr>(assign<&ast::Expr::left>(
-      lit<"["> + create<ast::Expr>(assign<&ast::Expr::value>(lit<"b">)) + lit<"]">))> {};
-  struct Root : rule<ref<Expr> | (lit<"~"> + ref<RightExpr>) |
-                     ref<Wrapped> | ref<Adopted> | ref<Chained> | ref<Repeated> | ref<Bracketed>> {};
+  struct Wrapped
+      : rule<create<ast::Expr>(assign<&ast::Expr::left>(
+            create<ast::Expr>(assign<&ast::Expr::value>(lit<"v">))))> {};
+  struct Adopted
+      : rule<lit<"@"> + ref<Wrapped> + assign<&ast::Expr::op>(lit<"!">)> {};
+  struct Chained
+      : rule<lit<"{"> + ref<Adopted> + assign<&ast::Expr::value>(lit<"}">)> {};
+  struct Repeated
+      : rule<create<ast::Expr>(
+            assign<&ast::Expr::left>(create<ast::Expr>(assign<&ast::Expr::left>(
+                create<ast::Expr>(assign<&ast::Expr::value>(lit<"w">))))))> {};
+  struct Bracketed
+      : rule<create<ast::Expr>(assign<&ast::Expr::left>(
+            lit<"["> + create<ast::Expr>(assign<&ast::Expr::value>(lit<"b">)) +
+            lit<"]">))> {};
+  struct Root
+      : rule<ref<Expr> | (lit<"~"> + ref<RightExpr>) | ref<Wrapped> |
+             ref<Adopted> | ref<Chained> | ref<Repeated> | ref<Bracketed>> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -90,8 +97,8 @@ struct WordGuardG : cursiv::GrammarSpec {
   struct WS : terminal<some(cr<R"( \t\r\n)">)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct DIRECTIVE
-      : terminal<lit<"#"> + many(cr<R"( \t)">) + !cr<R"( \t)"> + !kw<"include"> +
-                 many(cr<R"(^\r\n)">) + !cr<R"(^\r\n)">> {};
+      : terminal<lit<"#"> + many(cr<R"( \t)">) + !cr<R"( \t)"> +
+                 !kw<"include"> + many(cr<R"(^\r\n)">) + !cr<R"(^\r\n)">> {};
   struct Doc : rule<create<ast::Node>(many(ref<ID>))> {};
   using entry = Doc;
   using ignored = WS;
@@ -99,9 +106,9 @@ struct WordGuardG : cursiv::GrammarSpec {
 };
 
 struct LexG : LexBase {
-  struct Entry : rule<ref<LexBase::Doc> |
-                      (lit<"overlap:"> + ref<OverlapG::Doc>) |
-                      (lit<"guard:"> + ref<WordGuardG::Doc>)> {};
+  struct Entry
+      : rule<ref<LexBase::Doc> | (lit<"overlap:"> + ref<OverlapG::Doc>) |
+             (lit<"guard:"> + ref<WordGuardG::Doc>)> {};
   using entry = Entry;
   using hidden = list<WordGuardG::DIRECTIVE>;
 };

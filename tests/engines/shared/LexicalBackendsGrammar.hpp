@@ -1,10 +1,11 @@
 #pragma once
 
-#include "cursiv/grammar/GrammarSpec.hpp"
-#include "LexicalBackendsAst.hpp"
-#include "RecursiveTerminalsGrammar.hpp"
 #include <charconv>
 #include <limits>
+
+#include "LexicalBackendsAst.hpp"
+#include "RecursiveTerminalsGrammar.hpp"
+#include "cursiv/grammar/GrammarSpec.hpp"
 namespace tlexbackends {
 struct Hashes {};
 struct Delimiter {};
@@ -53,42 +54,48 @@ struct Base : cursiv::GrammarSpec {
   struct Digits
       : terminal<lit<"n", &(some(d | lit<"_">) + lit<"!">)> + some(any)> {};
   struct ChainedDigits
-      : terminal<!some(cr<"a-z">) + &(some(d) | lit<"Z">) +
-                 !some(cr<"A-Z">) + some(d)> {};
+      : terminal<!some(cr<"a-z">) + &(some(d) | lit<"Z">)+!some(cr<"A-Z">) +
+                 some(d)> {};
   struct NullableGuard
-      : terminal<lit<"n"> + !(some(d) + lit<"x">) + option(lit<"a">)> {};
+      : terminal<lit<"n"> + !(some(d) + lit<"x">)+option(lit<"a">)> {};
   struct EmptyGuard : terminal<lit<"e"> + !some(d)> {};
-  struct CyclicGuard
-      : terminal<lit<"c"> + many(&lit<"a">) + lit<"a">> {};
+  struct CyclicGuard : terminal<lit<"c"> + many(&lit<"a">) + lit<"a">> {};
   struct GuardedRaw : terminal<&some(lit<"#">) + SwiftRaw> {};
   // Words the automaton and the matcher read alike: the token after tells.
   struct TiedName : terminal<some(cr<"a-z">)> {};
-  struct TiedTag : terminal<!(lit<"q"> + many(d) + !cr<"a-z">) + some(cr<"a-z">)> {};
+  struct TiedTag
+      : terminal<!(lit<"q"> + many(d) + !cr<"a-z">)+some(cr<"a-z">)> {};
 
   struct Root
-      : rule<create<Document>(
-                 (kw<"swift"> + append<&Document::items>(ref<Swift>)) |
-                 (kw<"pair"> + append<&Document::items>(ref<Swift>) + lit<";"> +
-                  append<&Document::items>(ref<Swift>)) |
-                 (kw<"suffix"> + append<&Document::items>(ref<Suffix>)) |
-                 (kw<"cpp"> + append<&Document::items>(ref<Cpp>)) |
-                 (kw<"multiple"> + append<&Document::items>(ref<Multiple>)) |
-                 (kw<"overlap"> + append<&Document::items>(ref<Overlap>)) |
-                 (kw<"empty"> + append<&Document::items>(ref<Empty>)) |
-                 (kw<"after"> + append<&Document::items>(ref<After>)) |
-                 (kw<"fast"> + append<&Document::items>(ref<Fast>)) |
-                 (kw<"counted"> + append<&Document::items>(ref<CountedChoice>)) |
-                 (kw<"stopped"> + append<&Document::items>(ref<StoppedChoice>)) |
-                 (kw<"digits"> + append<&Document::items>(ref<Digits>)) |
-                 (kw<"chained"> + append<&Document::items>(ref<ChainedDigits>)) |
-                 (kw<"nullable-guard"> + append<&Document::items>(ref<NullableGuard>) + lit<"b">) |
-                 (kw<"empty-guard"> + append<&Document::items>(ref<EmptyGuard>)) |
-                 (kw<"cyclic-guard"> + append<&Document::items>(ref<CyclicGuard>)) |
-                 (kw<"guarded-raw"> + append<&Document::items>(ref<GuardedRaw>)) |
-                 (kw<"tied"> + many((append<&Document::items>(ref<TiedName>) + lit<"(">) |
-                                    (append<&Document::items>(ref<TiedTag>) + lit<"=">))) |
-                 (kw<"twin"> + append<&Document::items>(ref<Twin>))) +
-             eof> {};
+      : rule<
+            create<Document>(
+                (kw<"swift"> + append<&Document::items>(ref<Swift>)) |
+                (kw<"pair"> + append<&Document::items>(ref<Swift>) + lit<";"> +
+                 append<&Document::items>(ref<Swift>)) |
+                (kw<"suffix"> + append<&Document::items>(ref<Suffix>)) |
+                (kw<"cpp"> + append<&Document::items>(ref<Cpp>)) |
+                (kw<"multiple"> + append<&Document::items>(ref<Multiple>)) |
+                (kw<"overlap"> + append<&Document::items>(ref<Overlap>)) |
+                (kw<"empty"> + append<&Document::items>(ref<Empty>)) |
+                (kw<"after"> + append<&Document::items>(ref<After>)) |
+                (kw<"fast"> + append<&Document::items>(ref<Fast>)) |
+                (kw<"counted"> + append<&Document::items>(ref<CountedChoice>)) |
+                (kw<"stopped"> + append<&Document::items>(ref<StoppedChoice>)) |
+                (kw<"digits"> + append<&Document::items>(ref<Digits>)) |
+                (kw<"chained"> + append<&Document::items>(ref<ChainedDigits>)) |
+                (kw<"nullable-guard"> +
+                 append<&Document::items>(ref<NullableGuard>) + lit<"b">) |
+                (kw<"empty-guard"> +
+                 append<&Document::items>(ref<EmptyGuard>)) |
+                (kw<"cyclic-guard"> +
+                 append<&Document::items>(ref<CyclicGuard>)) |
+                (kw<"guarded-raw"> +
+                 append<&Document::items>(ref<GuardedRaw>)) |
+                (kw<"tied"> +
+                 many((append<&Document::items>(ref<TiedName>) + lit<"(">) |
+                      (append<&Document::items>(ref<TiedTag>) + lit<"=">))) |
+                (kw<"twin"> + append<&Document::items>(ref<Twin>))) +
+            eof> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -101,10 +108,10 @@ struct B {};
 struct Hashes {};
 namespace one {
 struct Tag {};
-}
+}  // namespace one
 namespace two {
 struct Tag {};
-}
+}  // namespace two
 template <int>
 struct Slot {};
 
@@ -171,12 +178,13 @@ struct Base : cursiv::GrammarSpec {
   // The mark may begin on a byte that is not yet a whole character.
   struct Echo : terminal<mark<A>(any) + same<A>> {};
   struct Doubled : terminal<mark<A>(some(cr<"a">)) + same<A>> {};
-  struct Line : terminal<through(mark<A>(some(cr<"^\n">)), lit<"\n"> + same<A>)> {};
+  struct Line
+      : terminal<through(mark<A>(some(cr<"^\n">)), lit<"\n"> + same<A>)> {};
   // Tags that share a short name are still two tags.
-  struct Namesakes : terminal<mark<one::Tag>(any) + mark<two::Tag>(any) + same<one::Tag> +
-                              same<two::Tag>> {};
-  struct Slots : terminal<mark<Slot<1>>(any) + mark<Slot<2>>(any) + same<Slot<1>> +
-                          same<Slot<2>>> {};
+  struct Namesakes : terminal<mark<one::Tag>(any) + mark<two::Tag>(any) +
+                              same<one::Tag> + same<two::Tag>> {};
+  struct Slots : terminal<mark<Slot<1>>(any) + mark<Slot<2>>(any) +
+                          same<Slot<1>> + same<Slot<2>>> {};
 
   struct Root
       : rule<create<Node>(
@@ -212,8 +220,9 @@ struct Base : cursiv::GrammarSpec {
   struct ManualComment
       : terminal<lit<"/*"> + many(!lit<"*/"> + any) + lit<"*/">> {};
   struct Folded : terminal<through(lit<"[">, ikw<"end">)> {};
-  struct Choices : terminal<through(lit<"[">, &lit<"END"> | lit<"END"> |
-                                     lit<"STOP"> | &lit<"STOP"> | &lit<"tail">)> {};
+  struct Choices
+      : terminal<through(lit<"[">, &lit<"END"> | lit<"END"> | lit<"STOP"> |
+                                       &lit<"STOP"> | &lit<"tail">)> {};
   struct EndChoices
       : terminal<through(lit<"[">, lit<"END"> | lit<"STOP"> | eof)> {};
   struct Nullable : terminal<through(lit<"[">, option(lit<"]">))> {};
@@ -240,12 +249,13 @@ struct Base : cursiv::GrammarSpec {
                                      same<Equals>)> {};
   // The body is read a second time after an assertion read it.
   static constexpr auto SameBody = many(!same<Equals> + any) + same<Equals>;
-  struct Twice
-      : terminal<mark<Equals>(some(cr<"=x">)) + lit<":"> + &SameBody + SameBody> {};
+  struct Twice : terminal<mark<Equals>(some(cr<"=x">)) + lit<":"> + &SameBody +
+                          SameBody> {};
   // A call's ends resume its caller, the furthest first.
-  struct Run : terminal<many(lit<"=">) + option(lit<"("> + ref<Run> + lit<")">)> {};
-  struct Resumed
-      : terminal<mark<Equals>(some(cr<"=x">)) + lit<":"> + ref<Run> + same<Equals>> {};
+  struct Run
+      : terminal<many(lit<"=">) + option(lit<"("> + ref<Run> + lit<")">)> {};
+  struct Resumed : terminal<mark<Equals>(some(cr<"=x">)) + lit<":"> + ref<Run> +
+                            same<Equals>> {};
   struct EmptySame
       : terminal<through(mark<Label>(many(cr<"#">)) + lit<":">, same<Label>)> {
   };
@@ -290,7 +300,8 @@ struct Base : cursiv::GrammarSpec {
   struct Root
       : rule<create<Node>(
             (lit<"guarded:"> + Read<Guarded>) |
-            (lit<"manual:"> + Read<ManualComment>) | (lit<"bracket:"> + Read<EndBracket>) |
+            (lit<"manual:"> + Read<ManualComment>) |
+            (lit<"bracket:"> + Read<EndBracket>) |
             (lit<"folded:"> + Read<Folded>) | (lit<"choice:"> + Read<Choices>) |
             (lit<"endchoice:"> + Read<EndChoices>) |
             (lit<"nullable:"> + Read<Nullable>) |
@@ -298,8 +309,7 @@ struct Base : cursiv::GrammarSpec {
             (lit<"heredoc:"> + Read<Heredoc>) |
             (lit<"explicit:"> + Read<ExplicitHeredoc>) |
             (lit<"padding:"> + Read<Padding>) |
-            (lit<"same:"> + Read<SameOnly>) |
-            (lit<"twice:"> + Read<Twice>) |
+            (lit<"same:"> + Read<SameOnly>) | (lit<"twice:"> + Read<Twice>) |
             (lit<"resumed:"> + Read<Resumed>) |
             (lit<"empty:"> + Read<EmptySame>) |
             (lit<"char-fast:"> + Read<ScalarFast>) |
@@ -367,7 +377,7 @@ inline std::size_t read_payload(std::string_view input) {
   return static_cast<std::size_t>(payload - input.data()) + count;
 }
 
-template<char Prefix>
+template <char Prefix>
 inline std::size_t read_counted(std::string_view input) {
   if (!input.starts_with(Prefix)) return 0;
   const auto bytes = read_payload(input.substr(1));
@@ -375,8 +385,10 @@ inline std::size_t read_counted(std::string_view input) {
 }
 
 struct Scanners : cursiv::GrammarSpec {
-  template<char C> struct Data : terminal<scan<read_counted<C>>> {};
-  template<cursiv::str Prefix> struct Prefixed : terminal<lit<Prefix> + scan<read_payload>> {};
+  template <char C>
+  struct Data : terminal<scan<read_counted<C>>> {};
+  template <cursiv::str Prefix>
+  struct Prefixed : terminal<lit<Prefix> + scan<read_payload>> {};
   struct Suffix : terminal<ref<Data<'D'>> + lit<";">> {};
   struct ID : terminal<some(cr<"A-Za-z0-9">)> {};
   struct Delimited : terminal<through(lit<"[">, scan<read_counted<'D'>>)> {};
@@ -385,71 +397,104 @@ struct Scanners : cursiv::GrammarSpec {
   struct OptionalRun : terminal<many(scan<read_counted<'D'>>) + lit<";">> {};
   struct Guarded : terminal<lit<"@", &scan<read_counted<'D'>>> + ref<ID>> {};
   struct Negative : terminal<!scan<read_counted<'D'>> + ref<ID>> {};
-  static constexpr auto colon = [](std::string_view text) -> std::size_t { return text.starts_with(':'); };
+  static constexpr auto colon = [](std::string_view text) -> std::size_t {
+    return text.starts_with(':');
+  };
   struct Tag : terminal<lit<"tag"> + &scan<colon>> {};
   struct OtherTag : terminal<lit<"tag"> + !scan<colon>> {};
   struct Mixed : terminal<ref<Tag> | (some(cr<"a-z">) + !scan<colon>)> {};
-  static constexpr auto zed = [](std::string_view text) -> std::size_t { return text.starts_with('Z'); };
+  static constexpr auto zed = [](std::string_view text) -> std::size_t {
+    return text.starts_with('Z');
+  };
   struct Key : terminal<some(cr<"A-Za-z0-9">)> {};
   struct Wide : terminal<some(cr<"A-Za-z0-9;">)> {};
-  static constexpr auto one = [](std::string_view text) -> std::size_t { return text.empty() ? 0 : 1; };
-  static constexpr auto oversize = [](std::string_view) { return std::numeric_limits<std::size_t>::max(); };
+  static constexpr auto one = [](std::string_view text) -> std::size_t {
+    return text.empty() ? 0 : 1;
+  };
+  static constexpr auto oversize = [](std::string_view) {
+    return std::numeric_limits<std::size_t>::max();
+  };
   struct Invalid : terminal<scan<oversize>> {};
-  template<class T> static constexpr auto item = append<&Document::items>(ref<T>);
-  template<class T, class U> static constexpr auto tagOrder =
-      (ref<ID> | item<terminal<ref<T> | ref<U>>>) + (lit<":"> | lit<"!">);
+  template <class T>
+  static constexpr auto item = append<&Document::items>(ref<T>);
+  template <class T, class U>
+  static constexpr auto tagOrder =
+      (ref<ID> | item<terminal<ref<T> | ref<U>>>)+(lit<":"> | lit<"!">);
   struct Plain : rule<lit<":">> {};
   struct Longer : rule<lit<":"> + &(lit<"ab"> + lit<"?">)> {};
   struct PlainComma : rule<lit<":"> + lit<",">> {};
-  struct GuardedComma : rule<lit<":"> + &(lit<","> + lit<"ab"> + lit<"?">) + lit<",">> {};
-  template<class Short, class Long> static constexpr auto choice = skip(ignore<Base::WS>, hide<>,
-      (ref<Short> + lit<"a"> + lit<"b"> + lit<"!">) | (ref<Long> + lit<"ab"> + lit<"?">));
-  struct Root : rule<create<Document>(
-      (lit<"one:"> + some(item<Data<'D'>>)) |
-      (lit<"bare:"> + some(append<&Document::items>(scan<read_counted<'D'>>))) |
-      (lit<"adjacent:"> + skip(ignore<Base::WS>, hide<>, ref<ID> + item<Prefixed<"D">>)) |
-      (lit<"alternate:"> + skip(ignore<Base::WS>, hide<>,
-          ref<ID> + item<terminal<(lit<"D"> | lit<"~">) + scan<read_payload>>>)) |
-      (lit<"choose:"> + choice<Plain, Longer>) | (lit<"comma:"> + choice<PlainComma, GuardedComma>) |
-      (lit<"four:"> + some(item<Data<'D'>> | item<Data<'A'>> | item<Data<'B'>> | item<Data<'C'>>)) |
-      (lit<"prefix:"> + some(item<Prefixed<"D">> | item<Prefixed<"A">> |
-                             item<Prefixed<"B">> | item<Prefixed<"C">>)) |
-      (lit<"probe:"> + &ref<terminal<scan<read_counted<'Z'>>>> + item<ID>) |
-      (lit<"direct:"> + ((&scan<read_counted<'Z'>> + item<ID>) |
-                         (!scan<read_counted<'Z'>> + ref<ID>))) |
-      (lit<"suffix:"> + item<Suffix>) |
-      (lit<"guard:"> + &scan<zed> + item<ID> + lit<";">) |
-      (lit<"after:", &scan<zed>> + item<ID> + lit<";">) |
-      (lit<"keyed:", &scan<zed>> + &ref<Key> + item<ID> + lit<";">) |
-      (lit<"wide:"> + &ref<Suffix> + item<Wide> + lit<"!">) |
-      (lit<"dash:"> + &(scan<one> + lit<"!">) + (lit<"-b"> | lit<"-">) + lit<"!">) |
-      (lit<"retry:"> + some(append<&Document::items>(ref<Run> | ref<Data<'D'>>))) |
-      (lit<"either:"> + some(item<terminal<ref<Run> | ref<Data<'D'>>>>)) |
-      (lit<"loop:"> + some(item<terminal<ref<PrefixedRun> | ref<Data<'D'>>>>)) |
-      (lit<"run:"> + item<Run>) | (lit<"optional:"> + item<OptionalRun>) |
-      (lit<"positive:"> + item<Guarded>) |
-      (lit<"negative:"> + item<Negative>) |
-      (lit<"rank:"> + (ref<ID> | item<Tag>) + lit<":">) |
-      (lit<"pair:"> + tagOrder<Tag, OtherTag>) | (lit<"reverse:"> + tagOrder<OtherTag, Tag>) |
-      (lit<"mixed:"> + ((ref<ID> + (lit<":"> | lit<"!i">)) |
-                        (item<Mixed> + (lit<":"> | lit<"!m">)))) |
-      (lit<"mixedtie:"> + ((ref<Tag> + lit<":i">) | (item<Mixed> + lit<":m">))) |
-      (lit<"keys:"> + ((ref<ID> + lit<";">) | (item<Key> + lit<":">))) |
-      (lit<"invalid:"> + item<Invalid>) | (lit<"binary:"> + item<Data<'\0'>>) |
-      (lit<"delimited:"> + item<Delimited>) |
-      (lit<"tie:"> + ((item<Data<'D'>> + lit<"!">) | (item<ID> + lit<"?">))) |
-      (lit<"held:"> + ((item<terminal<ref<Data<'D'>> + &lit<"!">>> + lit<"!!">) |
-                        (item<terminal<ref<Data<'D'>> + !lit<"!">>> + lit<";">))) |
-      (lit<"literal:"> + ((item<Data<'D'>> + lit<"!">) | (lit<"D0"> + lit<"?">))))> {};
+  struct GuardedComma
+      : rule<lit<":"> + &(lit<","> + lit<"ab"> + lit<"?">)+lit<",">> {};
+  template <class Short, class Long>
+  static constexpr auto choice =
+      skip(ignore<Base::WS>, hide<>,
+           (ref<Short> + lit<"a"> + lit<"b"> + lit<"!">) |
+               (ref<Long> + lit<"ab"> + lit<"?">));
+  struct Root
+      : rule<create<Document>(
+            (lit<"one:"> + some(item<Data<'D'>>)) |
+            (lit<"bare:"> +
+             some(append<&Document::items>(scan<read_counted<'D'>>))) |
+            (lit<"adjacent:"> +
+             skip(ignore<Base::WS>, hide<>, ref<ID> + item<Prefixed<"D">>)) |
+            (lit<"alternate:"> +
+             skip(ignore<Base::WS>, hide<>,
+                  ref<ID> + item<terminal<(lit<"D"> |
+                                           lit<"~">)+scan<read_payload>>>)) |
+            (lit<"choose:"> + choice<Plain, Longer>) |
+            (lit<"comma:"> + choice<PlainComma, GuardedComma>) |
+            (lit<"four:"> + some(item<Data<'D'>> | item<Data<'A'>> |
+                                 item<Data<'B'>> | item<Data<'C'>>)) |
+            (lit<"prefix:"> + some(item<Prefixed<"D">> | item<Prefixed<"A">> |
+                                   item<Prefixed<"B">> | item<Prefixed<"C">>)) |
+            (lit<"probe:"> + &ref<terminal<scan<read_counted<'Z'>>>> +
+             item<ID>) |
+            (lit<"direct:"> + ((&scan<read_counted<'Z'>> + item<ID>) |
+                               (!scan<read_counted<'Z'>> + ref<ID>))) |
+            (lit<"suffix:"> + item<Suffix>) |
+            (lit<"guard:"> + &scan<zed> + item<ID> + lit<";">) |
+            (lit<"after:", &scan<zed>> + item<ID> + lit<";">) |
+            (lit<"keyed:", &scan<zed>> + &ref<Key> + item<ID> + lit<";">) |
+            (lit<"wide:"> + &ref<Suffix> + item<Wide> + lit<"!">) |
+            (lit<"dash:"> +
+             &(scan<one> + lit<"!">)+(lit<"-b"> | lit<"-">)+lit<"!">) |
+            (lit<"retry:"> +
+             some(append<&Document::items>(ref<Run> | ref<Data<'D'>>))) |
+            (lit<"either:"> + some(item<terminal<ref<Run> | ref<Data<'D'>>>>)) |
+            (lit<"loop:"> +
+             some(item<terminal<ref<PrefixedRun> | ref<Data<'D'>>>>)) |
+            (lit<"run:"> + item<Run>) | (lit<"optional:"> + item<OptionalRun>) |
+            (lit<"positive:"> + item<Guarded>) |
+            (lit<"negative:"> + item<Negative>) |
+            (lit<"rank:"> + (ref<ID> | item<Tag>)+lit<":">) |
+            (lit<"pair:"> + tagOrder<Tag, OtherTag>) |
+            (lit<"reverse:"> + tagOrder<OtherTag, Tag>) |
+            (lit<"mixed:"> + ((ref<ID> + (lit<":"> | lit<"!i">)) |
+                              (item<Mixed> + (lit<":"> | lit<"!m">)))) |
+            (lit<"mixedtie:"> +
+             ((ref<Tag> + lit<":i">) | (item<Mixed> + lit<":m">))) |
+            (lit<"keys:"> + ((ref<ID> + lit<";">) | (item<Key> + lit<":">))) |
+            (lit<"invalid:"> + item<Invalid>) |
+            (lit<"binary:"> + item<Data<'\0'>>) |
+            (lit<"delimited:"> + item<Delimited>) |
+            (lit<"tie:"> +
+             ((item<Data<'D'>> + lit<"!">) | (item<ID> + lit<"?">))) |
+            (lit<"held:"> +
+             ((item<terminal<ref<Data<'D'>> + &lit<"!">>> + lit<"!!">) |
+              (item<terminal<ref<Data<'D'>> + !lit<"!">>> + lit<";">))) |
+            (lit<"literal:"> +
+             ((item<Data<'D'>> + lit<"!">) | (lit<"D0"> + lit<"?">))))> {};
 };
 // Literal modes, captures and rule tokens share a dispatch; trivia stays local.
 struct Suite : cursiv::GrammarSpec {
-  struct Entry : rule<skip(ignore<Base::WS>, hide<>, ref<Base::Root> + eof) |
-                      (lit<"capture:"> +
-                       (ref<tcaptures::Base::Root> | ref<tthrough::Base::Root>)) |
-                      (lit<"rule:"> + skip(ignore<trulethrough::Base::WS>,
-                          hide<>, ref<trulethrough::Base::Root> + eof)) |
-                      (lit<"scan:"> + ref<Scanners::Root>) | ref<trecursive::Suite::Entry>> {};
+  struct Entry
+      : rule<skip(ignore<Base::WS>, hide<>, ref<Base::Root> + eof) |
+             (lit<"capture:"> +
+              (ref<tcaptures::Base::Root> | ref<tthrough::Base::Root>)) |
+             (lit<"rule:"> + skip(ignore<trulethrough::Base::WS>, hide<>,
+                                  ref<trulethrough::Base::Root> + eof)) |
+             (lit<"scan:"> + ref<Scanners::Root>) |
+             ref<trecursive::Suite::Entry>> {};
   using entry = Entry;
 };
 }  // namespace tlexbackends

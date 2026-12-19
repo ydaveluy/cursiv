@@ -15,7 +15,7 @@ struct Kind1 : cursiv::Extends<Symbol> {};
 struct Kind2 : cursiv::Extends<Symbol> {};
 struct Use : cursiv::Extends<cursiv::AstNode> {
   reference<Symbol> what;
-  multi_reference<Symbol> all;
+  multi_reference<Kind2, Symbol> all;
 };
 struct Doc : cursiv::Extends<cursiv::AstNode> {
   vector<cursiv::AstNode*> items;

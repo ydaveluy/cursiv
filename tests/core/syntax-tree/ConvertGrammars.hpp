@@ -359,25 +359,27 @@ struct G : cursiv::GrammarSpec {
   struct QN : rule<ref<ID> + some(lit<"."> + ref<ID>)> {};
   struct QN1 : rule<ref<QN>> {};
   struct Path : rule<ref<QN> + lit<"/"> + ref<QN>> {};
-  struct DvRoot : rule<assign<&dv::Doc::a>(ref<QN>) + kw<";"> +
-                       assign<&dv::Doc::b>(ref<QN1>) + kw<";"> +
-                       assign<&dv::Doc::c>(ref<Path>) + kw<";"> +
-                       assign<&dv::Doc::r>(ref<QN1>) +
-                       option(lit<"!"> +
-                              assign<&dv::Doc::quote>(ref<QUOTED>))> {};
+  struct DvRoot
+      : rule<assign<&dv::Doc::a>(ref<QN>) + kw<";"> +
+             assign<&dv::Doc::b>(ref<QN1>) + kw<";"> +
+             assign<&dv::Doc::c>(ref<Path>) + kw<";"> +
+             assign<&dv::Doc::r>(ref<QN1>) +
+             option(lit<"!"> + assign<&dv::Doc::quote>(ref<QUOTED>))> {};
   struct CompName : rule<ref<ID> + lit<"."> + ref<QUOTED>> {};
   struct CompRoot : rule<cursiv::GrammarSpec::create<comp::N> +
                          assign<&comp::N::name>(ref<CompName>)> {};
   struct RAW : terminal<lit<"~"> + some(cr<"a-z">) + lit<"~">> {};
   struct RawParts : rule<ref<ID> + lit<"."> + ref<RAW>> {};
   struct CountParts : rule<as<materialized::count_parts>(ref<RawParts>)> {};
-  struct LAYER : terminal<lit<"["> + option(ref<LAYER>) + lit<"]"> + many(lit<".">)> {};
-  struct RepairText : rule<
-      (kw<"quoted"> + assign<&comp::N::name>(ref<QUOTED>)) |
-      (kw<"raw"> + assign<&comp::N::name>(ref<RAW>)) |
-      (kw<"layer"> + assign<&comp::N::name>(ref<LAYER>)) |
-      (kw<"count"> + assign<&chain::Doc::wide>(ref<CountParts>)) |
-      (kw<"joined"> + assign<&materialized::Doc::copied>(ref<RawParts>))> {};
+  struct LAYER
+      : terminal<lit<"["> + option(ref<LAYER>) + lit<"]"> + many(lit<".">)> {};
+  struct RepairText
+      : rule<(kw<"quoted"> + assign<&comp::N::name>(ref<QUOTED>)) |
+             (kw<"raw"> + assign<&comp::N::name>(ref<RAW>)) |
+             (kw<"layer"> + assign<&comp::N::name>(ref<LAYER>)) |
+             (kw<"count"> + assign<&chain::Doc::wide>(ref<CountParts>)) |
+             (kw<"joined"> +
+              assign<&materialized::Doc::copied>(ref<RawParts>))> {};
   struct COPIED : terminal<as<materialized::copy_unquoted>(
                       lit<"\""> + many(cr<"a-z">) + lit<"\"">)> {};
   struct WRITTEN : terminal<as<materialized::write_unquoted>(
@@ -509,15 +511,14 @@ struct G : cursiv::GrammarSpec {
              many(append<&diamond::Doc::uses>(ref<DiamondUse>)) +
              option(kw<"bits"> + many(append<&diamond::Doc::bits>(ref<BIT>)))> {
   };
-  struct Entry
-      : rule<ref<DvRoot> | ref<CompRoot> | ref<inv::G::Root> |
-             ref<MaterializedRoot> | ref<KeywordRoot> | ref<EmptyCallRoot> |
-             ref<FixedRoot> | ref<BlankRoot> | ref<ValuesRoot> | ref<RepairText> |
-             ref<DiamondRoot> | ref<ChainRoot> | ref<DeepBox>> {};
+  struct Entry : rule<ref<DvRoot> | ref<CompRoot> | ref<inv::G::Root> |
+                      ref<MaterializedRoot> | ref<KeywordRoot> |
+                      ref<EmptyCallRoot> | ref<FixedRoot> | ref<BlankRoot> |
+                      ref<ValuesRoot> | ref<RepairText> | ref<DiamondRoot> |
+                      ref<ChainRoot> | ref<DeepBox>> {};
   using entry = Entry;
   using ignored = WS;
   using hidden = CM;
 };
-
 
 }  // namespace tconv

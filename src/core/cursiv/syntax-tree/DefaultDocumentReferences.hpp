@@ -1,8 +1,10 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -18,78 +20,66 @@
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/macros.hpp"
 
-// The references of one document for one compiled grammar: each site is a
-// `RefHandle`, read through the metadata's `RefOps` row.
+// Each handle identifies a reference in the document's current tree.
 
 namespace cursiv {
 
 struct DefaultDocumentReferences : DocumentReferences {
-  explicit DefaultDocumentReferences(const detail::AstMetaData& meta) noexcept
-      : _f(meta) {}
+  DefaultDocumentReferences(const detail::AstMetaData& meta,
+                            const Cst& cst) noexcept
+      : _f(meta), _cst(cst) {}
 
-  [[nodiscard]] Answer resolve(std::uint32_t rank) const override;
+  [[nodiscard]] RefState resolve(const detail::RefAccess& ref) const override;
 
   // Defined in `ReferenceResolution.cpp`, with the resolution frames.
   void force(std::span<const detail::RefHandle> which,
              const CancellationToken& cancelToken) override;
 
-  void forceAt(const Cst& cst, TextOffset offset,
+  void forceAt(TextOffset offset,
                const CancellationToken& cancelToken) override;
 
-  void visitResolved(const Cst& cst,
+  void visitResolved(std::span<const detail::RefHandle> which,
                      ResolvedReferenceVisitor visitor) const override;
 
   [[nodiscard]] bool anyUnresolved() const noexcept override;
 
-  void visitUnresolved(const Cst& cst,
-                       UnresolvedReferenceVisitor visitor) const override;
+  void visitUnresolved(UnresolvedReferenceVisitor visitor) const override;
 
-  void visitIn(const Cst& cst, TextOffset begin, TextOffset end,
+  void visitIn(TextOffset begin, TextOffset end,
                ResolvedReferenceVisitor resolved,
                UnresolvedReferenceVisitor unresolved) const override;
 
   void reset() noexcept override;
 
-  RefState resolveAll(std::uint32_t rank,
-                      detail::MultiRefItems& out) const override;
-
  private:
-  // The site as plain data. `reference` is the field index, so nothing is
-  // looked up.
-  ReferenceInfo info(const detail::RefHandle& h, std::string_view text,
-                     std::uint8_t narrow) const;
-
   // One reference's share of `visitResolved` and `visitUnresolved`.
-  void forEachResolved(const Cst& cst, const detail::RefHandle& h,
-                       ResolvedReferenceVisitor visitor) const;
+  void forEachResolved(const detail::RefHandle& h,
+                       const ResolvedReferenceVisitor& visitor) const;
   CURSIV_ALWAYS_INLINE inline void forEachUnresolved(
-      const Cst& cst, const detail::RefHandle& h,
-      UnresolvedReferenceVisitor visitor) const;
+      const detail::RefHandle& h,
+      const UnresolvedReferenceVisitor& visitor) const;
 
-  // The ranks whose name touches `[begin, end]`, in rank order.
-  [[nodiscard]] std::vector<std::uint32_t> ranksIn(const Cst& cst,
-                                                   TextOffset begin,
-                                                   TextOffset end) const;
-  void indexNames(const Cst& cst) const;
-
-  // A named reference by where its name begins, and the furthest end of the
-  // names up to it in this order: walking back from the end of a window, a
-  // reach before its start says no earlier name can touch it.
+  // In start order, reach is the furthest end so far.
   struct NameAt {
-    TextOffset begin = 0;
-    TextOffset reach = 0;
-    std::uint32_t rank = 0;
+    TextOffset begin;
+    TextOffset reach;
+    std::uint32_t rank;
   };
+  [[nodiscard]] std::span<const NameAt> namesIn(
+      TextOffset begin, TextOffset end, std::vector<NameAt>& sorted) const;
+  void indexNames() const;
 
   const detail::AstMetaData& _f;
-  // Built on the first question about a caret or a range: names never move
-  // once the table is built, and a table no one asks pays nothing.
+  const Cst& _cst;
   mutable std::vector<NameAt> _names;
-  mutable std::mutex _indexing;
-  mutable std::atomic<bool> _indexed{false};
-  // Set when a resolution answers a failure, cleared by `reset`: what
-  // `anyUnresolved` reads.
-  mutable std::atomic<bool> _anyFailed{false};
+  // A tree can bind one translation, changing the offsets of its names.
+  mutable std::once_flag _indexing[2];
+  // One bit per contiguous block of ranks, cleared together on unlink.
+  mutable std::atomic<std::uint64_t> _failedBlocks{0};
+  [[nodiscard]] std::size_t blockSize() const noexcept {
+    return (handles.size() + 63) / 64;
+  }
+  void markFailed(std::uint32_t rank) const noexcept;
   void keepFailure(std::uint32_t rank, const Document* document,
                    std::string_view name) const;
   // What each lookup that threw said, by rank, until `reset`; a refused

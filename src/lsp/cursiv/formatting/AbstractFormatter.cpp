@@ -12,6 +12,8 @@
 #include <string_view>
 #include <vector>
 
+#include "cursiv/formatting/FormattingEngine.hpp"
+#include "cursiv/formatting/LineTerminator.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/AstReflection.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
@@ -21,8 +23,6 @@
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
-#include "cursiv/formatting/FormattingEngine.hpp"
-#include "cursiv/formatting/LineTerminator.hpp"
 
 namespace cursiv {
 

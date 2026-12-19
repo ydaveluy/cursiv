@@ -5,11 +5,11 @@
 #include <string_view>
 #include <vector>
 
+#include "cursiv/Check.hpp"
+#include "cursiv/ParseHelper.hpp"
 #include "cursiv/grammar/NextFeature.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
-#include "cursiv/ParseHelper.hpp"
 #include "engines/shared/Checks.hpp"
 #include "engines/shared/RegionBoundaryGrammar.hpp"
 #include "regionboundarylr/generated/Suite/Module.hpp"
@@ -21,7 +21,7 @@ struct Reading {
   const char* engine;
 
   cursiv::ParseResult parse(std::string_view source) const {
-    return parser.parse(source);
+    return parser.parse(source, cursiv::kNoCancel);
   }
 };
 
@@ -30,8 +30,8 @@ bool clean(const cursiv::ParseResult& result) {
          result.diagnostics.empty();
 }
 
-void accepts(const Reading& parser, std::string_view source,
-             std::size_t count, std::string_view expected = "x") {
+void accepts(const Reading& parser, std::string_view source, std::size_t count,
+             std::string_view expected = "x") {
   const auto result = parser.parse(source);
   const auto* doc = result.valueAs<Document>();
   if (!clean(result))
@@ -55,16 +55,17 @@ void rejects(const Reading& parser, std::string_view source) {
 
 void required_tail_keeps_the_callers_boundary(const Reading& parser) {
   for (const std::string_view mode : {"required:", "some:", "called:"}) {
-    for (const std::string_view text : {"[x].", "[x ].", "[x\n].",
-                                        "[xx].", "[xx ].", "[xxx] .", " [xx ] . "}) {
-      const auto count = text.find("xxx") != std::string_view::npos ? 3u
-                       : text.find("xx") != std::string_view::npos ? 2u : 1u;
+    for (const std::string_view text : {"[x].", "[x ].", "[x\n].", "[xx].",
+                                        "[xx ].", "[xxx] .", " [xx ] . "}) {
+      const auto count = text.find("xxx") != std::string_view::npos  ? 3u
+                         : text.find("xx") != std::string_view::npos ? 2u
+                                                                     : 1u;
       accepts(parser, std::string(mode) + std::string(text), count);
     }
     // A permissive lookahead may skip a blank before reducing the run.
     // Re-entering its tight mode must re-read from the committed position.
-    for (const std::string_view text : {"[].", "[ x].", "[x x].",
-                                        "[xx x].", "[x\nx].", "[x ~x]."})
+    for (const std::string_view text :
+         {"[].", "[ x].", "[x x].", "[xx x].", "[x\nx].", "[x ~x]."})
       rejects(parser, std::string(mode) + std::string(text));
   }
 }
@@ -72,13 +73,13 @@ void required_tail_keeps_the_callers_boundary(const Reading& parser) {
 void the_written_closing_token_decides_trivia(const Reading& parser) {
   accepts(parser, "fixed:[xx].", 2);
   accepts(parser, "fixed: [xx ] . ", 2);
-  for (const std::string_view source : {"fixed:[x].", "fixed:[xxx].",
-                                        "fixed:[ x x].", "fixed:[x x]."})
+  for (const std::string_view source :
+       {"fixed:[x].", "fixed:[xxx].", "fixed:[ x x].", "fixed:[x x]."})
     rejects(parser, source);
   accepts(parser, "inside:[].", 0);
   accepts(parser, "inside:[xxx] . ", 3);
-  for (const std::string_view source : {"inside:[ ].", "inside:[x ].",
-                                        "inside:[ x].", "inside:[x x]."})
+  for (const std::string_view source :
+       {"inside:[ ].", "inside:[x ].", "inside:[ x].", "inside:[x x]."})
     rejects(parser, source);
   accepts(parser, "same: [ ] . ", 0);
   accepts(parser, "same: [ ~ x ~ ] . ", 1);
@@ -96,15 +97,13 @@ void an_empty_tail_keeps_the_callers_boundary(const Reading& parser) {
 }
 
 void a_called_first_item_keeps_the_callers_gap(const Reading& parser) {
-  for (const std::string_view source : {"called-entry: x].",
-                                       "called-entry:\nx ].",
-                                       "called-entry:~x~]~."})
+  for (const std::string_view source :
+       {"called-entry: x].", "called-entry:\nx ].", "called-entry:~x~]~."})
     accepts(parser, source, 1);
   accepts(parser, "called-entry: ].", 0);
-  for (const std::string_view source : {"called-entry:xx].",
-                                       "called-entry:x x].",
-                                       "called-entry:x~x].",
-                                       "called-entry:x\nx]."})
+  for (const std::string_view source :
+       {"called-entry:xx].", "called-entry:x x].", "called-entry:x~x].",
+        "called-entry:x\nx]."})
     rejects(parser, source);
 }
 
@@ -126,12 +125,12 @@ void a_called_last_token_keeps_the_callers_boundary(const Reading& parser) {
 }
 
 void a_larger_floor_keeps_the_same_boundaries(const Reading& parser) {
-  for (const std::string_view source : {"two:[xx].", "two:[xx ].",
-                                       "two:[xx\n].", "two:~[xx~]~."})
+  for (const std::string_view source :
+       {"two:[xx].", "two:[xx ].", "two:[xx\n].", "two:~[xx~]~."})
     accepts(parser, source, 2);
   accepts(parser, "two:[xxx ].", 3);
-  for (const std::string_view source : {"two:[].", "two:[x].", "two:[ x x].",
-                                       "two:[x x].", "two:[xx x]."})
+  for (const std::string_view source :
+       {"two:[].", "two:[x].", "two:[ x x].", "two:[x x].", "two:[xx x]."})
     rejects(parser, source);
 }
 
@@ -159,15 +158,14 @@ void a_long_run_keeps_the_same_boundaries(const Reading& parser) {
 }
 
 void distinct_tokens_may_share_a_prefix(const Reading& parser) {
-  for (const std::string_view source : {"same-head:[ab.", "same-head:[ ab .",
-                                       "same-head:az[azabaz."})
+  for (const std::string_view source :
+       {"same-head:[ab.", "same-head:[ ab .", "same-head:az[azabaz."})
     accepts(parser, source, 0);
-  for (const std::string_view source : {"same-head:[aaab.", "same-head:[aa ab .",
-                                       "same-head:az[aaazabaz."})
+  for (const std::string_view source :
+       {"same-head:[aaab.", "same-head:[aa ab .", "same-head:az[aaazabaz."})
     accepts(parser, source, 1, "aa");
-  for (const std::string_view source : {"same-head:[ aaab.",
-                                       "same-head:[azaaab.",
-                                       "same-head:[aaaaab."})
+  for (const std::string_view source :
+       {"same-head:[ aaab.", "same-head:[azaaab.", "same-head:[aaaaab."})
     rejects(parser, source);
   accepts(parser, "pattern-head:[ab.", 0);
   accepts(parser, "pattern-head:[acac ab.", 2, "ac");
@@ -196,7 +194,8 @@ void a_nest_at_the_head_keeps_the_callers_gap(const Reading& parser) {
     CHECK(doc && doc->items.size() == 1 && doc->in && doc->in->parent == doc);
     CHECK(result.cst().text() == source);
   }
-  for (const std::string_view source : {"nest-head:x. x;", "nest-head:x.~x;", "nest-head:x: x;"})
+  for (const std::string_view source :
+       {"nest-head:x. x;", "nest-head:x.~x;", "nest-head:x: x;"})
     rejects(parser, source);
 }
 
@@ -246,7 +245,7 @@ std::vector<std::string> offered(const Reading& reading, std::string text) {
   const cursiv::ParseResult result = reading.parse(text);
   std::vector<cursiv::NextFeature> next;
   const auto at = static_cast<cursiv::TextOffset>(caret);
-  reading.parser.nextFeaturesAt(result.cst(), at, at, next);
+  reading.parser.nextFeaturesAt(result.cst(), at, at, next, cursiv::kNoCancel);
   std::vector<std::string> out;
   for (const cursiv::NextFeature& f : next) {
     const auto& grammar = reading.parser.getGrammar();
@@ -267,75 +266,98 @@ void a_refused_gap_is_deleted_alone(const Reading& parser) {
     std::string_view text;
     cursiv::TextOffset begin, end;
   } cases[] = {
-      {"required:[x x].", 11, 12},     {"some:[x x].", 7, 8},
-      {"called:[x x].", 9, 10},        {"required:[x~x].", 11, 12},
-      {"commit-note:[,x~,x;", 15, 16}, {"some:[x ~ x].", 7, 10},
-      {"called:[x \n~ x].", 9, 13},   {"nest:[(~)x].", 6, 9},
-      {"fixed:[x ~ x].", 8, 11},       {"required:[ c x].", 10, 13},
-      {"some:[x c x].", 7, 10},        {"called:[ ~ c x].", 8, 13},
-      {"commit-note:[,x~~~~~~~~,x;", 15, 23}, {"called-many:[ !\nx].", 13, 16},
-      {"commit-note:[,x~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ,x;", 15, 63},
+      {"required:[x x].", 11, 12},
+      {"some:[x x].", 7, 8},
+      {"called:[x x].", 9, 10},
+      {"required:[x~x].", 11, 12},
+      {"commit-note:[,x~,x;", 15, 16},
+      {"some:[x ~ x].", 7, 10},
+      {"called:[x \n~ x].", 9, 13},
+      {"nest:[(~)x].", 6, 9},
+      {"fixed:[x ~ x].", 8, 11},
+      {"required:[ c x].", 10, 13},
+      {"some:[x c x].", 7, 10},
+      {"called:[ ~ c x].", 8, 13},
+      {"commit-note:[,x~~~~~~~~,x;", 15, 23},
+      {"called-many:[ !\nx].", 13, 16},
+      {"commit-note:[,x~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ,x;", 15,
+       63},
   };
   for (const auto& sample : cases) {
     const auto result = parser.parse(sample.text);
     const auto* doc = result.valueAs<Document>();
     CHECK(result.accepted && result.diagnostics.size() == 1 &&
           result.diagnostics[0].kind == cursiv::DiagnosticKind::Deleted &&
-          result.diagnostics[0].begin == sample.begin && result.diagnostics[0].end == sample.end);
-    const auto items = std::ranges::count(sample.text.substr(sample.text.find(':')), 'x');
+          result.diagnostics[0].begin == sample.begin &&
+          result.diagnostics[0].end == sample.end);
+    const auto items =
+        std::ranges::count(sample.text.substr(sample.text.find(':')), 'x');
     CHECK(doc && doc->items.size() == static_cast<std::size_t>(items));
     cursiv::test::expectValidTree(parser.parser, sample.text);
   }
-  // However many gaps the region refuses, each blank goes alone and the closers written stay.
+  // However many gaps the region refuses, each blank goes alone and the closers
+  // written stay.
   std::string many = "called-many:[x";
   for (int i = 0; i < 10000; ++i) many += " !";
   many += "].";
-  for (const std::string_view text : {std::string_view("called-many:[x ! ! !]."),
-                                      std::string_view("called-many:[x ! ! !]"),
-                                      std::string_view(many)}) {
+  for (const std::string_view text :
+       {std::string_view("called-many:[x ! ! !]."),
+        std::string_view("called-many:[x ! ! !]"), std::string_view(many)}) {
     const auto result = parser.parse(text);
     std::size_t gaps = 0, closing = 0;
     for (const cursiv::ParseDiagnostic& d : result.diagnostics) {
-      gaps += d.kind == cursiv::DiagnosticKind::Deleted && d.end == d.begin + 1 &&
-              text[d.begin] == ' ';
-      closing += d.kind == cursiv::DiagnosticKind::Inserted && d.begin == text.size();
+      gaps += d.kind == cursiv::DiagnosticKind::Deleted &&
+              d.end == d.begin + 1 && text[d.begin] == ' ';
+      closing +=
+          d.kind == cursiv::DiagnosticKind::Inserted && d.begin == text.size();
     }
-    CHECK(result.accepted && gaps == static_cast<std::size_t>(std::ranges::count(text, '!')) &&
+    CHECK(result.accepted &&
+          gaps == static_cast<std::size_t>(std::ranges::count(text, '!')) &&
           gaps + closing == result.diagnostics.size());
   }
-  // A comment only another region reads is no comment here: the item in it stays.
-  // A comment the caller hides goes whole, though it opens on a token the region reads.
+  // A comment only another region reads is no comment here: the item in it
+  // stays. A comment the caller hides goes whole, though it opens on a token
+  // the region reads.
   for (const std::string_view text :
-       {"some:[ ~~ x#x \n x].", "slash:[x//c\nx//c\nx//c\nx].", "slash:[x//c\n\r\nxxx//c\nx]."}) {
+       {"some:[ ~~ x#x \n x].", "slash:[x//c\nx//c\nx//c\nx].",
+        "slash:[x//c\n\r\nxxx//c\nx]."}) {
     const auto result = parser.parse(text);
     const auto* doc = result.valueAs<Document>();
     CHECK(result.accepted && doc &&
-          doc->items.size() == static_cast<std::size_t>(std::ranges::count(text, 'x')));
+          doc->items.size() ==
+              static_cast<std::size_t>(std::ranges::count(text, 'x')));
     cursiv::test::expectValidTree(parser.parser, text);
   }
   // A blank between words goes alone: the words around it stay.
-  for (const std::string_view text : {"word:[ab x].", "word:[x ab x].", "word:[ab ab]."}) {
+  for (const std::string_view text :
+       {"word:[ab x].", "word:[x ab x].", "word:[ab ab]."}) {
     const auto result = parser.parse(text);
     const auto* doc = result.valueAs<Document>();
     CHECK(result.accepted && doc &&
-          doc->items.size() == static_cast<std::size_t>(std::ranges::count(text, 'x')) &&
-          std::ranges::all_of(result.diagnostics, [&](const cursiv::ParseDiagnostic& d) {
-            return d.kind == cursiv::DiagnosticKind::Deleted && d.end == d.begin + 1 &&
-                   text[d.begin] == ' ';
-          }));
+          doc->items.size() ==
+              static_cast<std::size_t>(std::ranges::count(text, 'x')) &&
+          std::ranges::all_of(
+              result.diagnostics, [&](const cursiv::ParseDiagnostic& d) {
+                return d.kind == cursiv::DiagnosticKind::Deleted &&
+                       d.end == d.begin + 1 && text[d.begin] == ' ';
+              }));
   }
-  // A quote left open ends at its line end: its closer is written there and no line end goes.
+  // A quote left open ends at its line end: its closer is written there and no
+  // line end goes.
   {
     const std::string_view text = "quote:'x\n x\n x'.";
     const auto result = parser.parse(text);
     CHECK(result.accepted && !result.diagnostics.empty() &&
           result.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted &&
           result.diagnostics[0].begin == 8 &&
-          std::ranges::none_of(result.diagnostics, [&](const cursiv::ParseDiagnostic& d) {
-            return text.substr(d.begin, d.end - d.begin).find('\n') != std::string_view::npos;
-          }));
+          std::ranges::none_of(
+              result.diagnostics, [&](const cursiv::ParseDiagnostic& d) {
+                return text.substr(d.begin, d.end - d.begin).find('\n') !=
+                       std::string_view::npos;
+              }));
   }
-  CHECK(offered(parser, "called-many:[x ! ! !]<|>") == std::vector<std::string>{"."});
+  CHECK(offered(parser, "called-many:[x ! ! !]<|>") ==
+        std::vector<std::string>{"."});
   CHECK(offered(parser, "some:[x ~ x]<|>") == std::vector<std::string>{"."});
 }
 

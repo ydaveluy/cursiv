@@ -162,22 +162,26 @@ struct Caret : cursiv::GrammarSpec {
                                    lit<"-">)> {};
   struct Dotted : rule<ref<ID> + many(lit<"."> + ref<ID>)> {};
   struct DottedR
-      : rule<create<ast::SeesAlpha>(kw<"dotted"> +
-                                    assign<&ast::SeesAlpha::alpha>(ref<Dotted>) +
-                                    lit<"+">) |
+      : rule<create<ast::SeesAlpha>(
+                 kw<"dotted"> + assign<&ast::SeesAlpha::alpha>(ref<Dotted>) +
+                 lit<"+">) |
              create<ast::SeesBeta>(kw<"dotted"> +
                                    assign<&ast::SeesBeta::beta>(ref<Dotted>) +
                                    lit<"-">)> {};
   struct OpensAlpha : rule<create<ast::SeesAlpha>(
-                          assign<&ast::SeesAlpha::alpha>(ref<ID>) + lit<"+">)> {};
+                          assign<&ast::SeesAlpha::alpha>(ref<ID>) + lit<"+">)> {
+  };
   struct OpensBeta : rule<create<ast::SeesBeta>(
                          assign<&ast::SeesBeta::beta>(ref<ID>) + lit<"-">)> {};
   struct OpensR : rule<kw<"opens"> + (ref<OpensAlpha> | ref<OpensBeta>)> {};
   struct Mark : rule<option(lit<"!">)> {};
-  struct SplitName : rule<ref<Mark> + ((option(lit<"?">) + ref<ID> + lit<"+">) |
-                                      (option(lit<"~">) + ref<ID> + lit<"-">))> {};
-  struct SplitR : rule<create<ast::SeesAlpha>(kw<"split"> +
-                          assign<&ast::SeesAlpha::alpha>(ref<SplitName>) + lit<";">)> {};
+  struct SplitName
+      : rule<ref<Mark> + ((option(lit<"?">) + ref<ID> + lit<"+">) |
+                          (option(lit<"~">) + ref<ID> + lit<"-">))> {};
+  struct SplitR
+      : rule<create<ast::SeesAlpha>(
+            kw<"split"> + assign<&ast::SeesAlpha::alpha>(ref<SplitName>) +
+            lit<";">)> {};
   struct MaybeR
       : rule<create<ast::SeesAlpha>(kw<"maybe"> +
                                     assign<&ast::SeesAlpha::alpha>(ref<ID>) +
@@ -195,29 +199,30 @@ struct Caret : cursiv::GrammarSpec {
                                assign<&ast::SeesAlpha::text>(ref<STR>))) +
             option(lit<"{"> + lit<"}">))> {};
   struct AssemblyR
-      : rule<create<ast::SeesBeta>(assign<&ast::SeesBeta::name>(ref<Word>) +
-                                   lit<":"> +
-                                   assign<&ast::SeesBeta::beta>(ref<Word>) +
-                                   lit<"<"> + lit<">">)> {};
+      : rule<create<ast::SeesBeta>(
+            assign<&ast::SeesBeta::name>(ref<Word>) + lit<":"> +
+            assign<&ast::SeesBeta::beta>(ref<Word>) + lit<"<"> + lit<">">)> {};
   struct InstanceR : rule<create<ast::Instance>(
                          kw<"child"> + assign<&ast::Instance::instance>(
                                            ref<ModelR> | ref<AssemblyR>))> {};
   // A terminal that writes a reference in `TickR`, and nothing after `bare`.
   struct TICK : terminal<lit<"'"> + many(word_boundary)> {};
-  struct TickR : rule<create<ast::Link>(assign<&ast::Link::to>(ref<TICK>) +
-                                        lit<";">)> {};
-  struct BareR
-      : rule<create<ast::Word>(kw<"bare"> + ref<TICK> + lit<";">)> {};
+  struct TickR
+      : rule<create<ast::Link>(assign<&ast::Link::to>(ref<TICK>) + lit<";">)> {
+  };
+  struct BareR : rule<create<ast::Word>(kw<"bare"> + ref<TICK> + lit<";">)> {};
   // A data rule nested in itself: each level is a rule the caret stands in.
   struct DeepD;
   struct DeepD : rule<(lit<"["> + ref<DeepD> + lit<"]">) | ref<ID>> {};
-  struct DeepR : rule<create<ast::Link>(
-                     kw<"deep"> + assign<&ast::Link::to>(ref<DeepD>) + lit<";">)> {
-  };
-  struct StmtR : rule<ref<TickR> | ref<BareR> | ref<DeepR> | ref<DeclR> | ref<UseR> | ref<WordR> | ref<CallR> |
-                      ref<AlphaR> | ref<BetaR> | ref<SeeR> | ref<TieR> |
-                      ref<AnyR> | ref<HoldR> | ref<NestR> | ref<EitherR> |
-                      ref<DottedR> | ref<OpensR> | ref<SplitR> | ref<MaybeR> | ref<InstanceR>> {};
+  struct DeepR
+      : rule<create<ast::Link>(kw<"deep"> + assign<&ast::Link::to>(ref<DeepD>) +
+                               lit<";">)> {};
+  struct StmtR
+      : rule<ref<TickR> | ref<BareR> | ref<DeepR> | ref<DeclR> | ref<UseR> |
+             ref<WordR> | ref<CallR> | ref<AlphaR> | ref<BetaR> | ref<SeeR> |
+             ref<TieR> | ref<AnyR> | ref<HoldR> | ref<NestR> | ref<EitherR> |
+             ref<DottedR> | ref<OpensR> | ref<SplitR> | ref<MaybeR> |
+             ref<InstanceR>> {};
   struct BlockR : rule<create<ast::Block>(
                       lit<"{"> + many(append<&ast::Block::stmts>(ref<StmtR>)) +
                       lit<"}">)> {};

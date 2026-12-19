@@ -8,11 +8,11 @@
 #include <string_view>
 
 #include "cursiv/grammar/expr.hpp"
+#include "cursiv/text/ClassItem.hpp"
+#include "cursiv/text/scalar_at.hpp"
 #include "cursiv/text/unicode/UnicodeProperty.hpp"
 #include "cursiv/text/unicode/UnicodeRange.hpp"
 #include "cursiv/text/unicode/UnicodeRanges.hpp"
-#include "cursiv/text/ClassItem.hpp"
-#include "cursiv/text/scalar_at.hpp"
 #include "cursiv/utils/CaseFold.hpp"
 #include "cursiv/utils/ctstring.hpp"
 
@@ -57,12 +57,11 @@ constexpr bool word_final_in(std::string_view s, std::uint64_t m, bool n,
   return held;
 }
 
-// The unit a class reads at the end of a spelling, and whether it holds one.
+// Test a scalar or the end of a spelling against a character class.
 template <class Bound>
 struct word_class;
 template <std::uint64_t M, bool N, str Sp>
 struct word_class<CpSet<M, N, Sp>> {
-  static constexpr char32_t last(std::string_view s) { return last_scalar(s); }
   static constexpr bool has(char32_t cp) {
     return class_holds(M, N, Sp.view(), cp);
   }

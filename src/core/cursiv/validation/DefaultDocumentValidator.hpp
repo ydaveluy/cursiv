@@ -1,6 +1,6 @@
 #pragma once
 
-#include <span>
+#include <functional>
 #include <string_view>
 #include <vector>
 
@@ -23,7 +23,6 @@ namespace cursiv {
 struct CoreServices;
 struct ParseDiagnostic;
 class ValidationAcceptor;
-class ValidationRegistry;
 
 class DefaultDocumentValidator : public DocumentValidator,
                                  protected DefaultCoreService {
@@ -31,10 +30,11 @@ class DefaultDocumentValidator : public DocumentValidator,
   explicit DefaultDocumentValidator(const CoreServices& core) noexcept
       : DefaultCoreService(core) {}
 
-  // Appends: the parse diagnostics, then the linking errors, then the checks'.
+  // Adds the parse diagnostics, linking errors and check results, then sorts
+  // the whole vector by start offset; equal offsets keep their order.
   void validateDocument(const Document&, std::vector<Diagnostic>&,
-                        const ValidationOptions& = {},
-                        const CancellationToken& = {}) const override;
+                        const CancellationToken&,
+                        const ValidationOptions& = {}) const override;
   ~DefaultDocumentValidator() noexcept override = default;
 
  protected:
@@ -76,14 +76,12 @@ class DefaultDocumentValidator : public DocumentValidator,
   // under another name overrides this one function.
   [[nodiscard]] virtual std::string_view getSource() const noexcept;
 
-  [[nodiscard]] const ValidationRegistry* validationRegistry() const noexcept;
-
- private:
-  // Asked for every node before the first check, from several threads on a
-  // large tree: a node can skip its own checks or its whole subtree. Private:
-  // an override answers every node itself, `kValidateEachNode` to keep one.
-  [[nodiscard]] virtual ValidateSingleNodeOptions validateSingleNodeOptions(
-      const AstNode&, const ValidationOptions&) const;
+  // An empty filter checks every node. Otherwise the scheduler asks the filter
+  // once per node before any checks run.
+  using NodeFilter = std::function<ValidateSingleNodeOptions(const AstNode&)>;
+  [[nodiscard]] virtual NodeFilter nodeFilter(const ValidationOptions&) const {
+    return {};
+  }
 };
 
 }  // namespace cursiv

@@ -6,7 +6,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "cursiv/ExpectFunction.hpp"
@@ -18,8 +17,10 @@
 #include "cursiv/navigation/ReferencesProvider.hpp"
 #include "cursiv/navigation/TypeDefinitionProvider.hpp"
 #include "cursiv/services/LspServices.hpp"
+#include "cursiv/text/FiledEdits.hpp"
 #include "cursiv/text/LspPosition.hpp"
 #include "cursiv/text/TextOffset.hpp"
+#include "cursiv/utils/UriUtils.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
 
@@ -129,22 +130,11 @@ void detail::expectSameRange(const lsp::Range& actual,
 
 std::vector<lsp::TextEdit> detail::editsFor(const lsp::WorkspaceEdit& edit,
                                             std::string_view uri) {
+  const std::string name = normalizeUri(uri);
   std::vector<lsp::TextEdit> edits;
-  if (edit.documentChanges.has_value()) {
-    for (const auto& change : *edit.documentChanges) {
-      const auto* const text = std::get_if<lsp::TextDocumentEdit>(&change);
-      if (text == nullptr || text->textDocument.uri.toString() != uri) continue;
-      for (const auto& one : text->edits)
-        if (auto* plain = plain_edit(one)) edits.push_back(*plain);
-    }
-  } else if (edit.changes.has_value()) {
-    for (const auto& [key, filed] : *edit.changes)
-      if (key.toString() == uri)
-        edits.insert(edits.end(), filed.begin(), filed.end());
-  }
-  std::ranges::stable_sort(edits, {}, [](const lsp::TextEdit& e) {
-    return std::pair{e.range.start.line, e.range.start.character};
-  });
+  for (const cursiv::detail::FiledEdit& row :
+       cursiv::detail::filed_edits(edit).rows)
+    if (row.uri == name) edits.push_back(*row.edit);
   return edits;
 }
 

@@ -15,6 +15,7 @@ namespace cursiv {
 
 struct SharedCoreServices;
 class Parser;
+class SourceTranslator;
 class ParserErrorMessageProvider;
 struct AstReflection;
 class NameProvider;
@@ -37,13 +38,13 @@ struct CoreServices {
   CoreServices(const CoreServices&) = delete;
   CoreServices& operator=(const CoreServices&) = delete;
 
-  [[nodiscard]] SharedCoreServices& shared() const noexcept {
-    return *_shared;
-  }
+  [[nodiscard]] SharedCoreServices& shared() const noexcept { return *_shared; }
 
   LanguageMetaData languageMetaData;
 
   std::unique_ptr<const Parser> parser;
+  // Null by default: a document's text is parsed as it is.
+  std::unique_ptr<const SourceTranslator> sourceTranslator;
 
   // Null by default: a language serves its grammar's text only when its
   // module hands one over.

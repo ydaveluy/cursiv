@@ -8,10 +8,10 @@
 #include "cursiv/references/NameProvider.hpp"
 #include "cursiv/references/References.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/ReferenceDescription.hpp"
-#include "cursiv/text/LspPosition.hpp"
 
 namespace cursiv {
 
@@ -47,8 +47,8 @@ lsp::DocumentHighlight
 DefaultDocumentHighlightProvider::createDocumentHighlight(
     const Document& document, const ReferenceDescription& reference) const {
   lsp::DocumentHighlight highlight;
-  highlight.range = toLsp(document.textDocument().rangeAt(
-      reference.sourceBegin, reference.sourceEnd));
+  highlight.range = toLsp(document.textDocument().rangeAt(reference.sourceBegin,
+                                                          reference.sourceEnd));
   return highlight;
 }
 

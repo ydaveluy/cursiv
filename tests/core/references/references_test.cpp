@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -46,8 +47,10 @@
 #include "cursiv/syntax-tree/DocumentReferences.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
 #include "cursiv/syntax-tree/ReferenceInfo.hpp"
+#include "cursiv/syntax-tree/SourceTranslation.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/validation/DefaultDocumentValidator.hpp"
+#include "cursiv/workspace/AstNodeLocator.hpp"
 #include "cursiv/workspace/DefaultDocumentFactory.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentBuilder.hpp"
@@ -55,6 +58,7 @@
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/IndexManager.hpp"
 #include "cursiv/workspace/ReferenceDescription.hpp"
+#include "cursiv/workspace/ReferenceDescriptionProvider.hpp"
 #include "cursiv/workspace/WorkspaceLock.hpp"
 #include "languages/multiref/MultiRefGrammar.hpp"
 #include "multiref/generated/MultiG/Module.hpp"
@@ -74,27 +78,13 @@ namespace linker {
 
 namespace {
 
-// One reference site, filled by hand, which is what `ReferenceInfo` is for: a
-// content assist has no reference object either. The columns come off the
-// generated metadata, indexed by the handle's own row.
-cursiv::ReferenceInfo site_of(const cursiv::detail::AstMetaData& meta,
-                              const cursiv::detail::RefHandle& h,
-                              std::string_view text) {
-  return {.container = h.owner,
-          .referenceText = text,
-          .property = meta.fields[h.field].name,
-          .index = h.index,
-          .reference = h.field,
-          .narrow = meta.refOps[h.field].narrow_of(*h.owner, h.index)};
-}
-
 struct World : support::CoreWorkspace {
   std::shared_ptr<cursiv::Document> scoped(std::string text) const {
-    auto document = shared.documentFactory->fromString(std::move(text),
-                                                       "file:///w/a.ws");
+    auto document = shared.documentFactory->fromString(
+        std::move(text), "file:///w/a.ws", cursiv::kNoCancel);
     shared.documents->addDocument(document);
     document->localSymbols =
-        ws->scopeComputation->collectLocalSymbols(*document);
+        ws->scopeComputation->collectLocalSymbols(*document, cursiv::kNoCancel);
     document->state = cursiv::DocumentState::ComputedScopes;
     return document;
   }
@@ -111,7 +101,7 @@ void a_name_points_at_what_it_declares() {
   const World world;
   const auto document =
       world.scoped("datatype String\nentity Person { age : String }\n");
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
 
   ws::ast::Feature& age = World::feature(*document);
   const ws::ast::Type* const target = age.type.get();
@@ -137,19 +127,20 @@ void reading_a_reference_resolves_it() {
 void an_early_read_is_read_again() {
   const World world;
   const auto document = world.shared.documentFactory->fromString(
-      "datatype String\nentity Person { age : String }\n", "file:///w/a.ws");
+      "datatype String\nentity Person { age : String }\n", "file:///w/a.ws",
+      cursiv::kNoCancel);
   world.shared.documents->addDocument(document);
   ws::ast::Feature& age = World::feature(*document);
   // Before any linker is set, then with one set below `ComputedScopes`.
   CHECK(age.type.get() == nullptr);
   CHECK(age.type.resolve() == cursiv::RefState::Unresolved);
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
   CHECK(age.type.resolve() == cursiv::RefState::Unresolved);
 
-  document->localSymbols =
-      world.ws->scopeComputation->collectLocalSymbols(*document);
+  document->localSymbols = world.ws->scopeComputation->collectLocalSymbols(
+      *document, cursiv::kNoCancel);
   document->state = cursiv::DocumentState::ComputedScopes;
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
   CHECK(age.type.get() != nullptr);
 }
 
@@ -158,7 +149,7 @@ void an_unknown_name_resolves_to_nothing() {
   const World world;
   const auto document =
       world.scoped("datatype String\nentity Person { age : Absent }\n");
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
   CHECK(World::feature(*document).type.get() == nullptr);
 }
 
@@ -187,7 +178,7 @@ void a_nested_public_lookup_keeps_its_message() {
   auto provider = std::make_unique<Nested>(*world.ws);
   const Nested* const nested = provider.get();
   world.ws->scopeProvider = std::move(provider);
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
   CHECK(World::feature(*document).type.get() != nullptr);
   CHECK(nested->message ==
         "Could not resolve reference to Type named 'Absent'.");
@@ -211,7 +202,7 @@ void unlink_forgets_every_answer() {
   auto provider = std::make_unique<Counting>(*world.ws);
   const Counting* const counting = provider.get();
   world.ws->scopeProvider = std::move(provider);
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
   CHECK(World::feature(*document).type.get() != nullptr);
   CHECK(counting->asked == 1);  // kept: a second read asks nothing
 
@@ -225,8 +216,8 @@ void the_candidate_is_the_scope_s_first_fit() {
   const auto document =
       world.scoped("datatype String\nentity Person { age : String }\n");
   const cursiv::ReferenceInfo site =
-      site_of(*ws::generated::Workspace::kAst.meta,
-              document->parseResult.references->handles.front(), "String");
+      ws::generated::Workspace::kAst.meta->referenceInfo(
+          document->parseResult.references->handles.front());
 
   const cursiv::AstNodeDescription* const found =
       world.ws->linker->getCandidate(site);
@@ -281,8 +272,8 @@ void the_failure_names_the_expected_type() {
   const auto document =
       world.scoped("datatype String\nentity Person extends String { }\n");
   const cursiv::ReferenceInfo site =
-      site_of(*ws::generated::Workspace::kAst.meta,
-              document->parseResult.references->handles.front(), "String");
+      ws::generated::Workspace::kAst.meta->referenceInfo(
+          document->parseResult.references->handles.front());
 
   CHECK(world.ws->linker->getCandidate(site) == nullptr);
   CHECK(world.ws->linker->createLinkingError(site).message ==
@@ -295,8 +286,8 @@ void a_name_nothing_declares_reads_the_same() {
   const World world;
   const auto document = world.scoped("entity Person extends Absent { }\n");
   const cursiv::ReferenceInfo site =
-      site_of(*ws::generated::Workspace::kAst.meta,
-              document->parseResult.references->handles.front(), "Absent");
+      ws::generated::Workspace::kAst.meta->referenceInfo(
+          document->parseResult.references->handles.front());
 
   CHECK(world.ws->linker->getCandidate(site) == nullptr);
   CHECK(world.ws->linker->createLinkingError(site).message ==
@@ -312,7 +303,7 @@ void the_policy_decides_what_a_reference_reaches() {
       world.scoped("datatype String\nentity HasAuthor { author : StrinG }\n");
 
   // Case-sensitive (the default): no target.
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
   CHECK(World::feature(*document).type.get() == nullptr);
 
   // The same document under an insensitive provider: the reference reaches
@@ -320,7 +311,7 @@ void the_policy_decides_what_a_reference_reaches() {
   world.ws->scopeProvider =
       std::make_unique<ws::WorkspaceScopeProvider>(*world.ws);
   world.ws->linker->unlink(*document);
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
   const ws::ast::Type* const target = World::feature(*document).type.get();
   CHECK(target != nullptr);
   CHECK(world.ws->nameProvider->getName(*target) ==
@@ -328,8 +319,8 @@ void the_policy_decides_what_a_reference_reaches() {
 
   // The two candidate questions agree, head and set.
   const cursiv::ReferenceInfo site =
-      site_of(*ws::generated::Workspace::kAst.meta,
-              document->parseResult.references->handles.front(), "StrinG");
+      ws::generated::Workspace::kAst.meta->referenceInfo(
+          document->parseResult.references->handles.front());
   const cursiv::AstNodeDescription* const one =
       world.ws->linker->getCandidate(site);
   const auto all = world.ws->linker->getCandidates(site);
@@ -380,14 +371,16 @@ void the_self_hooks_take_effect() {
   World world;
   const auto document =
       world.scoped("datatype String\nentity P { age : String }\n");
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
   const Hooked references(*world.ws);
   const auto text = document->textDocument().getText();
   const auto at = static_cast<cursiv::TextOffset>(text.find("String"));
-  const cursiv::Declaration found = references.findDeclarations(*document, at);
+  const cursiv::Declaration found =
+      references.findDeclarations(*document, at, cursiv::kNoCancel);
   CHECK(references.nodes == 1 && found.targets.size() == 1);
   if (found.targets.empty()) return;
-  (void)references.findReferences(found.targets, {.includeDeclaration = true});
+  (void)references.findReferences(found.targets, {.includeDeclaration = true},
+                                  cursiv::kNoCancel);
   CHECK(references.sites == 1);
 }
 
@@ -397,15 +390,15 @@ void a_cycle_is_told_apart_from_a_missing_name() {
   World world;
   const auto document = world.scoped("entity A extends A { }\n");
   world.ws->scopeProvider = std::make_unique<ChasingProvider>(*world.ws);
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
 
   const auto& a = *static_cast<const ws::ast::Entity*>(
       document->parseResult.references->handles.front().owner);
   CHECK(a.superType.resolve() == cursiv::RefState::ErrorCycle);
 
   std::vector<cursiv::Diagnostic> diagnostics;
-  world.ws->documentValidator->validateDocument(
-      *document, diagnostics, cursiv::ValidationOptions{}, {});
+  world.ws->documentValidator->validateDocument(*document, diagnostics,
+                                                cursiv::kNoCancel);
   bool said = false;
   for (const cursiv::Diagnostic& d : diagnostics)
     said = said || d.message == "Cyclic reference resolution detected for 'A'.";
@@ -419,7 +412,7 @@ void every_link_of_a_loop_says_cycle() {
   const auto document =
       world.scoped("entity A extends B { }\nentity B extends A { }\n");
   world.ws->scopeProvider = std::make_unique<ChasingProvider>(*world.ws);
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
 
   const auto& refs = *document->parseResult.references;
   CHECK(refs.handles.size() == 2);
@@ -482,7 +475,7 @@ void a_long_chain_resolves_on_a_bounded_stack() {
   auto provider = std::make_unique<NestingProvider>(*world.ws);
   const NestingProvider& measured = *provider;
   world.ws->scopeProvider = std::move(provider);
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
 
   const auto& refs = *document->parseResult.references;
   CHECK(refs.handles.size() == kLinks);
@@ -524,19 +517,19 @@ void a_cancelled_chain_stops_where_it_is() {
   CHECK(measured.lookups.load() == kStopAt);
 
   const auto& refs = *document->parseResult.references;
-  const auto& ops = ws::generated::Workspace::kAst.meta->refOps;
+  const auto& meta = *ws::generated::Workspace::kAst.meta;
   std::size_t unresolved = 0;
   for (const auto& h : refs.handles) {
-    const cursiv::RefState state = ops[h.field].state(*h.owner, h.index);
+    const cursiv::RefState state = meta.reference(h).load();
     CHECK(state == cursiv::RefState::Resolved ||
           state == cursiv::RefState::Unresolved);
     if (state == cursiv::RefState::Unresolved) ++unresolved;
   }
   CHECK(unresolved > kLinks / 2);
 
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
   for (const auto& h : refs.handles)
-    CHECK(ops[h.field].state(*h.owner, h.index) == cursiv::RefState::Resolved);
+    CHECK(meta.reference(h).load() == cursiv::RefState::Resolved);
 }
 
 struct ThrowingProvider final : cursiv::DefaultScopeProvider {
@@ -559,7 +552,7 @@ void a_throwing_provider_fails_only_its_reference() {
   const auto document = world.scoped(
       "datatype String\nentity P { a : Boom }\nentity Q { b : String }\n");
   world.ws->scopeProvider = std::make_unique<ThrowingProvider>(*world.ws);
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
   CHECK(sunk.seen.size() == 1);
   if (!sunk.seen.empty()) {
     const cursiv::Observation& said = sunk.seen.front();
@@ -579,17 +572,11 @@ void a_throwing_provider_fails_only_its_reference() {
   CHECK(sound.type.get() != nullptr);
   // Said as a failure of the lookup, not as a name nobody declares.
   std::vector<std::string> messages;
-  refs.visitUnresolved(
-      document->parseResult.cst(),
-      [&](cursiv::RefState why, cursiv::TextOffset, cursiv::TextOffset,
-          const cursiv::ReferenceInfo& site) {
-        messages.push_back(world.ws->linker
-                               ->createLinkingError(
-                                   site, why == cursiv::RefState::ErrorThrown
-                                             ? cursiv::LinkingFailure::Threw
-                                             : cursiv::LinkingFailure::NotFound)
-                               .message);
-      });
+  refs.visitUnresolved([&](cursiv::LinkingErrorKind why, cursiv::TextOffset,
+                           cursiv::TextOffset,
+                           const cursiv::ReferenceInfo& site) {
+    messages.push_back(world.ws->linker->createLinkingError(site, why).message);
+  });
   CHECK(messages ==
         std::vector<std::string>{
             "An error occurred while resolving reference to 'Boom': provider "
@@ -619,8 +606,8 @@ struct PeekingProvider final : cursiv::DefaultScopeProvider {
 // answers the failure, and a provider that read it carries on.
 void a_throwing_provider_stays_on_its_reference() {
   World world;
-  const auto document = world.scoped(
-      "entity A extends B { }\nentity B extends Boom { }\n");
+  const auto document =
+      world.scoped("entity A extends B { }\nentity B extends Boom { }\n");
   world.ws->scopeProvider = std::make_unique<PeekingProvider>(*world.ws);
   document->parseResult.references->linker = world.ws->linker.get();
   document->parseResult.references->document = document.get();
@@ -658,7 +645,8 @@ struct StateMovingProvider final : cursiv::DefaultScopeProvider {
 void an_early_failure_is_judged_where_the_read_began() {
   World world;
   const auto document = world.shared.documentFactory->fromString(
-      "datatype String\nentity Person { age : String }\n", "file:///w/a.ws");
+      "datatype String\nentity Person { age : String }\n", "file:///w/a.ws",
+      cursiv::kNoCancel);
   world.shared.documents->addDocument(document);
   document->state = cursiv::DocumentState::IndexedContent;
   auto provider = std::make_unique<StateMovingProvider>(*world.ws);
@@ -695,8 +683,8 @@ void a_candidate_is_answered_once() {
   world.ws->scopeProvider = std::make_unique<EchoingProvider>(*world.ws);
 
   const cursiv::ReferenceInfo site =
-      site_of(*ws::generated::Workspace::kAst.meta,
-              document->parseResult.references->handles.front(), "String");
+      ws::generated::Workspace::kAst.meta->referenceInfo(
+          document->parseResult.references->handles.front());
   CHECK(world.ws->linker->getCandidates(site).size() == 1);
 }
 
@@ -707,13 +695,13 @@ void an_early_read_is_said() {
       support::capture_observations(world.shared);
 
   const auto document = world.shared.documentFactory->fromString(
-      "datatype String\nentity Person { age : String }\n",
-      "file:///w/a.ws");
+      "datatype String\nentity Person { age : String }\n", "file:///w/a.ws",
+      cursiv::kNoCancel);
   world.shared.documents->addDocument(document);
 
   const cursiv::ReferenceInfo site =
-      site_of(*ws::generated::Workspace::kAst.meta,
-              document->parseResult.references->handles.front(), "String");
+      ws::generated::Workspace::kAst.meta->referenceInfo(
+          document->parseResult.references->handles.front());
   (void)world.ws->linker->getCandidate(site);
   CHECK(!sunk.seen.empty());
   if (!sunk.seen.empty())
@@ -774,10 +762,56 @@ void any_unresolved_means_failed_not_pending() {
   const auto document =
       world.scoped("datatype String\nentity P { a : Absent }\n");
   CHECK(!document->parseResult.references->anyUnresolved());
-  world.ws->linker->link(*document);
+  world.ws->linker->link(*document, cursiv::kNoCancel);
   CHECK(document->parseResult.references->anyUnresolved());
   world.ws->linker->unlink(*document);
   CHECK(!document->parseResult.references->anyUnresolved());
+}
+
+void sparse_failures_keep_rank_order_across_relinks() {
+  World world;
+  std::string source = "datatype String\nentity P {\n";
+  std::vector<std::string> missing;
+  for (int i = 0; i < 4096; ++i) {
+    source += "f" + std::to_string(i) + " : ";
+    if (i == 0 || i == 63 || i == 64 || i == 2048 || i == 4095)
+      source += missing.emplace_back("Missing" + std::to_string(i));
+    else
+      source += "String";
+    source += '\n';
+  }
+  const auto document = world.scoped(source + "}\n");
+  auto& refs = *document->parseResult.references;
+  const auto failures = [&] {
+    std::vector<std::string> names;
+    refs.visitUnresolved([&](cursiv::LinkingErrorKind, cursiv::TextOffset,
+                             cursiv::TextOffset,
+                             const cursiv::ReferenceInfo& site) {
+      names.emplace_back(site.referenceText);
+    });
+    return names;
+  };
+  world.ws->linker->link(*document, cursiv::kNoCancel);
+  CHECK(failures() == missing);
+  world.ws->linker->unlink(*document);
+  CHECK(failures().empty());
+  refs.force(std::span(refs.handles).last(1), cursiv::kNoCancel);
+  CHECK(failures() == std::vector<std::string>{missing.back()});
+  world.ws->linker->link(*document, cursiv::kNoCancel);
+  CHECK(failures() == missing);
+
+  // One row per resolved name, in rank order, and a site listed twice across
+  // the seam of two runs is still one row. Only workers split the list.
+  world.shared.taskScheduler = std::make_unique<cursiv::TaskScheduler>(1);
+  const auto& provider = *world.ws->referenceDescriptionProvider;
+  const auto rows = provider.createDescriptions(*document, cursiv::kNoCancel);
+  CHECK(rows.size() == refs.handles.size() - missing.size());
+  CHECK(std::ranges::is_sorted(rows, {},
+                               &cursiv::ReferenceDescription::sourceBegin));
+  refs.handles[cursiv::detail::kReferenceRun] =
+      refs.handles[cursiv::detail::kReferenceRun - 1];
+  CHECK(provider.createDescriptions(*document, cursiv::kNoCancel).size() ==
+        rows.size() - 1);
 }
 
 namespace ns {
@@ -793,11 +827,11 @@ struct NsWorld : support::World<> {
       tns::generated::NarrowedSite::createAstReflection());
 
   std::shared_ptr<cursiv::Document> scoped(std::string text) const {
-    auto document =
-        shared.documentFactory->fromString(std::move(text), "file:///w/a.ns");
+    auto document = shared.documentFactory->fromString(
+        std::move(text), "file:///w/a.ns", cursiv::kNoCancel);
     shared.documents->addDocument(document);
-    document->localSymbols =
-        lang->scopeComputation->collectLocalSymbols(*document);
+    document->localSymbols = lang->scopeComputation->collectLocalSymbols(
+        *document, cursiv::kNoCancel);
     document->state = cursiv::DocumentState::ComputedScopes;
     return document;
   }
@@ -815,7 +849,7 @@ struct NsWorld : support::World<> {
 void a_homonym_of_another_class_is_skipped() {
   const NsWorld world;
   const auto document = world.scoped("two b one b use b");
-  world.lang->linker->link(*document);
+  world.lang->linker->link(*document, cursiv::kNoCancel);
 
   Use& site = NsWorld::use(*document);
   CHECK(site.what.resolve() == cursiv::RefState::Resolved);
@@ -827,12 +861,12 @@ void a_homonym_of_another_class_is_skipped() {
 void a_name_only_another_class_holds_is_not_found() {
   const NsWorld world;
   const auto document = world.scoped("one a two b use b");
-  world.lang->linker->link(*document);
+  world.lang->linker->link(*document, cursiv::kNoCancel);
 
   Use& site = NsWorld::use(*document);
   CHECK(site.what.resolve() == cursiv::RefState::ErrorNotFound);
   CHECK(site.what.get() == nullptr);
-  CHECK(cursiv::detail::RefAccess::target(site.what) == nullptr);
+  CHECK(cursiv::detail::RefAccess::of(site.what).node() == nullptr);
   CHECK(document->parseResult.references->anyUnresolved());
 }
 
@@ -840,56 +874,68 @@ void a_name_only_another_class_holds_is_not_found() {
 void a_narrow_that_fits_still_resolves() {
   const NsWorld world;
   const auto document = world.scoped("one a two b use a");
-  world.lang->linker->link(*document);
+  world.lang->linker->link(*document, cursiv::kNoCancel);
 
   Use& site = NsWorld::use(*document);
   CHECK(site.what.resolve() == cursiv::RefState::Resolved);
   CHECK(site.what.get() != nullptr);
-  CHECK(cursiv::ast_cast<Kind1>(cursiv::detail::RefAccess::target(site.what)) !=
-        nullptr);
+  CHECK(cursiv::ast_cast<Kind1>(
+            cursiv::detail::RefAccess::of(site.what).node()) != nullptr);
 
   // The site holds the narrowed class and no other the member declares.
   const cursiv::ReferenceInfo info =
-      site_of(*tns::generated::NarrowedSite::kAst.meta,
-              document->parseResult.references->handles.front(), "a");
-  const cursiv::AstReflection& reflection = *world.lang->astReflection;
-  CHECK(reflection.accepts(info, &cursiv::kAstTypeTag<Kind1>));
-  CHECK(!reflection.accepts(info, &cursiv::kAstTypeTag<Kind2>));
+      tns::generated::NarrowedSite::kAst.meta->referenceInfo(
+          document->parseResult.references->handles.front());
+  CHECK(info.filter().accepts(&cursiv::kAstTypeTag<Kind1>));
+  CHECK(!info.filter().accepts(&cursiv::kAstTypeTag<Kind2>));
 }
 
 // A failed narrowing draws no edge: navigation follows what resolved.
 void a_failed_narrowing_draws_no_edge() {
   const NsWorld world;
   const auto document = world.scoped("one a two b use b");
-  world.lang->linker->link(*document);
+  world.lang->linker->link(*document, cursiv::kNoCancel);
 
   bool seen = false;
-  document->parseResult.references->visitResolved(
-      document->parseResult.cst(),
-      [&](cursiv::TextOffset, cursiv::TextOffset, const cursiv::AstNode&,
-          bool) { seen = true; });
+  const auto& refs = *document->parseResult.references;
+  refs.visitResolved(refs.handles,
+                     [&](cursiv::TextOffset, cursiv::TextOffset,
+                         const cursiv::AstNode&, bool) { seen = true; });
   CHECK(!seen);
 }
 
 // A multi reference site also looks up its own class only.
 void a_multi_site_looks_up_its_class_only() {
   const NsWorld world;
-  const auto fits = world.scoped("two b one b use b all b");
-  world.lang->linker->link(*fits);
+  constexpr std::string_view text = "two b one b use b all b";
+  const auto fits = world.scoped(std::string(text));
+  world.lang->linker->link(*fits, cursiv::kNoCancel);
   Use& skipped = NsWorld::use(*fits);
   CHECK(skipped.all.resolve() == cursiv::RefState::Resolved);
-  CHECK(cursiv::detail::RefAccess::items(skipped.all).size() == 1);
-  CHECK(cursiv::ast_cast<Kind1>(
-            cursiv::detail::RefAccess::items(skipped.all).front().target) !=
-        nullptr);
+  CHECK(skipped.all.size() == 1);
+  CHECK(skipped.all.get<Kind2>(0) == nullptr);
+  CHECK(cursiv::ast_cast<Kind1>(skipped.all.get<tns::Symbol>(0)) != nullptr);
+
+  // Completion and the written name select the same branch of the union.
+  const auto& tree = fits->parseResult;
+  const auto info = tns::generated::NarrowedSite::kAst.meta->referenceInfo(
+      tree.references->handles.back());
+  CHECK(info.filter().branch(&cursiv::kAstTypeTag<Kind1>) == 1);
+  std::vector<cursiv::NextFeature> next;
+  constexpr cursiv::TextOffset at = text.size() - 1;
+  world.lang->parser->nextFeaturesAt(tree.cst(), at, at, next,
+                                     cursiv::kNoCancel);
+  CHECK(std::ranges::any_of(next, [&](const auto& feature) {
+    return feature.property == info.property && feature.narrow == info.narrow;
+  }));
 
   const NsWorld other;
   const auto missing = other.scoped("one a two b use a all b");
-  other.lang->linker->link(*missing);
+  other.lang->linker->link(*missing, cursiv::kNoCancel);
   Use& site = NsWorld::use(*missing);
   CHECK(site.what.resolve() == cursiv::RefState::Resolved);
   CHECK(site.all.resolve() == cursiv::RefState::ErrorNotFound);
-  CHECK(cursiv::detail::RefAccess::items(site.all).empty());
+  CHECK(cursiv::detail::RefAccess::of(site.all).items().empty());
 }
 
 // The sentence names the site's class, and the linker's one method rewords it
@@ -898,7 +944,7 @@ struct Reworded final : cursiv::DefaultLinker {
   using DefaultLinker::DefaultLinker;
 
   [[nodiscard]] cursiv::LinkingError createLinkingError(
-      const cursiv::ReferenceInfo& site, cursiv::LinkingFailure,
+      const cursiv::ReferenceInfo& site, cursiv::LinkingErrorKind,
       const cursiv::AstNodeDescription* description) const override {
     return {"not that kind: '" + std::string(site.referenceText) + "'", site,
             description};
@@ -908,7 +954,7 @@ struct Reworded final : cursiv::DefaultLinker {
 void the_diagnostic_names_the_site_s_class() {
   NsWorld world;
   const auto document = world.scoped("one a two b use b");
-  world.lang->linker->link(*document);
+  world.lang->linker->link(*document, cursiv::kNoCancel);
 
   const auto has = [](const std::vector<cursiv::Diagnostic>& diagnostics,
                       std::string_view message) {
@@ -918,16 +964,16 @@ void the_diagnostic_names_the_site_s_class() {
   };
 
   std::vector<cursiv::Diagnostic> diagnostics;
-  world.lang->documentValidator->validateDocument(
-      *document, diagnostics, cursiv::ValidationOptions{}, {});
+  world.lang->documentValidator->validateDocument(*document, diagnostics,
+                                                  cursiv::kNoCancel);
   CHECK(has(diagnostics, "Could not resolve reference to Kind1 named 'b'."));
 
   world.lang->linker = std::make_unique<Reworded>(*world.lang);
   world.lang->linker->unlink(*document);
-  world.lang->linker->link(*document);
+  world.lang->linker->link(*document, cursiv::kNoCancel);
   diagnostics.clear();
-  world.lang->documentValidator->validateDocument(
-      *document, diagnostics, cursiv::ValidationOptions{}, {});
+  world.lang->documentValidator->validateDocument(*document, diagnostics,
+                                                  cursiv::kNoCancel);
   CHECK(has(diagnostics, "not that kind: 'b'"));
 }
 
@@ -950,7 +996,7 @@ void a_derived_linker_keeps_its_lookup_and_error_hooks() {
       return DefaultLinker::getCandidates(site);
     }
     cursiv::LinkingError createLinkingError(
-        const cursiv::ReferenceInfo& site, cursiv::LinkingFailure why,
+        const cursiv::ReferenceInfo& site, cursiv::LinkingErrorKind why,
         const cursiv::AstNodeDescription* description) const override {
       ++errors;
       auto error = DefaultLinker::createLinkingError(site, why, description);
@@ -962,15 +1008,15 @@ void a_derived_linker_keeps_its_lookup_and_error_hooks() {
   const Hooked* const hooked = service.get();
   world.lang->linker = std::move(service);
   const auto document = world.scoped("two b use b all b");
-  world.lang->linker->link(*document);
+  world.lang->linker->link(*document, cursiv::kNoCancel);
   Use& use = NsWorld::use(*document);
   CHECK(use.what.resolve() == cursiv::RefState::ErrorNotFound);
   CHECK(use.all.resolve() == cursiv::RefState::ErrorNotFound);
   CHECK(hooked->single == 1 && hooked->plural == 1 && hooked->errors == 0);
 
   std::vector<cursiv::Diagnostic> diagnostics;
-  world.lang->documentValidator->validateDocument(
-      *document, diagnostics, cursiv::ValidationOptions{}, {});
+  world.lang->documentValidator->validateDocument(*document, diagnostics,
+                                                  cursiv::kNoCancel);
   CHECK(hooked->errors == 2);
   CHECK(std::ranges::count_if(diagnostics, [](const cursiv::Diagnostic& d) {
           return d.message ==
@@ -978,19 +1024,24 @@ void a_derived_linker_keeps_its_lookup_and_error_hooks() {
         }) == 2);
 }
 
-// A default link before the scopes reports both failed lookups to the sink.
-void early_single_and_multi_failures_are_said() {
+void early_single_and_multi_lookups_are_reported_and_retried() {
   NsWorld world;
   const auto& sunk = support::capture_observations(world.shared);
   const auto document = world.shared.documentFactory->fromString(
-      "one a use a all missing", "file:///w/a.ns");
+      "one a use a all a", "file:///w/a.ns", cursiv::kNoCancel);
   world.shared.documents->addDocument(document);
   CHECK(document->parseResult.references->handles.size() == 2);
-  world.lang->linker->link(*document);
+  world.lang->linker->link(*document, cursiv::kNoCancel);
+  CHECK(!document->hasLinkingErrors());
   CHECK(sunk.seen.size() == 2);
   for (const auto& observation : sunk.seen)
-    CHECK(observation.code ==
-          cursiv::ObservationCode::ScopeReadBeforeComputed);
+    CHECK(observation.code == cursiv::ObservationCode::ScopeReadBeforeComputed);
+  document->localSymbols = world.lang->scopeComputation->collectLocalSymbols(
+      *document, cursiv::kNoCancel);
+  document->state = cursiv::DocumentState::ComputedScopes;
+  const Use& site = NsWorld::use(*document);
+  CHECK(site.what.get() != nullptr);
+  CHECK(site.all.size() == 1);
 }
 
 }  // namespace ns
@@ -1027,8 +1078,9 @@ void run() {
   ns::a_multi_site_looks_up_its_class_only();
   ns::the_diagnostic_names_the_site_s_class();
   ns::a_derived_linker_keeps_its_lookup_and_error_hooks();
-  ns::early_single_and_multi_failures_are_said();
+  ns::early_single_and_multi_lookups_are_reported_and_retried();
   any_unresolved_means_failed_not_pending();
+  sparse_failures_keep_rank_order_across_relinks();
   cancellation_aborts_the_whole_link();
 }
 
@@ -1068,7 +1120,8 @@ struct Parsed {
       : document(cursiv::TextDocument::create("file:///t.ws", "ws", 1,
                                               std::move(text))),
         result(document.parseResult) {
-    result = language().parser->parse(document.textDocument().getText());
+    result = language().parser->parse(document.textDocument().getText(),
+                                      cursiv::kNoCancel);
     if (result.value != nullptr) result.value->parent = &document;
   }
 };
@@ -1180,20 +1233,52 @@ struct World : support::World<cursiv::SharedLspServices> {
   }
 };
 
+void reading_a_multi_reference_before_scopes_keeps_it_pending() {
+  World world;
+  struct Read final : cursiv::DocumentPhaseListener {
+    void onDocumentPhase(cursiv::Document& document,
+                         cursiv::DocumentState state,
+                         const cursiv::CancellationToken&) override {
+      if (state != cursiv::DocumentState::IndexedContent) return;
+      const auto* model = document.parseResult.valueAs<fmulti::ast::Model>();
+      CHECK(model->query->pick->name.empty());
+      CHECK(!document.hasLinkingErrors());
+    }
+  } read;
+  world.shared.documentBuilder->addDocumentPhaseListener(read);
+  const auto* document = world.built("SELECT t FROM t, t");
+  world.shared.documentBuilder->removeDocumentPhaseListener(read);
+  const auto* model = document->parseResult.valueAs<fmulti::ast::Model>();
+  CHECK(model->query->pick->name.size() == 2);
+  CHECK(document->diagnostics.empty());
+}
+
+void a_single_child_accepts_no_index() {
+  World world;
+  auto* document = world.built("SELECT t FROM t");
+  auto* model = document->parseResult.valueAs<fmulti::ast::Model>();
+  const auto& locator = *world.mref->astNodeLocator;
+  CHECK(locator.getAstNode(*model, "/query") == model->query);
+  CHECK(locator.getAstNode(*model, "/query@0") == nullptr);
+  CHECK(locator.getAstNode(*model, "/query@4294967295") == nullptr);
+}
+
 void navigation_uses_the_documents_language_id() {
   World world;
   auto document = world.shared.documentFactory->fromTextDocument(
       cursiv::TextDocument::create("file:///without-extension", "multiref", 1,
-                                   "SELECT t FROM t, t"));
+                                   "SELECT t FROM t, t"),
+      cursiv::kNoCancel);
   world.shared.documents->addDocument(document);
   cursiv::Document* const set[] = {document.get()};
-  world.shared.documentBuilder->build(set);
-  const auto declaration =
-      world.mref->references->findDeclarations(*document, 14);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
+  const auto declaration = world.mref->references->findDeclarations(
+      *document, 14, cursiv::kNoCancel);
   CHECK(declaration.targets.size() == 2);
   if (declaration.targets.size() != 2) return;
   const auto references = world.mref->references->findReferences(
-      {declaration.targets.data(), 1}, {.includeDeclaration = true});
+      {declaration.targets.data(), 1}, {.includeDeclaration = true},
+      cursiv::kNoCancel);
   CHECK(references.size() == 3);
   CHECK(references[1].sourceBegin == 14 && references[1].sourceEnd == 15);
   CHECK(references[2].sourceBegin == 17 && references[2].sourceEnd == 18);
@@ -1208,25 +1293,22 @@ struct WiderSiteReferences final : cursiv::DocumentReferences {
   std::unique_ptr<cursiv::DocumentReferences> inner;
   const cursiv::AstNode* other;
 
-  Answer resolve(std::uint32_t rank) const override {
-    return inner->resolve(rank);
-  }
-  cursiv::RefState resolveAll(
-      std::uint32_t rank, cursiv::detail::MultiRefItems& out) const override {
-    return inner->resolveAll(rank, out);
+  cursiv::RefState resolve(
+      const cursiv::detail::RefAccess& ref) const override {
+    return inner->resolve(ref);
   }
   void force(std::span<const cursiv::detail::RefHandle> which,
              const cursiv::CancellationToken& token) override {
     inner->force(which, token);
   }
-  void forceAt(const cursiv::Cst& cst, cursiv::TextOffset offset,
+  void forceAt(cursiv::TextOffset offset,
                const cursiv::CancellationToken& token) override {
-    inner->forceAt(cst, offset, token);
+    inner->forceAt(offset, token);
   }
-  void visitResolved(const cursiv::Cst& cst,
+  void visitResolved(std::span<const cursiv::detail::RefHandle> which,
                      cursiv::ResolvedReferenceVisitor visitor) const override {
     std::optional<cursiv::TextOffset> first;
-    inner->visitResolved(cst,
+    inner->visitResolved(which,
                          [&](cursiv::TextOffset begin, cursiv::TextOffset end,
                              const cursiv::AstNode& target, bool multi) {
                            if (multi && !first) first = begin;
@@ -1241,20 +1323,20 @@ struct WiderSiteReferences final : cursiv::DocumentReferences {
     return inner->anyUnresolved();
   }
   void visitUnresolved(
-      const cursiv::Cst& cst,
       cursiv::UnresolvedReferenceVisitor visitor) const override {
-    inner->visitUnresolved(cst, visitor);
+    inner->visitUnresolved(visitor);
   }
   // The wider site too, where the whole visit draws it.
-  void visitIn(const cursiv::Cst& cst, cursiv::TextOffset from,
-               cursiv::TextOffset to, cursiv::ResolvedReferenceVisitor resolved,
+  void visitIn(cursiv::TextOffset from, cursiv::TextOffset to,
+               cursiv::ResolvedReferenceVisitor resolved,
                cursiv::UnresolvedReferenceVisitor unresolved) const override {
-    inner->visitIn(cst, from, to, resolved, unresolved);
-    visitResolved(cst, [&](cursiv::TextOffset begin, cursiv::TextOffset end,
-                           const cursiv::AstNode& target, bool multi) {
-      if (&target == other && begin <= to && end >= from)
-        resolved(begin, end, target, multi);
-    });
+    inner->visitIn(from, to, resolved, unresolved);
+    visitResolved(inner->handles,
+                  [&](cursiv::TextOffset begin, cursiv::TextOffset end,
+                      const cursiv::AstNode& target, bool multi) {
+                    if (&target == other && begin <= to && end >= from)
+                      resolved(begin, end, target, multi);
+                  });
   }
 };
 
@@ -1266,8 +1348,8 @@ void a_group_is_its_own_sites_targets() {
   document->parseResult.references = std::make_unique<WiderSiteReferences>(
       std::move(document->parseResult.references),
       *document->parseResult.value);
-  const auto declaration =
-      world.mref->references->findDeclarations(*document, 14);
+  const auto declaration = world.mref->references->findDeclarations(
+      *document, 14, cursiv::kNoCancel);
   CHECK(declaration.targets.size() == 2);
   CHECK(std::ranges::find(declaration.targets, document->parseResult.value) ==
         declaration.targets.end());
@@ -1282,31 +1364,30 @@ struct NestedFailureReferences final : cursiv::DocumentReferences {
   std::unique_ptr<cursiv::DocumentReferences> inner;
   const cursiv::AstNode* target;
 
-  Answer resolve(std::uint32_t) const override { return {}; }
-  cursiv::RefState resolveAll(std::uint32_t,
-                              cursiv::detail::MultiRefItems&) const override {
+  cursiv::RefState resolve(const cursiv::detail::RefAccess&) const override {
     return cursiv::RefState::ErrorNotFound;
   }
   void force(std::span<const cursiv::detail::RefHandle>,
              const cursiv::CancellationToken&) override {}
-  void forceAt(const cursiv::Cst&, cursiv::TextOffset,
-               const cursiv::CancellationToken&) override {}
-  void visitResolved(const cursiv::Cst&,
+  void forceAt(cursiv::TextOffset, const cursiv::CancellationToken&) override {}
+  void visitResolved(std::span<const cursiv::detail::RefHandle>,
                      cursiv::ResolvedReferenceVisitor visitor) const override {
     visitor(0, 10, *target, false);
   }
   void reset() noexcept override {}
   [[nodiscard]] bool anyUnresolved() const noexcept override { return true; }
   void visitUnresolved(
-      const cursiv::Cst&,
       cursiv::UnresolvedReferenceVisitor visitor) const override {
-    visitor(cursiv::RefState::ErrorNotFound, 3, 6, {});
+    static constexpr cursiv::PropertyMetaData property{"inner"};
+    cursiv::ReferenceInfo site;
+    site.property = &property;
+    visitor(cursiv::LinkingErrorKind::NotFound, 3, 6, site);
   }
-  void visitIn(const cursiv::Cst& cst, cursiv::TextOffset, cursiv::TextOffset,
+  void visitIn(cursiv::TextOffset, cursiv::TextOffset,
                cursiv::ResolvedReferenceVisitor resolved,
                cursiv::UnresolvedReferenceVisitor unresolved) const override {
-    visitResolved(cst, resolved);
-    visitUnresolved(cst, unresolved);
+    visitResolved(handles, resolved);
+    visitUnresolved(unresolved);
   }
 };
 
@@ -1319,9 +1400,19 @@ void a_failed_name_inside_a_resolved_one_keeps_the_caret() {
       std::move(document->parseResult.references),
       *document->parseResult.value);
   const auto declaration =
-      world.mref->references->findDeclarations(*document, 4);
+      world.mref->references->findDeclarations(*document, 4, cursiv::kNoCancel);
   CHECK(declaration.targets.empty());
   CHECK(declaration.span.begin == 3 && declaration.span.end == 6);
+
+  std::vector<cursiv::Diagnostic> diagnostics;
+  world.mref->documentValidator->validateDocument(*document, diagnostics,
+                                                  cursiv::kNoCancel);
+  CHECK(diagnostics.size() == 1);
+  if (diagnostics.empty()) return;
+  const auto& diagnostic = diagnostics.front();
+  const auto* property = diagnostic.dataField(cursiv::kLinkingProperty);
+  CHECK(property && property->string() == "inner");
+  CHECK(!diagnostic.dataField(cursiv::kLinkingContainerType));
 }
 
 void navigation_resolves_a_reference_at_computed_scopes() {
@@ -1343,8 +1434,8 @@ void navigation_resolves_a_reference_at_computed_scopes() {
   customScope->source = &lookupCancellation;
   world.ws->scopeProvider = std::move(scope);
   const std::string text = "datatype T entity E { f : T g : T }";
-  auto document =
-      world.shared.documents->createDocument("file:///lazy.ws", text);
+  auto document = world.shared.documents->createDocument(
+      "file:///lazy.ws", text, cursiv::kNoCancel);
   cursiv::Document* documents[] = {document.get()};
   cursiv::CancellationTokenSource buildCancellation;
   struct Cut final : cursiv::DocumentPhaseListener {
@@ -1360,28 +1451,32 @@ void navigation_resolves_a_reference_at_computed_scopes() {
   auto& lock = *world.shared.workspaceLock;
   builder.addDocumentPhaseListener(cut);
   lock.write([&](const cursiv::CancellationToken&) {
-    builder.build(documents, {}, buildCancellation.get_token());
+    builder.build(documents, buildCancellation.get_token());
   });
   builder.removeDocumentPhaseListener(cut);
   CHECK(document->state.load() == cursiv::DocumentState::ComputedScopes);
   const auto offset = static_cast<cursiv::TextOffset>(text.find("T g"));
   bool cancelled = false;
-  (void)lock.read([&] {
-    try {
-      (void)world.ws->references->findDeclarations(
-          *document, offset, lookupCancellation.get_token());
-    } catch (const cursiv::OperationCancelled&) {
-      cancelled = true;
-    }
-  });
+  (void)lock.read(
+      [&] {
+        try {
+          (void)world.ws->references->findDeclarations(
+              *document, offset, lookupCancellation.get_token());
+        } catch (const cursiv::OperationCancelled&) {
+          cancelled = true;
+        }
+      },
+      cursiv::kNoCancel);
   CHECK(cancelled);
   customScope->source = nullptr;
-  (void)lock.read([&] {
-    const auto found =
-        world.ws->references->findDeclarations(*document, offset);
-    CHECK(found.targets.size() == 1);
-    CHECK(found.span.begin == offset && found.span.end == offset + 1);
-  });
+  (void)lock.read(
+      [&] {
+        const auto found = world.ws->references->findDeclarations(
+            *document, offset, cursiv::kNoCancel);
+        CHECK(found.targets.size() == 1);
+        CHECK(found.span.begin == offset && found.span.end == offset + 1);
+      },
+      cursiv::kNoCancel);
 }
 
 void unlinking_during_a_visit_drops_the_remaining_targets() {
@@ -1389,7 +1484,7 @@ void unlinking_during_a_visit_drops_the_remaining_targets() {
   cursiv::Document* const document = world.built("SELECT t FROM t, t");
   auto& refs = *document->parseResult.references;
   unsigned visited = 0;
-  refs.visitResolved(document->parseResult.cst(),
+  refs.visitResolved(refs.handles,
                      [&](auto, auto, const cursiv::AstNode&, bool) {
                        ++visited;
                        world.mref->linker->unlink(*document);
@@ -1397,28 +1492,16 @@ void unlinking_during_a_visit_drops_the_remaining_targets() {
   CHECK(visited == 1);
 }
 
-// The grammar knows at compile time that it holds one.
-void the_grammar_confesses_its_multi_reference() {
-  const auto reflection = fmulti::generated::MultiG::createAstReflection();
-  CHECK(static_cast<const cursiv::DefaultAstReflection&>(*reflection)
-            .hasMultiReference());
-}
-
-// `SELECT t FROM t, t`: one written column name, both table items at once.
-void a_declaration_stands_for_its_group(bool declaresMulti) {
-  auto metadata = *fmulti::generated::MultiG::kAst.meta;
-  metadata.anyMultiReference = declaresMulti;
+// A written column can refer to both table items at once.
+void a_declaration_stands_for_its_group() {
   const World world;
-  // Declaration metadata cannot rule out a group formed by incoming references.
-  world.mref->astReflection =
-      std::make_unique<cursiv::DefaultAstReflection>(metadata);
   cursiv::Document* const document = world.built("SELECT t FROM t, t");
   //                                          0123456789012345678
 
   // Caret on the first table item's name: the answer is the whole group,
   // whichever member the caret sat on.
-  const cursiv::Declaration found =
-      world.mref->references->findDeclarations(*document, 14);
+  const cursiv::Declaration found = world.mref->references->findDeclarations(
+      *document, 14, cursiv::kNoCancel);
   CHECK(found.targets.size() == 2);
   if (found.targets.size() != 2) return;
 
@@ -1426,7 +1509,8 @@ void a_declaration_stands_for_its_group(bool declaresMulti) {
   // one written site, in reading order.
   const std::vector<cursiv::ReferenceDescription> rows =
       world.mref->references->findReferences({found.targets.data(), 1},
-                                             {.includeDeclaration = true});
+                                             {.includeDeclaration = true},
+                                             cursiv::kNoCancel);
   CHECK(rows.size() == 3);
   if (rows.size() != 3) return;
   CHECK(rows[0].sourceBegin == 7 && rows[0].multiReference);
@@ -1456,22 +1540,22 @@ void the_group_does_not_leak_into_plain_references() {
 // every other test here takes: each keeps its own group.
 void two_documents_built_together_keep_their_own_group() {
   const World world;
-  auto docA = world.shared.documentFactory->fromString("SELECT t FROM t, t",
-                                                       "file:///a.mref");
-  auto docB = world.shared.documentFactory->fromString("SELECT u FROM u, u, u",
-                                                       "file:///b.mref");
+  auto docA = world.shared.documentFactory->fromString(
+      "SELECT t FROM t, t", "file:///a.mref", cursiv::kNoCancel);
+  auto docB = world.shared.documentFactory->fromString(
+      "SELECT u FROM u, u, u", "file:///b.mref", cursiv::kNoCancel);
   cursiv::Document* const a = docA.get();
   cursiv::Document* const b = docB.get();
   world.shared.documents->addDocument(std::move(docA));
   world.shared.documents->addDocument(std::move(docB));
   cursiv::Document* const set[] = {a, b};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
 
   const cursiv::Declaration foundA =
-      world.mref->references->findDeclarations(*a, 14);
+      world.mref->references->findDeclarations(*a, 14, cursiv::kNoCancel);
   CHECK(foundA.targets.size() == 2);
   const cursiv::Declaration foundB =
-      world.mref->references->findDeclarations(*b, 14);
+      world.mref->references->findDeclarations(*b, 14, cursiv::kNoCancel);
   CHECK(foundB.targets.size() == 3);
 }
 
@@ -1483,11 +1567,12 @@ void a_shared_site_keeps_the_first_target_s_row() {
   for (int i = 0; i < 39; ++i) text += ", t";
   cursiv::Document* const document = world.built(std::move(text));
   const cursiv::Declaration found =
-      world.mref->references->findDeclarations(*document, 7);
+      world.mref->references->findDeclarations(*document, 7, cursiv::kNoCancel);
   CHECK(found.targets.size() == 40);
   if (found.targets.size() != 40) return;
   const std::vector<cursiv::ReferenceDescription> rows =
-      world.mref->references->findReferences(found.targets, {});
+      world.mref->references->findReferences(found.targets, {},
+                                             cursiv::kNoCancel);
   CHECK(rows.size() == 1);
   if (rows.size() != 1) return;
   CHECK(rows[0].sourceBegin == 7);
@@ -1503,12 +1588,12 @@ void a_wide_group_draws_each_declaration_once() {
   for (std::size_t i = 1; i < kMembers; ++i) text += ", t";
   cursiv::Document* const document = world.built(std::move(text));
   const cursiv::Declaration found =
-      world.mref->references->findDeclarations(*document, 7);
+      world.mref->references->findDeclarations(*document, 7, cursiv::kNoCancel);
   CHECK(found.targets.size() == kMembers);
   if (found.targets.size() != kMembers) return;
   const std::vector<cursiv::ReferenceDescription> rows =
-      world.mref->references->findReferences(found.targets,
-                                             {.includeDeclaration = true});
+      world.mref->references->findReferences(
+          found.targets, {.includeDeclaration = true}, cursiv::kNoCancel);
   CHECK(rows.size() == kMembers + 1);
   if (rows.size() != kMembers + 1) return;
   CHECK(rows[0].sourceBegin == 7 && rows[0].multiReference);
@@ -1556,23 +1641,24 @@ void a_group_over_identical_documents_is_drawn_fast() {
   std::vector<cursiv::Document*> set;
   for (std::size_t i = 0; i < kMembers; ++i) {
     auto document = world.shared.documentFactory->fromString(
-        "SELECT x FROM t", "file:///t" + std::to_string(i) + ".mref");
+        "SELECT x FROM t", "file:///t" + std::to_string(i) + ".mref",
+        cursiv::kNoCancel);
     set.push_back(document.get());
     world.shared.documents->addDocument(std::move(document));
   }
   auto consumer = world.shared.documentFactory->fromString(
-      "SELECT t FROM u", "file:///consumer.mref");
+      "SELECT t FROM u", "file:///consumer.mref", cursiv::kNoCancel);
   cursiv::Document* const reader = consumer.get();
   set.push_back(reader);
   world.shared.documents->addDocument(std::move(consumer));
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   const cursiv::Declaration found =
-      world.mref->references->findDeclarations(*reader, 7);
+      world.mref->references->findDeclarations(*reader, 7, cursiv::kNoCancel);
   CHECK(found.targets.size() == kMembers);
   const auto start = std::chrono::steady_clock::now();
   const std::vector<cursiv::ReferenceDescription> rows =
-      world.mref->references->findReferences(found.targets,
-                                             {.includeDeclaration = true});
+      world.mref->references->findReferences(
+          found.targets, {.includeDeclaration = true}, cursiv::kNoCancel);
   CHECK(std::chrono::steady_clock::now() - start < kLimit);
   CHECK(rows.size() == kMembers + 1);
 }
@@ -1600,11 +1686,12 @@ void many_targets_answer_as_each_target_alone() {
        {std::pair{"file:///a.mref", "SELECT t FROM t"},
         std::pair{"file:///b.mref", "SELECT t FROM t, t"},
         std::pair{"file:///e.mref", "SELECT x FROM t, t"}}) {
-    auto document = world.shared.documentFactory->fromString(text, uri);
+    auto document =
+        world.shared.documentFactory->fromString(text, uri, cursiv::kNoCancel);
     set.push_back(document.get());
     world.shared.documents->addDocument(std::move(document));
   }
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   const cursiv::Document& b = *set[1];
 
   const cursiv::DefaultReferences plain(*world.mref);
@@ -1621,20 +1708,23 @@ void many_targets_answer_as_each_target_alone() {
     for (const cursiv::Document* const at : {set[0], set[1]})
       for (const Options& ask : asks) {
         const std::vector<const cursiv::AstNode*> targets =
-            plain.findDeclarations(*at, 7).targets;
+            plain.findDeclarations(*at, 7, cursiv::kNoCancel).targets;
         CHECK(targets.size() == (at == set[0] ? 3U : 4U));
         std::vector<cursiv::ReferenceDescription> alone;
         for (const cursiv::AstNode* const target : targets) {
-          const auto rows = references->findReferences({&target, 1}, ask);
+          const auto rows =
+              references->findReferences({&target, 1}, ask, cursiv::kNoCancel);
           alone.insert(alone.end(), rows.begin(), rows.end());
         }
         std::ranges::stable_sort(alone, {}, site);
         const auto repeats = std::ranges::unique(alone, {}, site);
         alone.erase(repeats.begin(), repeats.end());
-        CHECK(references->findReferences(targets, ask) == alone);
+        CHECK(references->findReferences(targets, ask, cursiv::kNoCancel) ==
+              alone);
       }
-  const std::vector<cursiv::ReferenceDescription> fromB =
-      plain.findReferences(plain.findDeclarations(b, 7).targets, asks[0]);
+  const std::vector<cursiv::ReferenceDescription> fromB = plain.findReferences(
+      plain.findDeclarations(b, 7, cursiv::kNoCancel).targets, asks[0],
+      cursiv::kNoCancel);
   CHECK(fromB.size() == 7 && fromB.front().sourceDocumentId == set[0]->id);
 }
 
@@ -1651,47 +1741,53 @@ void a_multi_reference_tracks_new_global_candidates(bool ignoreCase) {
   constexpr std::string_view kZ = "file:///z.mref";
   const auto buildExport = [&](std::string_view uri, std::string_view name) {
     std::shared_ptr<cursiv::Document> document;
-    world.shared.workspaceLock->write([&](const cursiv::CancellationToken& token) {
-      document = world.shared.documents->createDocument(
-          uri, "SELECT " + std::string(name) + " FROM " + std::string(name), token);
-      cursiv::Document* const changed[] = {document.get()};
-      world.shared.documentBuilder->build(changed, {}, token);
-    });
+    world.shared.workspaceLock->write(
+        [&](const cursiv::CancellationToken& token) {
+          document = world.shared.documents->createDocument(
+              uri, "SELECT " + std::string(name) + " FROM " + std::string(name),
+              token);
+          cursiv::Document* const changed[] = {document.get()};
+          world.shared.documentBuilder->build(changed, token);
+        });
     return document;
   };
 
   (void)buildExport(kB, "Shared");
   std::shared_ptr<cursiv::Document> consumer;
-  world.shared.workspaceLock->write([&](const cursiv::CancellationToken& token) {
-    consumer = world.shared.documents->createDocument(
-        kC, ignoreCase ? "SELECT sHaReD FROM Local" : "SELECT Shared FROM Local",
-        token);
-    cursiv::Document* const changed[] = {consumer.get()};
-    world.shared.documentBuilder->build(changed, {}, token);
-  });
+  world.shared.workspaceLock->write(
+      [&](const cursiv::CancellationToken& token) {
+        consumer = world.shared.documents->createDocument(
+            kC,
+            ignoreCase ? "SELECT sHaReD FROM Local"
+                       : "SELECT Shared FROM Local",
+            token);
+        cursiv::Document* const changed[] = {consumer.get()};
+        world.shared.documentBuilder->build(changed, token);
+      });
   const auto* root = consumer->parseResult.value;
   const auto revision = consumer->buildRevision;
   const auto expectTargets =
       [&](std::initializer_list<std::string_view> expected) {
-    CHECK(consumer->parseResult.value == root);
-    CHECK(consumer->buildRevision == revision);
-    CHECK(consumer->state.load() == cursiv::DocumentState::Validated);
-    CHECK(!consumer->hasLinkingErrors());
-    const auto* model = consumer->parseResult.valueAs<fmulti::ast::Model>();
-    CHECK(model != nullptr && model->query != nullptr &&
-          model->query->pick != nullptr);
-    if (model == nullptr || model->query == nullptr || model->query->pick == nullptr)
-      return;
-    const auto& reference = model->query->pick->name;
-    std::vector<std::string_view> actual;
-    for (std::size_t i = 0; i < reference.size(); ++i) {
-      const auto* target = reference.get(i);
-      CHECK(target != nullptr && target->getDocument() != nullptr);
-      if (target != nullptr && target->getDocument() != nullptr)
-        actual.push_back(target->getDocument()->uri);
-    }
-    CHECK(actual == std::vector<std::string_view>(expected));
-  };
+        CHECK(consumer->parseResult.value == root);
+        CHECK(consumer->buildRevision == revision);
+        CHECK(consumer->state.load() == cursiv::DocumentState::Validated);
+        CHECK(!consumer->hasLinkingErrors());
+        const auto* model = consumer->parseResult.valueAs<fmulti::ast::Model>();
+        CHECK(model != nullptr && model->query != nullptr &&
+              model->query->pick != nullptr);
+        if (model == nullptr || model->query == nullptr ||
+            model->query->pick == nullptr)
+          return;
+        const auto& reference = model->query->pick->name;
+        std::vector<std::string_view> actual;
+        for (std::size_t i = 0; i < reference.size(); ++i) {
+          const auto* target = reference.get(i);
+          CHECK(target != nullptr && target->getDocument() != nullptr);
+          if (target != nullptr && target->getDocument() != nullptr)
+            actual.push_back(target->getDocument()->uri);
+        }
+        CHECK(actual == std::vector<std::string_view>(expected));
+      };
   expectTargets({kB});
 
   const auto a = buildExport(kA, ignoreCase ? "SHARED" : "Shared");
@@ -1699,10 +1795,11 @@ void a_multi_reference_tracks_new_global_candidates(bool ignoreCase) {
   (void)buildExport(kZ, ignoreCase ? "shared" : "Shared");
   expectTargets({kA, kB, kZ});
 
-  world.shared.workspaceLock->write([&](const cursiv::CancellationToken& token) {
-    const std::string_view deleted[] = {kA};
-    world.shared.documentBuilder->update({}, deleted, token);
-  });
+  world.shared.workspaceLock->write(
+      [&](const cursiv::CancellationToken& token) {
+        const std::string_view deleted[] = {kA};
+        world.shared.documentBuilder->update({}, deleted, token);
+      });
   CHECK(!world.shared.documents->hasDocument(kA));
   expectTargets({kB, kZ});
 
@@ -1740,8 +1837,8 @@ void a_throwing_provider_stays_on_its_multi_reference(bool failedFirst) {
   PeekingMultiProvider* const peeking = provider.get();
   world.mref->scopeProvider = std::move(provider);
   const auto add = [&](std::string text, std::string uri) {
-    auto document = world.shared.documentFactory->fromString(std::move(text),
-                                                             std::move(uri));
+    auto document = world.shared.documentFactory->fromString(
+        std::move(text), std::move(uri), cursiv::kNoCancel);
     cursiv::Document* const raw = document.get();
     world.shared.documents->addDocument(std::move(document));
     return raw;
@@ -1759,7 +1856,7 @@ void a_throwing_provider_stays_on_its_multi_reference(bool failedFirst) {
   if (failedFirst) std::ranges::reverse(order);
   world.shared.workspaceLock->write(
       [&](const cursiv::CancellationToken& token) {
-        world.shared.documentBuilder->build(order, {}, token);
+        world.shared.documentBuilder->build(order, token);
       });
 
   CHECK(good->state.load() == cursiv::DocumentState::Validated);
@@ -1840,8 +1937,8 @@ void two_nodes_on_one_record_are_two_targets() {
   const cursiv::AstNode* const declared[] = {outer, inner};
   for (const cursiv::AstNode* const node : declared) {
     const std::vector<cursiv::ReferenceDescription> rows =
-        srm->references->findReferences({&node, 1},
-                                        {.includeDeclaration = true});
+        srm->references->findReferences(
+            {&node, 1}, {.includeDeclaration = true}, cursiv::kNoCancel);
     CHECK(rows.size() == 2);
     if (rows.size() != 2) continue;
     CHECK(rows[0].sourceBegin == 0 && rows[0].sourceEnd == 4);
@@ -1861,8 +1958,8 @@ void a_reference_before_any_node_reads_from_the_root() {
   const cursiv::Document* const document =
       world.built("file:///root.srm", "same;same");
   cursiv::NextFeature next;
-  next.property = "target";
-  next.type = &cursiv::kAstTypeTag<tsr::Use>;
+  next.property = srm->astReflection->referenceProperty(
+      &cursiv::kAstTypeTag<tsr::Use>, "target");
   next.entered = true;
   cursiv::AstNodePtr entered;
   const std::optional<cursiv::ReferenceInfo> info =
@@ -1899,8 +1996,10 @@ void a_reference_to_one_node_of_a_record_is_not_the_others() {
   };
   const cursiv::AstNode* const inner[] = {model->pair->child};
   const cursiv::AstNode* const outer[] = {model->pair};
-  CHECK(only(srm->references->findReferences(inner, {}), *a));
-  CHECK(only(srm->references->findReferences(outer, {}), *b));
+  CHECK(
+      only(srm->references->findReferences(inner, {}, cursiv::kNoCancel), *a));
+  CHECK(
+      only(srm->references->findReferences(outer, {}, cursiv::kNoCancel), *b));
 }
 
 // A window's visit is the whole table's, kept to the names that touch it, in
@@ -1914,7 +2013,7 @@ void a_window_visits_what_touches_it(const cursiv::Document& document) {
   const auto size = static_cast<cursiv::TextOffset>(cst.text().size());
   std::size_t wrong = 0;
   std::size_t held = 0;
-  for (const cursiv::TextOffset width : {0U, 4U})
+  for (const cursiv::TextOffset width : {0U, 4U, size})
     for (cursiv::TextOffset from = 0; from <= size; ++from) {
       const cursiv::TextOffset to = std::min(from + width, size);
       Seen whole;
@@ -1923,7 +2022,7 @@ void a_window_visits_what_touches_it(const cursiv::Document& document) {
                                       cursiv::TextOffset end) {
         return begin <= to && end >= from;
       };
-      table.visitResolved(cst,
+      table.visitResolved(table.handles,
                           [&](cursiv::TextOffset begin, cursiv::TextOffset end,
                               const cursiv::AstNode& target, bool) {
                             if (touches(begin, end))
@@ -1931,17 +2030,17 @@ void a_window_visits_what_touches_it(const cursiv::Document& document) {
                           });
       // A failure whose name is gone is drawn at 0..0 and touches no window.
       table.visitUnresolved(
-          cst, [&](cursiv::RefState, cursiv::TextOffset begin,
-                   cursiv::TextOffset end, const cursiv::ReferenceInfo& site) {
+          [&](cursiv::LinkingErrorKind, cursiv::TextOffset begin,
+              cursiv::TextOffset end, const cursiv::ReferenceInfo& site) {
             if (end != 0 && touches(begin, end))
               whole.emplace_back(false, begin, end, site.container);
           });
       table.visitIn(
-          cst, from, to,
+          from, to,
           [&](cursiv::TextOffset begin, cursiv::TextOffset end,
               const cursiv::AstNode& target,
               bool) { in.emplace_back(true, begin, end, &target); },
-          [&](cursiv::RefState, cursiv::TextOffset begin,
+          [&](cursiv::LinkingErrorKind, cursiv::TextOffset begin,
               cursiv::TextOffset end, const cursiv::ReferenceInfo& site) {
             in.emplace_back(false, begin, end, site.container);
           });
@@ -1960,6 +2059,31 @@ void every_window_visits_what_touches_it() {
   auto& handles = twice->parseResult.references->handles;
   handles.push_back(handles.front());
   a_window_visits_what_touches_it(*twice);
+
+  // The index was built before the parser mapped the name back to its source.
+  constexpr std::string_view source = "SELECT expanded FROM t, t";
+  auto translation = std::make_unique<cursiv::SourceTranslation>(source);
+  translation->replace(7, 15, "t");
+  translation->finish();
+  CHECK(translation->text() == twice->parseResult.cst().text());
+  twice->parseResult.bindTranslation(source, std::move(translation));
+  a_window_visits_what_touches_it(*twice);
+  // The name is reported where the document spells it.
+  std::vector<std::pair<cursiv::TextOffset, cursiv::TextOffset>> names;
+  const auto note = [&](cursiv::TextOffset begin, cursiv::TextOffset end) {
+    names.emplace_back(begin, end);
+  };
+  const cursiv::DocumentReferences& table = *twice->parseResult.references;
+  table.visitResolved(table.handles,
+                      [&](cursiv::TextOffset begin, cursiv::TextOffset end,
+                          const cursiv::AstNode&, bool) { note(begin, end); });
+  table.visitUnresolved(
+      [&](cursiv::LinkingErrorKind, cursiv::TextOffset begin,
+          cursiv::TextOffset end,
+          const cursiv::ReferenceInfo&) { note(begin, end); });
+  CHECK(!names.empty() && std::ranges::all_of(names, [](const auto& name) {
+    return name == std::pair<cursiv::TextOffset, cursiv::TextOffset>{7, 15};
+  }));
   a_window_visits_what_touches_it(
       *support::built(world.shared, "file:///x.mref", "SELECT x FROM t, u"));
 
@@ -1969,7 +2093,7 @@ void every_window_visits_what_touches_it() {
         "entity E { f : T g : } datatype T entity F extends { h : T }"}) {
     const linker::World workspace;
     const auto document = workspace.scoped(text);
-    workspace.ws->linker->link(*document);
+    workspace.ws->linker->link(*document, cursiv::kNoCancel);
     a_window_visits_what_touches_it(*document);
   }
 
@@ -1991,14 +2115,14 @@ void every_window_visits_what_touches_it() {
 
 void run() {
   unlinking_during_a_visit_drops_the_remaining_targets();
-  the_grammar_confesses_its_multi_reference();
   an_unresolved_reference_names_every_type_it_accepts();
+  reading_a_multi_reference_before_scopes_keeps_it_pending();
+  a_single_child_accepts_no_index();
   navigation_uses_the_documents_language_id();
   a_group_is_its_own_sites_targets();
   a_failed_name_inside_a_resolved_one_keeps_the_caret();
   navigation_resolves_a_reference_at_computed_scopes();
-  a_declaration_stands_for_its_group(true);
-  a_declaration_stands_for_its_group(false);
+  a_declaration_stands_for_its_group();
   the_group_does_not_leak_into_plain_references();
   two_documents_built_together_keep_their_own_group();
   a_shared_site_keeps_the_first_target_s_row();
@@ -2027,8 +2151,8 @@ struct World : support::CoreWorkspace {
   // Stored, because a description names its document by id and the store
   // gives the id: an unmanaged document describes nothing resolvable.
   std::shared_ptr<cursiv::Document> parse(std::string text) const {
-    auto document = shared.documentFactory->fromString(std::move(text),
-                                                       "file:///w/a.ws");
+    auto document = shared.documentFactory->fromString(
+        std::move(text), "file:///w/a.ws", cursiv::kNoCancel);
     shared.documents->addDocument(document);
     return document;
   }
@@ -2046,8 +2170,8 @@ void exported_symbols_are_the_top_level_ones() {
   const World world;
   const auto document =
       world.parse("datatype String\nentity Person { age : String }\n");
-  const auto exported =
-      world.ws->scopeComputation->collectExportedSymbols(*document);
+  const auto exported = world.ws->scopeComputation->collectExportedSymbols(
+      *document, cursiv::kNoCancel);
 
   CHECK(has(exported, "String"));
   CHECK(has(exported, "Person"));
@@ -2070,18 +2194,19 @@ void local_symbols_are_bound_to_their_container() {
   const auto document = world.parse(
       "datatype String\nentity Person { age : String name2 : String }\n");
   const cursiv::LocalSymbols symbols =
-      world.ws->scopeComputation->collectLocalSymbols(*document);
+      world.ws->scopeComputation->collectLocalSymbols(*document,
+                                                      cursiv::kNoCancel);
 
   CHECK(!symbols.empty());
   const cursiv::AstNode* const root = document->parseResult.value;
   // One name's entries at one container, through the built name table.
   const auto at = [&](const cursiv::AstNode* container, std::string_view name) {
     std::vector<const cursiv::AstNodeDescription*> found;
-    symbols.find(container, name, cursiv::LocalSymbols::hashName(name))
-        .forEach([&](const cursiv::AstNodeDescription& entry) {
-          found.push_back(&entry);
-          return true;
-        });
+    symbols.visitNamed(container, {name, false},
+                       [&](const cursiv::AstNodeDescription& entry) {
+                         found.push_back(&entry);
+                         return true;
+                       });
     return found;
   };
 
@@ -2104,9 +2229,40 @@ void local_symbols_are_bound_to_their_container() {
 void an_empty_document_derives_nothing() {
   const World world;
   const auto document = world.parse("");
-  CHECK(world.ws->scopeComputation->collectLocalSymbols(*document).empty());
+  CHECK(world.ws->scopeComputation
+            ->collectLocalSymbols(*document, cursiv::kNoCancel)
+            .empty());
   // The root itself is unnamed, so even the export list is empty.
-  CHECK(world.ws->scopeComputation->collectExportedSymbols(*document).empty());
+  CHECK(world.ws->scopeComputation
+            ->collectExportedSymbols(*document, cursiv::kNoCancel)
+            .empty());
+}
+
+// A large document is collected in runs of nodes, on workers when there are
+// some: each container still lists its symbols in node order.
+void a_split_collection_keeps_node_order() {
+  World world;
+  std::string text = "datatype String\n";
+  for (int i = 0; i < 6000; ++i)
+    text += "entity E" + std::to_string(i) + " { a : String b : String }\n";
+  const auto document = world.parse(std::move(text));
+  const auto nodes = document->parseResult.nodes();
+  CHECK(nodes.size() > 3 * 4096);
+  std::unordered_map<const cursiv::AstNode*, std::size_t> rank;
+  for (std::size_t i = 0; i < nodes.size(); ++i) rank[nodes[i]] = i;
+  for (const std::size_t workers : {0, 3}) {
+    world.shared.taskScheduler =
+        std::make_unique<cursiv::TaskScheduler>(workers);
+    const cursiv::LocalSymbols symbols =
+        world.ws->scopeComputation->collectLocalSymbols(*document,
+                                                        cursiv::kNoCancel);
+    CHECK(symbols.size() == 6001 + 6000 * 2);
+    for (const cursiv::AstNode* const node : nodes) {
+      const auto entries = symbols.forContainer(node);
+      for (std::size_t i = 1; i < entries.size(); ++i)
+        CHECK(rank.at(entries[i - 1].node) < rank.at(entries[i].node));
+    }
+  }
 }
 
 void a_cancelled_walk_stops() {
@@ -2132,6 +2288,7 @@ void run() {
   exported_symbols_are_the_top_level_ones();
   local_symbols_are_bound_to_their_container();
   an_empty_document_derives_nothing();
+  a_split_collection_keeps_node_order();
   a_cancelled_walk_stops();
 }
 
@@ -2146,11 +2303,11 @@ namespace {
 struct World : support::CoreWorkspace {
   // A document taken to `ComputedScopes`, which is what a scope provider needs.
   std::shared_ptr<cursiv::Document> scoped(std::string text) const {
-    auto document =
-        shared.documentFactory->fromString(std::move(text), "file:///w/a.ws");
+    auto document = shared.documentFactory->fromString(
+        std::move(text), "file:///w/a.ws", cursiv::kNoCancel);
     shared.documents->addDocument(document);
     document->localSymbols =
-        ws->scopeComputation->collectLocalSymbols(*document);
+        ws->scopeComputation->collectLocalSymbols(*document, cursiv::kNoCancel);
     document->state = cursiv::DocumentState::ComputedScopes;
     return document;
   }
@@ -2168,9 +2325,8 @@ struct World : support::CoreWorkspace {
 
 cursiv::ReferenceInfo site(const cursiv::Document& document,
                            std::size_t which = 0) {
-  const auto reflection = ws::generated::Workspace::createAstReflection();
-  return static_cast<cursiv::DefaultAstReflection&>(*reflection)
-      .referenceInfo(document.parseResult.references->handles[which]);
+  return ws::generated::Workspace::kAst.meta->referenceInfo(
+      document.parseResult.references->handles[which]);
 }
 
 void a_site_describes_itself_without_a_name() {
@@ -2179,11 +2335,11 @@ void a_site_describes_itself_without_a_name() {
       world.scoped("datatype String\nentity Person { age : String }\n");
   CHECK(!document->parseResult.references->handles.empty());
 
-  const cursiv::ReferenceInfo context = site(*document);
+  auto context = site(*document);
+  context.referenceText = {};
   CHECK(context.container != nullptr);
-  CHECK(context.property == "type");
+  CHECK(context.propertyName() == "type");
   CHECK(!context.index.has_value());
-  CHECK(context.reference != cursiv::kNoReference);
 
   const cursiv::AstNodeDescription* const found =
       world.ws->scopeProvider->getScopeEntry(context, "String");
@@ -2192,43 +2348,18 @@ void a_site_describes_itself_without_a_name() {
   CHECK(found->node != nullptr);
 }
 
-// The same site, many prefixes, which is what completion does, and
-// why the name is not part of the site. A site's index is the key to
-// everything the grammar knows about the member.
-void a_site_index_says_what_the_member_is() {
+void the_site_supplies_its_own_type_filter() {
   const World world;
   const auto document =
       world.scoped("datatype String\nentity Person { age : String }\n");
   const cursiv::ReferenceInfo context = site(*document);
-  const auto& reflection = static_cast<const cursiv::DefaultAstReflection&>(
-      *world.ws->astReflection);
-
-  // `Feature::type` is a single `reference<Type>`, not a multi one.
-  CHECK(!reflection.isMultiReference(context.reference));
-
-  // What it declares: one type, `Type` -- the base both families derive from.
-  const std::span<const std::uint16_t> targets =
-      reflection.referenceTargets(context.reference);
-  CHECK(targets.size() == 1);
-  CHECK(reflection.typeTagOf(targets.front()) != nullptr);
-
-  // What it accepts resolves the subtypes: a DataType and an Entity both pass,
-  // and a Feature does not.
-  const std::span<const std::uint64_t> accepts =
-      reflection.referenceAccepts(context.reference);
-  const auto indexOf = [&](const cursiv::AstTypeTag* tag) {
-    return reflection.typeIndexOf(tag);
-  };
-  CHECK(cursiv::AstReflection::accepts(
-      accepts, indexOf(&cursiv::kAstTypeTag<ws::ast::DataType>)));
-  CHECK(cursiv::AstReflection::accepts(
-      accepts, indexOf(&cursiv::kAstTypeTag<ws::ast::Entity>)));
-  CHECK(!cursiv::AstReflection::accepts(
-      accepts, indexOf(&cursiv::kAstTypeTag<ws::ast::Feature>)));
-
-  // And nothing at all is a site that filters nothing.
-  CHECK(cursiv::AstReflection::accepts(
-      reflection.referenceAccepts(cursiv::kNoReference), 0));
+  const auto filter = context.filter();
+  CHECK(filter.types.size() == 1);
+  CHECK(filter.types.front() == &cursiv::kAstTypeTag<ws::ast::Type>);
+  CHECK(filter.accepts(&cursiv::kAstTypeTag<ws::ast::DataType>));
+  CHECK(filter.accepts(&cursiv::kAstTypeTag<ws::ast::Entity>));
+  CHECK(!filter.accepts(&cursiv::kAstTypeTag<ws::ast::Feature>));
+  CHECK(cursiv::ReferenceInfo{}.filter().accepts(nullptr));
 }
 
 void one_site_answers_many_names() {
@@ -2243,23 +2374,18 @@ void one_site_answers_many_names() {
   CHECK(world.ws->scopeProvider->getScopeEntry(context, "") == nullptr);
 }
 
-// A site stated by hand: a container, the member's type. Nothing of the engine.
+// A completion knows the container and the property before it has a name.
 void a_site_can_be_filled_by_hand() {
   const World world;
   const auto document =
       world.scoped("datatype String\nentity Person { age : String }\n");
   const cursiv::ReferenceInfo real = site(*document);
 
-  // A caller holding only the member's type asks the reflection for its row --
-  // the one lookup, done once.
   cursiv::ReferenceInfo typed;
   typed.container = real.container;
-  typed.property = "type";
-  typed.reference =
-      static_cast<const cursiv::DefaultAstReflection&>(*world.ws->astReflection)
-          .referenceIndexOf(
-              &cursiv::kAstTypeTag<cursiv::reference<ws::ast::Type>>);
-  CHECK(typed.reference == real.reference);
+  typed.property =
+      world.ws->astReflection->referenceProperty(typed.container->type, "type");
+  CHECK(typed.property == real.property);
   CHECK(world.ws->scopeProvider->getScopeEntry(typed, "String") != nullptr);
   CHECK(!world.visible(typed).empty());
 }
@@ -2273,15 +2399,8 @@ void the_whole_candidate_set_is_honoured() {
   CHECK(document->parseResult.references->handles.size() == 2);
 
   for (std::size_t i = 0; i < 2; ++i) {
-    const cursiv::detail::RefHandle& handle =
-        document->parseResult.references->handles[i];
-    const cursiv::ReferenceInfo context = site(*document, i);
-    const std::string_view text =
-        static_cast<const cursiv::DefaultAstReflection&>(
-            *world.ws->astReflection)
-            .metaData()
-            .refOps[handle.field]
-            .text(*handle.owner, handle.index);
+    const auto context = site(*document, i);
+    const auto text = context.referenceText;
     const cursiv::AstNodeDescription* const found =
         world.ws->scopeProvider->getScopeEntry(context, text);
     CHECK(found != nullptr);
@@ -2312,7 +2431,7 @@ void the_walk_goes_from_the_site_outwards() {
   const auto document =
       world.scoped("datatype String\nentity E { String : String }\n");
   cursiv::ReferenceInfo context = site(*document);
-  context.reference = cursiv::kNoReference;  // an unfiltered enumeration
+  context.property = nullptr;  // an unfiltered enumeration
 
   const std::vector<std::string> names = world.visible(context);
   CHECK(names.size() == 3);
@@ -2329,7 +2448,7 @@ void a_visitor_can_stop_the_walk() {
   const auto document =
       world.scoped("datatype String\nentity Person { age : String }\n");
   cursiv::ReferenceInfo context = site(*document);
-  context.reference = cursiv::kNoReference;
+  context.property = nullptr;
 
   std::size_t seen = 0;
   const bool ranToEnd = world.ws->scopeProvider->visitScopeEntries(
@@ -2439,13 +2558,95 @@ void the_named_visit_leads_with_the_entry() {
       context, "", [](const cursiv::AstNodeDescription&) { return false; }));
 }
 
+void one_visibility_rule_filters_all_scope_queries() {
+  struct Visible final : cursiv::DefaultScopeProvider {
+    using DefaultScopeProvider::DefaultScopeProvider;
+    cursiv::DocumentId allowed = cursiv::kNoDocument;
+    bool isVisible(const cursiv::ReferenceInfo&,
+                   const cursiv::AstNodeDescription& entry) const override {
+      return entry.documentId == allowed;
+    }
+  };
+  const World world;
+  const auto local = world.scoped("datatype T entity E { f : T }");
+  const auto hidden = world.shared.documents->createDocument(
+      "file:///a.ws", "datatype T", cursiv::kNoCancel);
+  const auto shown = world.shared.documents->createDocument(
+      "file:///b.ws", "datatype T", cursiv::kNoCancel);
+  world.shared.indexManager->updateContent(*hidden, cursiv::kNoCancel);
+  world.shared.indexManager->updateContent(*shown, cursiv::kNoCancel);
+
+  Visible provider(*world.ws);
+  provider.allowed = shown->id;
+  const auto context = site(*local);
+  const auto* winner = provider.getScopeEntry(context, "T");
+  CHECK(winner != nullptr && winner->documentId == shown->id);
+  unsigned visits = 0;
+  const auto count = [&](const cursiv::AstNodeDescription& entry) {
+    CHECK(&entry == winner);
+    ++visits;
+    return true;
+  };
+  CHECK(provider.visitScopeEntries(context, "T", count));
+  CHECK(visits == 1);
+  CHECK(provider.visitScopeEntries(context, count));
+  CHECK(visits == 2);
+}
+
+void global_aliases_keep_local_precedence_and_track_the_indexed_name() {
+  struct Alias final : cursiv::DefaultScopeProvider {
+    using DefaultScopeProvider::DefaultScopeProvider;
+    bool visitGlobalScope(
+        const cursiv::ReferenceInfo& context, const cursiv::NameQuery& query,
+        cursiv::FunctionRef<bool(const cursiv::AstNodeDescription&)> visit)
+        const override {
+      if (query.name == "T")
+        return DefaultScopeProvider::visitGlobalScope(context, {"Target", true},
+                                                      visit);
+      return DefaultScopeProvider::visitGlobalScope(context, query, visit);
+    }
+  };
+  const World world;
+  const auto local = world.scoped("datatype T entity E { f : T }");
+  const auto global = world.shared.documents->createDocument(
+      "file:///b.ws", "datatype Target", cursiv::kNoCancel);
+  world.shared.indexManager->updateContent(*global, cursiv::kNoCancel);
+  const auto context = site(*local);
+  Alias provider(*world.ws);
+  auto& imported = local->parseResult.references->importedNames;
+  const auto* first = provider.getScopeEntry(context, "T");
+  CHECK(first && first->documentId == local->id);
+  CHECK(imported.snapshot().empty());
+  std::vector<std::string_view> names;
+  const auto collect = [&](const cursiv::AstNodeDescription& entry) {
+    names.push_back(entry.name);
+    return true;
+  };
+  CHECK(provider.visitScopeEntries(context, "T", collect));
+  CHECK((names == std::vector<std::string_view>{"T", "Target"}));
+  CHECK(imported.snapshot() == std::vector{cursiv::foldedHash("Target")});
+  names.clear();
+  CHECK(provider.visitScopeEntries(context, collect));
+  CHECK(std::ranges::count(names, "Target") == 1);
+
+  const auto use = world.shared.documents->createDocument(
+      "file:///use.ws", "entity Other { f : T }", cursiv::kNoCancel);
+  const auto other = site(*use);
+  const auto* target = provider.getScopeEntry(other, "T");
+  CHECK(target && target->documentId == global->id);
+  CHECK(!provider.visitScopeEntries(
+      other, "T", [](const cursiv::AstNodeDescription&) { return false; }));
+  CHECK(other.propertyName() == "type");
+  CHECK(cursiv::ReferenceInfo{}.propertyName().empty());
+}
+
 // Asked without a name, the provider enumerates: what the site spells is a
 // fact about the text, not a filter, which would hide every other completion.
 void a_lookup_without_a_name_ignores_what_the_site_spells() {
   const World world;
   const auto document = world.scoped(
       "datatype String\ndatatype Number\nentity Person { age : String }\n");
-  world.shared.indexManager->updateContent(*document);
+  world.shared.indexManager->updateContent(*document, cursiv::kNoCancel);
 
   cursiv::ReferenceInfo context = site(*document);
   context.referenceText = "String";
@@ -2460,7 +2661,7 @@ void a_lookup_without_a_name_ignores_what_the_site_spells() {
 
 void run() {
   a_site_describes_itself_without_a_name();
-  a_site_index_says_what_the_member_is();
+  the_site_supplies_its_own_type_filter();
   one_site_answers_many_names();
   a_site_can_be_filled_by_hand();
   the_whole_candidate_set_is_honoured();
@@ -2473,6 +2674,8 @@ void run() {
   shadowing_respects_the_policy();
   an_exact_name_passes_a_folded_homonym();
   the_named_visit_leads_with_the_entry();
+  one_visibility_rule_filters_all_scope_queries();
+  global_aliases_keep_local_precedence_and_track_the_indexed_name();
   a_lookup_without_a_name_ignores_what_the_site_spells();
 }
 

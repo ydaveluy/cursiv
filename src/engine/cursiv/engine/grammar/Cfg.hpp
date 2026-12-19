@@ -27,7 +27,9 @@ inline constexpr std::uint32_t kNone = ~std::uint32_t{0};
 using Symbol = std::uint32_t;
 inline constexpr Symbol kNonterminal = 0x80000000u;
 constexpr bool is_terminal(Symbol s) { return s < kNonterminal; }
-constexpr Symbol nonterminal(std::uint32_t index) { return kNonterminal | index; }
+constexpr Symbol nonterminal(std::uint32_t index) {
+  return kNonterminal | index;
+}
 constexpr std::uint32_t index_of(Symbol s) { return s & ~kNonterminal; }
 
 struct Terminal {
@@ -89,14 +91,17 @@ struct Test {
   // Makes the test hold where it failed: a gap test negates its gap, any other
   // its token or condition.
   void negate() {
-    if (gap == Gap::any) unless = !unless;
-    else gapUnless = !gapUnless;
+    if (gap == Gap::any)
+      unless = !unless;
+    else
+      gapUnless = !gapUnless;
   }
 };
 
 struct Production {
   std::uint32_t lhs = 0;
-  // The declaring rule and innermost written alternative, for generator diagnostics.
+  // The declaring rule and innermost written alternative, for generator
+  // diagnostics.
   std::uint32_t rule = kNone;
   std::uint32_t alternative = 0;
   std::vector<Symbol> rhs;
@@ -107,7 +112,8 @@ struct Production {
   // reduced wherever its symbols are read. The end of input written after a
   // production is such a test.
   std::vector<Test> tests;
-  // One-based index of the conditions checked at the opening of this left recursion.
+  // One-based index of the conditions checked at the opening of this left
+  // recursion.
   std::uint32_t opening = 0;
   bool capture = false;
   // Per place before a symbol or at the end, ascending, the terminals the
@@ -125,14 +131,16 @@ struct Production {
   // on tokens they read again: the parse reads none of them there.
   [[nodiscard]] bool testedOnly() const {
     return !tests.empty() && std::ranges::all_of(tests, [](const Test& test) {
-             return !test.unless && !test.ahead.empty();
-           });
+      return !test.unless && !test.ahead.empty();
+    });
   }
   // Whether conditions alone test it: they read the text in their own mode,
   // not as the state reads the token in hand.
   [[nodiscard]] bool conditionedOnly() const {
-    return opening == 0 && !tests.empty() && std::ranges::all_of(tests, [](const Test& test) {
-             return test.condition != 0 && test.ahead.empty() && test.gap == Test::Gap::any;
+    return opening == 0 && !tests.empty() &&
+           std::ranges::all_of(tests, [](const Test& test) {
+             return test.condition != 0 && test.ahead.empty() &&
+                    test.gap == Test::Gap::any;
            });
   }
   // Whether its test `test` reads the text of the token in hand, not only
@@ -143,8 +151,10 @@ struct Production {
   // Whether the token in hand may fail its tests: each asks more than the
   // state's actions do, the token's text, its gap or a condition.
   [[nodiscard]] bool checks() const {
-    return opening != 0 || (!tests.empty() && std::ranges::all_of(tests, [&](const Test& test) {
-             return readsText(test) || test.gap != Test::Gap::any || test.condition != 0;
+    return opening != 0 ||
+           (!tests.empty() && std::ranges::all_of(tests, [&](const Test& test) {
+             return readsText(test) || test.gap != Test::Gap::any ||
+                    test.condition != 0;
            }));
   }
   // The trivia scope it was written in: what stands between its symbols;
@@ -155,9 +165,11 @@ struct Production {
     return scopes.empty() ? region : scopes[at];
   }
   // First position of the suffix made entirely of the given nonterminals.
-  [[nodiscard]] std::uint32_t nullableSuffix(const std::vector<bool>& nullable) const {
+  [[nodiscard]] std::uint32_t nullableSuffix(
+      const std::vector<bool>& nullable) const {
     auto at = rhs.size();
-    while (at && !is_terminal(rhs[at - 1]) && nullable[index_of(rhs[at - 1])]) --at;
+    while (at && !is_terminal(rhs[at - 1]) && nullable[index_of(rhs[at - 1])])
+      --at;
     return static_cast<std::uint32_t>(at);
   }
   // Its place among the productions of its nonterminal, or of its fold, where
@@ -195,7 +207,7 @@ struct Production {
 struct Region {
   std::vector<std::uint16_t> ignored;
   std::vector<std::uint16_t> hidden;
-  std::uint16_t end = kEndOfInput;
+  std::uint16_t end = kEndOfInput, host = kNoToken;
   std::uint32_t grammar = kNone;
   // For a scope that wraps a nest, what keeps it apart from the gaps it wraps:
   // the first scope read as the one it is written in, or the scope of its
@@ -234,7 +246,8 @@ struct Infix {
   std::vector<Level> levels;
   // A node against the ascending levels a token begins: whether it reduces
   // before an operator, and whether one may follow. A postfix keeps both.
-  [[nodiscard]] std::pair<bool, bool> order(std::uint32_t l, const auto& met) const {
+  [[nodiscard]] std::pair<bool, bool> order(std::uint32_t l,
+                                            const auto& met) const {
     const Association group = levels[l].group;
     if (group == Association::Postfix) return {true, true};
     if (std::ranges::empty(met)) return {false, false};
@@ -274,18 +287,23 @@ struct Cfg {
   // Whether a token other than its scope's end may follow a production.
   [[nodiscard]] bool allowsFollowingToken(const Production& q) const {
     const auto end = regions[q.region].end;
-    return q.tests.empty() || std::ranges::any_of(q.tests, [&](const Test& test) {
-      return test.unless || test.ahead.size() != 1 || test.ahead.front() != end;
-    });
+    return q.tests.empty() ||
+           std::ranges::any_of(q.tests, [&](const Test& test) {
+             return test.unless || test.ahead.size() != 1 ||
+                    test.ahead.front() != end;
+           });
   }
-  // Nonterminals that can read nothing, optionally before a token other than the scope's end.
+  // Nonterminals that can read nothing, optionally before a token other than
+  // the scope's end.
   [[nodiscard]] std::vector<bool> nullable(bool beforeToken = false) const {
     std::vector<bool> blank(nonterminals, false);
     std::vector<std::uint32_t> waits(productions.size(), kNone), work;
     std::vector<std::vector<std::uint32_t>> within(nonterminals);
     for (std::uint32_t p = 0; p < productions.size(); ++p) {
       const Production& q = productions[p];
-      if ((beforeToken && !allowsFollowingToken(q)) || std::ranges::any_of(q.rhs, is_terminal)) continue;
+      if ((beforeToken && !allowsFollowingToken(q)) ||
+          std::ranges::any_of(q.rhs, is_terminal))
+        continue;
       waits[p] = static_cast<std::uint32_t>(q.rhs.size());
       for (const Symbol s : q.rhs) within[index_of(s)].push_back(p);
       if (q.rhs.empty() && !blank[q.lhs]) {
@@ -353,10 +371,15 @@ struct Cfg {
     conditions.push_back(static_cast<std::uint32_t>(productions.size() - 1));
     return static_cast<std::uint32_t>(conditions.size());
   }
-  // Per guarded reduction, its true markers and their depths below the left operand.
-  struct Opening { std::uint32_t mark, depth; bool writes; };
+  // Per guarded reduction, its true markers and their depths below the left
+  // operand.
+  struct Opening {
+    std::uint32_t mark, depth;
+    bool writes;
+  };
   std::vector<std::vector<Opening>> openings;
-  // The children a reduction writes when empty prefixes are held at the opening.
+  // The children a reduction writes when empty prefixes are held at the
+  // opening.
   struct RecordInputs {
     std::uint32_t production;
     std::vector<Symbol> rhs;
@@ -393,8 +416,9 @@ struct Cfg {
 
   // `entry`, which may be none, then `action`.
   std::uint32_t extended(std::uint32_t entry, std::uint16_t action) {
-    const auto [it, fresh] = _entries.try_emplace(std::uint64_t{entry} << 16 | action,
-                                                  static_cast<std::uint32_t>(entries.size()));
+    const auto [it, fresh] =
+        _entries.try_emplace(std::uint64_t{entry} << 16 | action,
+                             static_cast<std::uint32_t>(entries.size()));
     if (!fresh) return it->second;
     try {
       if (entries.size() >= kEntryLimit)
@@ -414,7 +438,8 @@ struct Cfg {
     _outer.clear();
     for (; outer != kNone; outer = entries[outer].before)
       _outer.push_back(entries[outer].action);
-    for (std::size_t i = _outer.size(); i-- > 0;) inner = extended(inner, _outer[i]);
+    for (std::size_t i = _outer.size(); i-- > 0;)
+      inner = extended(inner, _outer[i]);
     return inner;
   }
 

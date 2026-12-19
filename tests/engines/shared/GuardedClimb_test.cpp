@@ -1,7 +1,7 @@
 #include <string_view>
 
-#include "cursiv/parser/Parser.hpp"
 #include "cursiv/Check.hpp"
+#include "cursiv/parser/Parser.hpp"
 #include "engines/shared/GuardedClimbAst.hpp"
 #include "guardedclimblr/generated/Base/Module.hpp"
 int main() {
@@ -10,9 +10,9 @@ int main() {
        {"f(g(0))", "x op", "x op y", "x match {case y => y}",
         "x match {case s\"$a${b}\" => a}", "for (x <- ys) yield x",
         "for (x ← ys) yield x"}) {
-    const auto r = parser->parse(text);
-    bool ok = r.accepted && !r.cst().recovered() && r.diagnostics.empty() &&
-              r.value;
+    const auto r = parser->parse(text, cursiv::kNoCancel);
+    bool ok =
+        r.accepted && !r.cst().recovered() && r.diagnostics.empty() && r.value;
     if (text == "x op") {
       auto* p = cursiv::ast_cast<tguardedclimb::Postfix>(r.value);
       auto* operand =
@@ -63,10 +63,10 @@ int main() {
   // leaves no arrow.
   for (std::string_view text :
        {"for (x <-\u2218 ys) yield x", "for (x <-\u00a9 ys) yield x"})
-    CHECK(!parser->parse(text).diagnostics.empty());
+    CHECK(!parser->parse(text, cursiv::kNoCancel).diagnostics.empty());
   // A blank line behind a word operator ends the expression; one break does
   // not.
-  CHECK(parser->parse("x op\ny").diagnostics.empty());
-  CHECK(!parser->parse("x op\n\ny").diagnostics.empty());
+  CHECK(parser->parse("x op\ny", cursiv::kNoCancel).diagnostics.empty());
+  CHECK(!parser->parse("x op\n\ny", cursiv::kNoCancel).diagnostics.empty());
   return cursiv::test::report("GuardedClimb_test");
 }

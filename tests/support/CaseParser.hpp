@@ -25,14 +25,16 @@ class CaseParser final : public cursiv::Parser {
   using cursiv::Parser::parse;
   [[nodiscard]] cursiv::ParseResult parse(
       std::string_view text,
-      const cursiv::CancellationToken& stop = cursiv::kNoCancel) const override {
+      const cursiv::CancellationToken& stop) const override {
     return _suite->parse(_texts.emplace_back(_prefix + std::string(text)),
                          stop);
   }
-  void nextFeaturesAt(
+
+ protected:
+  void nextFeaturesInText(
       const cursiv::Cst& cst, cursiv::TextOffset at, cursiv::TextOffset resume,
       std::vector<cursiv::NextFeature>& out,
-      const cursiv::CancellationToken& stop = cursiv::kNoCancel) const override {
+      const cursiv::CancellationToken& stop) const override {
     const auto shift = static_cast<cursiv::TextOffset>(_prefix.size());
     _suite->nextFeaturesAt(cst, at + shift, resume + shift, out, stop);
   }

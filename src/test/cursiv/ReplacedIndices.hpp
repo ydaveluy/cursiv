@@ -40,8 +40,8 @@ struct MarkerSyntax {
 };
 
 [[nodiscard]] std::string extractMarkers(std::string_view text,
-                                          std::vector<NamedMarker>& markers,
-                                          const MarkerSyntax& syntax = {});
+                                         std::vector<NamedMarker>& markers,
+                                         const MarkerSyntax& syntax = {});
 
 namespace detail {
 

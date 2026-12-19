@@ -36,7 +36,8 @@ inline constexpr const ImageStageDesc* kStageOf = nullptr;
 // on another.
 template <class T>
 constexpr std::string_view dump_type_name() {
-  if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, char>) {
+  if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool> &&
+                !std::is_same_v<T, char>) {
     constexpr bool s = std::is_signed_v<T>;
     if constexpr (sizeof(T) == 1)
       return s ? "int8" : "uint8";
@@ -91,7 +92,8 @@ struct RulesOf<V, TypeList<Rs...>> {
       &kRule<V, declared_of_t<Rs>>...};
 };
 template <class V, class I, class H>
-inline constexpr ImageTrivia kTrivia{RulesOf<V, I>::rules, RulesOf<V, H>::rules};
+inline constexpr ImageTrivia kTrivia{RulesOf<V, I>::rules,
+                                     RulesOf<V, H>::rules};
 
 template <class V>
 inline constexpr ImageDesc kNode<V, Epsilon> =
@@ -99,11 +101,14 @@ inline constexpr ImageDesc kNode<V, Epsilon> =
 template <class V, auto F>
 inline constexpr ImageDesc kNode<V, Scan<F>> = [] {
   ImageDesc d{.kind = ImageKind::scan,
-              .text = std::is_pointer_v<decltype(F)> ? last_component(raw_member_name<F>()) : "callable"};
+              .text = std::is_pointer_v<decltype(F)>
+                          ? last_component(raw_member_name<F>())
+                          : "callable"};
   if constexpr (!std::is_void_v<V>) {
     using Dependencies = reached_all_t<typename V::stage>;
     constexpr auto index = detail::index_of<Scan<F>, Dependencies>::value;
-    static_assert(index < tl_size<Dependencies>::value, "unreachable lexical scanner");
+    static_assert(index < tl_size<Dependencies>::value,
+                  "unreachable lexical scanner");
     d.m = index;
   }
   return d;
@@ -184,8 +189,10 @@ inline constexpr ImageDesc kNode<V, Mark<Tag, E>> =
               .text = kTypeNameView<Tag>,
               .text2 = raw_type_name<Tag>()};
 template <class V, class Tag>
-inline constexpr ImageDesc kNode<V, Same<Tag>> = ImageDesc{
-    .kind = ImageKind::same, .text = kTypeNameView<Tag>, .text2 = raw_type_name<Tag>()};
+inline constexpr ImageDesc kNode<V, Same<Tag>> =
+    ImageDesc{.kind = ImageKind::same,
+              .text = kTypeNameView<Tag>,
+              .text2 = raw_type_name<Tag>()};
 
 template <class V, class... Es>
 inline constexpr ImageDesc kNode<V, Seq<Es...>> =
@@ -338,13 +345,15 @@ consteval ImageGrammarDesc grammar_of() {
   using Block = std::remove_cvref_t<decltype(G::indent_block)>;
   using Close = std::remove_cvref_t<decltype(G::indent_close)>;
   if constexpr (!std::is_same_v<Open, Epsilon>) g.indentOpen = &kNode<V, Open>;
-  if constexpr (!std::is_same_v<Block, Epsilon>) g.indentBlock = &kNode<V, Block>;
+  if constexpr (!std::is_same_v<Block, Epsilon>)
+    g.indentBlock = &kNode<V, Block>;
   if constexpr (!std::is_same_v<Close, Epsilon>)
     g.indentClose = &kNode<V, Close>;
   if constexpr (!std::is_void_v<typename G::indent_newline>)
     g.indentNewline = &kRule<V, declared_of_t<typename G::indent_newline>>;
   using NewlineIn = std::remove_cvref_t<decltype(G::indent_newline_in)>;
-  if constexpr (!std::is_same_v<NewlineIn, Epsilon>) g.indentNewlineIn = &kNode<V, NewlineIn>;
+  if constexpr (!std::is_same_v<NewlineIn, Epsilon>)
+    g.indentNewlineIn = &kNode<V, NewlineIn>;
   return g;
 }
 

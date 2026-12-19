@@ -20,17 +20,17 @@ class CallHierarchyProvider {
   // Precondition: called under the workspace read lock.
   [[nodiscard]] virtual std::vector<lsp::CallHierarchyItem>
   prepareCallHierarchy(const Document& document, lsp::Position position,
-                       const CancellationToken& = {}) const = 0;
+                       const CancellationToken&) const = 0;
 
   // `item` must be one this provider returned: it carries a URI and a range,
   // never a node.
   [[nodiscard]] virtual std::vector<lsp::CallHierarchyIncomingCall>
   incomingCalls(const lsp::CallHierarchyItem& item,
-                const CancellationToken& = {}) const = 0;
+                const CancellationToken&) const = 0;
 
   [[nodiscard]] virtual std::vector<lsp::CallHierarchyOutgoingCall>
   outgoingCalls(const lsp::CallHierarchyItem& item,
-                const CancellationToken& = {}) const = 0;
+                const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

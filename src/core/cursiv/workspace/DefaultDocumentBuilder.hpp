@@ -35,11 +35,11 @@ class DefaultDocumentBuilder : public DocumentBuilder {
  public:
   explicit DefaultDocumentBuilder(SharedCoreServices& shared);
 
-  void build(std::span<Document* const>, const BuildOptions& = {},
-             const CancellationToken& = {}) override;
+  void build(std::span<Document* const>, const CancellationToken&,
+             const BuildOptions& = {}) override;
   void update(std::span<const std::string_view> changed,
               std::span<const std::string_view> deleted,
-              const CancellationToken& = {}) override;
+              const CancellationToken&) override;
   void resetToState(Document&, DocumentState) override;
   [[nodiscard]] BuildOptions& updateBuildOptions() noexcept override {
     return _updateBuildOptions;
@@ -56,10 +56,10 @@ class DefaultDocumentBuilder : public DocumentBuilder {
   void addDocumentUpdateListener(DocumentUpdateListener&) override;
   void removeDocumentUpdateListener(DocumentUpdateListener&) override;
 
-  [[nodiscard]] WaitOutcome waitUntil(
-      DocumentState, const CancellationToken& = {}) const override;
-  [[nodiscard]] WaitOutcome waitUntil(
-      DocumentState, DocumentId, const CancellationToken& = {}) const override;
+  [[nodiscard]] WaitOutcome waitUntil(DocumentState,
+                                      const CancellationToken&) const override;
+  [[nodiscard]] WaitOutcome waitUntil(DocumentState, DocumentId,
+                                      const CancellationToken&) const override;
   [[nodiscard]] DocumentState currentState() const noexcept override;
   ~DefaultDocumentBuilder() noexcept override = default;
 
@@ -75,8 +75,7 @@ class DefaultDocumentBuilder : public DocumentBuilder {
                         const CancellationToken&);
 
   // What this document was last built with, or what an update asks of it when
-  // it has never been built. A copy: the table it comes from is written under
-  // `_stateMutex`, and a phase body reads this off the lock.
+  // it has never been built.
   [[nodiscard]] virtual BuildOptions getBuildOptions(const Document&) const;
 
   // What an update asks of a document of `language`: `updateBuildOptions()`,
@@ -88,8 +87,7 @@ class DefaultDocumentBuilder : public DocumentBuilder {
   // Requests are fixed between phases, before workers read their options.
   virtual void prepareBuild(std::span<Document* const>, const BuildOptions&);
 
-  // Build the explicit request, or select pending documents for an update.
-  // Reset affected documents before allowing immediate reads.
+  // An absent request selects the documents of an update after listeners ran.
   virtual void buildDocuments(std::optional<std::vector<Document*>> requested,
                               const CancellationToken&);
 
@@ -113,8 +111,11 @@ class DefaultDocumentBuilder : public DocumentBuilder {
   [[nodiscard]] virtual bool resultsAreIncomplete(const Document&,
                                                   const BuildOptions&) const;
 
-  // A document leaving the workspace: its derived halves and its request go
-  // with it, then the document itself.
+  // A custom builder checks every document unless its validation requests
+  // depend only on the language options and registered categories.
+  [[nodiscard]] virtual bool validationIsLanguageWide() const noexcept;
+
+  // Removes a deleted document once the whole batch has been reset.
   virtual void cleanUpDeleted(std::string_view uri);
 
   // Records the categories that just ran against the document's revision.
@@ -139,26 +140,27 @@ class DefaultDocumentBuilder : public DocumentBuilder {
   virtual void notifyDocumentPhase(Document&, DocumentState,
                                    const CancellationToken&);
 
-  // Whether an update links this document again although it reads nothing
-  // from the `changed` ones. By default, when one of its references is broken.
-  [[nodiscard]] virtual bool shouldRelink(
-      const Document&, const std::unordered_set<DocumentId>& changed) const;
-
  private:
-  // Documents that reference the moved ones go back to `ComputedScopes`, to
-  // link again. `repair` also takes those `shouldRelink` names.
+  // Throws `std::logic_error` once the write allows immediate reads: a reader
+  // may then hold any tree or link, so nothing may be reset.
+  void refuseResetDuringReads() const;
+  // Drop pointers to moving targets before their trees go.
   void letGoOf(const std::unordered_set<DocumentId>& moved, bool repair);
-  // Resets one document's state, and not the documents that read it.
-  void resetDocument(Document& document, DocumentState state);
+  // A relink keeps an unfinished request. A batch defers notifications
+  // until all its documents have released their trees.
+  enum class Reset { Explicit, Relink, Batch };
+  void resetDocument(Document& document, DocumentState state,
+                     Reset reason = Reset::Explicit);
   // Where every document state goes down. The caches kept per state forget the
   // document even when its state stays, as its resolutions may have gone.
-  void lower(Document& document, DocumentState state);
+  void lower(Document& document, DocumentState state, bool notify = true);
+  void notifyReset(const Document& document, DocumentState state);
 
   // One state of a phase and the work that reaches it.
   struct Step {
     DocumentState state;
     cursiv::FunctionRef<void(Document&, const CoreServices&,
-                              const CancellationToken&)>
+                             const CancellationToken&)>
         body;
   };
 
@@ -175,10 +177,9 @@ class DefaultDocumentBuilder : public DocumentBuilder {
   static void bindReferences(Document&, const CoreServices&);
   void applyUpdate(std::span<const std::string_view> changed,
                    std::span<const std::string_view> deleted);
-  [[nodiscard]] std::vector<Document*> prepareUpdate(
-      std::span<const std::shared_ptr<Document>> held);
+  // Resume unfinished builds and select documents missing requested checks.
+  [[nodiscard]] std::vector<Document*> prepareUpdate(std::size_t indexed);
   void runAttempt(cursiv::FunctionRef<void()> body);
-  [[nodiscard]] bool completedFailure(const Document&) const;
   [[nodiscard]] std::uint64_t beginAttempt();
   // A document's new state wakes whoever waits on that document, not only at
   // the end of the phase.
@@ -196,6 +197,11 @@ class DefaultDocumentBuilder : public DocumentBuilder {
   std::vector<BuildPhaseListener*> _phaseListeners;
   std::vector<DocumentPhaseListener*> _documentPhaseListeners;
   std::vector<DocumentUpdateListener*> _updateListeners;
+  // Documents to reconsider since the last update, including listener resets.
+  std::vector<DocumentId> _changed;
+  std::unordered_map<const CoreServices*,
+                     std::vector<const ValidationCategory*>>
+      _reviewed;
 
   mutable std::mutex _stateMutex;
   // `condition_variable_any`: its `stop_token` overload registers the callback
@@ -217,23 +223,16 @@ class DefaultDocumentBuilder : public DocumentBuilder {
   // it awaits has been served, even if a later build already dropped
   // `_currentState` back.
   std::array<std::uint64_t, kDocumentStateCount> _published{};
-  // The categories that ran per document, with the revision they ran on: a
-  // record of an older revision counts as nothing ran. Under `_stateMutex`.
-  struct ValidatedRecord {
+  // Inserted and erased only by the builder's thread, outside phases. Every
+  // document of the validating phase has its record first; a body touches only
+  // its own.
+  struct BuildRecord {
+    std::optional<BuildOptions> request;
+    bool completed = false;
     std::uint64_t revision = 0;
     std::vector<const ValidationCategory*> ran;
   };
-  std::unordered_map<DocumentId, ValidatedRecord> _validated;
-  // A document keeps what it was asked until the request is honoured or the
-  // document reset: an interrupted build leaves `completed` false, and the
-  // next `prepareBuild` keeps the original ask instead of overwriting it.
-  struct BuildRequest {
-    BuildOptions options;
-    bool completed = false;
-  };
-  // Guarded by `_stateMutex`, written by `prepareBuild`, the end of a finished
-  // build, and `resetToState`.
-  std::unordered_map<DocumentId, BuildRequest> _buildOptions;
+  std::unordered_map<DocumentId, BuildRecord> _records;
 };
 
 }  // namespace cursiv

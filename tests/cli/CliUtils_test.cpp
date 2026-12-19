@@ -301,6 +301,24 @@ void root_documents_are_reused_and_references_resolve() {
   CHECK(parser.calls == 2);
 }
 
+void a_file_under_a_name_past_ascii_builds() {
+  Scratch files;
+  const std::filesystem::path folder =
+      files.root / std::filesystem::path(u8"caf\u00e9");
+  std::filesystem::create_directories(folder);
+  std::ofstream(folder / "a.ws") << "datatype A\n";
+  cursiv::SharedCoreServices shared;
+  cursiv::installDefaultSharedCoreServices(shared);
+  shared.fileSystemProvider =
+      std::make_unique<cursiv::LocalFileSystemProvider>();
+  register_workspace(shared);
+  // The narrow form, as a command line hands the path over.
+  const auto& document =
+      cursiv::buildDocumentFromPath((folder / "a.ws").string(), shared);
+  CHECK(document.uri.ends_with("/caf%C3%A9/a.ws"));
+  CHECK(document.diagnostics.empty());
+}
+
 void read_failures_are_usage_errors() {
   Scratch files;
   cursiv::SharedCoreServices shared;
@@ -358,7 +376,7 @@ void the_factory_selects_the_grammar_used_for_reporting() {
   CHECK(capture.out.str().starts_with("{\"element\":"));
   std::ofstream(files.root / "CustomName") << "datatype Number";
   CHECK(cursiv::buildDocumentFromPath((files.root / "CustomName").string(),
-                                         shared)
+                                      shared)
             .language->languageMetaData.languageId == "workspace");
 }
 
@@ -375,16 +393,16 @@ void file_commands_use_the_common_arguments_and_workspace() {
     Capture capture;
     const int status =
         cursiv::runCli(args.argc(), args.argv.data(),
-                        [](auto& world) { register_workspace(world); },
-                        {{.name = "generate",
-                          .run = execute,
-                          .acceptsDestination = true,
-                          .loadSiblings = true}});
+                       [](auto& world) { register_workspace(world); },
+                       {{.name = "generate",
+                         .run = execute,
+                         .acceptsDestination = true,
+                         .loadSiblings = true}});
     return Run{status, capture.out.str(), capture.err.str()};
   };
   const auto path = (files.root / "sub/main.ws").string();
-  CHECK(invoke({"cli", "generate", "-d", "output", "-r",
-                files.root.string(), "--", path})
+  CHECK(invoke({"cli", "generate", "-d", "output", "-r", files.root.string(),
+                "--", path})
             .status == 17);
   CHECK(invoke({"cli", "generate", path, "--destination", "output", "--root",
                 files.root.string()})
@@ -533,6 +551,7 @@ int main() {
   text_dump_cuts_between_characters();
   json_replaces_invalid_utf8_without_changing_the_document();
   root_documents_are_reused_and_references_resolve();
+  a_file_under_a_name_past_ascii_builds();
   read_failures_are_usage_errors();
   an_unreadable_neighbour_prevents_a_partial_workspace();
   the_factory_selects_the_grammar_used_for_reporting();

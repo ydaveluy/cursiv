@@ -5,7 +5,7 @@
 namespace cursiv {
 class Parser;
 struct AstReflection;
-}
+}  // namespace cursiv
 
 namespace support {
 

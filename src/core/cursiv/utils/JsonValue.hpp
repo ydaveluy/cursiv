@@ -9,9 +9,9 @@
 #include <variant>
 #include <vector>
 
-// An owned JSON value, for `Diagnostic::data`. `toJsonString` is deterministic
-// (sorted keys, classic-locale numbers) and writes UTF-8, with ill-formed
-// bytes as U+FFFD.
+// An owned JSON value for diagnostic payloads. `toJsonString` sorts keys,
+// uses the classic locale for numbers and replaces ill-formed UTF-8 with
+// U+FFFD.
 
 #include "cursiv/utils/TransparentStringHash.hpp"
 
@@ -55,6 +55,14 @@ class JsonValue {
   [[nodiscard]] bool isString() const noexcept;
   [[nodiscard]] bool isArray() const noexcept;
   [[nodiscard]] bool isObject() const noexcept;
+
+  // Returns null for a missing key or a non-object.
+  [[nodiscard]] const JsonValue* field(std::string_view key) const {
+    const auto* values = std::get_if<Object>(&_value);
+    if (!values) return nullptr;
+    const auto it = values->find(key);
+    return it == values->end() ? nullptr : &it->second;
+  }
 
   // Precondition on each: the value holds that alternative.
   [[nodiscard]] bool boolean() const;

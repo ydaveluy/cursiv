@@ -12,8 +12,8 @@
 #include <string_view>
 
 #include "cursiv/text/TextOffset.hpp"
-#include "cursiv/utils/macros.hpp"
 #include "cursiv/text/unicode/UnicodeRange.hpp"
+#include "cursiv/utils/macros.hpp"
 
 namespace cursiv::engine {
 
@@ -73,6 +73,8 @@ struct LexResolution {
   // The list of conditions a `waits` test reads; the entry the matcher reads
   // a `match` test's terminal from.
   std::uint16_t waits = 0;
+  // Mode of the token following a guarded shift in a section.
+  std::uint16_t follow = kNoToken;
   friend auto operator<=>(const LexResolution&, const LexResolution&) = default;
 };
 
@@ -99,6 +101,10 @@ constexpr std::uint8_t lexical_rank(Trivia trivia, bool literal) {
 // mutes line ends, unless it is a block.
 enum class Nesting : std::uint8_t { none, indent, dedent, open, block, close };
 
+constexpr bool indent_blank(char c) {
+  return c == ' ' || c == '\t' || c == '\f';
+}
+
 // What the text before a shifted token may read as: whatever the lexer
 // passed, nothing, or the trivia of the mode the gap names.
 inline constexpr std::uint16_t kAnyGap = 0xFFFF;
@@ -117,8 +123,11 @@ struct Prediction {
   std::uint32_t arm = kNoStack;
   // End of the predicted token when every other reader fails to lex one.
   TextOffset soleEnd = 0;
+  // The prefix walk covers every nested split up to the held token's shift.
+  bool through = false;
 };
-// A plan is an offset in the arm table, a direct arm, or a stack and token route.
+// A plan names a direct arm, a route, or a range of readers. An empty
+// range tests whether the shift's mode fails to read a token.
 // kPlanReplay requires a full election before repairing a failed prediction.
 inline constexpr std::uint32_t kNoPlan = ~std::uint32_t{0};
 inline constexpr std::uint32_t kPlanArm = std::uint32_t{1} << 31;
@@ -154,7 +163,8 @@ struct PrefixWay {
 };
 
 // A language's proved prefixes: per cell from `first` on, its way plus one,
-// zero for none. Each way lists its context states in ascending order with their plans.
+// zero for none. Each way lists its context states in ascending order with
+// their plans.
 struct PrefixTable {
   std::uint32_t first;
   std::span<const std::uint16_t> wayOf;
@@ -187,10 +197,13 @@ inline constexpr std::uint16_t kLexWalk = 0xFFFF;
 // its token hands back `kLexOn`, and `lex` reads on from its end.
 #ifdef _WIN32
 inline constexpr std::uint64_t kLexOn = ~std::uint64_t{0};
-#define CURSIV_READ_ON(end) return Token{end, kLexOn}
-#define CURSIV_READ_WORD(word)                                                     \
-  if (const Token handed = word(m, p, mode); handed.head != kLexOn) return handed; \
-  else p = handed.end;                                                             \
+#define CURSIV_READ_ON(end) \
+  return Token { end, kLexOn }
+#define CURSIV_READ_WORD(word)                                      \
+  if (const Token handed = word(m, p, mode); handed.head != kLexOn) \
+    return handed;                                                  \
+  else                                                              \
+    p = handed.end;                                                 \
   continue
 #else
 #define CURSIV_READ_ON(end) CURSIV_MUSTTAIL return lex(m, end, mode)
@@ -230,6 +243,12 @@ inline bool lex_continues(const std::uint8_t* onward, std::uint32_t state) {
   return ((onward[state >> 3] >> (state & 7)) & 1) != 0;
 }
 
+// The section's delimiter and the mode that reads it in the host.
+struct LexSection {
+  std::uint16_t close = kNoToken, mode = kNoToken;
+  auto operator<=>(const LexSection&) const = default;
+};
+
 // The lexer and action row a state uses where a bracket mutes newlines.
 struct LineLayout {
   std::uint32_t row;
@@ -242,7 +261,17 @@ using RunScanner = const char* (*)(const std::uint8_t* in, const char* p,
 
 // How a thread of the matcher goes on from an exit: its operand is an entry,
 // a mark or a scanner.
-enum class MatchAction : std::uint8_t { end, call, jump, open, close, echo, ahead, unless, scan };
+enum class MatchAction : std::uint8_t {
+  end,
+  call,
+  jump,
+  open,
+  close,
+  echo,
+  ahead,
+  unless,
+  scan
+};
 
 // An exit of the matcher's automaton: its thread goes on at entry `to`, and
 // only ends with `ends`. One more than a set of `MatchTables::sets`, 0 for
@@ -412,11 +441,12 @@ struct KernelCost {
   std::uint16_t tail;
   [[nodiscard]] static constexpr KernelCost of(std::uint64_t v) {
     return {static_cast<std::uint16_t>(v), static_cast<std::uint16_t>(v >> 16),
-            static_cast<std::uint16_t>(v >> 32), static_cast<std::uint16_t>(v >> 48)};
+            static_cast<std::uint16_t>(v >> 32),
+            static_cast<std::uint16_t>(v >> 48)};
   }
   [[nodiscard]] constexpr std::uint64_t packed() const {
-    return std::uint64_t{lhs} | std::uint64_t{symbol} << 16 | std::uint64_t{dot} << 32 |
-           std::uint64_t{tail} << 48;
+    return std::uint64_t{lhs} | std::uint64_t{symbol} << 16 |
+           std::uint64_t{dot} << 32 | std::uint64_t{tail} << 48;
   }
 };
 
@@ -481,9 +511,11 @@ struct Tables {
   const std::uint32_t* lexEndAt = nullptr;
   const LexAccept* lexEnds = nullptr;
   [[nodiscard]] std::span<const LexAccept> endings(std::uint16_t accept) const {
-    return {lexEnds + lexEndAt[accept], lexEndAt[accept + 1] - lexEndAt[accept]};
+    return {lexEnds + lexEndAt[accept],
+            lexEndAt[accept + 1] - lexEndAt[accept]};
   }
-  // Per state, the offset of its counted list of successors in byte-class order.
+  // Per state, the offset of its counted list of successors in byte-class
+  // order.
   const std::uint32_t* lexLeadAt = nullptr;
   const std::uint16_t* lexLeads = nullptr;
   // Per state, whether it reads on in a loop: the body of a token that waits
@@ -499,12 +531,14 @@ struct Tables {
   std::uint32_t wordRangeCount = 0;
   bool wordInvalid = false;
   // The width of the next word character, zero outside the word class.
-  CURSIV_ALWAYS_INLINE std::size_t word_width(const char* p, const char* limit) const {
+  CURSIV_ALWAYS_INLINE std::size_t word_width(const char* p,
+                                              const char* limit) const {
     if (p == limit) return 0;
     const auto width = wordBytes[static_cast<unsigned char>(*p)];
     return width > 1 ? wide_word_width(p, limit) : width;
   }
-  [[nodiscard]] std::size_t wide_word_width(const char* p, const char* limit) const;
+  [[nodiscard]] std::size_t wide_word_width(const char* p,
+                                            const char* limit) const;
   std::uint16_t lexClassCount = 0;
 
   // Per terminal: how it stands among the tokens, its rank where several end
@@ -577,9 +611,12 @@ struct Tables {
   const std::uint8_t* skipBytes = nullptr;
   // Per mode a state reads in, the mode the text of a fault there is read in.
   const std::uint16_t* modeFault = nullptr;
-  // Per mode, the terminal that closes the section its states read in,
-  // `kNoToken` where none does; null where the grammar has no section.
-  const std::uint16_t* modeClose = nullptr;
+  // Per mode, the section it reads, null for a standalone grammar.
+  const LexSection* sections = nullptr;
+  LexSection sectionOf(std::uint32_t state) const {
+    return sections && stateMode[state] != kNoToken ? sections[stateMode[state]]
+                                                    : LexSection{};
+  }
   // The monitors gap tests and waiting conditions read. List `k` of conditions
   // is `waitWord[waitAt[k]]` up to `waitWord[waitAt[k + 1]]`, three words a
   // condition: its monitor, whether it must not match, and the monitor's state.
@@ -609,19 +646,32 @@ struct Tables {
       block = unitWord[block + ((level >> shift) & mask)];
     return unitWord[block + (level & mask)];
   }
-  // Unit productions crossed from a state on a symbol. Nonempty rows share
-  // sorted (symbol, hop list) pairs. A shifted token uses its terminal as symbol.
+  // Nonempty rows share sorted (symbol, unit production list) pairs.
+  // Cache a row and symbol together, including searches that found no list.
   const std::uint32_t* productionSymbol = nullptr;
   const std::uint32_t* derivationOf = nullptr;
   const std::uint32_t* derivationAt = nullptr;
   const std::uint64_t* derivationWord = nullptr;
-  std::uint32_t derivation(std::uint32_t from, std::uint32_t production, std::uint16_t terminal) const {
+  struct Hop {
+    std::uint32_t row, symbol, list;
+  };
+  using HopCache = std::array<Hop, 64>;
+  std::uint32_t derivation(HopCache& hops, std::uint32_t from,
+                           std::uint32_t production,
+                           std::uint16_t terminal) const {
     if (!derivationOf || !derivationOf[from]) return 0;
     const auto row = derivationOf[from];
-    const auto symbol = production == kNoProduction ? terminal : productionSymbol[production];
+    const auto symbol =
+        production == kNoProduction ? terminal : productionSymbol[production];
+    auto& hit = hops[(row + symbol) % hops.size()];
+    if (hit.row == row && hit.symbol == symbol) return hit.list;
     const auto* end = derivationWord + derivationAt[row];
-    const auto* at = std::lower_bound(derivationWord + derivationAt[row - 1], end, std::uint64_t{symbol} << 32);
-    return at != end && (*at >> 32) == symbol ? static_cast<std::uint32_t>(*at) : 0;
+    const auto* begin = derivationWord + derivationAt[row - 1];
+    const auto* at = std::lower_bound(begin, end, std::uint64_t{symbol} << 32);
+    hit = {row, symbol,
+           at != end && (*at >> 32) == symbol ? static_cast<std::uint32_t>(*at)
+                                              : 0};
+    return hit.list;
   }
   // Per state, what a symbol read into it over the left operand of a left
   // recursion begins: `kNoProduction` for no turn of that recursion; else
@@ -640,6 +690,10 @@ struct Tables {
   // lists of terminals that ties and reads again name.
   const TiedTerminal* tied = nullptr;
   const std::uint16_t* tiedWords = nullptr;
+
+  // Single-byte opening brackets that can substitute for one another.
+  static constexpr std::uint8_t kBrackets[] = {'(', '[', '{'};
+  std::span<const std::uint8_t> brackets = kBrackets;
 
   // The words of set `set` of `terminalSets`, and whether it holds `terminal`.
   [[nodiscard]] const std::uint64_t* setOf(std::uint32_t set) const {

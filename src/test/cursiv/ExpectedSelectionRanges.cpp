@@ -15,8 +15,8 @@
 namespace cursiv::test {
 
 Disposable expectSelectionRanges(const LspServices& services,
-                                   const ExpectedBase& input,
-                                   const CancellationToken& cancel) {
+                                 const ExpectedBase& input,
+                                 const CancellationToken& cancel) {
   if (!services.selectionRangeProvider)
     throw ExpectationError("missing selection range provider");
   throwIfCancelled(cancel);

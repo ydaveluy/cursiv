@@ -1,7 +1,8 @@
 // A grammar as reviewable text, as the engine reads it: `dump_declared<G>()`
 // and `dump_compiled<G>()` print the whole grammar, `dump_closure<G, R>()` a
-// rule and what it reaches, `dump_expr<E>()` one expression, `dump_indexed<G>()`
-// the grammar with its rule dependencies. Safe on several threads at once.
+// rule and what it reaches, `dump_expr<E>()` one expression,
+// `dump_indexed<G>()` the grammar with its rule dependencies. Safe on several
+// threads at once.
 #pragma once
 
 #include <string>
@@ -19,8 +20,8 @@ template <class E>
 std::string dump_expr() {
   using namespace cursiv::engine::gen;
   GrammarImage image;
-  image.bound = image.plain = class_of_bound<std::remove_cvref_t<
-      decltype(cursiv::GrammarSpec::w)>>::value;
+  image.bound = image.plain = class_of_bound<
+      std::remove_cvref_t<decltype(cursiv::GrammarSpec::w)>>::value;
   return GrammarPrinter(image).spell(
       image.node(kNode<void, std::remove_cvref_t<E>>));
 }

@@ -23,18 +23,18 @@ class DefaultDocumentFactory : public DocumentFactory,
 
   [[nodiscard]] std::shared_ptr<Document> fromTextDocument(
       TextDocument textDocument,
-      const CancellationToken& cancelToken = kNoCancel) const override;
+      const CancellationToken& cancelToken) const override;
 
   [[nodiscard]] std::shared_ptr<Document> fromString(
       std::string text, std::string_view uri,
-      const CancellationToken& cancelToken = kNoCancel) const override;
+      const CancellationToken& cancelToken) const override;
 
   [[nodiscard]] std::shared_ptr<Document> fromUri(
       std::string_view uri,
-      const CancellationToken& cancelToken = kNoCancel) const override;
+      const CancellationToken& cancelToken) const override;
 
-  Document& update(Document& document, const CancellationToken& cancelToken =
-                                           kNoCancel) const override;
+  Document& update(Document& document,
+                   const CancellationToken& cancelToken) const override;
 
   Document& attachTextDocument(Document& document,
                                TextDocument textDocument) const override;

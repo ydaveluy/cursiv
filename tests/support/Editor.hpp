@@ -8,10 +8,10 @@
 #include <string_view>
 #include <utility>
 
+#include "cursiv/ExpectedCompletion.hpp"
 #include "cursiv/runtime/LanguageServer.hpp"
 #include "cursiv/services/LspServices.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
-#include "cursiv/ExpectedCompletion.hpp"
 #include "lsp/uri.h"
 
 namespace support {

@@ -29,7 +29,9 @@ struct ModeLexer {
   std::uint16_t mode, followSet;
 
   ModeLexer(Machine& machine, std::uint32_t state, Indented where)
-      : m(machine), mode(m.t.readMode(state, where.muted())), followSet(m.t.followOf[state]) {}
+      : m(machine),
+        mode(m.t.readMode(state, where.muted())),
+        followSet(m.t.followOf[state]) {}
   ModeLexer fault() const {
     ModeLexer fault = *this;
     fault.mode = m.t.modeFault[mode];
@@ -53,7 +55,8 @@ struct ModeLexer {
   }
   // Whether the mode reads `terminal`.
   [[nodiscard]] bool reads(std::uint16_t terminal) const {
-    return followSet == kNoToken || m.t.terminalTrivia[terminal] != Trivia::none ||
+    return followSet == kNoToken ||
+           m.t.terminalTrivia[terminal] != Trivia::none ||
            m.t.inSet(followSet, terminal);
   }
   // The terminal of the mode that `s` leads to, the one the lexer ranks
@@ -64,15 +67,17 @@ struct ModeLexer {
     std::uint16_t first = kNoToken;
     for (std::uint32_t w = 0; w < t.followWords; ++w)
       for (std::uint64_t bits = reach[w]; bits != 0; bits &= bits - 1) {
-        const auto terminal = static_cast<std::uint16_t>(w * 64 + std::countr_zero(bits));
-        if (reads(terminal) &&
-            (first == kNoToken || t.terminalRank[terminal] < t.terminalRank[first]))
+        const auto terminal =
+            static_cast<std::uint16_t>(w * 64 + std::countr_zero(bits));
+        if (reads(terminal) && (first == kNoToken || t.terminalRank[terminal] <
+                                                         t.terminalRank[first]))
           first = terminal;
       }
     return first;
   }
   // Whether a terminal of `set` ends in `s` or past it.
-  [[nodiscard]] bool reaches(std::uint16_t s, const std::vector<std::uint64_t>& set) const {
+  [[nodiscard]] bool reaches(std::uint16_t s,
+                             const std::vector<std::uint64_t>& set) const {
     const Tables& t = m.t;
     const std::uint64_t* reach = t.setOf(t.lexStates[s].reach);
     for (std::uint32_t w = 0; w < t.followWords; ++w)
@@ -88,18 +93,29 @@ struct ModeLexer {
   std::uint16_t winner(std::uint16_t s) const {
     return m.t.modes[mode].win.at(0, m.t.lexStates[s].accept);
   }
+  // The byte alone wins as trivia without a guard or a matcher.
+  [[nodiscard]] bool trivia(const char* p) const {
+    if (mode == kNoToken) return false;
+    const auto token = winner(m.t.transition(1, m.t.byteClass[byte_at(p)]));
+    return token < kWinNone && m.t.terminalTrivia[token] != Trivia::none;
+  }
   // Whether a terminal of the mode ends in `s`.
-  [[nodiscard]] bool accepts(std::uint16_t s) const { return winner(s) != kWinNone; }
+  [[nodiscard]] bool accepts(std::uint16_t s) const {
+    return winner(s) != kWinNone;
+  }
   // Visit matchers in lexical rank order and return the first ordinary ending.
   template <class Match>
-  Ending ending(std::uint16_t s, TextOffset p, LexWork& work, Match match) const {
+  Ending ending(std::uint16_t s, TextOffset p, LexWork& work,
+                Match match) const {
     auto r = m.reading(winner(s), m.src + p, &work);
     while (r.test == LexTest::match && !work.cut) {
       match(r);
       r = m.reading(r.otherwise, m.src + p, &work);
     }
     if (work.cut || r.token == kNoToken || r.back > p) return {};
-    return {r.token, r.test == LexTest::word && r.otherwise < kWinNone ? r.otherwise : kNoToken,
+    return {r.token,
+            r.test == LexTest::word && r.otherwise < kWinNone ? r.otherwise
+                                                              : kNoToken,
             p - r.back, r.back != 0 || r.test != LexTest::none, r.literal};
   }
   Ending ending(std::uint16_t s, TextOffset p, LexWork& work) const {

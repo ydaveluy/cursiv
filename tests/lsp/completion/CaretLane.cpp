@@ -10,14 +10,14 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/Check.hpp"
 #include "cursiv/grammar/NextFeature.hpp"
+#include "cursiv/services/LspServices.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/services/LspServices.hpp"
-#include "cursiv/Check.hpp"
 #include "lsp/completion/CaretGrammar.hpp"
-#include "support/OffersEveryKeyword.hpp"
 #include "support/Editor.hpp"
+#include "support/OffersEveryKeyword.hpp"
 #include "support/World.hpp"
 
 namespace {
@@ -51,7 +51,7 @@ void a_named_keyword_is_offered_by_its_bytes(const CaretEngine& engine) {
 void a_terminal_does_not_answer_to_its_own_name(const CaretEngine& engine) {
   const std::unique_ptr<cursiv::Parser> parser = engine.parser();
   const auto takes = [&](std::string_view text) {
-    const cursiv::ParseResult r = parser->parse(text);
+    const cursiv::ParseResult r = parser->parse(text, cursiv::kNoCancel);
     return r.cst().accepted() && !r.cst().recovered();
   };
   CHECK(takes("fn f() { end; }"));
@@ -64,7 +64,8 @@ void a_terminal_does_not_answer_to_its_own_name(const CaretEngine& engine) {
 void a_named_literal_beats_a_named_terminal_at_equal_length(
     const CaretEngine& engine) {
   const std::unique_ptr<cursiv::Parser> parser = engine.parser();
-  const cursiv::ParseResult r = parser->parse("fn f() { end; let; }");
+  const cursiv::ParseResult r =
+      parser->parse("fn f() { end; let; }", cursiv::kNoCancel);
   CHECK(r.cst().accepted() && !r.cst().recovered());
   auto* const file = r.valueAs<ast::File>();
   CHECK(file != nullptr);
@@ -145,13 +146,11 @@ void a_bare_terminal_offers_no_reference(const CaretEngine& engine) {
 void a_deep_data_rule_costs_its_depth(const CaretEngine& engine) {
   const World world(engine);
   const std::size_t depth = 40000;
-  const std::string text = "fn f() { alpha a; deep " +
-                           std::string(depth, '[') + "<|>x" +
-                           std::string(depth, ']') + "; }";
+  const std::string text = "fn f() { alpha a; deep " + std::string(depth, '[') +
+                           "<|>x" + std::string(depth, ']') + "; }";
   const auto begin = std::chrono::steady_clock::now();
-  offered(*world.lang, text, [](const lsp::CompletionList& list) {
-    CHECK(list.isIncomplete);
-  });
+  offered(*world.lang, text,
+          [](const lsp::CompletionList& list) { CHECK(list.isIncomplete); });
   CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(8));
 }
 
@@ -162,14 +161,14 @@ void a_deep_data_rule_costs_its_depth(const CaretEngine& engine) {
   const cursiv::Parser& parser = *world.lang->parser;
   // The tree borrows its text, so the source outlives the read below.
   const std::string source{text};
-  const cursiv::ParseResult result = parser.parse(source);
+  const cursiv::ParseResult result = parser.parse(source, cursiv::kNoCancel);
   const auto at = static_cast<cursiv::TextOffset>(source.size());
   std::vector<cursiv::NextFeature> out;
-  parser.nextFeaturesAt(result.cst(), at, at, out);
+  parser.nextFeaturesAt(result.cst(), at, at, out, cursiv::kNoCancel);
   const cursiv::Grammar& grammar = parser.getGrammar();
   for (const cursiv::NextFeature& f : out)
     for (const std::string_view s : grammar.terminalSpellings(f.feature))
-      if (s == spelling) return f.property;
+      if (s == spelling) return f.propertyName();
   return "<absent>";
 }
 
@@ -178,14 +177,14 @@ void a_deep_data_rule_costs_its_depth(const CaretEngine& engine) {
     const World& world, std::string_view text) {
   const cursiv::Parser& parser = *world.lang->parser;
   const std::string source{text};
-  const cursiv::ParseResult result = parser.parse(source);
+  const cursiv::ParseResult result = parser.parse(source, cursiv::kNoCancel);
   const auto at = static_cast<cursiv::TextOffset>(source.size());
   std::vector<cursiv::NextFeature> out;
-  parser.nextFeaturesAt(result.cst(), at, at, out);
+  parser.nextFeaturesAt(result.cst(), at, at, out, cursiv::kNoCancel);
   std::vector<std::string_view> members;
   for (const cursiv::NextFeature& f : out)
     if (parser.getGrammar().terminalName(f.feature) == "ID")
-      members.push_back(f.property);
+      members.push_back(f.propertyName());
   std::ranges::sort(members);
   return members;
 }

@@ -7,17 +7,17 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/completion/FuzzyMatcher.hpp"
 #include "cursiv/references/NameProvider.hpp"
 #include "cursiv/services/CoreServices.hpp"
+#include "cursiv/symbols/NodeKindProvider.hpp"
 #include "cursiv/syntax-tree/CstNodeView.hpp"
+#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/AstNodeDescription.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/IndexManager.hpp"
-#include "cursiv/completion/FuzzyMatcher.hpp"
-#include "cursiv/symbols/NodeKindProvider.hpp"
-#include "cursiv/text/LspPosition.hpp"
 #include "lsp/types.h"
 #include "lsp/uri.h"
 
@@ -63,8 +63,8 @@ DefaultWorkspaceSymbolProvider::getWorkspaceSymbol(
   symbol.kind = _shared.nodeKindProvider->getSymbolKind(astDescription);
   lsp::Location location;
   location.uri = lsp::Uri::parse(document->uri);
-  location.range = toLsp(
-      document->textDocument().rangeAt(nameNode.begin(), nameNode.end()));
+  location.range =
+      toLsp(document->textDocument().rangeAt(nameNode.begin(), nameNode.end()));
   symbol.location = std::move(location);
   return symbol;
 }

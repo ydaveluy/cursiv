@@ -19,15 +19,13 @@ class TypeHierarchyProvider {
   // Precondition: called under the workspace read lock.
   [[nodiscard]] virtual std::vector<lsp::TypeHierarchyItem>
   prepareTypeHierarchy(const Document& document, lsp::Position position,
-                       const CancellationToken& = {}) const = 0;
+                       const CancellationToken&) const = 0;
 
   [[nodiscard]] virtual std::vector<lsp::TypeHierarchyItem> supertypes(
-      const lsp::TypeHierarchyItem& item,
-      const CancellationToken& = {}) const = 0;
+      const lsp::TypeHierarchyItem& item, const CancellationToken&) const = 0;
 
   [[nodiscard]] virtual std::vector<lsp::TypeHierarchyItem> subtypes(
-      const lsp::TypeHierarchyItem& item,
-      const CancellationToken& = {}) const = 0;
+      const lsp::TypeHierarchyItem& item, const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

@@ -4,11 +4,11 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "cursiv/engine/grammar/Row.hpp"
 #include "cursiv/grammar/Association.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
 #include "cursiv/grammar/PayloadOf.hpp"
 #include "cursiv/grammar/expr.hpp"
-#include "cursiv/engine/grammar/Row.hpp"
 #include "cursiv/syntax-tree/AstField.hpp"
 #include "cursiv/syntax-tree/MemberTraits.hpp"
 #include "cursiv/utils/typelist.hpp"
@@ -17,9 +17,13 @@ namespace cursiv::engine {
 
 // An operator with a single text source inherits that source's conversion.
 template <class Payloads>
-struct infix_op_rule { using type = void; };
+struct infix_op_rule {
+  using type = void;
+};
 template <class R>
-struct infix_op_rule<TypeList<detail::text_payload<R>>> { using type = R; };
+struct infix_op_rule<TypeList<detail::text_payload<R>>> {
+  using type = R;
+};
 
 // What an operator's site reads from. A rule with no conversion, no parts and
 // no chosen alternative reads its span as a bare literal does, on the same

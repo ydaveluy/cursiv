@@ -7,10 +7,11 @@
 
 namespace cursiv {
 
-ParseResultBuilder::ParseResultBuilder(ParseResult& out, const detail::AstMetaData& meta)
-    : _out(out), _tree(*out._tree), _arena(_tree.nodes.get_allocator().resource()) {
-  if (meta.referenceBound != 0) {
-    _out.references = std::make_unique<DefaultDocumentReferences>(meta);
+ParseResultBuilder::ParseResultBuilder(ParseResult& out,
+                                       const detail::AstMetaData& meta)
+    : _out(out), _tree(*out._tree) {
+  if (meta.refs != nullptr) {
+    _out.references = std::make_unique<DefaultDocumentReferences>(meta, cst());
     _resolver = _out.references.get();
     _handles = &_out.references->handles;
   }
@@ -43,7 +44,8 @@ void ParseResultBuilder::prune(AstNode* root) {
   parents.reserve(nodes.size());
   for (AstNode* node : nodes) {
     const AstNode* at = node;
-    while (at != root && at->parent != nullptr && at->parent != root) at = at->parent;
+    while (at != root && at->parent != nullptr && at->parent != root)
+      at = at->parent;
     const bool kept = at == root || at->parent == root;
     while (node != root && node->parent != nullptr && node->parent != root) {
       AstNode* const parent = node->parent;
@@ -60,16 +62,20 @@ void ParseResultBuilder::prune(AstNode* root) {
   const auto discarded = [root](const AstNode* node) {
     return node != nullptr && node != root && node->parent == nullptr;
   };
-  std::erase_if(_tree.origins, [&](const auto& origin) { return discarded(origin.owner); });
+  std::erase_if(_tree.origins,
+                [&](const auto& origin) { return discarded(origin.owner); });
   if (_handles != nullptr)
     for (detail::RefHandle& handle : *_handles)
       if (discarded(handle.owner)) handle.owner = nullptr;
   AstNode** kept = nodes.data();
   for (AstNode* const node : nodes)
-    if (discarded(node))
+    if (discarded(node)) {
+      holdsNode(node->cstNodeId, false);
       node->~AstNode();
-    else
+    } else {
       *kept++ = node;
+    }
+  _resync = true;
   _tree.nodes.resize(static_cast<std::size_t>(kept - nodes.data()));
 }
 
@@ -82,13 +88,16 @@ void ParseResultBuilder::finish(AstNode* root, AstBuildError error) {
     // than the members took is the root alone.
     if (_tree.nodes.size() != _attached + 1) prune(root);
   }
-  if (!std::ranges::is_sorted(_tree.origins, {}, &ParseResult::PropertyOrigin::record))
+  if (!std::ranges::is_sorted(_tree.origins, {},
+                              &ParseResult::PropertyOrigin::record))
     std::ranges::sort(_tree.origins, {}, &ParseResult::PropertyOrigin::record);
   if (_unsorted) {
     const auto record = [](const AstNode* node) { return node->cstNodeId; };
     if (!std::ranges::is_sorted(_tree.nodes, {}, record))
       std::ranges::stable_sort(_tree.nodes, {}, record);
   }
+  if (_resync)
+    for (const AstNode* node : _tree.nodes) holdsNode(node->cstNodeId, true);
 }
 
 }  // namespace cursiv

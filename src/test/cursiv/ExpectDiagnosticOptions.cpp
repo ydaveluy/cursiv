@@ -39,8 +39,7 @@ CstNodeView anchorOf(const Document& document,
   const auto index = options.propertyIndex.value_or(0);
   if (index == 0)
     return findNodeForProperty(node, *options.property, 0, &document);
-  const auto sites =
-      findNodesForProperty(node, *options.property, &document);
+  const auto sites = findNodesForProperty(node, *options.property, &document);
   return index < sites.size() ? sites[index] : CstNodeView{};
 }
 
@@ -65,9 +64,9 @@ bool isDiagnosticDataEqual(const JsonValue& lhs, const JsonValue& rhs) {
     if (wanted->isObject()) {
       if (!held->isObject()) return false;
       for (const auto& [key, value] : wanted->object()) {
-        const auto at = held->object().find(key);
-        if (at == held->object().end()) return false;
-        pending.emplace_back(&at->second, &value);
+        const auto* at = held->field(key);
+        if (!at) return false;
+        pending.emplace_back(at, &value);
       }
     } else if (wanted->isArray()) {
       if (!held->isArray() || wanted->array().size() > held->array().size())
@@ -123,11 +122,13 @@ auto matchingDiagnostics(const Document& document,
                       toLsp(text.rangeAt(d.range.begin, d.range.end))))
       return false;
     if (options.source && d.source != *options.source) return false;
-    if (options.tags && !std::ranges::is_permutation(d.tags, *options.tags))
+    const auto& details = d.details.read();
+    if (options.tags &&
+        !std::ranges::is_permutation(details.tags, *options.tags))
       return false;
     if (options.code.has_value() && d.code != options.code) return false;
     if (options.data.has_value() &&
-        !(d.data.has_value() && isDiagnosticDataEqual(*d.data, *options.data)))
+        !(details.data && isDiagnosticDataEqual(*details.data, *options.data)))
       return false;
     if (options.message.has_value() && d.message != *options.message)
       return false;

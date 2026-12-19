@@ -20,14 +20,14 @@ class RenameProvider {
   // a reference or the declaration; `nullopt` on neither.
   [[nodiscard]] virtual std::optional<lsp::Range> prepareRename(
       const Document& document, lsp::Position position,
-      const CancellationToken& = {}) const = 0;
+      const CancellationToken&) const = 0;
 
   // Called under the workspace read lock. The declaration and every reference
   // rewritten to `newName`, by URI; `nullopt` when nothing renames or `newName`
   // is not a name of this language.
   [[nodiscard]] virtual std::optional<lsp::WorkspaceEdit> rename(
       const Document& document, lsp::Position position,
-      std::string_view newName, const CancellationToken& = {}) const = 0;
+      std::string_view newName, const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

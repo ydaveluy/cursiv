@@ -1,5 +1,5 @@
-// What an allocation refused part-way leaves behind: a publication, a
-// queue, a pool's submission, a registration, an index, a validation record.
+// What a refused allocation leaves behind in the parser, the workspace
+// and its services.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -15,6 +15,7 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -25,19 +26,21 @@
 #include "core/syntax-tree/ConvertGrammars.hpp"
 #include "cursiv/Check.hpp"
 #include "cursiv/engine/grammar/Cfg.hpp"
-#include "cursiv/engine/parser/Explorer.hpp"
 #include "cursiv/engine/parser/Routes.hpp"
-#include "cursiv/execution/TaskQueue.hpp"
+#include "cursiv/engine/parser/Split.hpp"
 #include "cursiv/execution/WorkerPool.hpp"
 #include "cursiv/parser/Parser.hpp"
+#include "cursiv/references/ImportedNames.hpp"
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/DefaultServiceRegistry.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/syntax-tree/AstMetaData.hpp"
 #include "cursiv/syntax-tree/CstRun.hpp"
+#include "cursiv/syntax-tree/DocumentReferences.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
 #include "cursiv/syntax-tree/ParseResultBuilder.hpp"
 #include "cursiv/syntax-tree/SourceTranslation.hpp"
+#include "cursiv/text/TextBuilder.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/ConcurrentTable.hpp"
 #include "cursiv/utils/DocumentCache.hpp"
@@ -213,14 +216,14 @@ void a_refused_allocation_frees_what_the_parse_built() {
   const auto parser = ws::generated::Workspace::createParser();
   std::string text = "datatype D\n";
   for (int i = 0; i < 40; ++i) text += "entity E { many a : D b : D }\n";
-  (void)parser->parse(text);
+  (void)parser->parse(text, cursiv::kNoCancel);
   int at = 0;
   for (;; ++at) {
     const int before = allocations.load(std::memory_order_relaxed);
     fail_allocation(at);
     bool refused = false;
     try {
-      const cursiv::ParseResult parsed = parser->parse(text);
+      const cursiv::ParseResult parsed = parser->parse(text, cursiv::kNoCancel);
       CHECK(static_cast<bool>(parsed));
     } catch (const std::bad_alloc&) {
       refused = true;
@@ -235,23 +238,34 @@ void a_refused_allocation_frees_what_the_parse_built() {
 // A `%` spells the keyword and the blank after it, and is reported: the bind
 // keeps the keyword's span, whose end lies inside the piece, and joins the
 // report to the parse's diagnostics.
-void spelled_keywords(std::string_view source, cursiv::SourceTranslation& out) {
-  for (auto at = source.find('%'); at != std::string_view::npos;
-       at = source.find('%', at + 1)) {
-    out.replace(at, at + 1, "chain ");
-    out.error(at, at + 1, "a spelled keyword");
+class SpelledKeywordTranslator final : public cursiv::SourceTranslator {
+ public:
+  void translate(std::string_view /*uri*/, std::string_view source,
+                 cursiv::SourceTranslation& out,
+                 const cursiv::CancellationToken& /*stop*/) const override {
+    for (auto at = source.find('%'); at != std::string_view::npos;
+         at = source.find('%', at + 1)) {
+      out.replace(at, at + 1, "chain ");
+      out.error(at, at + 1, "a spelled keyword");
+    }
   }
-}
+};
 
 // The same refusals through a translation, the bind's included: the text the
 // nodes borrow outlives them, so a node that reads its view when destroyed
 // reads live text.
 void a_refused_bind_keeps_the_translated_text_past_the_nodes() {
-  const auto parser = cursiv::translatingParser(
-      tconv::generated::G::createParser(), spelled_keywords);
+  cursiv::SharedCoreServices shared;
+  cursiv::CoreServices language(shared);
+  language.parser = tconv::generated::G::createParser();
+  language.sourceTranslator = std::make_unique<SpelledKeywordTranslator>();
+  const auto parse = [&](std::string_view text) {
+    return cursiv::parseDocumentText(language, "file:///t", text,
+                                     cursiv::kNoCancel);
+  };
   const std::string text = R"(% "abcdefghijklmnopqrstuvwxyz" "b")";
   const std::size_t read = tconv::chain::Doc::read;
-  (void)parser->parse(text);
+  (void)parse(text);
   CHECK(tconv::chain::Doc::read != read);
   int at = 0;
   for (;; ++at) {
@@ -259,7 +273,7 @@ void a_refused_bind_keeps_the_translated_text_past_the_nodes() {
     fail_allocation(at);
     bool refused = false;
     try {
-      const cursiv::ParseResult parsed = parser->parse(text);
+      const cursiv::ParseResult parsed = parse(text);
       CHECK(parsed.cst().translation() != nullptr);
     } catch (const std::bad_alloc&) {
       refused = true;
@@ -278,7 +292,7 @@ void a_stopped_parse_frees_what_it_built() {
   for (int i = 0; i < 5000; ++i) text += "entity E { many a : D b : D }\n";
   const int idle = allocations.load(std::memory_order_relaxed);
   {
-    const cursiv::ParseResult parsed = parser->parse(text);
+    const cursiv::ParseResult parsed = parser->parse(text, cursiv::kNoCancel);
     CHECK(static_cast<bool>(parsed) && !parsed.nodes().empty());
   }
   CHECK(allocations.load(std::memory_order_relaxed) == idle);
@@ -302,24 +316,24 @@ void a_stopped_parse_frees_what_it_built() {
 }
 
 void a_failed_replacement_keeps_the_published_value_alive() {
-  cursiv::detail::Published<int> published;
+  cursiv::detail::Published<int, 1> published;
   auto first = std::make_shared<const int>(1);
   const std::weak_ptr<const int> life = first;
-  published.publish(std::move(first));
+  published.publish(0, std::move(first));
   auto second = std::make_shared<const int>(2);
   bool threw = false;
   fail_allocation(0);
   try {
-    published.publish(second);
+    published.publish(0, second);
   } catch (const std::bad_alloc&) {
     threw = true;
   }
   failAfter = -1;
   CHECK(threw);
   CHECK(!life.expired());
-  if (!life.expired()) CHECK(*published.read() == 1);
-  published.publish(second);
-  CHECK(*published.read() == 2);
+  if (!life.expired()) CHECK(*published.read(0) == 1);
+  published.publish(0, second);
+  CHECK(*published.read(0) == 2);
 }
 
 // Releasing and collecting a table ask for no memory: a table cleared or
@@ -373,82 +387,36 @@ void a_grown_out_table_waits_for_no_later_release() {
   CHECK(alignedAllocations.load() == aligned + 1);
 }
 
-void a_queue_allocation_failure_leaves_no_leak_or_lost_item() {
-  for (int fail = 0; fail < 3; ++fail) {
-    const int before = allocations.load();
-    bool threw = false;
-    fail_allocation(fail);
-    try {
-      cursiv::detail::TaskQueue<int*> queue(0);
-    } catch (const std::bad_alloc&) {
-      threw = true;
-    }
-    failAfter = -1;
-    CHECK(threw);
-    CHECK(allocations.load() == before);
-  }
-  for (int fail = 0; fail < 2; ++fail) {
-    cursiv::detail::TaskQueue<int*> queue(0);
-    int a = 1, b = 2;
-    queue.push(&a);
-    const int before = allocations.load();
-    bool threw = false;
-    fail_allocation(fail);
-    try {
-      queue.push(&b);
-    } catch (const std::bad_alloc&) {
-      threw = true;
-    }
-    failAfter = -1;
-    CHECK(threw);
-    CHECK(allocations.load() == before);
-    CHECK(queue.steal() == &a);
-    CHECK(queue.empty());
-    queue.push(&b);
-    CHECK(queue.pop() == &b);
-  }
-}
-
-void a_partial_submission_joins_before_unwinding() {
+// Keep every other thread busy while one worker exhausts the pool's cells.
+void nested_submissions_need_no_allocation() {
+  const auto publisher = std::this_thread::get_id();
   cursiv::detail::WorkerPool pool(17);
   std::barrier entered(18);
   std::latch release(1);
   std::atomic<bool> elected{false};
-  bool caught = false;
-  // Other workers are occupied, so the nested submissions pile up in one
-  // worker's queue until it stands four slots from full; the next submission
-  // fails after publishing part of its jobs.
+  unsigned calls = 0;
   const auto nested = [&](auto&& self, unsigned depth) -> void {
-    if (depth == 60) fail_allocation(0);
     pool.run(18, [&](std::size_t i) noexcept {
-      if (i == 0 && depth < 60) {
-        try {
-          self(self, depth + 1);
-        } catch (const std::bad_alloc&) {
-          caught = true;
-        }
-      }
+      ++calls;
+      if (i == 0 && depth > 1) self(self, depth - 1);
       return true;
     });
   };
   pool.run(18, [&](std::size_t) noexcept {
     entered.arrive_and_wait();
-    if (pool.onWorkerThread() && !elected.exchange(true)) {
-      nested(nested, 0);
-      failAfter = -1;
+    if (std::this_thread::get_id() != publisher && !elected.exchange(true)) {
+      fail_allocation(0);
+      refuse_aligned_allocation();
+      nested(nested, 70);
+      CHECK(failAfter.exchange(-1) == 0);
+      CHECK(refuseAligned.exchange(false));
       release.count_down();
     } else {
       release.wait();
     }
     return true;
   });
-  CHECK(caught);
-  std::atomic<unsigned> calls{0};
-  pool.run(100, [&](std::size_t) noexcept {
-    ++calls;
-    return true;
-  });
-  CHECK(calls == 100);
+  CHECK(calls == 70 * 18);
 }
 
 struct Tracked final : cursiv::CoreServices {
@@ -557,6 +525,36 @@ const cursiv::CoreServices& add_workspace(cursiv::SharedCoreServices& shared) {
   return added;
 }
 
+void a_refused_name_index_can_be_retried_and_reused() {
+  cursiv::SharedCoreServices shared;
+  cursiv::installDefaultSharedCoreServices(shared);
+  (void)add_workspace(shared);
+  const auto doc = shared.documents->createDocument(
+      "file:///names.ws", "datatype D\nentity E { a : D b : D }",
+      cursiv::kNoCancel);
+  cursiv::Document* const docs[] = {doc.get()};
+  shared.documentBuilder->build(docs, cursiv::kNoCancel);
+  int visits = 0;
+  const auto visit = [&] {
+    doc->parseResult.references->visitIn(
+        0, 100, [&](auto, auto, const auto&, bool) { ++visits; },
+        [](auto, auto, auto, const auto&) { CHECK(false); });
+  };
+  fail_allocation(0);
+  try {
+    visit();
+    CHECK(false);
+  } catch (const std::bad_alloc&) {
+    CHECK(visits == 0);
+  }
+  visit();
+  CHECK(visits == 2);
+  fail_allocation(0);
+  visit();
+  failAfter.store(-1);
+  CHECK(visits == 4);
+}
+
 // A removal refused part-way leaves each view of the index as its table says:
 // what the table dropped is gone from what readers see, and what the refusal
 // kept goes at the next try.
@@ -565,19 +563,17 @@ void a_refused_removal_leaves_no_stale_view() {
   for (int step = 0; step < 100 && !finished; ++step) {
     cursiv::SharedCoreServices shared;
     cursiv::installDefaultSharedCoreServices(shared);
-    const cursiv::AstReflection& reflection =
-        *add_workspace(shared).astReflection;
-    const auto declared =
-        shared.documentFactory->fromString("datatype D\n", "file:///d.ws");
-    const auto user = shared.documentFactory->fromString("entity E { a : D }\n",
-                                                         "file:///u.ws");
+    (void)add_workspace(shared);
+    const auto declared = shared.documentFactory->fromString(
+        "datatype D\n", "file:///d.ws", cursiv::kNoCancel);
+    const auto user = shared.documentFactory->fromString(
+        "entity E { a : D }\n", "file:///u.ws", cursiv::kNoCancel);
     shared.documents->addDocument(declared);
     shared.documents->addDocument(user);
     cursiv::Document* const set[] = {declared.get(), user.get()};
-    shared.documentBuilder->build(set);
+    shared.documentBuilder->build(set, cursiv::kNoCancel);
     cursiv::IndexManager& index = *shared.indexManager;
-    const cursiv::AstNodeDescription* const d =
-        index.findByName("D", true, {}, reflection);
+    const cursiv::AstNodeDescription* const d = index.findByName({"D", true});
     CHECK(d != nullptr);
     if (d == nullptr) return;
     const cursiv::NodeId symbol = d->symbolId;
@@ -591,7 +587,7 @@ void a_refused_removal_leaves_no_stale_view() {
       return count;
     };
     // Both views published before the removal.
-    CHECK(index.findByName("E", true, {}, reflection) != nullptr);
+    CHECK(index.findByName({"E", true}) != nullptr);
     CHECK(pointing() == 1);
 
     bool refused = false;
@@ -604,10 +600,42 @@ void a_refused_removal_leaves_no_stale_view() {
     failAfter.store(-1, std::memory_order_release);
     finished = !refused;
     (void)index.remove(user->id);
-    CHECK(index.findByName("E", true, {}, reflection) == nullptr);
+    CHECK(index.findByName({"E", true}) == nullptr);
     CHECK(pointing() == 0);
   }
   CHECK(finished);
+}
+
+// A failed reference row must not subscribe to later exports.
+void a_refused_reference_row_leaves_no_imports() {
+  for (int step = 0; step < 100; ++step) {
+    cursiv::SharedCoreServices shared;
+    cursiv::installDefaultSharedCoreServices(shared);
+    (void)add_workspace(shared);
+    auto target = shared.documentFactory->fromString(
+        "datatype D\n", "file:///d.ws", cursiv::kNoCancel);
+    auto user = shared.documentFactory->fromString(
+        "entity E { a : D }\n", "file:///u.ws", cursiv::kNoCancel);
+    shared.documents->addDocument(target);
+    shared.documents->addDocument(user);
+    cursiv::Document* const set[] = {target.get(), user.get()};
+    shared.documentBuilder->build(set, cursiv::kNoCancel);
+    auto& index = *shared.indexManager;
+    CHECK(index.removeReferences(user->id));
+    fail_allocation(step);
+    try {
+      index.updateReferences(*user, cursiv::kNoCancel);
+      failAfter.store(-1, std::memory_order_release);
+      index.updateContent(*target, cursiv::kNoCancel);
+      CHECK(index.affectedDocuments({}).contains(user->id));
+      return;
+    } catch (const std::bad_alloc&) {
+      failAfter.store(-1, std::memory_order_release);
+    }
+    index.updateContent(*target, cursiv::kNoCancel);
+    CHECK(!index.affectedDocuments({}).contains(user->id));
+  }
+  CHECK(false);
 }
 
 // What ran is recorded whole or not at all: a refused record never says that
@@ -626,8 +654,8 @@ void a_refused_record_keeps_no_part_of_it() {
   cursiv::SharedCoreServices shared;
   cursiv::installDefaultSharedCoreServices(shared);
   const cursiv::CoreServices& language = add_workspace(shared);
-  const auto document =
-      shared.documentFactory->fromString("datatype D\n", "file:///d.ws");
+  const auto document = shared.documentFactory->fromString(
+      "datatype D\n", "file:///d.ws", cursiv::kNoCancel);
   bool finished = false;
   for (int step = 0; step < 8 && !finished; ++step) {
     Recording builder(shared);
@@ -654,8 +682,8 @@ void a_refused_rehash_keeps_the_checks_reachable() {
   cursiv::SharedCoreServices shared;
   cursiv::installDefaultSharedCoreServices(shared);
   const cursiv::CoreServices& language = add_workspace(shared);
-  const auto document =
-      shared.documentFactory->fromString("datatype D\n", "file:///d.ws");
+  const auto document = shared.documentFactory->fromString(
+      "datatype D\n", "file:///d.ws", cursiv::kNoCancel);
   const auto discard = [](cursiv::Diagnostic&&) {};
   cursiv::ValidationAcceptor accept(discard, *document, "test");
   const cursiv::AstTypeTag* const tags[] = {
@@ -694,7 +722,8 @@ void a_refused_rehash_keeps_the_checks_reachable() {
     for (std::size_t i = 0; i < filed; ++i) {
       cursiv::AstNode node;
       node.type = tags[i];
-      registry.runChecks(node, accept, {}, cursiv::kNoCancel);
+      cursiv::AstNode* row[] = {&node};
+      registry.runChecks(row, accept, {}, cursiv::kNoCancel);
       CHECK(ran[i] == 1);
     }
   }
@@ -707,7 +736,8 @@ void a_refused_anchor_list_is_no_anchor() {
   const auto parser = ws::generated::Workspace::createParser();
   cursiv::Document document(cursiv::TextDocument::create(
       "file:///a.ws", "workspace", 0, "entity E { a : E }\n"));
-  document.parseResult = parser->parse(document.textDocument().getText());
+  document.parseResult =
+      parser->parse(document.textDocument().getText(), cursiv::kNoCancel);
   const cursiv::AstNode* entity = nullptr;
   for (const cursiv::AstNode* const node : document.parseResult.nodes())
     if (node->type == &cursiv::kAstTypeTag<ws::ast::Entity>) entity = node;
@@ -740,7 +770,8 @@ void a_refused_first_anchor_is_no_anchor() {
   for (int step = 0; step < 16 && !finished; ++step) {
     cursiv::Document document(cursiv::TextDocument::create(
         "file:///a.ws", "workspace", 0, "entity E { a : E }\n"));
-    document.parseResult = parser->parse(document.textDocument().getText());
+    document.parseResult =
+        parser->parse(document.textDocument().getText(), cursiv::kNoCancel);
     const cursiv::AstNode* entity = nullptr;
     for (const cursiv::AstNode* const node : document.parseResult.nodes())
       if (node->type == &cursiv::kAstTypeTag<ws::ast::Entity>) entity = node;
@@ -775,8 +806,8 @@ void a_refused_emission_fails_the_pass() {
              (void)accept.error(node, "seen");
            }},
       &mine);
-  const auto document =
-      shared.documentFactory->fromString("entity E { }\n", "file:///e.ws");
+  const auto document = shared.documentFactory->fromString(
+      "entity E { }\n", "file:///e.ws", cursiv::kNoCancel);
   const cursiv::ValidationCategory* const only[] = {&mine};
   bool finished = false;
   for (int step = 0; step < 64 && !finished; ++step) {
@@ -784,8 +815,8 @@ void a_refused_emission_fails_the_pass() {
     bool refused = false;
     fail_allocation(step);
     try {
-      language.documentValidator->validateDocument(*document, diagnostics,
-                                                   {.categories = only});
+      language.documentValidator->validateDocument(
+          *document, diagnostics, cursiv::kNoCancel, {.categories = only});
     } catch (const std::bad_alloc&) {
       refused = true;
     }
@@ -805,8 +836,8 @@ void a_refused_registration_leaves_no_part_of_it() {
   cursiv::SharedCoreServices shared;
   cursiv::installDefaultSharedCoreServices(shared);
   const cursiv::CoreServices& language = add_workspace(shared);
-  const auto document =
-      shared.documentFactory->fromString("datatype D\n", "file:///d.ws");
+  const auto document = shared.documentFactory->fromString(
+      "datatype D\n", "file:///d.ws", cursiv::kNoCancel);
   const auto discard = [](cursiv::Diagnostic&&) {};
   cursiv::ValidationAcceptor accept(discard, *document, "test");
   const cursiv::AstTypeTag* const base =
@@ -842,7 +873,8 @@ void a_refused_registration_leaves_no_part_of_it() {
       cursiv::AstNode node;
       node.type = tag;
       ran = 0;
-      registry.runChecks(node, accept, {}, cursiv::kNoCancel);
+      cursiv::AstNode* row[] = {&node};
+      registry.runChecks(row, accept, {}, cursiv::kNoCancel);
       CHECK(ran == 1);
     }
   }
@@ -861,7 +893,7 @@ void a_refused_scan_still_sets_ready() {
     bool refused = false;
     fail_allocation(step);
     try {
-      shared.workspaceManager->initializeWorkspace(folders);
+      shared.workspaceManager->initializeWorkspace(folders, cursiv::kNoCancel);
     } catch (const std::bad_alloc&) {
       refused = true;
     }
@@ -872,19 +904,16 @@ void a_refused_scan_still_sets_ready() {
   CHECK(finished);
 }
 
-// An eviction asks for no memory that can be refused: a document emptied at
-// its state while allocation is refused keeps no old value, and the build
-// goes on.
-void a_refused_eviction_still_empties_the_document() {
+// Eviction releases both stores. A failed refill answers only its caller.
+void eviction_needs_no_table_and_a_refused_fill_can_retry() {
   cursiv::SharedCoreServices shared;
   cursiv::installDefaultSharedCoreServices(shared);
   add_workspace(shared);
-  const auto declared =
-      shared.documentFactory->fromString("datatype D\n", "file:///d.ws");
+  const auto declared = shared.documentFactory->fromString(
+      "datatype D\n", "file:///d.ws", cursiv::kNoCancel);
   shared.documents->addDocument(declared);
   cursiv::Document* const set[] = {declared.get()};
-  // Notified before the caches, on their thread, it fills them so that the
-  // refused eviction has a value to drop.
+  // Fill the caches just before their phase listeners empty them.
   struct Refuse final : cursiv::DocumentPhaseListener {
     bool armed = false;
     cursiv::DocumentCache<int>* single = nullptr;
@@ -896,7 +925,6 @@ void a_refused_eviction_still_empties_the_document() {
       armed = false;
       CHECK(single->get(document.id, [] { return 5; }) == 5);
       CHECK(keyed->get(document.id, 0, [] { return 5; }) == 5);
-      fail_allocation(0);
       refuse_aligned_allocation();
     }
   } refuse;
@@ -907,7 +935,7 @@ void a_refused_eviction_still_empties_the_document() {
     cursiv::DocumentCache<int, int> keyed(shared, eviction);
     refuse.single = &single;
     refuse.keyed = &keyed;
-    shared.documentBuilder->build(set);
+    shared.documentBuilder->build(set, cursiv::kNoCancel);
     const cursiv::DocumentId id = declared->id;
     CHECK(single.get(id, [] { return 1; }) == 1);
     CHECK(keyed.get(id, 0, [] { return 1; }) == 1);
@@ -917,23 +945,42 @@ void a_refused_eviction_still_empties_the_document() {
     refuse.armed = true;
     bool threw = false;
     try {
-      shared.documentBuilder->build(set);
+      shared.documentBuilder->build(set, cursiv::kNoCancel);
     } catch (const std::bad_alloc&) {
       threw = true;
     }
-    failAfter.store(-1, std::memory_order_release);
     refuseAligned.store(false, std::memory_order_release);
     CHECK(!threw);
-    shared.documentBuilder->build(set);
+    shared.documentBuilder->build(set, cursiv::kNoCancel);
     CHECK(!single.get(id).has_value());
     CHECK(!keyed.get(id, 0).has_value());
+    // The keyless cache allocates on fill. A refused fill still answers.
+    fail_allocation(0);
     CHECK(single.get(id, [] { return 2; }) == 2);
+    failAfter.store(-1, std::memory_order_release);
+    CHECK(!single.get(id).has_value());
+    CHECK(single.get(id, [] { return 4; }) == 4);
+    CHECK(single.get(id) == 4);
+    fail_allocation(0);
+    single.clear(id);
+    CHECK(failAfter.exchange(-1) == 0);
+    CHECK(!single.get(id));
     CHECK(keyed.get(id, 0, [] { return 2; }) == 2);
 
-    // The next eviction that gets its memory fills again.
+    refuse_aligned_allocation();
+    keyed.clear(id);
+    CHECK(refuseAligned.exchange(false));
+    CHECK(!keyed.get(id, 0));
+    refuse_aligned_allocation();
+    CHECK(keyed.get(id, 0, [] { return 7; }) == 7);
+    CHECK(!refuseAligned.exchange(false));
+    CHECK(!keyed.get(id, 0));
+    CHECK(keyed.get(id, 0, [] { return 8; }) == 8);
+    CHECK(keyed.get(id, 0) == 8);
+
     shared.documentBuilder->resetToState(*declared,
                                          cursiv::DocumentState::ComputedScopes);
-    shared.documentBuilder->build(set);
+    shared.documentBuilder->build(set, cursiv::kNoCancel);
     CHECK(single.get(id, [] { return 3; }) == 3);
     CHECK(keyed.get(id, 0, [] { return 3; }) == 3);
     CHECK(single.get(id) == 3);
@@ -957,6 +1004,14 @@ void a_lookup_makes_no_partition() {
   }
   CHECK(allocations.load() == plain);
   CHECK(alignedAllocations.load() == aligned);
+
+  const cursiv::DocumentId id{1};
+  refuse_aligned_allocation();
+  CHECK(single.get(id, [] { return 17; }) == 17);
+  CHECK(!refuseAligned.exchange(false));
+  CHECK(!single.get(id));
+  CHECK(single.get(id, [] { return 18; }) == 18);
+  CHECK(single.get(id) == 18);
 }
 
 // A rebuild whose empty tree is refused leaves the document as it was, and
@@ -965,14 +1020,14 @@ void a_refused_reset_keeps_the_document() {
   cursiv::SharedCoreServices shared;
   cursiv::installDefaultSharedCoreServices(shared);
   add_workspace(shared);
-  const auto document =
-      shared.documentFactory->fromString("datatype D\n", "file:///d.ws");
+  const auto document = shared.documentFactory->fromString(
+      "datatype D\n", "file:///d.ws", cursiv::kNoCancel);
   bool finished = false;
   for (int step = 0; step < 400 && !finished; ++step) {
     bool refused = false;
     fail_allocation(step);
     try {
-      (void)shared.documentFactory->update(*document);
+      (void)shared.documentFactory->update(*document, cursiv::kNoCancel);
     } catch (const std::bad_alloc&) {
       refused = true;
     }
@@ -980,36 +1035,135 @@ void a_refused_reset_keeps_the_document() {
     finished = !refused;
   }
   CHECK(finished);
-  (void)shared.documentFactory->update(*document);
+  (void)shared.documentFactory->update(*document, cursiv::kNoCancel);
   CHECK(document->parseResult.value != nullptr);
 
   // The builder's reset makes its empty tree first: a refusal leaves the
-  // document on its state, with its index rows.
-  const cursiv::AstReflection& reflection = *document->language->astReflection;
+  // document on its state, with its index rows, beside a document that imports.
+  const auto other = shared.documentFactory->fromString(
+      "datatype O\n", "file:///o.ws", cursiv::kNoCancel);
+  const auto user = shared.documentFactory->fromString(
+      "entity W { a : O }\n", "file:///w.ws", cursiv::kNoCancel);
   shared.documents->addDocument(document);
-  cursiv::Document* const set[] = {document.get()};
-  shared.documentBuilder->build(set);
+  shared.documents->addDocument(other);
+  shared.documents->addDocument(user);
+  cursiv::Document* const set[] = {document.get(), other.get(), user.get()};
+  shared.documentBuilder->build(set, cursiv::kNoCancel);
   CHECK(document->state.load() == cursiv::DocumentState::Validated);
-  bool reset = false;
-  for (int step = 0; step < 400 && !reset; ++step) {
+  // Each step refuses one later allocation, until a reset runs with none
+  // refused. The second round resets a rebuilt document, as an edit does.
+  for (int round = 0; round < 2; ++round) {
+    bool reset = false;
+    for (int step = 0; step < 400 && !reset; ++step) {
+      bool refused = false;
+      fail_allocation(step);
+      try {
+        shared.documentBuilder->resetToState(*document,
+                                             cursiv::DocumentState::Changed);
+      } catch (const std::bad_alloc&) {
+        refused = true;
+      }
+      reset = failAfter.exchange(-1, std::memory_order_acq_rel) >= 0;
+      if (refused) {
+        CHECK(document->state.load() == cursiv::DocumentState::Validated);
+        CHECK(shared.indexManager->findByName({"D", true}) != nullptr);
+      } else if (!reset) {
+        shared.documentBuilder->build(set, cursiv::kNoCancel);
+      }
+    }
+    CHECK(reset);
+    CHECK(document->state.load() == cursiv::DocumentState::Changed);
+    shared.documentBuilder->build(set, cursiv::kNoCancel);
+  }
+}
+
+// A trace region refused while it starts is left out, never closed past the
+// regions there are.
+void a_refused_trace_region_is_left_out() {
+  cursiv::SharedCoreServices shared;
+  cursiv::installDefaultSharedCoreServices(shared);
+  add_workspace(shared);
+  const auto document = shared.documentFactory->fromString(
+      "datatype D\n", "file:///t.ws", cursiv::kNoCancel);
+  const cursiv::AstNode& node = *document->parseResult.value;
+  bool finished = false;
+  for (int step = 0; step < 100 && !finished; ++step) {
+    cursiv::TextTrace trace;
+    cursiv::TextBuilder out(trace);
     bool refused = false;
     fail_allocation(step);
     try {
-      shared.documentBuilder->resetToState(*document,
-                                           cursiv::DocumentState::Changed);
+      out.traced(node, [&] { out.traced(node, [&] { out.write("x"); }); });
     } catch (const std::bad_alloc&) {
       refused = true;
     }
     failAfter.store(-1, std::memory_order_release);
-    reset = !refused;
-    if (refused) {
-      CHECK(document->state.load() == cursiv::DocumentState::Validated);
-      CHECK(shared.indexManager->findByName("D", true, {}, reflection) !=
-            nullptr);
-    }
+    out.write("y");
+    CHECK(out.take().ends_with('y'));
+    finished = !refused;
   }
-  CHECK(reset);
-  CHECK(document->state.load() == cursiv::DocumentState::Changed);
+  CHECK(finished);
+}
+
+// A refused name table fails the record: no imported name goes missing.
+void a_refused_name_table_fails_the_record() {
+  cursiv::ImportedNames names;
+  refuse_aligned_allocation();
+  bool threw = false;
+  try {
+    names.record(42);
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  CHECK(!refuseAligned.exchange(false));
+  CHECK(threw);
+  names.record(42);
+  CHECK(names.snapshot() == std::vector<std::uint64_t>{42});
+}
+
+void a_refused_batch_reports_every_dropped_tree() {
+  struct Listener final : cursiv::DocumentUpdateListener {
+    std::array<unsigned, 2> resets{};
+    void onUpdate(std::span<const std::string_view>,
+                  std::span<const std::string_view>) override {}
+    void onReset(const cursiv::Document& d,
+                 cursiv::DocumentState state) override {
+      if (state == cursiv::DocumentState::Changed)
+        ++resets[d.uri == "file:///a.ws" ? 0 : 1];
+    }
+  };
+  cursiv::SharedCoreServices shared;
+  cursiv::installDefaultSharedCoreServices(shared);
+  add_workspace(shared);
+  auto& builder = *shared.documentBuilder;
+  const std::string_view changed[] = {"file:///a.ws", "file:///b.ws"};
+  const auto a = shared.documents->createDocument(changed[0], "datatype A",
+                                                  cursiv::kNoCancel);
+  const auto b = shared.documents->createDocument(
+      changed[1], "entity B { f : A }", cursiv::kNoCancel);
+  cursiv::Document* const docs[] = {a.get(), b.get()};
+  cursiv::CancellationTokenSource cut;
+  cut.request_stop();
+  bool finished = false;
+  for (int step = 0; step < 400 && !finished; ++step) {
+    builder.build(docs, cursiv::kNoCancel);
+    Listener listener;
+    builder.addDocumentUpdateListener(listener);
+    fail_allocation(step);
+    try {
+      builder.update(changed, {}, cut.get_token());
+    } catch (const std::bad_alloc&) {
+    } catch (const cursiv::OperationCancelled&) {
+      finished = true;
+    }
+    failAfter.store(-1, std::memory_order_release);
+    builder.removeDocumentUpdateListener(listener);
+    CHECK(listener.resets[0] == !a->hasAst());
+    CHECK(listener.resets[1] == !b->hasAst());
+    if (!a->hasAst() && b->hasAst())
+      CHECK(b->state <= cursiv::DocumentState::ComputedScopes);
+  }
+  CHECK(finished);
 }
 }  // namespace
 
@@ -1021,8 +1175,7 @@ void a_join_writes_its_parts_where_they_stay() {
   const cursiv::detail::AstMetaData meta{};
   cursiv::ParseResult result{cursiv::Cst("x")};
   cursiv::ParseResultBuilder builder(result, meta);
-  const std::string_view first = "x";
-  (void)builder.keepText({&first, 1});  // the pool's first block
+  builder.reserve(2048, 0);  // Leave room for the join beside the node list.
   const std::array<std::string_view, 2> run{left, right};
   std::string_view joined;
   bool allocated = false;
@@ -1067,7 +1220,8 @@ void a_refused_lexical_tie_can_be_retried() {
       Machine m(tables, "ab", tape, cursiv::kNoCancel);
       const auto tok = token(1, m.end, 1);
       if (wide)
-        for (std::uint16_t t = 0; t < Token::kGroupMask; ++t) (void)m.grouped(tok, {t});
+        for (std::uint16_t t = 0; t < Token::kGroupMask; ++t)
+          (void)m.grouped(tok, {t});
       std::vector<std::uint16_t> peers{4096, 4097};
       fail_allocation(step);
       try {
@@ -1096,7 +1250,8 @@ void a_refused_forest_derivation_can_be_retried() {
       const std::array<Frame, 2> frames{};
       graph.clear(frames);
       const auto push = [&](unsigned parent, unsigned production) {
-        return graph.push(7, parent, {4}, 0, Cactus::kNoHeldEnd, {.production = production}, 0);
+        return graph.push(7, parent, {4}, 0, Cactus::kNoHeldEnd,
+                          {.production = production}, 0);
       };
       const auto first = push(0, 1).node;
       for (unsigned i = 1; i < ways; ++i) push(0, i + 1);
@@ -1108,22 +1263,59 @@ void a_refused_forest_derivation_can_be_retried() {
         (void)push(sibling, ways + 1);
       } catch (const std::bad_alloc&) {
         failAfter.store(-1);
-        CHECK(graph.size() == 1 && graph.revision() == ways - 1 && graph.grown().empty());
+        CHECK(graph.size() == 1 && graph.revision() == ways - 1 &&
+              graph.take_late() == kNoStack);
         CHECK(graph.ways(first) == original);
         const auto retried = push(sibling, ways + 1);
         CHECK((retried.node == first) != sibling && retried.met);
-        CHECK(graph.way(graph.ways(retried.node)).production == ways + 1);
+        CHECK(graph.way(retried.node, graph.ways(retried.node)).production ==
+              ways + 1);
         CHECK(push(sibling, ways + 1).node == retried.node);
-        CHECK(graph.size() == (sibling ? 2u : 1u) && graph.revision() == (sibling ? 0u : ways));
+        CHECK(graph.size() == (sibling ? 2u : 1u) &&
+              graph.revision() == (sibling ? 0u : ways));
         if (sibling) {
-          CHECK(graph.grown().size() == 1);
-          CHECK(graph.grown().front().first == first && graph.grown().front().node == retried.node);
+          CHECK(graph.take_late() == retried.node &&
+                graph.first_of(retried.node) == first);
+          CHECK(graph.next(retried.node) == kNoStack &&
+                graph.take_late() == kNoStack);
         }
         continue;
       }
       failAfter.store(-1);
       break;
     }
+  }
+}
+
+void a_refused_election_can_be_retried() {
+  using namespace cursiv::engine;
+  constexpr std::uint32_t sizes[]{1, 0, 0, 0}, order[]{0, 8, 16, 24};
+  Tables tables{};
+  tables.productionSize = sizes;
+  tables.productionOrder = order;
+  tables.explore = [](Explorer& x) {
+    // Both arms reduce an ambiguous child. The first arm has the preferred
+    // child.
+    x.stacks.push(x.resume, x.node, {}, 0, 0, {.production = x.resume - 1}, 0);
+    x.node =
+        x.stacks.push(x.resume, x.node, {}, 0, 0, {.production = 3}, 0).node;
+    x.push(1, x.pop(1, 0), x.tok);
+    return Exit::accepted;
+  };
+  for (int step = 0;; ++step) {
+    cursiv::CstRun tape;
+    Machine m(tables, "a", tape, cursiv::kNoCancel);
+    split_on(m, token(0, m.end, 1), 2, 2);
+    fail_allocation(step);
+    try {
+      CHECK(arm(m) == 2);
+    } catch (const std::bad_alloc&) {
+      failAfter.store(-1);
+      CHECK(arm(m) == 2);
+      continue;
+    }
+    failAfter.store(-1);
+    break;
   }
 }
 
@@ -1134,9 +1326,12 @@ void a_refused_walk_registration_keeps_its_previous_paths() {
   Routes routes;
   for (int step = -1;; ++step) {
     graph.clear(frames);
-    const auto middle = graph.push(1, 0, {1}, 0, Cactus::kNoHeldEnd, {}, 0).node;
-    const auto a = graph.push(2, middle, {2}, 0, Cactus::kNoHeldEnd, {}, 0).node;
-    const auto b = graph.push(3, middle, {2}, 0, Cactus::kNoHeldEnd, {}, 0).node;
+    const auto middle =
+        graph.push(1, 0, {1}, 0, Cactus::kNoHeldEnd, {}, 0).node;
+    const auto a =
+        graph.push(2, middle, {2}, 0, Cactus::kNoHeldEnd, {}, 0).node;
+    const auto b =
+        graph.push(3, middle, {2}, 0, Cactus::kNoHeldEnd, {}, 0).node;
     (void)graph.down(a, 2, &routes);
     const auto before = allocations.load();
     fail_allocation(step);
@@ -1146,7 +1341,10 @@ void a_refused_walk_registration_keeps_its_previous_paths() {
       failAfter.store(-1);
       CHECK(allocations.load() == before);
       unsigned visits = 0;
-      graph.walks(middle, [&](auto top, auto) { ++visits; CHECK(top == a); });
+      graph.walks(middle, [&](auto top, auto) {
+        ++visits;
+        CHECK(top == a);
+      });
       CHECK(visits == 1);
       continue;
     }
@@ -1162,39 +1360,67 @@ void a_full_cactus_only_grows_for_a_new_node() {
     const std::array<Frame, 2> frames{};
     graph.clear(frames);
     constexpr unsigned count = 32;
-    const auto probe = [&](unsigned state) { return graph.probe(state, 0) - graph.base(); };
+    const auto probe = [&](unsigned state) {
+      return graph.probe(state, 0) - graph.base();
+    };
     for (unsigned i = 0; i < count; ++i) CHECK(probe(2 * i) == i);
     fail_allocation(fail);
     try {
       for (unsigned i = 0; i < count; ++i) CHECK(probe(2 * i) == i);
-    } catch (const std::bad_alloc&) { CHECK(false); }
+    } catch (const std::bad_alloc&) {
+      CHECK(false);
+    }
     fail_allocation(fail);
     try {
       CHECK(probe(1) == count);
-    } catch (const std::bad_alloc&) { CHECK(graph.size() == count); }
+    } catch (const std::bad_alloc&) {
+      CHECK(graph.size() == count);
+    }
     failAfter.store(-1, std::memory_order_release);
     for (unsigned i = 0; i < count; ++i) CHECK(probe(2 * i) == i);
     CHECK(probe(1) == count);
   }
 
   Cactus graph;
-  const std::array<Frame, 32> frames{};
+  // The first two parents share one slot, so 33 parents fill 32 slots.
+  const std::array<Frame, 33> frames{};
   graph.clear(frames);
   for (unsigned parent = 0; parent < frames.size(); ++parent)
     graph.push(7, parent, {4}, 0, Cactus::kNoHeldEnd, {}, 0);
+  const auto push = [&] {
+    return graph.push(8, 0, {4}, 0, Cactus::kNoHeldEnd, {}, 0).node;
+  };
+  fail_allocation(0);
+  try {
+    push();
+    CHECK(false);
+  } catch (const std::bad_alloc&) {
+  }
+  failAfter.store(-1);
+  CHECK(graph.size() == frames.size());
+
   graph.round();
+  const auto fresh = push();
   graph.wait(graph.base() + frames.size() / 2);
   fail_allocation(0);
-  try { graph.wait(graph.base()); } catch (const std::bad_alloc&) {}
+  try {
+    graph.wait(graph.base());
+    CHECK(false);
+  } catch (const std::bad_alloc&) {
+  }
   failAfter.store(-1);
   graph.wait(graph.base());
   fail_allocation(0);
   try {
+    CHECK(push() == fresh);
     for (unsigned i = 0; i < frames.size(); ++i) graph.wait(graph.base() + i);
-  } catch (const std::bad_alloc&) { CHECK(false); }
+    for (unsigned parent = 0; parent < frames.size(); ++parent)
+      CHECK(graph.push(7, parent, {4}, 0, Cactus::kNoHeldEnd, {}, 0).node ==
+            graph.base() + parent);
+  } catch (const std::bad_alloc&) {
+    CHECK(false);
+  }
   failAfter.store(-1, std::memory_order_release);
-  for (unsigned parent = 0; parent < frames.size(); ++parent)
-    CHECK(graph.push(7, parent, {4}, 0, Cactus::kNoHeldEnd, {}, 0).node == graph.base() + parent);
 }
 
 void indentation_openings_survive_a_refused_allocation() {
@@ -1212,11 +1438,13 @@ void indentation_openings_survive_a_refused_allocation() {
       try {
         m.indent(next, blanks);
       } catch (const std::bad_alloc&) {
-        CHECK(next.level == 0 && m.levels.ordered == 1 && m.levels.opened.size() == 1);
+        CHECK(next.level == 0 && m.levels.ordered == 1 &&
+              m.levels.opened.size() == 1);
       }
       failAfter.store(-1, std::memory_order_release);
       m.indent(again, blanks);
-      CHECK(again.level == 2 && m.levels.opened.size() == 2 && m.levels[again.level].begin == at);
+      CHECK(again.level == 2 && m.levels.opened.size() == 2 &&
+            m.levels[again.level].begin == at);
     }
   }
   for (bool inherited : {false, true}) {
@@ -1226,7 +1454,10 @@ void indentation_openings_survive_a_refused_allocation() {
       trial.base = &base;
       auto& levels = inherited ? trial : base;
       fail_allocation(fail);
-      try { (void)levels.inner(parent, true); } catch (const std::bad_alloc&) {}
+      try {
+        (void)levels.inner(parent, true);
+      } catch (const std::bad_alloc&) {
+      }
       failAfter.store(-1, std::memory_order_release);
       const auto child = levels.inner(parent, true);
       CHECK(child == 5 && levels.brackets.size() == (inherited ? 1u : 3u) &&
@@ -1239,6 +1470,7 @@ int main() {
   a_refused_action_entry_can_be_retried();
   a_refused_lexical_tie_can_be_retried();
   a_refused_forest_derivation_can_be_retried();
+  a_refused_election_can_be_retried();
   indentation_openings_survive_a_refused_allocation();
   a_refused_walk_registration_keeps_its_previous_paths();
   a_full_cactus_only_grows_for_a_new_node();
@@ -1250,12 +1482,13 @@ int main() {
   a_failed_replacement_keeps_the_published_value_alive();
   a_pending_free_asks_for_no_memory();
   a_grown_out_table_waits_for_no_later_release();
-  a_queue_allocation_failure_leaves_no_leak_or_lost_item();
-  a_partial_submission_joins_before_unwinding();
+  nested_submissions_need_no_allocation();
   a_refused_allocation_leaves_no_route_to_a_freed_container(false);
   a_refused_allocation_leaves_no_route_to_a_freed_container(true);
   a_refused_document_id_can_be_retried();
+  a_refused_name_index_can_be_retried_and_reused();
   a_refused_removal_leaves_no_stale_view();
+  a_refused_reference_row_leaves_no_imports();
   a_refused_record_keeps_no_part_of_it();
   a_refused_rehash_keeps_the_checks_reachable();
   a_refused_anchor_list_is_no_anchor();
@@ -1264,7 +1497,10 @@ int main() {
   a_refused_registration_leaves_no_part_of_it();
   a_refused_scan_still_sets_ready();
   a_refused_reset_keeps_the_document();
-  a_refused_eviction_still_empties_the_document();
+  a_refused_trace_region_is_left_out();
+  a_refused_name_table_fails_the_record();
+  a_refused_batch_reports_every_dropped_tree();
+  eviction_needs_no_table_and_a_refused_fill_can_retry();
   a_lookup_makes_no_partition();
   return cursiv::test::report("AllocationFailure_test");
 }

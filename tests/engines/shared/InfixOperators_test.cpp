@@ -9,13 +9,13 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/Check.hpp"
+#include "cursiv/FuzzLane.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/FuzzLane.hpp"
-#include "cursiv/Check.hpp"
 #include "engines/shared/CaretOffers.hpp"
-#include "engines/shared/InfixOperatorsGrammar.hpp"
 #include "engines/shared/Checks.hpp"
+#include "engines/shared/InfixOperatorsGrammar.hpp"
 #include "engines/shared/UnaryLevelsGrammar.hpp"
 #include "infixoperatorslr/generated/Suite/Module.hpp"
 #include "unarylevelslr/generated/Suite/Module.hpp"
@@ -71,7 +71,7 @@ void spell(const ast::Expr& expr, std::string& out) {
 
 std::string read(const cursiv::Parser& parser, std::string_view text) {
   const std::string source(text);
-  const cursiv::ParseResult r = parser.parse(source);
+  const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
   const auto* const doc = r.valueAs<ast::Doc>();
   if (!r.accepted || !r.diagnostics.empty() || doc == nullptr ||
       doc->value == nullptr)
@@ -82,8 +82,7 @@ std::string read(const cursiv::Parser& parser, std::string_view text) {
 }
 
 void check(const cursiv::Parser& parser, std::string_view tag,
-           std::string_view text,
-           std::string_view expected) {
+           std::string_view text, std::string_view expected) {
   const std::string got = read(parser, std::string(tag) + std::string(text));
   same_text("Lr", text, got, expected);
 }
@@ -92,9 +91,10 @@ void a_sequence_hands_over_its_parts_joined(const cursiv::Parser& p) {
   check(p, "collected:", "a + b + c", "[[a][b]][c]");
   check(p, "joined:", "a NOT EQUAL b", "(a NOTEQUAL b)");
   check(p, "enumerated:", "a NOT EQUAL b", "(a NOTEQUAL b)");
-  for (const auto& [text, doc] : {std::pair{"joined:a NOT EQUAL b", "Infix negation."},
-                                  std::pair{"stated:NOT SAME", "Prefix negation."}}) {
-    const auto parsed = p.parse(text);
+  for (const auto& [text, doc] :
+       {std::pair{"joined:a NOT EQUAL b", "Infix negation."},
+        std::pair{"stated:NOT SAME", "Prefix negation."}}) {
+    const auto parsed = p.parse(text, cursiv::kNoCancel);
     std::string_view found;
     for (cursiv::NodeId id = 0; id < parsed.cst().size(); ++id)
       if (parsed.cst()[id].subtreeSize == 1 && parsed.cst().text(id) == "NOT")
@@ -112,7 +112,8 @@ void trivia_stands_inside_the_sequence(const cursiv::Parser& p) {
 }
 
 void a_chain_of_the_sequence_groups_by_the_level(const cursiv::Parser& p) {
-  check(p, "joined:", "a NOT EQUAL b NOT EQUAL c", "((a NOTEQUAL b) NOTEQUAL c)");
+  check(p, "joined:", "a NOT EQUAL b NOT EQUAL c",
+        "((a NOTEQUAL b) NOTEQUAL c)");
   check(p, "joined:", "a NOT EQUAL (b NOT EQUAL c)",
         "(a NOTEQUAL (b NOTEQUAL c))");
 }
@@ -194,14 +195,14 @@ void as_assigns_its_constant(const cursiv::Parser& p) {
   for (const auto& [text, want] : {std::pair{"stated:SAME", Op::equal},
                                    {"stated:NOT SAME", Op::NOTEQUAL},
                                    {"stated:NOT\n  SAME", Op::NOTEQUAL}}) {
-    const cursiv::ParseResult r = p.parse(text);
+    const cursiv::ParseResult r = p.parse(text, cursiv::kNoCancel);
     const auto* const doc = r.valueAs<ast::Doc>();
     const auto* const coded =
         doc == nullptr ? nullptr : cursiv::ast_cast<ast::Coded>(doc->value);
     CHECK(r.accepted && r.diagnostics.empty() && coded != nullptr);
     if (coded != nullptr) CHECK(coded->op == want);
   }
-  const cursiv::ParseResult r = p.parse("stated:SAME SAME");
+  const cursiv::ParseResult r = p.parse("stated:SAME SAME", cursiv::kNoCancel);
   CHECK(!r.accepted || !r.diagnostics.empty());
 }
 
@@ -229,7 +230,7 @@ void a_data_rule_passes_its_alternative_value(const cursiv::Parser& p) {
         {"visible:inline public a", Vis::Public},
         {"visible:inline protected a", Vis::Protected},
         {"visible:inline private a", Vis::Private}}) {
-    const cursiv::ParseResult r = p.parse(text);
+    const cursiv::ParseResult r = p.parse(text, cursiv::kNoCancel);
     const auto* const decl = r.valueAs<ast::Decl>();
     CHECK(r.accepted && r.diagnostics.empty() && decl != nullptr);
     if (decl != nullptr) CHECK(decl->vis == want && decl->name == "a");
@@ -241,7 +242,7 @@ void a_data_rule_passes_its_alternative_value(const cursiv::Parser& p) {
 void a_dropped_token_leaves_the_passed_value(const cursiv::Parser& p) {
   for (const std::string_view text :
        {"visible:region protected = a", "visible:regioned protected = a"}) {
-    const cursiv::ParseResult r = p.parse(text);
+    const cursiv::ParseResult r = p.parse(text, cursiv::kNoCancel);
     const auto* const decl = r.valueAs<ast::Decl>();
     CHECK(r.accepted && r.diagnostics.size() == 1 && decl != nullptr);
     if (r.diagnostics.size() == 1) {
@@ -260,7 +261,7 @@ void a_dropped_token_leaves_the_passed_value(const cursiv::Parser& p) {
 void a_condition_ending_a_region_reads_past_the_callers_trivia(
     const cursiv::Parser& p) {
   const auto reads = [&](std::string_view head, const std::string& text) {
-    const cursiv::ParseResult r = p.parse(text);
+    const cursiv::ParseResult r = p.parse(text, cursiv::kNoCancel);
     const auto* const decl = r.valueAs<ast::Decl>();
     CHECK(r.accepted && r.diagnostics.empty() && decl != nullptr);
     if (decl != nullptr)
@@ -274,7 +275,7 @@ void a_condition_ending_a_region_reads_past_the_callers_trivia(
     for (const std::string_view gap : {" ", "  ", "\n", " \n "})
       reads(head, start + std::string(gap) + "a");
     const std::string input = start + "a";
-    const cursiv::ParseResult r = p.parse(input);
+    const cursiv::ParseResult r = p.parse(input, cursiv::kNoCancel);
     CHECK(!r.accepted || !r.diagnostics.empty());
   }
   for (const std::string_view head :
@@ -289,7 +290,8 @@ void a_condition_ending_a_region_reads_past_the_callers_trivia(
 // state that reads it: the value its alternative names was never written, and
 // the member keeps its default.
 void an_invented_keyword_leaves_the_member_unwritten(const cursiv::Parser& p) {
-  const cursiv::ParseResult r = p.parse("visible:wordy protected a");
+  const cursiv::ParseResult r =
+      p.parse("visible:wordy protected a", cursiv::kNoCancel);
   const auto* const decl = r.valueAs<ast::Decl>();
   CHECK(r.accepted && r.diagnostics.size() == 1 && decl != nullptr);
   if (r.diagnostics.size() == 1)
@@ -303,7 +305,8 @@ void binary_builds_the_class_it_names(const cursiv::Parser& p) {
   check(p, "derived:", "a := b := c", "(a equal (b equal c))");
   check(p, "derived:", "a != b := c != d",
         "((a NOTEQUAL b) equal (c NOTEQUAL d))");
-  const cursiv::ParseResult r = p.parse("derived:a != b := c");
+  const cursiv::ParseResult r =
+      p.parse("derived:a != b := c", cursiv::kNoCancel);
   const auto* const doc = r.valueAs<ast::Doc>();
   const auto* const top =
       doc == nullptr ? nullptr : cursiv::ast_cast<ast::Recoded>(doc->value);
@@ -340,7 +343,7 @@ void each_table_reads_its_own_level(const cursiv::Parser& p) {
 
 std::string_view name_of(Mark mark) {
   static constexpr std::string_view kNames[] = {
-      "unset", "power", "slash", "divide", "plus", "minus", "le", "ge",
+      "unset", "power", "slash", "divide", "plus", "minus", "le",   "ge",
       "less",  "more",  "MOD",   "REM",    "neg",  "inv",   "bang", "query"};
   return kNames[static_cast<unsigned>(mark)];
 }
@@ -378,7 +381,7 @@ void spell_marked(const ast::Expr& expr, std::string& out) {
 void check_marked(const cursiv::Parser& p, std::string_view text,
                   std::string_view expected) {
   const std::string source = "marking:" + std::string(text);
-  const cursiv::ParseResult r = p.parse(source);
+  const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
   const auto* const doc = r.valueAs<ast::MarkedDoc>();
   std::string got = "<refused>";
   if (r.accepted && r.diagnostics.empty() && doc != nullptr &&
@@ -476,7 +479,7 @@ void spell(const tnonassoc::ast::Expr& expr, std::string& out) {
 std::string read(const cursiv::Parser& parser, std::string_view text,
                  std::string_view entry) {
   const std::string source = std::string(entry) + std::string(text);
-  const cursiv::ParseResult r = parser.parse(source);
+  const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
   const auto* const doc = r.valueAs<tnonassoc::ast::Document>();
   if (!r.accepted || !r.diagnostics.empty() || doc == nullptr ||
       doc->value == nullptr)
@@ -545,8 +548,8 @@ void a_keyword_spelled_as_the_operator_keeps_the_chain_refused(
 
 using Offers = std::vector<std::string>;
 
-void offers(const cursiv::Parser& parser, std::string_view text,
-            std::size_t at, const Offers& expected) {
+void offers(const cursiv::Parser& parser, std::string_view text, std::size_t at,
+            const Offers& expected) {
   const std::string source = "nonassoc:" + std::string(text);
   const Offers got = caret_offers::offered(
       parser, source, static_cast<cursiv::TextOffset>(9 + at));
@@ -667,9 +670,9 @@ void agree(std::string_view prefix,
   const auto parser = gen::Suite::createParser();
   const auto ast = gen::Suite::createAstReflection();
   for (const auto& [text, want] : cases) {
-    const std::string source = "election:" + std::string(prefix) +
-                               std::string(text);
-    const auto result = parser->parse(source);
+    const std::string source =
+        "election:" + std::string(prefix) + std::string(text);
+    const auto result = parser->parse(source, cursiv::kNoCancel);
     CHECK(result.accepted && result.diagnostics.empty() && result.value);
     if (!result.value) continue;
     const auto got = shape(result.value);
@@ -708,17 +711,17 @@ void run() {
                    {"cast a*a+a", "cast(((a*a)+a))"},
                    {"a*cast a+a", "(a*cast((a+a)))"}});
   agree("operand:", {{"a+(a)", "(a+a)"},
-                    {"a + (a) + a", "((a+a)+a)"},
-                    {"a+(a+(a))", "(a+(a+a))"},
-                    {"a+(a)*a", "(a+(a*a))"},
-                    {"a+(a)!", "(a+include(a))"},
-                    {"a*(a)", "(a*a)"},
-                    {"a(a)", "fn(a)"},
-                    {"b*", "b*"},
-                    {"b*a", "(b*a)"},
-                    {"b*+a", "(b*+a)"},
-                    {"b* + a!", "(b*+include(a))"},
-                    {"+a", "cast(a)"}});
+                     {"a + (a) + a", "((a+a)+a)"},
+                     {"a+(a+(a))", "(a+(a+a))"},
+                     {"a+(a)*a", "(a+(a*a))"},
+                     {"a+(a)!", "(a+include(a))"},
+                     {"a*(a)", "(a*a)"},
+                     {"a(a)", "fn(a)"},
+                     {"b*", "b*"},
+                     {"b*a", "(b*a)"},
+                     {"b*+a", "(b*+a)"},
+                     {"b* + a!", "(b*+include(a))"},
+                     {"+a", "cast(a)"}});
   agree("fold:", {{"a,(a)", "(a,a)"},
                   {"a,(a),(a)", "((a,a),a)"},
                   {"a,(a)!", "include(fn(a))"},
@@ -802,7 +805,7 @@ const ast::Expr* value(const cursiv::ParseResult& r) {
 void check(const cursiv::Parser& parser, std::string_view tag,
            std::string_view text, std::string_view expected) {
   const std::string source = std::string(tag) + std::string(text);
-  const cursiv::ParseResult r = parser.parse(source);
+  const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
   std::string got = "<refused>";
   if (const ast::Expr* const v = value(r); v != nullptr) {
     got.clear();
@@ -854,10 +857,11 @@ void a_prefix_reads_before_the_primary(const cursiv::Parser& p) {
 
 // A rule writes the left operand that a table of a prefix level alone leaves.
 void a_prefix_table_leaves_its_left_operand(const cursiv::Parser& p) {
-  const auto parsed = p.parse("adopted:-x<y");
+  const auto parsed = p.parse("adopted:-x<y", cursiv::kNoCancel);
   const auto* const v = cursiv::ast_cast<ast::Binary>(value(parsed));
-  CHECK(v != nullptr && v->op == "-" && v->right != nullptr && v->left != nullptr);
-  const auto same = p.parse("adopted:!x");
+  CHECK(v != nullptr && v->op == "-" && v->right != nullptr &&
+        v->left != nullptr);
+  const auto same = p.parse("adopted:!x", cursiv::kNoCancel);
   const auto* const w = cursiv::ast_cast<ast::Binary>(value(same));
   CHECK(w != nullptr && w->op == "!" && w->right != nullptr);
 }
@@ -877,7 +881,7 @@ void what_a_level_refuses(const cursiv::Parser& p) {
 
 void a_level_builds_its_own_class(const cursiv::Parser& p) {
   const std::string text = "unary:-a++ * b AND NOT c";
-  const cursiv::ParseResult r = p.parse(text);
+  const cursiv::ParseResult r = p.parse(text, cursiv::kNoCancel);
   const auto* const top = cursiv::ast_cast<ast::Binary>(value(r));
   const auto* const times =
       top == nullptr ? nullptr : cursiv::ast_cast<ast::Binary>(top->left);
@@ -892,13 +896,13 @@ void a_level_builds_its_own_class(const cursiv::Parser& p) {
   CHECK(step != nullptr && step->op == Step::inc);
   const auto* const no = cursiv::ast_cast<ast::Not>(top->right);
   CHECK(no != nullptr && no->word == "NOT");
-  const cursiv::ParseResult m = p.parse("members:~a!");
+  const cursiv::ParseResult m = p.parse("members:~a!", cursiv::kNoCancel);
   const auto* const bang = cursiv::ast_cast<ast::Postfix>(value(m));
   CHECK(bang != nullptr && bang->op == Step::bang);
   const auto* const tilde =
       bang == nullptr ? nullptr : cursiv::ast_cast<ast::Unary>(bang->operand);
   CHECK(tilde != nullptr && cursiv::ast_cast<ast::Signed>(tilde) == nullptr);
-  const cursiv::ParseResult d = p.parse("unary:a--");
+  const cursiv::ParseResult d = p.parse("unary:a--", cursiv::kNoCancel);
   const auto* const dec = cursiv::ast_cast<ast::Postfix>(value(d));
   CHECK(dec != nullptr && dec->op == Step::dec);
 }
@@ -930,14 +934,16 @@ void a_cyclic_table_reads_its_levels(const cursiv::Parser& p) {
   check(p, "guarded:scoped:", "a??", "[[a?]?]");
   check(p, "guarded:scoped:", "if", "if");
   check(p, "guarded:overlap:", "!a?", "[a?]");
-  CHECK(!p.parse("guarded:compound:other?").diagnostics.empty());
-  CHECK(!p.parse("guarded:direct:1?").diagnostics.empty());
-  CHECK(!p.parse("guarded:infix:1?").diagnostics.empty());
-  CHECK(!p.parse("guarded:gap: a!").diagnostics.empty());
-  CHECK(!p.parse("guarded:word:else$").diagnostics.empty());
-  CHECK(!p.parse("guarded:word:if$!").diagnostics.empty());
-  CHECK(!p.parse("guarded:scoped:if?").diagnostics.empty());
-  CHECK(!p.parse("guarded:overlap:!!a?").diagnostics.empty());
+  CHECK(!p.parse("guarded:compound:other?", cursiv::kNoCancel)
+             .diagnostics.empty());
+  CHECK(!p.parse("guarded:direct:1?", cursiv::kNoCancel).diagnostics.empty());
+  CHECK(!p.parse("guarded:infix:1?", cursiv::kNoCancel).diagnostics.empty());
+  CHECK(!p.parse("guarded:gap: a!", cursiv::kNoCancel).diagnostics.empty());
+  CHECK(!p.parse("guarded:word:else$", cursiv::kNoCancel).diagnostics.empty());
+  CHECK(!p.parse("guarded:word:if$!", cursiv::kNoCancel).diagnostics.empty());
+  CHECK(!p.parse("guarded:scoped:if?", cursiv::kNoCancel).diagnostics.empty());
+  CHECK(
+      !p.parse("guarded:overlap:!!a?", cursiv::kNoCancel).diagnostics.empty());
 }
 
 // A newline ends a statement where a reading takes it as a token, and is
@@ -972,7 +978,7 @@ void a_newline_ends_what_reads_it(const cursiv::Parser& p) {
     // The AST holds views into the text it was read from: keep it alive.
     const std::string source =
         std::string(sample.section) + std::string(sample.text);
-    const cursiv::ParseResult r = p.parse(source);
+    const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
     const auto* const lines = r.valueAs<ast::Lines>();
     const std::size_t read = lines != nullptr ? lines->items.size() : 0;
     const bool ok = r.accepted && r.diagnostics.empty() &&
@@ -1002,7 +1008,7 @@ void levels_that_open_a_line_group(const cursiv::Parser& p) {
   };
   for (const auto& sample : cases) {
     const std::string source = "logic:" + std::string(sample.text);
-    const cursiv::ParseResult r = p.parse(source);
+    const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
     const auto* const lines = r.valueAs<ast::Lines>();
     std::string got = "<refused>";
     if (r.accepted && r.diagnostics.empty() && lines != nullptr) {
@@ -1098,13 +1104,16 @@ void a_line_ends_what_its_operators_leave(const cursiv::Parser& p) {
   };
   // The guard written in the operator's rule, or in a rule that one calls,
   // alone or as one of two alternatives.
-  for (const char* const section : {"gapped:", "factored:", "either:", "eitherrule:"})
+  for (const char* const section :
+       {"gapped:", "factored:", "either:", "eitherrule:"})
     for (const auto& sample : cases) {
-      const std::string source = std::string(section) + std::string(sample.text);
-      const cursiv::ParseResult r = p.parse(source);
+      const std::string source =
+          std::string(section) + std::string(sample.text);
+      const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
       const auto* const lines = r.valueAs<ast::Lines>();
       std::string got = "<refused>";
-      if (r.accepted && r.diagnostics.empty() && !r.cst().recovered() && lines != nullptr) {
+      if (r.accepted && r.diagnostics.empty() && !r.cst().recovered() &&
+          lines != nullptr) {
         got.clear();
         for (const ast::Expr* const item : lines->items) {
           if (!got.empty()) got += " ; ";
@@ -1117,9 +1126,10 @@ void a_line_ends_what_its_operators_leave(const cursiv::Parser& p) {
   // operator reads on.
   for (const char* const section : {"either:", "eitherrule:"}) {
     const std::string source = std::string(section) + "a < b \n-c";
-    const cursiv::ParseResult r = p.parse(source);
+    const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
     std::string got;
-    if (const auto* const lines = r.valueAs<ast::Lines>(); lines != nullptr && r.diagnostics.empty())
+    if (const auto* const lines = r.valueAs<ast::Lines>();
+        lines != nullptr && r.diagnostics.empty())
       for (const ast::Expr* const item : lines->items) spell(*item, got);
     same_text(section, "a < b \n-c", got, "(a < (b - c))");
   }
@@ -1138,10 +1148,11 @@ void an_operator_guarded_twice_ends_where_one_fails(const cursiv::Parser& p) {
   };
   for (const auto& sample : cases) {
     const std::string source = "spaced:" + std::string(sample.text);
-    const cursiv::ParseResult r = p.parse(source);
+    const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
     const auto* const lines = r.valueAs<ast::Lines>();
     std::string got = "<refused>";
-    if (r.accepted && r.diagnostics.empty() && !r.cst().recovered() && lines != nullptr) {
+    if (r.accepted && r.diagnostics.empty() && !r.cst().recovered() &&
+        lines != nullptr) {
       got.clear();
       for (const ast::Expr* const item : lines->items) {
         if (!got.empty()) got += " ; ";
@@ -1185,11 +1196,13 @@ void a_block_brings_line_ends_back(const cursiv::Parser& p) {
       {"gapped:", "{[a\n-b]\n-c\n}", "{[(a - b)] ; (-c)}"},
   };
   for (const auto& sample : cases) {
-    const std::string source = std::string(sample.section) + std::string(sample.text);
-    const cursiv::ParseResult r = p.parse(source);
+    const std::string source =
+        std::string(sample.section) + std::string(sample.text);
+    const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
     const auto* const lines = r.valueAs<ast::Lines>();
     std::string got = "<refused>";
-    if (r.accepted && r.diagnostics.empty() && !r.cst().recovered() && lines != nullptr) {
+    if (r.accepted && r.diagnostics.empty() && !r.cst().recovered() &&
+        lines != nullptr) {
       got.clear();
       for (const ast::Expr* const item : lines->items) {
         if (!got.empty()) got += " ; ";
@@ -1203,7 +1216,7 @@ void a_block_brings_line_ends_back(const cursiv::Parser& p) {
 // Blocks the text leaves open are closed by their `}` alone: a statement ends
 // before a `}` without a `;`.
 void blocks_left_open_close_without_a_semicolon(const cursiv::Parser& p) {
-  const cursiv::ParseResult r = p.parse("gapped:{a\n{b");
+  const cursiv::ParseResult r = p.parse("gapped:{a\n{b", cursiv::kNoCancel);
   const auto* const lines = r.valueAs<ast::Lines>();
   std::string got;
   if (lines != nullptr)
@@ -1221,21 +1234,24 @@ void blocks_left_open_close_without_a_semicolon(const cursiv::Parser& p) {
 // no edit: the `.` is replaced, as it is without the comments.
 void a_token_without_text_validates_no_edit(const cursiv::Parser& p) {
   const std::string source = "lines:./*\n*/{d e]/*\n*/";
-  const cursiv::ParseResult r = p.parse(source);
+  const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
   const auto& d = r.diagnostics;
-  CHECK(r.accepted && d.size() == 2 && d[0].kind == cursiv::DiagnosticKind::Replaced &&
+  CHECK(r.accepted && d.size() == 2 &&
+        d[0].kind == cursiv::DiagnosticKind::Replaced &&
         d[0].begin == source.find('.') && d[0].end == d[0].begin + 1 &&
-        d[1].kind == cursiv::DiagnosticKind::Inserted && d[1].begin == source.find(" e"));
+        d[1].kind == cursiv::DiagnosticKind::Inserted &&
+        d[1].begin == source.find(" e"));
 }
 
 // A test of the end of text costs no token: a few bytes repair well within
 // the bound.
 void an_end_test_costs_no_token(const cursiv::Parser& p) {
   for (const std::string_view text : {"", "x", "postonly:xx"}) {
-    const cursiv::ParseResult r = p.parse(text);
-    CHECK(std::ranges::none_of(r.diagnostics, [](const cursiv::ParseDiagnostic& d) {
-      return d.kind == cursiv::DiagnosticKind::Bounded;
-    }));
+    const cursiv::ParseResult r = p.parse(text, cursiv::kNoCancel);
+    CHECK(std::ranges::none_of(
+        r.diagnostics, [](const cursiv::ParseDiagnostic& d) {
+          return d.kind == cursiv::DiagnosticKind::Bounded;
+        }));
   }
 }
 
@@ -1247,7 +1263,7 @@ void a_nested_choice_costs_its_depth(const cursiv::Parser& p) {
     block = "h:\n{" + block + "}!\n";
   const std::string source = "blocks:" + block;
   const auto begin = std::chrono::steady_clock::now();
-  const cursiv::ParseResult r = p.parse(source);
+  const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
   CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(1));
   CHECK(r.accepted && r.diagnostics.empty() && !r.cst().recovered());
 }
@@ -1259,7 +1275,7 @@ void a_chain_of_bodies_costs_its_depth(const cursiv::Parser& p) {
   for (unsigned level = 0; level < 20000; ++level) source += "fn ";
   source += "a;";
   const auto begin = std::chrono::steady_clock::now();
-  const cursiv::ParseResult r = p.parse(source);
+  const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
   CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(1));
   CHECK(r.accepted && r.diagnostics.empty() && !r.cst().recovered());
 }
@@ -1306,16 +1322,16 @@ void run() {
   const auto parser = tunary::generated::Suite::createParser();
   exercise(*parser);
   const std::string text = "empties:a ;";
-  const auto parsed = parser->parse(text);
+  const auto parsed = parser->parse(text, cursiv::kNoCancel);
   CHECK(parsed.accepted && parsed.diagnostics.empty());
   CHECK(parsed.cst().size() >= (1u << 16));
   CHECK(caret_offers::offered(*parser, text, 10) ==
         (std::vector<std::string>{"!", "(", ";", "a"}));
   // The fuzz lane writes the binary chains of a table with unary levels, and
   // the parser's tree agrees with the one the table states.
-  cursiv::fuzzer::lane<Fuzzed>(
-      "unary_levels_lr", *parser,
-      *tunary::generated::Suite::createAstReflection(), 200, 0x6b6b6b);
+  cursiv::fuzzer::lane<Fuzzed>("unary_levels_lr", *parser,
+                               *tunary::generated::Suite::createAstReflection(),
+                               200, 0x6b6b6b);
 }
 
 }  // namespace unary_level_cases

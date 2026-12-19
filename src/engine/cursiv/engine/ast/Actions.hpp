@@ -13,10 +13,10 @@
 #include <variant>
 
 #include "cursiv/engine/ast/AstBuilder.hpp"
-#include "cursiv/grammar/GrammarSpec.hpp"
-#include "cursiv/grammar/PayloadOf.hpp"
 #include "cursiv/engine/grammar/Row.hpp"
 #include "cursiv/grammar/Conversion.hpp"
+#include "cursiv/grammar/GrammarSpec.hpp"
+#include "cursiv/grammar/PayloadOf.hpp"
 #include "cursiv/syntax-tree/AstField.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/VariantNodeAlt.hpp"
@@ -30,8 +30,8 @@ namespace cursiv::engine {
 // What a conversion answered, handed to `sink`: a positioned result that
 // failed says so at record `at`.
 template <class Result, class Sink>
-CURSIV_ALWAYS_INLINE inline bool take_result(AstBuilder& b, NodeId at, Result&& result,
-                                             Sink&& sink) {
+CURSIV_ALWAYS_INLINE inline bool take_result(AstBuilder& b, NodeId at,
+                                             Result&& result, Sink&& sink) {
   using Value = cursiv::detail::unwrap_result_t<Result>;
   if constexpr (!std::is_same_v<Value, std::remove_cvref_t<Result>>) {
     if (result) {
@@ -54,12 +54,14 @@ inline constexpr char value_tag = 0;
 // to an enum also takes the enumerator named in any letter case where each
 // token of the record was read so.
 template <class Cv>
-CURSIV_ALWAYS_INLINE inline auto convert_text(AstBuilder& b, NodeId at, std::string_view text) {
+CURSIV_ALWAYS_INLINE inline auto convert_text(AstBuilder& b, NodeId at,
+                                              std::string_view text) {
   auto result = Cv::convert(text);
   if constexpr (names_enumerator<Cv>()) {
     using T = typename decltype(result.value)::value_type;
     if (T named{}; !result && b.folds(at) &&
-                   detail::find_enumerator<T>(text, named, detail::enum_probes{}, &foldedEqual))
+                   detail::find_enumerator<T>(
+                       text, named, detail::enum_probes{}, &foldedEqual))
       return decltype(result)::ok(named);
   }
   return result;
@@ -68,9 +70,11 @@ CURSIV_ALWAYS_INLINE inline auto convert_text(AstBuilder& b, NodeId at, std::str
 // The converter `Cv` run on what a record reads, `in`: its parts where it
 // takes them, else their text. False where it answered none.
 template <class Cv, std::size_t N, class Sink>
-bool convert_parts(AstBuilder& b, NodeId id, std::span<const std::string_view, N> in, Sink&& sink) {
+bool convert_parts(AstBuilder& b, NodeId id,
+                   std::span<const std::string_view, N> in, Sink&& sink) {
   if constexpr (N == 1 && detail::ConvertsParts<Cv>)
-    return take_result(b, id, Cv::convert(std::span<const std::string_view>{in}), sink);
+    return take_result(
+        b, id, Cv::convert(std::span<const std::string_view>{in}), sink);
   else if constexpr (detail::ConvertsParts<Cv>)
     return take_result(b, id, Cv::convert(in), sink);
   else if constexpr (N == 1 && detail::ConvertsText<Cv>)
@@ -94,12 +98,13 @@ using converter_at = detail::converter_rule_t<rule_at<Does, I>>;
 // conversion `I` of the rows where its rule converts text; else the call of
 // that rule, one part of what reads it, its parts joined.
 template <class Does, std::uint16_t I>
-CURSIV_ALWAYS_INLINE inline bool text_step(AstBuilder& b, NodeId id,
-                                           std::span<const std::string_view>& in,
-                                           std::string_view& text) {
+CURSIV_ALWAYS_INLINE inline bool text_step(
+    AstBuilder& b, NodeId id, std::span<const std::string_view>& in,
+    std::string_view& text) {
   if constexpr (converts<rule_at<Does, I>>() == Converts::text) {
     const auto keep = [&](auto&& value) {
-      if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>, std::string_view>)
+      if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>,
+                                   std::string_view>)
         text = value;
       else
         text = b.keep(value);
@@ -117,8 +122,8 @@ CURSIV_ALWAYS_INLINE inline bool text_step(AstBuilder& b, NodeId id,
 template <class Does, std::uint16_t I>
 consteval bool step_reads() {
   using Cv = converter_at<Does, I>;
-  return converts<rule_at<Does, I>>() != Converts::text || detail::ConvertsParts<Cv> ||
-         detail::ConvertsText<Cv>;
+  return converts<rule_at<Does, I>>() != Converts::text ||
+         detail::ConvertsParts<Cv> || detail::ConvertsText<Cv>;
 }
 
 // The text of a record through the steps `Is` of the rows, the innermost
@@ -126,7 +131,8 @@ consteval bool step_reads() {
 // it. The steps before one that reads nothing are not run.
 template <class Does, std::uint16_t... Is>
 bool text_chain(AstBuilder& b, [[maybe_unused]] NodeId id,
-                std::span<const std::string_view> parts, std::string_view& out) {
+                std::span<const std::string_view> parts,
+                std::string_view& out) {
   // A record with no step of its own gives its parts joined: those were
   // converted on the way.
   if constexpr (sizeof...(Is) == 0) out = b.join(parts);
@@ -142,8 +148,12 @@ bool text_chain(AstBuilder& b, [[maybe_unused]] NodeId id,
   }(std::make_index_sequence<sizeof...(Is)>{});
 }
 template <class Does, std::uint16_t... Is>
-consteval AstText text_slot() {
-  return {&text_chain<Does, Is...>, (step_reads<Does, Is>() && ...), sizeof...(Is) == 0};
+consteval AstText text_slot(bool plain) {
+  constexpr bool parts[] = {detail::ConvertsParts<converter_at<Does, Is>>...,
+                            false};
+  constexpr bool reads = (step_reads<Does, Is>() && ...);
+  return {&text_chain<Does, Is...>, reads, sizeof...(Is) == 0,
+          plain && reads && !parts[0]};
 }
 
 // The value the conversion `I` of the rows gives a record, read from its
@@ -164,21 +174,27 @@ bool value_read(AstBuilder& b, NodeId id, void* out) {
     }
   }
   return convert_parts<Cv>(b, id, in, [&](auto&& value) {
-    static_cast<std::optional<V>*>(out)->emplace(std::forward<decltype(value)>(value));
+    static_cast<std::optional<V>*>(out)->emplace(
+        std::forward<decltype(value)>(value));
   });
 }
 template <class Does, std::uint16_t I, std::uint16_t... Ts>
 consteval AstValue value_slot() {
-  return {&value_tag<detail::rule_type_t<rule_at<Does, I>>>, &value_read<Does, I, Ts...>};
+  return {&value_tag<detail::rule_type_t<rule_at<Does, I>>>,
+          &value_read<Does, I, Ts...>};
 }
 
 // What `text`, record `at`'s, gives a member of type `H` with no converter of
 // its own: its default conversion, else the string a class is built from.
 template <class H>
-CURSIV_ALWAYS_INLINE inline auto default_value(AstBuilder& b, NodeId at, std::string_view text) {
-  if constexpr (!requires { default_converter<H>::convert(std::string_view{}); }) {
-    static_assert(std::is_constructible_v<H, std::string>,
-                  "a value member has a default conversion or is built from a string");
+CURSIV_ALWAYS_INLINE inline auto default_value(AstBuilder& b, NodeId at,
+                                               std::string_view text) {
+  if constexpr (!requires {
+                  default_converter<H>::convert(std::string_view{});
+                }) {
+    static_assert(
+        std::is_constructible_v<H, std::string>,
+        "a value member has a default conversion or is built from a string");
     return std::string(text);
   } else {
     return convert_text<default_converter<H>>(b, at, text);
@@ -188,21 +204,28 @@ CURSIV_ALWAYS_INLINE inline auto default_value(AstBuilder& b, NodeId at, std::st
 // Read the value of a terminal or a data rule for a write. Only raw text
 // can use a repaired spelling that its terminal did not match.
 template <class Src, class H, class Sink>
-CURSIV_ALWAYS_INLINE inline void read_value(AstBuilder& b, NodeId at, Sink&& sink) {
+CURSIV_ALWAYS_INLINE inline void read_value(AstBuilder& b, NodeId at,
+                                            Sink&& sink) {
   using R = typename Src::rule;
   using Cv = detail::converter_rule_t<R>;
   constexpr bool data = detail::is_data_rule<R>;
-  // A member of views takes text as it stands: the source's, or what the tree keeps.
-  constexpr bool view = std::is_same_v<typename detail::strip_storage<H>::bare, std::string_view>;
-  constexpr bool raw = std::is_void_v<Cv> && (view ||
-      (std::is_same_v<H, std::string> && !detail::written_converter<H>()));
+  // Views and unconverted strings take the text directly in their member.
+  constexpr bool view =
+      std::is_same_v<typename detail::strip_storage<H>::bare, std::string_view>;
+  constexpr bool raw =
+      std::is_void_v<Cv> && (view || (std::is_same_v<H, std::string> &&
+                                      !detail::written_converter<H>()));
   if constexpr (!data) {
-    constexpr bool reads = std::is_void_v<Cv> ? !raw : detail::ConvertsText<Cv> || detail::ConvertsParts<Cv>;
+    constexpr bool reads = std::is_void_v<Cv> ? !raw
+                                              : detail::ConvertsText<Cv> ||
+                                                    detail::ConvertsParts<Cv>;
     const CstNode& leaf = b.cst[at];
     const std::string_view text = b.cst.text(leaf);
     if constexpr (reads) {
-      if (!leaf.hasMatchedText()) [[unlikely]] return;
-    } else if (text.empty() && leaf.isRecovered()) [[unlikely]] return;
+      if (!leaf.hasMatchedText()) [[unlikely]]
+        return;
+    } else if (text.empty() && leaf.isRecovered()) [[unlikely]]
+      return;
     // A decimal the default conversion reads is read here first.
     if constexpr (std::is_void_v<Cv> && std::is_same_v<H, double> &&
                   !detail::written_converter<H>()) {
@@ -211,15 +234,16 @@ CURSIV_ALWAYS_INLINE inline void read_value(AstBuilder& b, NodeId at, Sink&& sin
         return;
       }
     }
-    if constexpr (std::is_void_v<Cv>) {
-      if constexpr (view)
-        sink(text);
-      else
-        take_result(b, at, default_value<H>(b, at, text), sink);
+    if constexpr (raw) {
+      sink(text);
+    } else if constexpr (std::is_void_v<Cv>) {
+      take_result(b, at, default_value<H>(b, at, text), sink);
     } else {
-      convert_parts<Cv>(b, at, std::span<const std::string_view, 1>{&text, 1}, sink);
+      convert_parts<Cv>(b, at, std::span<const std::string_view, 1>{&text, 1},
+                        sink);
     }
-  } else if constexpr (converts<R>() == Converts::value || converts<R>() == Converts::pass) {
+  } else if constexpr (converts<R>() == Converts::value ||
+                       converts<R>() == Converts::pass) {
     using V = detail::rule_type_t<R>;
     std::optional<V> value;
     if (b.value(at, &value_tag<V>, &value)) sink(std::move(*value));
@@ -227,7 +251,7 @@ CURSIV_ALWAYS_INLINE inline void read_value(AstBuilder& b, NodeId at, Sink&& sin
     std::string_view text;
     if (!b.denoted(at, text, !raw)) return;
     // Converted text is a value of the rule's type.
-    if constexpr (view)
+    if constexpr (view || raw)
       sink(text);
     else if constexpr (detail::text_value<R>::converted)
       sink(detail::rule_type_t<R>(text));
@@ -246,7 +270,8 @@ struct written_as {
 };
 template <class M, class... As, class Src>
 struct written_as<M, std::variant<As...>, Src> {
-  using V = std::remove_cvref_t<typename detail::text_value<typename Src::rule>::type>;
+  using V = std::remove_cvref_t<
+      typename detail::text_value<typename Src::rule>::type>;
   template <class A>
   static constexpr bool takes = [] {
     if constexpr (std::is_pointer_v<A>)
@@ -264,11 +289,13 @@ struct written_as<M, std::variant<As...>, Src> {
   };
   template <class B, class... Bs>
   struct first<B, Bs...> {
-    using type = typename detail::cond_t<exact ? std::is_same_v<B, V> : takes<B>,
-                                         std::type_identity<B>, first<Bs...>>::type;
+    using type =
+        typename detail::cond_t<exact ? std::is_same_v<B, V> : takes<B>,
+                                std::type_identity<B>, first<Bs...>>::type;
   };
-  using type = detail::cond_t<std::is_same_v<V, M> || std::is_same_v<V, std::variant<As...>>, V,
-                              typename first<As...>::type>;
+  using type = detail::cond_t<std::is_same_v<V, M> ||
+                                  std::is_same_v<V, std::variant<As...>>,
+                              V, typename first<As...>::type>;
 };
 
 // The write of a row that names a member.
@@ -278,17 +305,21 @@ template <WriteKind K, class T, auto P, class N, class Src>
 struct RowWrite<Row<K, T, detail::field_tag<P>, N, Src>> {
   using F = detail::field_tag<P>;
   using X = typename F::held;
-  static constexpr bool valueIsNode = Row<K, T, detail::field_tag<P>, N, Src>::node;
+  static constexpr bool valueIsNode =
+      Row<K, T, detail::field_tag<P>, N, Src>::node;
   // The classes of node the member holds, as its alternatives hold them.
-  using Nodes = detail::cond_t<F::content == detail::FieldContent::variant,
-                       typename detail::variant_node_alt<X>::type, TypeList<X>>;
+  using Nodes =
+      detail::cond_t<F::content == detail::FieldContent::variant,
+                     typename detail::variant_node_alt<X>::type, TypeList<X>>;
 
   // Puts `node` into the member as the first alternative whose class it is.
   template <class M, class... As>
   static bool place_node(M& member, AstNode* node, TypeList<As...>) {
     return ((node->type->derivesFrom(&kAstTypeTag<std::remove_pointer_t<As>>)
-                 ? (detail::place<As>(member,
-                                      detail::ast_cast_unchecked<std::remove_pointer_t<As>>(node)),
+                 ? (detail::place<As>(
+                        member,
+                        detail::ast_cast_unchecked<std::remove_pointer_t<As>>(
+                            node)),
                     true)
                  : false) ||
             ...);
@@ -303,39 +334,47 @@ struct RowWrite<Row<K, T, detail::field_tag<P>, N, Src>> {
       return false;
   }
 
-  // The write into a node whose class is unknown: false where it is not the
-  // member's.
-  static bool run(AstBuilder& b, AstNode* owner, const Pending& item) {
-    if (!owner->type->derivesFrom(&kAstTypeTag<typename F::owner>)) return false;
-    return into(b, detail::ast_cast_unchecked<typename F::owner>(owner), item);
+  static void run(AstBuilder& b, AstNode* owner, const Pending& item) {
+    if (!owner->type->derivesFrom(&kAstTypeTag<typename F::owner>))
+      b.broken(item.record);
+    into(b, detail::ast_cast_unchecked<typename F::owner>(owner), item);
   }
 
-  // The write of a waiting value into `node`, of the member's class or one
-  // derived from it: a list allocates once, for what waits to go into it.
+  // Reserve the first run of writes on a fresh vector so the compiler can
+  // omit the code for relocating existing elements.
   template <class Node>
-  CURSIV_ALWAYS_INLINE static bool into(AstBuilder& b, Node* node, const Pending& item) {
+  CURSIV_ALWAYS_INLINE static void into(AstBuilder& b, Node* node,
+                                        const Pending& item) {
     if constexpr (F::storage == detail::FieldStorage::vector)
-      if (auto& member = node->*P; member.capacity() == 0) member.reserve(b.waiting(item));
-    return put(b, node, item);
+      if (auto& member = node->*P; member.capacity() == 0) {
+        const Pending* end = &item + 1;
+        while (end != b.top() && end->member == item.member) ++end;
+        typename F::member list(member.get_allocator());
+        list.reserve(static_cast<std::size_t>(end - &item));
+        member.swap(list);
+      }
+    put(b, node, item);
   }
 
   // The value `item` names, into the member of `node`.
   template <class Node>
-  CURSIV_ALWAYS_INLINE static bool put(AstBuilder& b, Node* node, const Pending& item) {
+  CURSIV_ALWAYS_INLINE static void put(AstBuilder& b, Node* node,
+                                       const Pending& item) {
     AstNode* const owner = node;
     auto& member = node->*P;
     if constexpr (K == WriteKind::flag) {
       if (!b.repaired || !b.invented(item.record)) [[likely]]
         detail::place<bool>(member, true);
     } else if constexpr (valueIsNode) {
-      if (item.node == nullptr) return false;
+      if (item.node == nullptr) b.broken(item.record);
       // A member of one class takes the node as the grammar's types say it
       // is; a variant asks the node which alternative it is.
       if constexpr (F::content == detail::FieldContent::variant) {
-        if (!place_node(member, item.node, Nodes{})) return false;
+        if (!place_node(member, item.node, Nodes{})) b.broken(item.record);
       } else {
-        detail::place<X>(member,
-                         detail::ast_cast_unchecked<std::remove_pointer_t<X>>(item.node));
+        detail::place<X>(
+            member,
+            detail::ast_cast_unchecked<std::remove_pointer_t<X>>(item.node));
       }
       b.out.attach(*item.node, *owner);
     } else if constexpr (detail::is_ref_content(F::content)) {
@@ -343,7 +382,8 @@ struct RowWrite<Row<K, T, detail::field_tag<P>, N, Src>> {
       // A name a converter built is text the tree keeps.
       read_value<Src, std::string_view>(b, at, [&](auto&& text) {
         std::string_view name;
-        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(text)>, std::string_view>)
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(text)>,
+                                     std::string_view>)
           name = text;
         else
           name = b.keep(text);
@@ -358,53 +398,95 @@ struct RowWrite<Row<K, T, detail::field_tag<P>, N, Src>> {
         std::uint32_t index = 0;
         if constexpr (F::storage == detail::FieldStorage::vector)
           index = static_cast<std::uint32_t>(member.size() - 1);
-        b.out.bindReference(slot, owner, item.member, index, at, name,
-                            std::is_void_v<N> ? kNoNarrow : b.tables.narrowOf[item.action]);
+        b.out.bindReference(slot, {owner, item.member, item.action, index},
+                            {b.cst[at].begin, b.cst[at].end}, name);
       });
     } else {
       using H = typename written_as<typename F::member, X, Src>::type;
-      static_assert(!std::is_void_v<H>, "no alternative of the member takes the value written");
-      // Construct an optional string directly from its text.
-      using Input = std::conditional_t<F::storage == detail::FieldStorage::optional &&
-          std::is_same_v<H, std::string> && !detail::written_converter<H>() &&
-          std::is_void_v<detail::converter_rule_t<typename Src::rule>>, std::string_view, H>;
-      read_value<Src, Input>(b, b.payload(item.record), [&](auto&& value) {
-        static_assert(!std::is_same_v<typename detail::strip_storage<H>::bare, std::string_view> ||
-                      !std::is_same_v<std::remove_cvref_t<decltype(value)>, std::string>,
-                      "a converter returning std::string needs an owning AST property");
+      static_assert(!std::is_void_v<H>,
+                    "no alternative of the member takes the value written");
+      read_value<Src, H>(b, b.payload(item.record), [&](auto&& value) {
+        static_assert(
+            !std::is_same_v<typename detail::strip_storage<H>::bare,
+                            std::string_view> ||
+                !std::is_same_v<std::remove_cvref_t<decltype(value)>,
+                                std::string>,
+            "a converter returning std::string needs an owning AST property");
         detail::place<H>(member, std::forward<decltype(value)>(value));
       });
     }
-    return true;
   }
 };
 
-// What a node of the class that action `C` of the rows builds or adopts takes of
-// the values from `first` up: the writes `Ws`, those of its members and its
-// bases', each applied in place; any other value goes through the write of
-// its own action, which says whether the node can take it.
-template <class Does, std::uint16_t C, std::uint16_t... Ws>
+template <class C, class X>
+inline constexpr bool constant_of = false;
+template <auto V, class X>
+inline constexpr bool constant_of<detail::value_conv<V>, X> =
+    std::is_same_v<decltype(V), X>;
+
+template <class R>
+consteval bool constant_write() {
+  using F = typename R::field;
+  if constexpr (!std::is_void_v<typename R::source> &&
+                R::kind == WriteKind::assign &&
+                F::storage != detail::FieldStorage::vector &&
+                std::is_scalar_v<typename F::held>) {
+    using Rule = typename R::source::rule;
+    return !detail::is_data_rule<Rule> &&
+           constant_of<detail::converter_rule_t<Rule>, typename F::held>;
+  }
+  return false;
+}
+
+// Consecutive actions writing the same property. Terminal constants
+// select their value by action number.
+template <std::uint16_t... Ws>
+struct MemberWrites {
+  template <class Does, class T>
+  CURSIV_ALWAYS_INLINE static bool apply(AstBuilder& b, T* node,
+                                         const Pending& item) {
+    using Rows = typename Does::rows;
+    const auto action = item.action;
+    if constexpr (sizeof...(Ws) > 1 &&
+                  (constant_write<detail::tl_at_t<Ws, Rows>>() && ...)) {
+      constexpr std::uint16_t actions[] = {Ws...};
+      const unsigned index = action - actions[0];
+      if (index >= sizeof...(Ws)) return false;
+      using F = typename detail::tl_at_t<actions[0], Rows>::field;
+      static constexpr typename F::held values[] = {detail::converter_rule_t<
+          typename detail::tl_at_t<Ws, Rows>::source::rule>::convert()...};
+      const CstNode& leaf = b.cst[b.payload(item.record)];
+      if (leaf.begin != leaf.end || !leaf.isRecovered())
+        detail::place<typename F::held>(node->*F::ptr, values[index]);
+      return true;
+    } else {
+      return (
+          (action == Ws &&
+           (RowWrite<detail::tl_at_t<Ws, Rows>>::into(b, node, item), true)) ||
+          ...);
+    }
+  }
+};
+
+// Apply the writes of the known class and its bases directly. Other writes
+// check the owner's class at run time.
+template <class Does, std::uint16_t C, class... Ws>
 void fill_class(AstBuilder& b, AstNode* owner, Pending* first) {
   using Rows = typename Does::rows;
   using T = typename detail::tl_at_t<C, Rows>::type;
   [[maybe_unused]] T* const node = detail::ast_cast_unchecked<T>(owner);
   const Pending* const top = b.top();
-  for (const Pending* item = first; item != top;) {
-    const auto count = std::min<std::ptrdiff_t>(top - item, AstBuilder::kStopRecords);
-    const Pending* const end = item + count;
-    for (; item != end; ++item) {
+  constexpr std::ptrdiff_t chunk = AstBuilder::kStopRecords;
+  const Pending* item = first;
+  for (;;) {
+    const Pending* end = top - item > chunk ? item + chunk : top;
+    do {
       const std::uint16_t action = item->action;
-      bool taken = true;
-      if (((action == Ws ? (taken = RowWrite<detail::tl_at_t<Ws, Rows>>::into(b, node, *item), true)
-                         : false) ||
-           ...)) {
-        if (!taken) b.broken(item->record);
-        continue;
-      }
-      // A node nothing named is left out of the tree.
-      if (action != kNoAction && !b.tables.writes[action](b, owner, *item)) b.broken(item->record);
-    }
-    if (item != top) [[unlikely]] throwIfCancelled(b.stop);
+      if ((Ws::template apply<Does>(b, node, *item) || ...)) continue;
+      if (action != kNoAction) b.tables.writes[action](b, owner, *item);
+    } while (++item != end);
+    if (item == top) break;
+    throwIfCancelled(b.stop);
   }
   b.drop(first);
 }
@@ -432,13 +514,14 @@ struct Steps {
     Plan out{};
     for (std::size_t p = 1; p < count; ++p) {
       const WriteKind k = kind[p - 1];
-      out.holds[p] = builds(p - 1) || k == WriteKind::close || k == WriteKind::nest ||
-                     (!node[p - 1] && out.holds[p - 1]);
+      out.holds[p] = builds(p - 1) || k == WriteKind::close ||
+                     k == WriteKind::nest || (!node[p - 1] && out.holds[p - 1]);
     }
     for (std::size_t p = count; p-- > 0;) {
       const bool value = kind[p] == WriteKind::flag
                              ? !out.holds[p]
-                             : (kind[p] == WriteKind::assign || kind[p] == WriteKind::append) &&
+                             : (kind[p] == WriteKind::assign ||
+                                kind[p] == WriteKind::append) &&
                                    !node[p];
       if (!value || p + 1 == count)
         out.taker[p] = count;
@@ -452,12 +535,13 @@ struct Steps {
 template <class Does, std::uint16_t W, class T>
 CURSIV_ALWAYS_INLINE inline void write_text(AstBuilder& b, T* made, NodeId at) {
   using Row = detail::tl_at_t<W, typename Does::rows>;
-  if (!RowWrite<Row>::put(b, made, {at, W, Does::member[W], nullptr})) b.broken(at);
+  RowWrite<Row>::put(b, made, {at, W, Does::member[W], nullptr});
 }
 
 // The value step `J` of a record reads, written into the node `made` that
 // its step `P` builds.
-template <class Does, std::size_t J, std::size_t P, class T, std::uint16_t... Is>
+template <class Does, std::size_t J, std::size_t P, class T,
+          std::uint16_t... Is>
 CURSIV_ALWAYS_INLINE inline void write_own(AstBuilder& b, NodeId id, T* made) {
   using Rows = typename Does::rows;
   using S = Steps<Does, Is...>;
@@ -476,8 +560,9 @@ CURSIV_ALWAYS_INLINE inline void write_own(AstBuilder& b, NodeId id, T* made) {
 // the node the record has in hand, and `written` says whether a member took
 // it.
 template <class Does, std::size_t P, std::uint16_t... Is>
-CURSIV_ALWAYS_INLINE inline void apply(AstBuilder& b, NodeId id, const CstNode& node,
-                                       AstNode*& held, bool& written) {
+CURSIV_ALWAYS_INLINE inline void apply(AstBuilder& b, NodeId id,
+                                       const CstNode& node, AstNode*& held,
+                                       bool& written) {
   using Rows = typename Does::rows;
   using S = Steps<Does, Is...>;
   constexpr std::uint16_t I = S::action[P];
@@ -518,10 +603,12 @@ CURSIV_ALWAYS_INLINE inline void apply(AstBuilder& b, NodeId id, const CstNode& 
     // Written at once to the record's own node: left waiting, it would go to
     // the node the region above opens. A node a member took is not the
     // record's any more, and the flag waits for its owner.
-    if constexpr (!S::plan.holds[P])
+    if constexpr (!S::plan.holds[P]) {
       b.push({id, I, M, nullptr});
-    else if (held == nullptr || !RowWrite<R>::run(b, held, Pending{id, I, M, nullptr}))
-      b.broken(id);
+    } else {
+      if (held == nullptr) b.broken(id);
+      RowWrite<R>::run(b, held, {id, I, M, nullptr});
+    }
   } else if constexpr (kind == WriteKind::nest) {
     using T = typename R::type;
     if (node.subtreeSize == 1) b.broken(id);
@@ -531,7 +618,7 @@ CURSIV_ALWAYS_INLINE inline void apply(AstBuilder& b, NodeId id, const CstNode& 
     T* const made = b.out.createNode<T>(id);
     held = made;
     written = false;
-    if (!RowWrite<R>::put(b, made, Pending{id, I, M, inner})) b.broken(id);
+    RowWrite<R>::put(b, made, {id, I, M, inner});
     if (own != b.top()) Does::template fill<I>(b, held, own);
     b.drop(first);
   }
@@ -541,7 +628,8 @@ CURSIV_ALWAYS_INLINE inline void apply(AstBuilder& b, NodeId id, const CstNode& 
 // innermost first, by `Does::member` and `Does::fill`. The node it holds
 // then waits for the record above: as `write` writes it, where given.
 template <class Does, std::uint16_t... Is>
-void record(AstBuilder& b, NodeId id, const CstNode& node, DeferredWrite write) {
+void record(AstBuilder& b, NodeId id, const CstNode& node,
+            DeferredWrite write) {
   AstNode* held = nullptr;
   bool written = false;
   [&]<std::size_t... Ps>(std::index_sequence<Ps...>) {
@@ -553,14 +641,18 @@ void record(AstBuilder& b, NodeId id, const CstNode& node, DeferredWrite write) 
 
 // Two text writes separated by one inactive record, both owned by the creation.
 template <class Does, std::uint16_t C, std::uint16_t X, std::uint16_t Y>
-NodeId direct_pair(AstBuilder& b, NodeId first, const CstNode* node, NodeId last) {
+NodeId direct_pair(AstBuilder& b, NodeId first, const CstNode* node,
+                   NodeId last) {
   if (last - first < 3 || node[1].element() < Does::end ||
       !Does::template matches<Y>(node[2].element()) ||
-      !Does::template matches<C>(node[3].element())) return kNoNode;
+      !Does::template matches<C>(node[3].element()))
+    return kNoNode;
   const NodeId id = first + 3;
   const NodeId begin = id - (node[3].subtreeSize - 1);
   if (begin > first || b.top()[-1].record + 1 > begin) return kNoNode;
-  auto* made = b.out.createNode<typename detail::tl_at_t<C, typename Does::rows>::type>(id);
+  auto* made =
+      b.out.createNode<typename detail::tl_at_t<C, typename Does::rows>::type>(
+          id);
   write_text<Does, X>(b, made, first);
   write_text<Does, Y>(b, made, first + 2);
   const auto write = Does::record(node[3].element()).write;
@@ -568,14 +660,17 @@ NodeId direct_pair(AstBuilder& b, NodeId first, const CstNode* node, NodeId last
   return id;
 }
 
-// Build a long list at its owner's record, or return the stack growth its writes need.
+// Build a long list at its owner's record, or return the stack growth its
+// writes need.
 template <class Does, std::uint16_t C, std::uint16_t L>
-CURSIV_NOINLINE NodeId direct_list(AstBuilder& b, NodeId first, const CstNode* node, NodeId last,
+CURSIV_NOINLINE NodeId direct_list(AstBuilder& b, NodeId first,
+                                   const CstNode* node, NodeId last,
                                    std::size_t& growth) {
   const CstNode* const limit = node + (last - first + 1);
   const auto scan = [&](const CstNode* end, auto visit) {
     for (const CstNode* at = node; at != end; throwIfCancelled(b.stop)) {
-      const auto* stop = at + std::min<std::ptrdiff_t>(end - at, AstBuilder::kStopRecords);
+      const auto* stop =
+          at + std::min<std::ptrdiff_t>(end - at, AstBuilder::kStopRecords);
       for (; at != stop; ++at) {
         const auto element = at->element();
         if (element < Does::end && !visit(at, element)) return at;
@@ -596,7 +691,9 @@ CURSIV_NOINLINE NodeId direct_list(AstBuilder& b, NodeId first, const CstNode* n
     growth = count;
     return kNoNode;
   }
-  auto* made = b.out.createNode<typename detail::tl_at_t<C, typename Does::rows>::type>(id);
+  auto* made =
+      b.out.createNode<typename detail::tl_at_t<C, typename Does::rows>::type>(
+          id);
   NodeCount scanned = 0;
   Pending* const prior = b.inside(id, *close, [&](const Pending& item) {
     count += item.member == Does::member[L];
@@ -615,8 +712,8 @@ CURSIV_NOINLINE NodeId direct_list(AstBuilder& b, NodeId first, const CstNode* n
   return id;
 }
 
-// The write of an action whose value never waits for a node of unknown
-// class: it takes nothing.
-inline bool unwritten(AstBuilder&, AstNode*, const Pending&) { return false; }
+inline void unwritten(AstBuilder& b, AstNode*, const Pending& item) {
+  b.broken(item.record);
+}
 
 }  // namespace cursiv::engine

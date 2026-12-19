@@ -31,7 +31,7 @@ class ExecuteCommandHandler {
   // as a null result, not an error.
   [[nodiscard]] virtual std::optional<lsp::LSPAny> executeCommand(
       std::string_view name, const lsp::LSPArray& arguments,
-      const CancellationToken& = {}) const = 0;
+      const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

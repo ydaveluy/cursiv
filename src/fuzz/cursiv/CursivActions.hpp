@@ -176,8 +176,8 @@ using TextFn = Write (*)(WalkTree&, AstNode&, ElementId, std::string_view);
 
 // A converter's answer that may fail: a `ConversionResult`.
 template <class R>
-concept fallible = !std::is_same_v<cursiv::detail::unwrap_result_t<R>,
-                                   std::remove_cvref_t<R>>;
+concept fallible =
+    !std::is_same_v<cursiv::detail::unwrap_result_t<R>, std::remove_cvref_t<R>>;
 
 template <class T>
 AstNode* make_node(WalkTree& ar) {
@@ -215,8 +215,9 @@ consteval DenoteFn denote_entry() {
   if constexpr (requires { typename T::kind; })
     if constexpr (kIsTerminalRule<T> || cursiv::detail::is_data_rule<T>)
       if constexpr (cursiv::detail::HasConverter<cursiv::detail::conv_t<T>>) {
-        using V = cursiv::detail::unwrap_result_t<decltype(
-            convert_leaf<cursiv::detail::conv_t<T>>(std::string_view{}))>;
+        using V = cursiv::detail::unwrap_result_t<
+            decltype(convert_leaf<cursiv::detail::conv_t<T>>(
+                std::string_view{}))>;
         if constexpr (std::is_same_v<V, std::string_view> ||
                       std::is_same_v<V, std::string>)
           return &denote_of<T>;
@@ -311,7 +312,8 @@ Write one_text([[maybe_unused]] WalkTree& ar,
         cursiv::detail::text_payload<RR>>::type;
     using CR = cursiv::detail::converter_rule_t<RR>;
     if constexpr (cursiv::detail::is_ref_content(F::content)) {
-      // A terminal has one part. A joined data rule no longer has its part boundaries.
+      // A terminal has one part. A joined data rule no longer has its part
+      // boundaries.
       if constexpr (std::is_void_v<CR>)
         return accept<F, A>(ar, o, text);
       else if constexpr (!cursiv::detail::HasConverter<CR> ||
@@ -347,8 +349,8 @@ struct text_sources<C, F, TypeList<Ss...>> {
                    [[maybe_unused]] std::string_view text) {
     bool done = false;
     // The rule that spelled it first, the bare matcher only if none did.
-    ((done = done ||
-             one_text<C, F, Ss>(ar, o, payload, false, text) == Write::Modelled),
+    ((done = done || one_text<C, F, Ss>(ar, o, payload, false, text) ==
+                         Write::Modelled),
      ...);
     ((done = done ||
              one_text<C, F, Ss>(ar, o, payload, true, text) == Write::Modelled),
@@ -369,10 +371,11 @@ Write write_text_of([[maybe_unused]] WalkTree& ar, AstNode& owner,
   if constexpr (D::enable) {
     return store<F, typename F::held>(o, true);
   } else {
-    if constexpr (!cursiv::detail::is_ref_content(F::content)) text = ar.stash(text);
-    return text_sources<C, F,
-                        typename cursiv::detail::payload_of<
-                            typename D::payload>::type>::run(ar, o, payload, text);
+    if constexpr (!cursiv::detail::is_ref_content(F::content))
+      text = ar.stash(text);
+    return text_sources<
+        C, F, typename cursiv::detail::payload_of<typename D::payload>::type>::
+        run(ar, o, payload, text);
   }
 }
 
@@ -511,9 +514,9 @@ Write fold_of(ElementId op, AstNode& node, AstNode* lhs, std::string_view text,
     return Write::NotModelled;
   N& n = *cursiv::detail::ast_cast_unchecked<N>(&node);
   n.*R::left_pointer = cursiv::detail::ast_cast_unchecked<LT>(lhs);
-  using Alts = typename level_alts_all<
-      typename R::levels,
-      std::make_index_sequence<R::levels::size>>::type;
+  using Alts =
+      typename level_alts_all<typename R::levels,
+                              std::make_index_sequence<R::levels::size>>::type;
   if (write_op<C, R>(op, n, text, Alts{}) == Write::NotModelled)
     return Write::NotModelled;
   n.*R::right_pointer = cursiv::detail::ast_cast_unchecked<RT>(rhs);
@@ -561,7 +564,8 @@ consteval NodeFn node_entry() {
 template <class C, class E>
 consteval TextFn text_entry() {
   using T = std::remove_cvref_t<E>;
-  if constexpr (requires { typename directive<T>::payload; }) return &write_text_of<C, T>;
+  if constexpr (requires { typename directive<T>::payload; })
+    return &write_text_of<C, T>;
   return nullptr;
 }
 
@@ -591,11 +595,11 @@ template <class L>
 struct written_fields;
 template <class... Rs>
 struct written_fields<TypeList<Rs...>>
-    : cursiv::detail::dedupe<cursiv::detail::tl_cat_t<
-          field_list_t<typename Rs::field>...>> {};
+    : cursiv::detail::dedupe<
+          cursiv::detail::tl_cat_t<field_list_t<typename Rs::field>...>> {};
 
 using ValueYield = cursiv::FunctionRef<void(std::string_view, std::uint32_t,
-                                             ValueKind, std::string_view)>;
+                                            ValueKind, std::string_view)>;
 
 template <class F, class X>
 void yield_one(std::string_view name, std::uint32_t index, const X& v,
@@ -652,8 +656,8 @@ template <class C>
 struct CursivActions final : GrammarActions {
   using Rows =
       detail::act_rows<C, typename detail::model::positions_for<C>::type>;
-  using Properties = typename detail::written_fields<
-      typename engine::Facts<C>::rows>::type;
+  using Properties =
+      typename detail::written_fields<typename engine::Facts<C>::rows>::type;
 
   [[nodiscard]] AstNode* make(ElementId e, WalkTree& ar) const override {
     if (e >= Rows::kMake.size() || Rows::kMake[e] == nullptr) return nullptr;

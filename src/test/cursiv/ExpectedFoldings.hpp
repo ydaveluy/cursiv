@@ -10,9 +10,9 @@
 #include <string_view>
 #include <utility>
 
-#include "cursiv/text/TextOffset.hpp"
 #include "cursiv/Disposable.hpp"
 #include "cursiv/ParseHelperOptions.hpp"
+#include "cursiv/text/TextOffset.hpp"
 
 namespace cursiv {
 struct LspServices;

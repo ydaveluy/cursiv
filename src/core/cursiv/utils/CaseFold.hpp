@@ -9,8 +9,8 @@
 #include <iterator>
 #include <string_view>
 
-#include "cursiv/text/unicode/UnicodeFold.hpp"
 #include "cursiv/text/scalar_at.hpp"
+#include "cursiv/text/unicode/UnicodeFold.hpp"
 #include "cursiv/utils/macros.hpp"
 
 // Case folding for case-insensitive keywords and names: Unicode simple
@@ -79,15 +79,10 @@ constexpr void for_each_other_case(char32_t cp, Each&& each) {
   return false;
 }
 
-// One word, every 'A'..'Z' byte lowered, anything non-ASCII untouched.
+// For ASCII, adding 63 reaches bit 7 at 'A', adding 37 after 'Z'.
 [[nodiscard]] inline std::uint64_t fold_word(std::uint64_t w) noexcept {
-  constexpr std::uint64_t kLow = 0x7f7f7f7f7f7f7f7full;
-  constexpr std::uint64_t kHigh = 0x8080808080808080ull;
-  const std::uint64_t low = w & kLow;
-  const std::uint64_t geA = low + 0x3f3f3f3f3f3f3f3full;  // byte >= 'A'
-  const std::uint64_t gtZ = low + 0x2525252525252525ull;  // byte >  'Z'
-  const std::uint64_t upper = geA & ~gtZ & ~w & kHigh;
-  return w | (upper >> 2u);  // 0x80 >> 2 == the case bit
+  const auto upper = (w + 0x3f3f3f3f3f3f3f3full) ^ (w + 0x2525252525252525ull);
+  return w | ((upper & 0x8080808080808080ull) >> 2u);
 }
 
 template <class Word>
@@ -97,21 +92,17 @@ template <class Word>
   return w;
 }
 
-// A partial word, with every byte represented and no load past its end.
-[[nodiscard]] inline std::uint64_t load_tail(const char* p,
-                                             std::size_t n) noexcept {
+// Overlap the previous word for a partial tail. Short names repeat their
+// final byte when needed to fill the first three bytes.
+[[nodiscard]] inline std::uint64_t last_word(std::string_view name) noexcept {
+  const char* p = name.data();
+  const auto n = name.size();
+  if (n >= 8) return load<std::uint64_t>(p + n - 8);
   if (n >= 4)
     return load<std::uint32_t>(p) | (load<std::uint32_t>(p + n - 4) << 32u);
-  if (n == 0) return 0;
-  return load<std::uint8_t>(p) | (load<std::uint8_t>(p + n / 2) << 8u) |
-         (load<std::uint8_t>(p + n - 1) << 16u);
-}
-
-// The last `n < 8` bytes of a name `whole` bytes long. A name a word long
-// or more reads its last word instead, overlapping bytes already read.
-[[nodiscard]] inline std::uint64_t load_last(const char* p, std::size_t n,
-                                             std::size_t whole) noexcept {
-  return whole >= 8 ? load<std::uint64_t>(p + n - 8) : load_tail(p, n);
+  if (n >= 2)
+    return load<std::uint16_t>(p) | (load<std::uint8_t>(p + n - 1) << 16u);
+  return n ? load<std::uint8_t>(p) * 0x10101u : 0;
 }
 
 inline constexpr std::uint64_t kHashMix = 0x9e3779b97f4a7c15ull;
@@ -177,21 +168,14 @@ inline constexpr std::uint64_t kHashMix = 0x9e3779b97f4a7c15ull;
 [[nodiscard]] inline std::uint64_t foldedHash(std::string_view name) noexcept {
   using detail::kHashMix;
   std::uint64_t h = 0xcbf29ce484222325ull ^ (name.size() * kHashMix);
-  std::uint64_t bytes = 0;
-  const char* p = name.data();
-  std::size_t n = name.size();
-  for (; n >= 8; p += 8, n -= 8) {
-    const std::uint64_t w = detail::load<std::uint64_t>(p);
+  const auto last = detail::last_word(name);
+  std::uint64_t bytes = last;
+  for (std::size_t i = 0; name.size() - i > 8; i += 8) {
+    const auto w = detail::load<std::uint64_t>(name.data() + i);
     bytes |= w;
-    h ^= detail::fold_word(w);
-    h *= kHashMix;
+    h = (h ^ detail::fold_word(w)) * kHashMix;
   }
-  if (n != 0) {
-    const std::uint64_t w = detail::load_last(p, n, name.size());
-    bytes |= w;
-    h ^= detail::fold_word(w);
-    h *= kHashMix;
-  }
+  if (!name.empty()) h = (h ^ detail::fold_word(last)) * kHashMix;
   if ((bytes & 0x8080808080808080ull) != 0) [[unlikely]]
     return detail::folded_scalars_hash(name.data(), name.size());
   return detail::hash_avalanche(h);
@@ -205,51 +189,40 @@ namespace detail {
   return std::bit_ceil(std::max<std::size_t>(entries * 2, 1));
 }
 
-}  // namespace detail
-
-namespace detail {
-
 // How two names compare: `Folded` when only case tells them apart.
 enum class NameMatch : unsigned { None, Folded, Exact };
 
-// A word at a time, which is what nearly every lookup compares: names of
-// different sizes never match, and a word that differs matters only where it
-// holds a byte past ASCII.
-[[nodiscard]] inline NameMatch name_match(std::string_view a,
-                                          std::string_view b) noexcept {
+// Compare the tail first: it covers short names and leaves only full words.
+[[nodiscard]] CURSIV_ALWAYS_INLINE inline NameMatch name_match(
+    std::string_view a, std::string_view b,
+    bool caseSensitive = false) noexcept {
   using enum NameMatch;
   if (a.size() != b.size()) return None;
-  constexpr std::uint64_t kHigh = 0x8080808080808080ull;
+  auto match = Exact;
+  auto x = last_word(a);
+  auto y = last_word(b);
   const char* pa = a.data();
   const char* pb = b.data();
-  std::size_t n = a.size();
-  // Past ASCII, the whole names are compared a scalar at a time.
-  const auto scalars = [&](std::uint64_t wa, std::uint64_t wb) {
-    return ((wa | wb) & kHigh) != 0 &&
-                   folded_scalars_equal(a.data(), b.data(), a.size())
-               ? Folded
-               : None;
-  };
-  NameMatch match = Exact;
-  for (; n >= 8; pa += 8, pb += 8, n -= 8) {
-    const std::uint64_t wa = load<std::uint64_t>(pa);
-    const std::uint64_t wb = load<std::uint64_t>(pb);
-    if (wa == wb) continue;
-    if (fold_word(wa) != fold_word(wb)) return scalars(wa, wb);
-    match = Folded;
+  for (auto n = a.size();; n -= 8, pa += 8, pb += 8) {
+    if (x != y) {
+      if (caseSensitive) return None;
+      if ((x | y) & 0x8080808080808080ull)
+        return folded_scalars_equal(a.data(), b.data(), a.size()) ? Folded
+                                                                  : None;
+      if (fold_word(x) != fold_word(y)) return None;
+      match = Folded;
+    }
+    if (n <= 8) return match;
+    x = load<std::uint64_t>(pa);
+    y = load<std::uint64_t>(pb);
   }
-  if (n == 0) return match;
-  const std::uint64_t wa = load_last(pa, n, a.size());
-  const std::uint64_t wb = load_last(pb, n, a.size());
-  if (wa == wb) return match;
-  return fold_word(wa) == fold_word(wb) ? Folded : scalars(wa, wb);
 }
 
 }  // namespace detail
 
 // Whether two names are the same up to case.
 [[nodiscard]] inline bool foldedEqual(std::string_view a,
-                                       std::string_view b) noexcept {
+                                      std::string_view b) noexcept {
   return detail::name_match(a, b) != detail::NameMatch::None;
 }
 

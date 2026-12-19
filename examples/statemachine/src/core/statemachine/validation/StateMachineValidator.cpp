@@ -1,11 +1,8 @@
 #include "statemachine/validation/StateMachineValidator.hpp"
 
-#include <algorithm>
 #include <string>
 #include <string_view>
 #include <unordered_map>
-
-#include "cursiv/utils/CaseFold.hpp"
 
 namespace sm {
 
@@ -52,38 +49,6 @@ void StateMachineValidator::checkUniqueStatesAndEvents(
     if (state != nullptr) visit(*state, state->name);
   for (const ast::Event* const event : model.events)
     if (event != nullptr) visit(*event, event->name);
-}
-
-// The words a name may not be. The grammar lexes a name as a plain token, so
-// a keyword used as one parses; it is refused here, once, instead of being
-// reserved in every state the lexer has. Case-insensitive, as the keywords are.
-void StateMachineValidator::checkNamesAreNotKeywords(
-    const ast::Statemachine& model, cursiv::ValidationAcceptor& accept) const {
-  static constexpr std::string_view kKeywords[] = {
-      "statemachine", "events",  "commands", "initialstate",
-      "state",        "actions", "end"};
-  const auto isKeyword = [](std::string_view name) {
-    return std::ranges::any_of(kKeywords, [name](std::string_view keyword) {
-      return cursiv::foldedEqual(name, keyword);
-    });
-  };
-  const auto message = [](std::string_view name) {
-    return "`" + std::string(name) + "` is a keyword and cannot be a name.";
-  };
-
-  if (isKeyword(model.name))
-    accept.error(model, message(model.name))
-        .property<&ast::Statemachine::name>();
-  for (const ast::Event* const event : model.events)
-    if (event != nullptr && isKeyword(event->name))
-      accept.error(*event, message(event->name)).property<&ast::Event::name>();
-  for (const ast::Command* const command : model.commands)
-    if (command != nullptr && isKeyword(command->name))
-      accept.error(*command, message(command->name))
-          .property<&ast::Command::name>();
-  for (const ast::State* const state : model.states)
-    if (state != nullptr && isKeyword(state->name))
-      accept.error(*state, message(state->name)).property<&ast::State::name>();
 }
 
 }  // namespace sm

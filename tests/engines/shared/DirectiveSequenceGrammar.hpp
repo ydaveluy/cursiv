@@ -147,7 +147,10 @@ struct Folded : Base {
 struct AnyCase : Base {
   struct Mixed : terminal<ikw<"equal"> | repeat<5>(w)> {};
   struct Root : rule<create<ast::Doc>(assign<&ast::Doc::op>(ikw<"equal">) |
-                         (lit<"mixed:"> + assign<&ast::Doc::op>(ref<Mixed>) + option(lit<"x">))) + eof> {};
+                                      (lit<"mixed:"> +
+                                       assign<&ast::Doc::op>(ref<Mixed>) +
+                                       option(lit<"x">))) +
+                     eof> {};
 };
 
 // A word read in one letter case names only the enumerator spelled so,
@@ -161,14 +164,15 @@ struct OneCase : Base {
 // around the `Name`, created there or by a rule.
 struct Nested : Base {
   struct NameR : rule<create<ast::Name>(lit<"y">)> {};
-  struct Root : rule<create<ast::Indexed>(assign<&ast::Indexed::index>(
-                         (create<ast::Name>(lit<"x">) +
-                          nest<ast::Index, &ast::Index::array>(lit<"!">)) |
-                         (ref<NameR> +
-                          nest<ast::Index, &ast::Index::array>(lit<"!">)) |
-                         (create<ast::Name>(lit<"a">) + nest<&ast::Index::items>(
-                              lit<"!"> + append<&ast::Index::items>(ref<NameR>))))) +
-                     eof> {};
+  struct Root
+      : rule<create<ast::Indexed>(assign<&ast::Indexed::index>(
+                 (create<ast::Name>(lit<"x">) +
+                  nest<ast::Index, &ast::Index::array>(lit<"!">)) |
+                 (ref<NameR> + nest<ast::Index, &ast::Index::array>(lit<"!">)) |
+                 (create<ast::Name>(lit<"a">) +
+                  nest<&ast::Index::items>(
+                      lit<"!"> + append<&ast::Index::items>(ref<NameR>))))) +
+             eof> {};
 };
 
 // A list of views nested in optionals takes texts as they stand: the
@@ -273,14 +277,13 @@ struct Init : Base {
 
 struct Counted : Base {
   struct Pluses : rule<many(lit<"+">)> {};
-  struct Root
-      : rule<create<ast::Decl>(
-                 assign<&ast::Decl::name>(ref<ID>) +
-                 flag<&ast::Decl::isStatic>(ref<Pluses>) +
-                 flag<&ast::Decl::isConst>(repeat<0, 3>(lit<"-">)) +
-                 flag<&ast::Decl::isArray>(
-                     many(append<&ast::Decl::dims>(ref<DimRule>)))) +
-             eof> {};
+  struct Root : rule<create<ast::Decl>(
+                         assign<&ast::Decl::name>(ref<ID>) +
+                         flag<&ast::Decl::isStatic>(ref<Pluses>) +
+                         flag<&ast::Decl::isConst>(repeat<0, 3>(lit<"-">)) +
+                         flag<&ast::Decl::isArray>(
+                             many(append<&ast::Decl::dims>(ref<DimRule>)))) +
+                     eof> {};
 };
 
 struct Turned : Base {
@@ -288,6 +291,7 @@ struct Turned : Base {
       : rule<create<ast::Decl>(
                  assign<&ast::Decl::name>(ref<ID>) +
                  option(flag<&ast::Decl::hasInit>(many(lit<"*">)) +
+                        (flag<&ast::Decl::isStatic>(gap::none) | !gap::none) +
                         lit<"!">) +
                  option(flag<&ast::Decl::raw>(
                      some(many(lit<"~">) +
@@ -347,12 +351,10 @@ struct Outside : Base {
 };
 
 struct Nested : Base {
-  struct Item
-      : rule<ref<ExprRule> | (lit<"("> + ref<Item> + lit<")">)> {};
-  struct Root
-      : rule<(ref<ExprRule> |
-              flag<&ast::Expr::parenthesized>(lit<"("> + ref<Item> + lit<")">)) +
-             eof> {};
+  struct Item : rule<ref<ExprRule> | (lit<"("> + ref<Item> + lit<")">)> {};
+  struct Root : rule<(ref<ExprRule> | flag<&ast::Expr::parenthesized>(
+                                          lit<"("> + ref<Item> + lit<")">)) +
+                     eof> {};
 };
 
 struct Doubled : Base {
@@ -384,19 +386,19 @@ struct Created : Base {
 };
 
 struct Suite : Base {
-  struct Root : rule<(lit<"init:"> + ref<Init::Root>) |
-                     (lit<"counted:"> + ref<Counted::Root>) |
-                     (lit<"turned:"> + ref<Turned::Root>) |
-                     (lit<"dims:"> + ref<Dims::Root>) |
-                     (lit<"raw:"> + ref<Raw::Root>) |
-                     (lit<"wrapped:"> + ref<Wrapped::Root>) |
-                     (lit<"pair:"> + ref<Pair::Root>) |
-                     (lit<"inside:"> + ref<Inside::Root>) |
-                     (lit<"outside:"> + ref<Outside::Root>) |
-                     (lit<"nested:"> + ref<Nested::Root>) |
-                     (lit<"doubled:"> + ref<Doubled::Root>) |
-                     (lit<"prefixed:"> + ref<Prefixed::Root>) |
-                     (lit<"created:"> + ref<Created::Root>)> {};
+  struct Root
+      : rule<(lit<"init:"> + ref<Init::Root>) |
+             (lit<"counted:"> + ref<Counted::Root>) |
+             (lit<"turned:"> + ref<Turned::Root>) |
+             (lit<"dims:"> + ref<Dims::Root>) | (lit<"raw:"> + ref<Raw::Root>) |
+             (lit<"wrapped:"> + ref<Wrapped::Root>) |
+             (lit<"pair:"> + ref<Pair::Root>) |
+             (lit<"inside:"> + ref<Inside::Root>) |
+             (lit<"outside:"> + ref<Outside::Root>) |
+             (lit<"nested:"> + ref<Nested::Root>) |
+             (lit<"doubled:"> + ref<Doubled::Root>) |
+             (lit<"prefixed:"> + ref<Prefixed::Root>) |
+             (lit<"created:"> + ref<Created::Root>)> {};
   using entry = Root;
 };
 
@@ -472,24 +474,24 @@ struct Base : cursiv::GrammarSpec {
 
   // A text conversion nested on both sides.
   template <std::size_t From>
-  struct Nest
-      : rule<as<noted<From>>(option(lit<"("> + ref<Nest<From>> + lit<")"> + ref<Nest<From>>))> {};
+  struct Nest : rule<as<noted<From>>(option(lit<"("> + ref<Nest<From>> +
+                                            lit<")"> + ref<Nest<From>>))> {};
 
-  struct Root : rule<create<ast::Name>(
-                    (kw<"q"> + assign<&ast::Name::parts>(ref<Qualified>)) |
-                    (kw<"t"> + assign<&ast::Name::parts>(ref<Tailed>)) |
-                    (kw<"u"> + assign<&ast::Name::parts>(ref<Loud>)) |
-                    (kw<"d"> + assign<&ast::Name::parts>(ref<Deep>)) |
-                    (kw<"n"> + assign<&ast::Name::parts>(ref<Pair>)) |
-                    (kw<"w"> + assign<&ast::Name::parts>(ref<Words2>)) |
-                    (kw<"o"> + assign<&ast::Name::parts>(ref<WithOpt>)) |
-                    (kw<"l"> + assign<&ast::Name::parts>(ref<WithLit>)) |
-                    (kw<"p"> + assign<&ast::Name::parts>(ref<LitParts>) +
-                     lit<";">) |
-                    (kw<"k"> + assign<&ast::Name::text>(ref<Lit>) + lit<";">) |
-                    (kw<"j"> + assign<&ast::Name::text>(ref<Joined>)) |
-                    (kw<"r"> + assign<&ast::Name::text>(ref<Nest<0>>)) |
-                    (kw<"s"> + assign<&ast::Name::text>(ref<Nest<1>>)))> {};
+  struct Root
+      : rule<create<ast::Name>(
+            (kw<"q"> + assign<&ast::Name::parts>(ref<Qualified>)) |
+            (kw<"t"> + assign<&ast::Name::parts>(ref<Tailed>)) |
+            (kw<"u"> + assign<&ast::Name::parts>(ref<Loud>)) |
+            (kw<"d"> + assign<&ast::Name::parts>(ref<Deep>)) |
+            (kw<"n"> + assign<&ast::Name::parts>(ref<Pair>)) |
+            (kw<"w"> + assign<&ast::Name::parts>(ref<Words2>)) |
+            (kw<"o"> + assign<&ast::Name::parts>(ref<WithOpt>)) |
+            (kw<"l"> + assign<&ast::Name::parts>(ref<WithLit>)) |
+            (kw<"p"> + assign<&ast::Name::parts>(ref<LitParts>) + lit<";">) |
+            (kw<"k"> + assign<&ast::Name::text>(ref<Lit>) + lit<";">) |
+            (kw<"j"> + assign<&ast::Name::text>(ref<Joined>)) |
+            (kw<"r"> + assign<&ast::Name::text>(ref<Nest<0>>)) |
+            (kw<"s"> + assign<&ast::Name::text>(ref<Nest<1>>)))> {};
   using entry = Root;
   using ignored = WS;
   using hidden = COMMENT;
@@ -499,10 +501,11 @@ struct Base : cursiv::GrammarSpec {
 
 namespace tdirseq {
 struct Combined : Suite {
-  struct Entry : rule<ref<Suite::Root> | ref<tflagop::Suite::Root> |
-                      (lit<"data:"> + skip(ignore<tdataparts::Base::WS>,
-                          hide<tdataparts::Base::COMMENT>,
-                          ref<tdataparts::Base::Root> + eof))> {};
+  struct Entry
+      : rule<ref<Suite::Root> | ref<tflagop::Suite::Root> |
+             (lit<"data:"> + skip(ignore<tdataparts::Base::WS>,
+                                  hide<tdataparts::Base::COMMENT>,
+                                  ref<tdataparts::Base::Root> + eof))> {};
   using entry = Entry;
 };
 }  // namespace tdirseq

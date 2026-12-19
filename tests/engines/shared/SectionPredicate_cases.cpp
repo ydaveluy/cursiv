@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ConformanceTest.hpp"
+#include "cursiv/Check.hpp"
 #include "cursiv/engine/parser/Machine.hpp"
 #include "cursiv/engine/parser/Parse.hpp"
 #include "cursiv/parser/Parser.hpp"
@@ -14,7 +15,6 @@
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstBuilder.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
 #include "engines/shared/CaretOffers.hpp"
 #include "engines/shared/ConformanceGrammars.hpp"
 #include "engines/shared/SectionPredicateGrammar.hpp"
@@ -60,13 +60,13 @@ struct Reader {
 
 std::string alone(const Reader& p, std::string_view text) {
   const std::string source = p.source(text);
-  const auto r = p.parser.parse(source);
+  const auto r = p.parser.parse(source, cursiv::kNoCancel);
   return items(r.valueAs<ast::Items>()) + diagnostics(r, p.prefix.size());
 }
 
 std::string embedded(const Reader& p, std::string_view text) {
   const std::string host = p.source('<' + std::string(text) + '>');
-  const auto r = p.parser.parse(host);
+  const auto r = p.parser.parse(host, cursiv::kNoCancel);
   const auto* d = r.valueAs<ast::Doc>();
   const std::string tree = d == nullptr || d->blocks.size() != 1
                                ? "-"
@@ -88,7 +88,7 @@ void section_values(const cursiv::Parser& parser) {
   std::string input;
   const auto read = [&](std::string_view text) {
     input = "values:" + std::string(text);
-    return parser.parse(input);
+    return parser.parse(input, cursiv::kNoCancel);
   };
   for (const auto& [source, expected] : {std::pair{"direct:[ 123 ]", 123},
                                          {"tight:[ 123 ]", 123},
@@ -163,7 +163,8 @@ void run() {
   CHECK(alone(hushed, "if!") == "if!,");
   const Reader inHushed{*lr, "inhushed:"};
   same(hushed, inHushed, "if!");
-  for (std::string_view text : {"GO!", "%!", ":!", "if-"}) same(hushed, inHushed, text);
+  for (std::string_view text : {"GO!", "%!", ":!", "if-"})
+    same(hushed, inHushed, text);
   CHECK(embedded(inHushed, "GO!") == "GO!,");
   CHECK(embedded(inHushed, "%!") == "%!,");
   CHECK(embedded(inHushed, ":!") == "");
@@ -183,7 +184,7 @@ void run() {
   // These predicates retain their space-only policy, including the first gap.
   for (const std::string_view text : {"\ta b", "\na b", "a\tb", "a\nb"}) {
     const std::string source = last.source(text);
-    const auto parsed = last.parser.parse(source);
+    const auto parsed = last.parser.parse(source, cursiv::kNoCancel);
     CHECK(!parsed.accepted || !parsed.diagnostics.empty());
   }
   // A delimiter inside a longer token does not end the section, even when
@@ -203,7 +204,7 @@ void run() {
   {
     const auto blocks = [&](std::string_view text) {
       const std::string source = "inquoted:" + std::string(text);
-      const auto r = lr->parse(source);
+      const auto r = lr->parse(source, cursiv::kNoCancel);
       std::string out;
       if (const auto* d = r.valueAs<ast::Doc>())
         for (const ast::Block* b : d->blocks) out += items(b->items) + '|';
@@ -221,7 +222,7 @@ void run() {
   {
     const auto blocks = [&](std::string_view text) {
       const std::string source = "inhushed:" + std::string(text);
-      const auto r = lr->parse(source);
+      const auto r = lr->parse(source, cursiv::kNoCancel);
       std::string out;
       if (const auto* d = r.valueAs<ast::Doc>())
         for (const ast::Block* b : d->blocks) out += items(b->items) + '|';
@@ -241,24 +242,27 @@ void run() {
   // closes the section where only a condition names it.
   {
     const std::string read = "incloseor:<bac>", refused = "incloseor:<ba>";
-    CHECK(conformance_test::clean(lr->parse(read)));
-    CHECK(!conformance_test::clean(lr->parse(refused)));
+    CHECK(conformance_test::clean(lr->parse(read, cursiv::kNoCancel)));
+    CHECK(!conformance_test::clean(lr->parse(refused, cursiv::kNoCancel)));
     const auto& t = gen::Suite::kTables;
     cursiv::Cst cst(refused);
     cursiv::CstBuilder builder(cst);
-    cursiv::engine::Machine machine(t, cst.text(), builder.stream(), cursiv::kNoCancel);
+    cursiv::engine::Machine machine(t, cst.text(), builder.stream(),
+                                    cursiv::kNoCancel);
     CHECK(cursiv::engine::run(machine) == cursiv::engine::Exit::refused);
     const std::uint32_t state = machine.under(), list = t.insertOf[state];
     CHECK(list != 0);
     if (list != 0)
-      for (std::uint32_t at = t.insertAt[list - 1]; at != t.insertAt[list]; ++at)
+      for (std::uint32_t at = t.insertAt[list - 1]; at != t.insertAt[list];
+           ++at)
         CHECK(t.insertWord[at] != cursiv::engine::kEndOfInput &&
               t.inSet(t.followOf[state], t.insertWord[at]));
   }
   // A predicate of the last word that reads to the caret is answered by what
   // is typed there: behind `x ` the word is the last one on the document's
   // text, and a word typed after it makes `x` an item before the last.
-  CHECK((caret_offers::offered(*lr, "x ", 2) == std::vector<std::string>{"ID"}));
+  CHECK(
+      (caret_offers::offered(*lr, "x ", 2) == std::vector<std::string>{"ID"}));
 }
 
 }  // namespace section_predicate_cases

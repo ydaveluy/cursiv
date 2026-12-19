@@ -12,12 +12,12 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/SeededSource.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstLeaf.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/text/TextOffset.hpp"
-#include "cursiv/SeededSource.hpp"
 #include "recovery_metric/support/FaultClass.hpp"
 #include "recovery_metric/support/RepairCase.hpp"
 #include "recovery_metric/support/RepairFault.hpp"
@@ -211,8 +211,8 @@ struct FaultCorpus {
           if (kind == 0)
             out.push_back(drop(site));
           else if (kind == 1)
-            out.push_back(RepairFault{t.begin, 0,
-                                      " " + std::string(other) + " "});
+            out.push_back(
+                RepairFault{t.begin, 0, " " + std::string(other) + " "});
           else if (other == twin.spelling(site))
             return {};
           else
@@ -228,10 +228,10 @@ struct FaultCorpus {
         for (std::size_t i = 0; i < n; ++i) {
           const std::string_view s = twin.spelling(i);
           const bool lit = twin.literal[i];
-          depth[i + 1] = depth[i] + (lit && !closer_of(s).empty()   ? 1
-                                     : lit && (s == ")" || s == "]" || s == "}")
-                                         ? -1
-                                         : 0);
+          depth[i + 1] =
+              depth[i] + (lit && !closer_of(s).empty()                ? 1
+                          : lit && (s == ")" || s == "]" || s == "}") ? -1
+                                                                      : 0);
         }
         std::vector<std::vector<std::size_t>> runs;
         std::vector<std::size_t> open;

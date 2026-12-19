@@ -7,12 +7,12 @@
 #include <string>
 #include <vector>
 
+#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentId.hpp"
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/ReferenceDescription.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
-#include "cursiv/text/LspPosition.hpp"
 
 namespace cursiv::detail {
 

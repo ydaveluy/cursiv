@@ -68,7 +68,8 @@ class FunctionRef<R(A...)> {
     requires(!std::is_same_v<std::remove_cvref_t<F>, FunctionRef> &&
              !std::is_function_v<std::remove_reference_t<F>> &&
              !(std::is_pointer_v<std::remove_cvref_t<F>> &&
-               std::is_function_v<std::remove_pointer_t<std::remove_cvref_t<F>>>) &&
+               std::is_function_v<
+                   std::remove_pointer_t<std::remove_cvref_t<F>>>) &&
              accepts<F&>())
   constexpr FunctionRef(F&& callable) noexcept
       : _bound(std::addressof(callable)),

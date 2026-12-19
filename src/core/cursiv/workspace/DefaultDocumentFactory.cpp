@@ -39,8 +39,8 @@ void DefaultDocumentFactory::parse(Document& document,
   throwIfCancelled(cancelToken);
   // The result views the document's own text, which the document owns and
   // outlives it.
-  document.parseResult =
-      services.parser->parse(document.textDocument().getText(), cancelToken);
+  document.parseResult = parseDocumentText(
+      services, document.uri, document.textDocument().getText(), cancelToken);
   // The root's parent is the document, which is how a node finds it back.
   if (document.parseResult.value != nullptr)
     document.parseResult.value->parent = &document;

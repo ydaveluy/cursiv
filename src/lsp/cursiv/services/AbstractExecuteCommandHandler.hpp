@@ -21,7 +21,7 @@ class AbstractExecuteCommandHandler : public ExecuteCommandHandler {
 
   [[nodiscard]] std::optional<lsp::LSPAny> executeCommand(
       std::string_view name, const lsp::LSPArray& arguments,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
 
  protected:
   // Called once. Every `acceptor(name, fn)` declares one command.

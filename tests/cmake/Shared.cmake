@@ -73,7 +73,7 @@ cursiv_test(AstTree_test
     asttreelrGenerated asttreeauxGenerated backwardlrGenerated)
 cursiv_test(Conformance_test
     "engines/shared/Conformance_test.cpp;engines/shared/ConditionContract_cases.cpp;engines/shared/SectionPredicate_cases.cpp;engines/shared/BranchValues_cases.cpp"
-    conformancelrGenerated sectionpredicatelrGenerated hushedlrGenerated branchvalueslrGenerated)
+    conformancelrGenerated sectionpredicatelrGenerated hushedlrGenerated branchvalueslrGenerated paritylrGenerated)
 set_target_properties(AstTree_test Conformance_test PROPERTIES
     UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 0)
 cursiv_timeout(Conformance_test 30)

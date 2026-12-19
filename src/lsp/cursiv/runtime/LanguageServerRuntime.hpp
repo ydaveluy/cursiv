@@ -12,7 +12,7 @@ namespace cursiv {
 // before `exit`, else 1. `shared` must hold its server and languages, and
 // serves one session only: its services keep what the session told them.
 [[nodiscard]] int startLanguageServer(SharedLspServices& shared,
-                                        lsp::io::Stream& stream);
+                                      lsp::io::Stream& stream);
 
 namespace detail {
 

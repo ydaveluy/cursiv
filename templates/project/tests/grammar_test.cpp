@@ -33,7 +33,8 @@ int main() {
       @CURSIV_NEW_ID@::@CURSIV_NEW_CLASS@SharedCoreServices,
       @CURSIV_NEW_ID@::install_core_module>();
 
-  const cursiv::ParseResult result = language.language.parser->parse(text);
+  const cursiv::ParseResult result =
+      language.language.parser->parse(text, cursiv::kNoCancel);
   if (!result || !result.diagnostics.empty())
     return fail("the sample does not parse cleanly");
 

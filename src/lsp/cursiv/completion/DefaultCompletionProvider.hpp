@@ -9,13 +9,13 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/completion/CompletionContext.hpp"
+#include "cursiv/completion/CompletionProvider.hpp"
+#include "cursiv/services/LspServices.hpp"
 #include "cursiv/syntax-tree/ReferenceInfo.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
-#include "cursiv/completion/CompletionContext.hpp"
-#include "cursiv/completion/CompletionProvider.hpp"
-#include "cursiv/services/LspServices.hpp"
 
 namespace cursiv {
 
@@ -31,7 +31,7 @@ class DefaultCompletionProvider : public CompletionProvider {
 
   [[nodiscard]] lsp::CompletionList getCompletion(
       const Document& document, const lsp::CompletionParams& params,
-      const CancellationToken& cancelToken = {}) const override;
+      const CancellationToken& cancelToken) const override;
 
  protected:
   // The ways of reading the request's caret, in the order they are tried: the

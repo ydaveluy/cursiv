@@ -21,20 +21,22 @@ void run(Lane& lane) {
     std::string text = "statemachine Lamp\ninitialState Off\nstate Off\nen";
     const auto end = text.size();
     text += suffix;
-    const auto result = engine->parse(text);
+    const auto result = engine->parse(text, cursiv::kNoCancel);
     const auto* model = result.valueAs<sm::ast::Statemachine>();
-    CHECK(model && model->states.size() == 1 && model->states.front()->transitions.empty());
+    CHECK(model && model->states.size() == 1
+          && model->states.front()->transitions.empty());
     CHECK(result.accepted && result.diagnostics.size() == 1);
     if (result.diagnostics.size() == 1) {
       const auto& d = result.diagnostics.front();
-      CHECK(d.kind == cursiv::DiagnosticKind::Replaced && d.begin == end - 2 && d.end == end);
+      CHECK(d.kind == cursiv::DiagnosticKind::Replaced && d.begin == end - 2
+            && d.end == end);
       const auto spellings = engine->getGrammar().terminalSpellings(d.element);
       CHECK(!spellings.empty() && spellings.front() == "end");
     }
   }
   {
     const auto seed = document("valid.statemachine");
-    const auto before = engine->parse(seed);
+    const auto before = engine->parse(seed, cursiv::kNoCancel);
     const auto* expected = before.valueAs<sm::ast::Statemachine>();
     CHECK(expected);
     for (const bool replace : {false, true}) {
@@ -43,7 +45,7 @@ void run(Lane& lane) {
         text[11] = 'a';
       else
         text.insert(0, 1, 'a');
-      const auto result = engine->parse(text);
+      const auto result = engine->parse(text, cursiv::kNoCancel);
       const auto* model = result.valueAs<sm::ast::Statemachine>();
       CHECK(result.accepted && model);
       if (!model || !expected) continue;
@@ -76,6 +78,10 @@ void run(Lane& lane) {
             {"rep:statemachine@0<Expecting 'statemachine' but found "
              "'statemacne'.>",
              "ins:initialState@30<Expecting 'initialState'.>"}},
+        {"statemacne Lamp",
+         {"rep:statemachine@0<Expecting 'statemachine' but found "
+          "'statemacne'.>",
+          "ins:initialState@15<Expecting 'initialState'.>"}},
         {"Lamp\n\nevents toggle",
          {"ins:statemachine@0<Expecting 'statemachine'.>",
           "ins:initialState@19<Expecting 'initialState'.>"}},
@@ -98,10 +104,12 @@ void run(Lane& lane) {
          "initialState Off\n\nstate Off\n    cations { blink }\n"
          "    toggle => Off\nend\n",
          {"rep:actions@82<Expecting 'actions' but found 'cations'.>"}},
-        {"statemachine Lamp\n\nevents stat\n\ninitialStat Off\n\nstate Off\nend\n",
+        {"statemachine Lamp\n\nevents stat\n\ninitialStat Off\n\nstate "
+         "Off\nend\n",
          {"rep:initialState@32<Expecting 'initialState' but found "
           "'initialStat'.>"}},
-        {"statemachine Lamp\n\nevents toggle\n\ninitialStat stat\n\nstate stat\n"
+        {"statemachine Lamp\n\nevents toggle\n\ninitialStat stat\n\nstate "
+         "stat\n"
          "end\n",
          {"rep:initialState@34<Expecting 'initialState' but found "
           "'initialStat'.>"}}}) {

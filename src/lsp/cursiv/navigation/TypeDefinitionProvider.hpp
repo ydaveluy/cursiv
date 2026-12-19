@@ -20,7 +20,7 @@ class TypeDefinitionProvider {
   // answer an empty list.
   [[nodiscard]] virtual std::optional<std::vector<lsp::LocationLink>>
   getTypeDefinition(const Document& document, lsp::Position position,
-                    const CancellationToken& = {}) const = 0;
+                    const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

@@ -12,6 +12,7 @@
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/text/TextRange.hpp"
+#include "cursiv/utils/Cancellation.hpp"
 
 // Text a language rewrites before its tokens are read, such as Unicode
 // escapes or line splices, and the map back to the document. The tree,
@@ -93,9 +94,17 @@ class SourceTranslation {
   std::vector<Kept> _repairs;
 };
 
-// What a language writes: fill `out`, or leave it untouched when `source`
-// needs no change.
-using SourceTranslator = void (*)(std::string_view source,
-                                  SourceTranslation& out);
+// The text a language reads in place of a document's: a language service,
+// built with what it needs, such as settings or other files.
+class SourceTranslator {
+ public:
+  virtual ~SourceTranslator() noexcept = default;
+
+  // Fills `out` for the document at `uri`, or leaves it untouched when
+  // `source` needs no change. Runs on the build's workers, several at once.
+  virtual void translate(std::string_view uri, std::string_view source,
+                         SourceTranslation& out,
+                         const CancellationToken& cancelToken) const = 0;
+};
 
 }  // namespace cursiv

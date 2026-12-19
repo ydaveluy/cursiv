@@ -22,7 +22,7 @@
 namespace cursiv {
 
 NodeId findCommentNode(const Document& document, const AstNode& node,
-                         std::span<const std::string> ruleNames) {
+                       std::span<const std::string> ruleNames) {
   const Cst& cst = document.parseResult.cst();
   if (node.cstNodeId == kNoNode || node.cstNodeId >= cst.size() ||
       cst.grammar() == nullptr)
@@ -62,7 +62,7 @@ NodeId findCommentNode(const Document& document, const AstNode& node,
 }
 
 DocComment parseDocComment(const Document& document, NodeId comment,
-                             const DocCommentParseOptions& options) {
+                           const DocCommentParseOptions& options) {
   const Cst& cst = document.parseResult.cst();
   const TextOffset begin = cst[comment].begin;
   // The text document gives the line, but its columns count code units and a

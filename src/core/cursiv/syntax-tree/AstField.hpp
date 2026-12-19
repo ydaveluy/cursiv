@@ -34,10 +34,6 @@ enum class FieldContent : std::uint8_t {
 constexpr bool is_ref_content(FieldContent n) {
   return n == FieldContent::reference || n == FieldContent::multi_reference;
 }
-// Holds several targets (an overload set).
-constexpr bool is_multi_ref_content(FieldContent n) {
-  return n == FieldContent::multi_reference;
-}
 
 template <class M>
 inline constexpr bool is_reference_v = false;
@@ -120,7 +116,8 @@ template <class A, class M, class V>
 void place(M& member, V&& value) {
   using Held = typename strip_storage<M>::type;
   using T = std::remove_cvref_t<V>;
-  if constexpr (std::is_same_v<T, M> && strip_storage<M>::storage == FieldStorage::optional) {
+  if constexpr (std::is_same_v<T, M> &&
+                strip_storage<M>::storage == FieldStorage::optional) {
     member.reset();
     if (value) add_held(member, *std::forward<V>(value));
   } else if constexpr (std::is_same_v<T, M>) {

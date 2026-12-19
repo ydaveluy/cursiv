@@ -32,7 +32,8 @@ Call the parser directly when you only need the syntax tree:
 
 ```cpp
 const std::string text = "unit gram\nrecipe Pancakes {}\n";
-const cursiv::ParseResult result = language.language.parser->parse(text);
+const cursiv::ParseResult result =
+    language.language.parser->parse(text, cursiv::kNoCancel);
 
 if (const auto* model = cursiv::ast_cast<recipe::ast::Model>(result.value)) {
   for (const recipe::ast::Recipe* const r : model->recipes)
@@ -71,11 +72,11 @@ auto& shared = *language.shared;
 std::shared_ptr<cursiv::Document> document =
     shared.documentFactory->fromString(
         "unit gram\ningredient Flour in gram\nrecipe Pancakes { use Flour 200 }\n",
-        "file:///a.recipe");
+        "file:///a.recipe", cursiv::kNoCancel);
 shared.documents->addDocument(document);
 
 cursiv::Document* batch[] = {document.get()};
-shared.documentBuilder->build(batch);
+shared.documentBuilder->build(batch, cursiv::kNoCancel);
 ```
 
 The URI's file name or extension selects the language. `document->diagnostics` holds the
@@ -115,7 +116,7 @@ for (auto& d : documents) {
   shared.documents->addDocument(d);
   all.push_back(d.get());
 }
-shared.documentBuilder->build(all);
+shared.documentBuilder->build(all, cursiv::kNoCancel);
 ```
 
 From the command line, `--root <dir>` loads a folder for cross-file
@@ -136,7 +137,8 @@ const auto language = cursiv::createLanguage<
     std::make_unique<cursiv::LocalFileSystemProvider>());
 
 const cursiv::WorkspaceFolder folders[] = {{"file:///path/to/project", "project"}};
-language.shared->workspaceManager->initializeWorkspace(folders);
+language.shared->workspaceManager->initializeWorkspace(folders,
+                                                       cursiv::kNoCancel);
 ```
 
 `initializeWorkspace` loads the files of your language from the folder and
@@ -168,9 +170,38 @@ std::string to_cpp(const recipe::ast::Model& model) {
 - `joined(items, separator, cell)` writes a list where it stands. `cell` gives
   what to write for an item, the item itself by default.
 
-A part is text, a number, a character, any type `std::format` knows, or a list
-from `joined`. To write a type of your own, give it a `std::formatter`. A line
-never ends with blanks. `take()` hands the text over.
-
+A part is text, a number, a character, any type `std::format` knows, a list
+from `joined`, or a part from `traced`. To write a type of your own, give it a
+`std::formatter`. A line never ends with blanks. `take()` hands the text over.
 The generators in `examples/statemachine`, `examples/domainmodel` and
 `examples/requirements` are written this way.
+
+To find where each piece of the output comes from, for a source map or to
+report an error in the generated code at its source, give the builder a
+`TextTrace` and trace what you write:
+
+```cpp
+cursiv::TextTrace trace;
+cursiv::TextBuilder out(trace);
+out.open("enum class Recipe {");
+for (const recipe::ast::Recipe* const r : model.recipes)
+  if (r != nullptr)
+    out.traced(*r, [&] {
+      out.line(cursiv::traced<&recipe::ast::Recipe::name>(*r, r->name), ",");
+    });
+out.close("};");
+std::string text = out.take();
+```
+
+- `cursiv::traced(node, content)` is a part: it writes `content`, traced to
+  the node. `cursiv::traced<&Type::member>(node, content, index)` traces it to
+  where the member was written, found as `property<&Type::member>` anchors a
+  diagnostic.
+- `out.traced(node, [&] { ... })` traces all that the function writes.
+- `take()` fills the trace. `trace.regions` is a tree: a region gives its place
+  in the output, `targetSpan` in bytes and `targetRange` in lines and columns,
+  its place in the document `trace.sources[source]`, `sourceSpan` and
+  `sourceRange`, and the regions written inside it as `children`. It runs from
+  the first to the last visible character written for it.
+- A builder made without a trace writes the same text and records nothing, so
+  one generator serves both.

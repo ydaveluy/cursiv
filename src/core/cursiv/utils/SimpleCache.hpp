@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <utility>
 
 #include "cursiv/utils/ConcurrentTable.hpp"
@@ -19,6 +20,10 @@ class SimpleCache {
  public:
   virtual ~SimpleCache() noexcept = default;
 
+  [[nodiscard]] std::optional<V> get(const K& key) const {
+    return _values.find(key);
+  }
+
   // Returns a copy of the answer for `key`, computed by `provider` on a
   // miss. The provider runs without a lock and may race: it must give the
   // same answer for the same key.
@@ -27,7 +32,7 @@ class SimpleCache {
     return _values.findOrCompute(key, std::forward<Provider>(provider));
   }
 
-  // Empties the cache and keeps its room for the next build.
+  // Free the entries and remember the table size for its next fill.
   virtual void clear() { _values.clear(true); }
 
  private:

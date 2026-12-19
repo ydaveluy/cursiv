@@ -67,7 +67,7 @@ json::Value toolPositionSchema() {
 }
 
 const json::Value* toolArgument(const json::Value& arguments,
-                                 std::string_view key) {
+                                std::string_view key) {
   return arguments.isObject() ? arguments.object().find(key) : nullptr;
 }
 
@@ -126,11 +126,37 @@ std::optional<std::int32_t> detail::tool_integer(const json::Value* value,
 }
 
 void appendToolPosition(std::string& out, const Document& document,
-                          TextOffset offset) {
-  const Position position = document.textDocument().positionAt(offset);
+                        TextOffset offset) {
+  detail::append_position(out, document.textDocument().positionAt(offset));
+}
+
+void detail::append_position(std::string& out, Position position) {
   out += std::to_string(position.line + 1);
   out += ':';
   out += std::to_string(position.character + 1);
+}
+
+void detail::append_outline_row(std::string& out, std::size_t depth,
+                                std::string_view name, std::string_view label,
+                                Position at) {
+  out.append(2 * depth, ' ');
+  out += name;
+  if (!label.empty()) {
+    out += " (";
+    out += label;
+    out += ')';
+  }
+  out += "  ";
+  append_position(out, at);
+  out += '\n';
+}
+
+void detail::append_outline_cut(std::string& out, std::size_t depth,
+                                std::size_t nested) {
+  out.append(2 * depth + 2, ' ');
+  out += "... ";
+  out += std::to_string(nested);
+  out += " nested declaration(s) not shown\n";
 }
 
 namespace {
@@ -150,7 +176,7 @@ McpToolResult routeDocumentTool(
     SharedCoreServices& shared, const std::string& uri,
     ServiceRequirement requirement, const CancellationToken& token,
     cursiv::FunctionRef<void(const Document&, const CoreServices&,
-                              std::string&)>
+                             std::string&)>
         body) {
   const DocumentState target = requirement.state;
   const bool workspace =

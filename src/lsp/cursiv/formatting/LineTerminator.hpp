@@ -4,6 +4,8 @@
 #include <optional>
 #include <string_view>
 
+#include "cursiv/text/TextOffset.hpp"
+
 // The line terminators as the document's line index counts them: "\n", a
 // lone "\r", and "\r\n" once.
 
@@ -33,6 +35,16 @@ struct LineTerminator {
   if (const auto terminator = find_next_line_terminator(text, 0))
     return text.substr(terminator->position, terminator->length);
   return "\n";
+}
+
+// An offset between the '\r' and '\n' of a CRLF, moved to the '\r', where the
+// document's positions put it: a record's bounds keep a CRLF whole.
+[[nodiscard]] constexpr TextOffset outside_crlf(std::string_view text,
+                                                TextOffset offset) noexcept {
+  return offset > 0 && offset < text.size() && text[offset - 1] == '\r' &&
+                 text[offset] == '\n'
+             ? offset - 1
+             : offset;
 }
 
 [[nodiscard]] constexpr bool is_horizontal_whitespace(char ch) noexcept {

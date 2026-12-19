@@ -9,12 +9,12 @@
 #include <string>
 #include <vector>
 
-#include "cursiv/parser/Parser.hpp"
-#include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/Check.hpp"
 #include "cursiv/MutationOracle.hpp"
 #include "cursiv/RecoveryLane.hpp"
 #include "cursiv/SkippedLeaf.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/syntax-tree/Cst.hpp"
 #include "engines/shared/CstAudit.hpp"
 #include "optionals/generated/OptionalsG/Module.hpp"
 #include "torture/generated/Torture/Module.hpp"
@@ -86,7 +86,7 @@ void check_value(const cursiv::ParseResult& result, const std::string& name) {
 
 void row(const cursiv::Parser& engine, const std::string& text,
          const std::string& name, const cursiv::test::Proj* baseline) {
-  const cursiv::ParseResult result = engine.parse(text);
+  const cursiv::ParseResult result = engine.parse(text, cursiv::kNoCancel);
   cursiv::test::Proj p =
       cursiv::test::detail::project(engine.getGrammar(), result.cst(), text);
   p.value = result.value != nullptr;
@@ -112,7 +112,7 @@ void mutate_pass(const cursiv::Parser& engine, const std::string& seed) {
   const auto one = [&](const std::string& doc, char op, std::size_t pos,
                        char byte) {
     ++tried;
-    const cursiv::ParseResult r = engine.parse(doc);
+    const cursiv::ParseResult r = engine.parse(doc, cursiv::kNoCancel);
     const std::string name = cursiv::test::detail::mutation_name(op, pos, byte);
     check_tree(r, doc, "mutate:" + name);
     cursiv::test::detail::mutation_floor("torture", engine.getGrammar(), r, doc,
@@ -149,7 +149,7 @@ void mutate_pass(const cursiv::Parser& engine, const std::string& seed) {
     doc.erase(doc.begin() + static_cast<long>(b));
     doc.erase(doc.begin() + static_cast<long>(a));
     ++tried;
-    const cursiv::ParseResult r = engine.parse(doc);
+    const cursiv::ParseResult r = engine.parse(doc, cursiv::kNoCancel);
     check_tree(r, doc,
                "mutate:del2@" + std::to_string(a) + "," + std::to_string(b));
   }
@@ -165,7 +165,7 @@ void recycled_neighbour() {
       topt::generated::OptionalsG::createParser();
   const cursiv::Parser& engine = *parser;
   const auto one = [&](const std::string& text, const std::string& name) {
-    const cursiv::ParseResult result = engine.parse(text);
+    const cursiv::ParseResult result = engine.parse(text, cursiv::kNoCancel);
     auto p =
         cursiv::test::detail::project(engine.getGrammar(), result.cst(), text);
     p.value = result.value != nullptr;
@@ -174,7 +174,8 @@ void recycled_neighbour() {
     check_tree(result, text, name);
     check_coverage(result.cst(), name);
     if (std::ranges::find(p.tokens, "Y") == p.tokens.end()) {
-      std::printf("  FAIL %s: Y was fed to the previous repair\n", name.c_str());
+      std::printf("  FAIL %s: Y was fed to the previous repair\n",
+                  name.c_str());
       ++failures;
     }
   };
@@ -248,8 +249,8 @@ int main() {
   }
 
   for (const std::string& name : names) {
-    const std::string text = cursiv::test::readFile(
-        std::string(CURSIV_TORTURE_CORPUS) + "/" + name);
+    const std::string text =
+        cursiv::test::readFile(std::string(CURSIV_TORTURE_CORPUS) + "/" + name);
     if (text.empty() && name != "00_valid.trt") {
       std::printf("FAIL torture/%s: document not found\n", name.c_str());
       ++failures;

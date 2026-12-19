@@ -65,7 +65,8 @@ class Worklist {
 // Evaluate a DAG from its leaves, reusing the result of each shared child.
 template <class Key, class Results, class Children, class Make>
 auto postorder(Key root, Results& results, Children children, Make make) {
-  if (const auto it = results.find(root); it != results.end()) return it->second;
+  if (const auto it = results.find(root); it != results.end())
+    return it->second;
   std::vector<std::pair<Key, std::size_t>> stack{{root, 0}};
   for (;;) {
     auto& [id, next] = stack.back();
@@ -92,7 +93,8 @@ class Interned {
   Interned& operator=(const Interned&) = delete;
 
   std::uint32_t number(const Row& list) {
-    const auto [it, fresh] = _numbers.try_emplace(list, static_cast<std::uint32_t>(_numbers.size() + 1));
+    const auto [it, fresh] = _numbers.try_emplace(
+        list, static_cast<std::uint32_t>(_numbers.size() + 1));
     if (fresh) {
       _begins.push_back(static_cast<std::uint32_t>(_words.size()));
       _words.insert(_words.end(), list.begin(), list.end());
@@ -123,7 +125,8 @@ void sort_unique(auto& v) {
 // In a list of pairs sorted by their first, the second of `key`, or null.
 template <class List, class Key>
 auto* find_key(List& list, const Key& key) {
-  const auto at = std::ranges::lower_bound(list, key, {}, [](const auto& e) { return e.first; });
+  const auto at = std::ranges::lower_bound(
+      list, key, {}, [](const auto& e) { return e.first; });
   return at != list.end() && at->first == key ? &at->second : nullptr;
 }
 

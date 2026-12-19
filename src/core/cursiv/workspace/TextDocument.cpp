@@ -200,14 +200,7 @@ std::uint32_t TextDocument::lineCount() const {
 }
 
 Position TextDocument::positionAt(TextOffset offset) const {
-  ensureLineIndex();
-  TextOffset at = offset > size() ? size() : offset;
-  const std::uint32_t line = lineOf(at);
-  // Clamped to the line's content: there is no position inside a terminator.
-  at = std::min(at, lineEnd(line));
-  TextOffset from = _lineStarts[line];
-  if (asciiLine(line)) return {line, at - from};
-  return {line, columnAt(line, from, 0, at)};
+  return Cursor(*this, offset).positionAt(offset);
 }
 
 TextOffset TextDocument::offsetAt(const Position& position) const {
@@ -233,23 +226,9 @@ TextOffset TextDocument::offsetAt(const Position& position) const {
       units = std::prev(after)->units;
     }
   }
-  const char* const p = _text.data();
-  // Whole words while one keeps the count at or under the column asked, and
-  // only where the word ends on a boundary of a well-formed line.
-  if (wellFormedLine(position.line))
-    while (end - at >= 8 &&
-           (static_cast<unsigned char>(p[at + 8]) & 0xC0U) != 0x80U) {
-      const std::uint32_t step = utf16_in_word(load_word(p + at));
-      if (units + step > position.character) break;
-      units += step;
-      at += 8;
-    }
-  while (at < end && units < position.character) {
-    const detail::Utf8Step step = detail::utf8_step(p + at, _text.size() - at);
-    units += step.units;
-    at = static_cast<TextOffset>(at + step.bytes);
-  }
-  return at > end ? end : at;
+  (void)advanceUtf16(at, end, wellFormedLine(position.line),
+                     position.character - units);
+  return at;
 }
 
 Range TextDocument::rangeAt(TextOffset begin, TextOffset end) const {
@@ -337,7 +316,8 @@ void TextDocument::dropLineIndex() {
 }
 
 std::uint32_t TextDocument::advanceUtf16(TextOffset& from, TextOffset to,
-                                       bool wellFormed) const noexcept {
+                                         bool wellFormed,
+                                         std::uint32_t limit) const noexcept {
   std::uint32_t units = 0;
   TextOffset at = from;
   // A whole word only where it ends on a boundary: its last byte leads
@@ -346,10 +326,12 @@ std::uint32_t TextDocument::advanceUtf16(TextOffset& from, TextOffset to,
   if (wellFormed)
     while (to - at >= 8 &&
            (static_cast<unsigned char>(p[at + 8]) & 0xC0U) != 0x80U) {
-      units += utf16_in_word(load_word(p + at));
+      const auto step = utf16_in_word(load_word(p + at));
+      if (step > limit - units) break;
+      units += step;
       at += 8;
     }
-  while (at < to) {
+  while (at < to && units < limit) {
     const detail::Utf8Step step = detail::utf8_step(p + at, _text.size() - at);
     units += step.units;
     at = static_cast<TextOffset>(at + step.bytes);
@@ -420,7 +402,8 @@ void TextDocument::scanLines(TextOffset from, TextOffset to, bool last,
 #if defined(__SSE2__) || defined(__wasm_simd128__)
     for (; to - at >= 16; at += 16) {
       const auto bytes = detail::load_lanes(p + at);
-      const unsigned breaks = detail::lane_bits((bytes == '\r') | (bytes == '\n'));
+      const unsigned breaks =
+          detail::lane_bits((bytes == '\r') | (bytes == '\n'));
       const unsigned highBytes = detail::lane_bits(bytes);
       if (breaks) return {at, breaks, highBytes};
       high |= highBytes;

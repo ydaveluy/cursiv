@@ -21,7 +21,7 @@ class DefinitionProvider {
   // to select.
   [[nodiscard]] virtual std::optional<std::vector<lsp::LocationLink>>
   getDefinition(const Document& document, lsp::Position position,
-                const CancellationToken& = {}) const = 0;
+                const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

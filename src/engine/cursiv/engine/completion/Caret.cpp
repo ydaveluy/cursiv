@@ -24,15 +24,18 @@
 #include "cursiv/engine/recovery/Repair.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstBuilder.hpp"
+#include "cursiv/utils/Utf8.hpp"
 
 namespace cursiv::engine {
 
 namespace {
 
-// DFA states at the cut, sharing the suffix of walks that meet at a block boundary.
+// DFA states at the cut, sharing the suffix of walks that meet at a block
+// boundary.
 class CutLexer {
  public:
-  CutLexer(const Tables& tables, std::string_view prefix, const CancellationToken& stop)
+  CutLexer(const Tables& tables, std::string_view prefix,
+           const CancellationToken& stop)
       : t(tables), _prefix(prefix), _stop(stop) {}
 
   std::uint16_t operator()(TextOffset from, std::uint16_t state = 1) {
@@ -61,7 +64,8 @@ class CutLexer {
     const auto count = static_cast<std::uint32_t>(t.lexStates.size());
     std::map<States, std::uint32_t> ids;
     std::vector<const States*> sets;
-    // Per set and byte class, one plus the predecessor set, zero until computed.
+    // Per set and byte class, one plus the predecessor set, zero until
+    // computed.
     std::vector<std::uint32_t> before;
     std::vector<std::uint8_t> in(count);
     const auto id = [&](States states) {
@@ -73,7 +77,8 @@ class CutLexer {
       return at->second;
     };
     States states;
-    for (std::uint32_t s = 1; s < count; ++s) states.push_back(static_cast<std::uint16_t>(s));
+    for (std::uint32_t s = 1; s < count; ++s)
+      states.push_back(static_cast<std::uint16_t>(s));
     std::uint32_t set = id(std::move(states));
     const char* const text = _prefix.data();
     std::size_t i = _prefix.size();
@@ -83,9 +88,12 @@ class CutLexer {
     };
     while (i != 0 && !sets[set]->empty()) {
       const std::size_t row = static_cast<std::size_t>(set) * t.lexClassCount;
-      // A set that begins no token is left as it is by the bytes that lead to it.
+      // A set that begins no token is left as it is by the bytes that lead to
+      // it.
       if (sets[set]->front() != 1)
-        while (i != 0 && before[row + t.byteClass[byte_at(text + i - 1)]] == set + 1) back();
+        while (i != 0 &&
+               before[row + t.byteClass[byte_at(text + i - 1)]] == set + 1)
+          back();
       if (i == 0) break;
       back();
       const unsigned cls = t.byteClass[byte_at(text + i)];
@@ -93,7 +101,8 @@ class CutLexer {
         for (const auto s : *sets[set]) in[s] = 1;
         States led;
         for (std::uint32_t s = 1; s < count; ++s)
-          if (in[t.transition(s, cls)]) led.push_back(static_cast<std::uint16_t>(s));
+          if (in[t.transition(s, cls)])
+            led.push_back(static_cast<std::uint16_t>(s));
         for (const auto s : *sets[set]) in[s] = 0;
         before[row + cls] = id(std::move(led)) + 1;
       }
@@ -115,17 +124,26 @@ class CutLexer {
 // caret stands, and what may be written there.
 class Stand : private Machine::CaretTests {
  public:
-  // The text of `text` up to `cut`: read by the states up to `from`, then by
+  // The text of `cst` up to `cut`: read by the states up to `from`, then by
   // every reading at once. The token that touches the caret begins at
   // `held`, `cut` for none; with `loose` that token is one the text before
   // it does not read. From `gap` on, only trivia stand before the caret: a
   // reading refused there is not repaired.
-  Stand(const Language& language, std::string_view text, TextOffset from, TextOffset held,
-        TextOffset gap, TextOffset cut, bool loose, CutLexer& atCut,
-        const CancellationToken& cancelToken)
-      : _language(language), t(language.tables), _stop(cancelToken), _held(held), _gap(gap),
-        _cut(cut), _loose(loose), _atCut(atCut), _before(text), _builder(_before),
-        _m(t, _before.text().substr(0, from), _builder.stream(), cancelToken, this) {
+  Stand(const Language& language, const Cst& cst, TextOffset from,
+        TextOffset held, TextOffset gap, TextOffset cut, bool loose,
+        CutLexer& atCut, const CancellationToken& cancelToken)
+      : _language(language),
+        t(language.tables),
+        _stop(cancelToken),
+        _held(held),
+        _gap(gap),
+        _cut(cut),
+        _loose(loose),
+        _atCut(atCut),
+        _before(cst.text()),
+        _builder(_before),
+        _m(t, _before.text().substr(0, from), _builder.stream(), cancelToken,
+           this) {
     const std::string_view read = _before.text();
     reserve_for(_builder.stream(), from);
     // The end of the text read stands for a token no state acts on, so the
@@ -133,6 +151,23 @@ class Stand : private Machine::CaretTests {
     Machine& m = _m;
     m.read_to(m.end, t.terminalCount);
     const Exit exit = run(m);
+    // Truncation can change the last token's guard even before the caret.
+    // Resume at the earlier boundary when its reading differs from the tree.
+    if (!loose && exit == Exit::refused && m.endReads &&
+        m.tok.terminal() == t.terminalCount) {
+      m.forked = std::min(m.forked, m.tok.begin(m));
+      if (from && _before.size() && m.forked == from) {
+        const auto& last = _before[_before.leafBefore(_before.size())];
+        const auto id = cst.leafAfter(from - 1);
+        const auto rule = [&](const CstNode& leaf) {
+          const auto* e = language.grammar.element(leaf.element());
+          return e && e->terminal ? e->rule : 0;
+        };
+        if (last.end == from && id < cst.size() && !cst[id].isRecovered() &&
+            (last.begin != cst[id].begin || rule(last) != rule(cst[id])))
+          m.forked = std::min({m.forked, last.begin, cst[id].begin});
+      }
+    }
     if ((!loose && m.forked < from) || exit != Exit::refused) return;
     if (m.tok.begin(m) < from && m.tok.begin(m) >= gap) return;
     if (m.tok.begin(m) < from) repair(m, _builder, read.data() + read.size());
@@ -152,31 +187,54 @@ class Stand : private Machine::CaretTests {
     // caret. The token that touches the caret is told with the mode of the
     // state that read it.
     m.read_to(m.src + cut, m.ended);
-    std::uint16_t prefix = 1;
-    std::unordered_set<std::uint16_t> endings;
-    for (const char* p = m.src + held; p < m.end && prefix != 0; ++p) {
-      if (p >= m.mark) m.watch(p);
-      if (t.match && t.lexStates[prefix].accept) endings.insert(t.lexStates[prefix].accept);
-      prefix = t.transition(prefix, t.byteClass[byte_at(p)]);
-    }
-    // The DFA may have handed the prefix to a matcher before reaching the caret.
-    std::map<std::uint16_t, std::vector<std::uint64_t>> heldIn;
-    const auto possible = [&](std::uint16_t mode) -> const std::uint64_t* {
-      const auto reach = t.setOf(t.lexStates[prefix].reach);
-      if (endings.empty()) return reach;
-      auto [at, fresh] = heldIn.try_emplace(mode);
-      if (fresh) {
-        auto& words = at->second;
-        words.assign(reach, reach + t.followWords);
-        for (const auto accept : endings)
-          for (auto how = t.modes[mode].win.at(0, accept); how > kWinNone;) {
-            const auto& r = t.resolutions[how & ~kWinResolved];
-            if (r.test != LexTest::match) break;
-            words[r.token / 64] |= std::uint64_t{1} << (r.token % 64);
-            how = r.otherwise;
-          }
+    // A terminal can end here after looking further ahead. Walk the known
+    // bytes up to the caret, then all distinct successors up to the largest
+    // lookahead in the lexer. A matcher may have taken over earlier.
+    const auto last =
+        std::ranges::max(t.lexStates, {}, &LexState::accept).accept;
+    unsigned back = 0;
+    for (const auto& a : std::span(t.lexEnds, t.lexEndAt[last + 1]))
+      back = std::max<unsigned>(back, a.back);
+    std::vector<std::uint64_t> words(t.followWords);
+    std::vector<std::uint16_t> states, further;
+    std::vector<std::uint8_t> in(t.lexStates.size());
+    std::uint64_t previous = 0;
+    const auto possible = [&](TextOffset begin, const char* end) {
+      const auto key = span(m, token(begin, end, 0));
+      if (key == previous) return words.data();
+      previous = key;
+      std::ranges::fill(words, 0);
+      const auto mark = [&](std::uint16_t term) {
+        words[term / 64] |= std::uint64_t{1} << (term % 64);
+      };
+      std::uint16_t state = 1;
+      for (const char* p = m.src + begin; p < end && state; ++p) {
+        if (p >= m.mark) m.watch(p);
+        if (t.match && t.lexStates[state].accept)
+          for (const auto& a : t.endings(t.lexStates[state].accept))
+            if (a.guard == LexTest::match) mark(a.term);
+        state = t.transition(state, t.byteClass[byte_at(p)]);
       }
-      return at->second.data();
+      states.assign(1, state);
+      for (unsigned n = 0; n <= back && !states.empty(); ++n) {
+        further.clear();
+        for (const auto s : states) {
+          for (const auto& a : t.endings(t.lexStates[s].accept))
+            if (a.back == n) mark(a.term);
+          if (n == back) continue;
+          if (n < static_cast<TextOffset>(m.end - end)) {
+            if (auto to = t.transition(s, t.byteClass[byte_at(end + n)]))
+              further.push_back(to);
+          } else {
+            const auto* list = t.lexLeads + t.lexLeadAt[s];
+            for (const auto to : std::span(list + 1, *list))
+              if (!std::exchange(in[to], 1)) further.push_back(to);
+          }
+        }
+        for (const auto to : further) in[to] = 0;
+        states.swap(further);
+      }
+      return words.data();
     };
     // The readings of one place and context take their tokens in one round,
     // those furthest back first, on stacks they share: readings that meet go
@@ -194,52 +252,68 @@ class Stand : private Machine::CaretTests {
     std::map<std::pair<const char*, std::uint32_t>, std::vector<Live>> later;
     std::map<std::pair<const char*, std::uint64_t>, std::uint32_t> rounds;
     std::uint32_t numbered = 1;
-    later[{past, 0}].push_back({{top, 2 * m.under(), past, Token{nullptr, 0}, m.indented}, 0, {}, {}});
+    later[{past, 0}].push_back(
+        {{top, 2 * m.under(), past, Token{nullptr, 0}, m.indented}, 0, {}, {}});
     std::vector<Live> open, made, ways;
     Routes routes;
     std::set<std::tuple<SplitSite, std::uint64_t, std::uint32_t>> splits;
     std::unordered_set<Root, Root::Hash> known;
-    std::map<std::tuple<std::uint32_t, TextOffset, std::uint32_t, std::uint32_t, std::uint16_t,
-                        TextOffset, std::uint32_t>,
+    std::map<std::tuple<std::uint32_t, TextOffset, std::uint32_t, std::uint32_t,
+                        std::uint16_t, TextOffset, std::uint32_t>,
              std::uint32_t>
         readers;
     // The spans of the tokens whose reading read the caret.
     std::unordered_set<std::uint64_t> reached;
     // Per node a shift made, the tokens held by the reading that made it.
     std::unordered_map<std::uint32_t, std::uint32_t> shiftedBy;
-    const auto context = [](const Root& r) { return std::uint64_t{r.held} << 32 | r.tests; };
+    const auto context = [](const Root& r) {
+      return std::uint64_t{r.held} << 32 | r.tests;
+    };
     const char* here = past;
     std::uint64_t round = 0;
     // The readings a step made, in that order: those in the round's context
     // and place take their tokens next, the first first; any other in its own
     // round.
     const auto add = [&] {
-      const auto mid = std::ranges::stable_partition(made, [&](const Live& l) {
-        return l.reading.at != here || context(l.context) != round;
-      }).begin();
+      const auto mid =
+          std::ranges::stable_partition(made, [&](const Live& l) {
+            return l.reading.at != here || context(l.context) != round;
+          }).begin();
       for (auto l = made.begin(); l != mid; ++l) {
-        const auto [at, fresh] = rounds.try_emplace({l->reading.at, context(l->context)}, numbered);
+        const auto [at, fresh] =
+            rounds.try_emplace({l->reading.at, context(l->context)}, numbered);
         numbered += fresh ? 1 : 0;
         later[{l->reading.at, at->second}].push_back(*l);
       }
       for (auto l = made.end(); l != mid;) open.push_back(*--l);
       made.clear();
     };
-    // The tokens held once `o` shifted `taken` from `node`: they read on to the caret.
-    const auto holds_after = [&](const Live& o, Token taken, std::uint32_t node) {
+    // A repaired leaf can span several tokens of the reading.
+    const auto lastLeaf = cst.leafAfter(held);
+    const bool repaired = lastLeaf < cst.size() && cst[lastLeaf].isRecovered();
+    // A speculative token is held once at its reader, before any split or
+    // reduction.
+    const auto holds_after = [&](const Live& o, Token taken,
+                                 std::uint32_t node) {
+      if (taken.head & kReplaced) return o.context.held;
       const auto begin = taken.begin(m);
-      const auto mode = t.readMode(_stacks.state(node), o.reading.indented.muted());
-      if ((begin != held || taken.end != m.end) && !reads_on(taken, reached, mode, chain))
+      const auto mode =
+          t.readMode(_stacks.state(node), o.reading.indented.muted());
+      const bool touches =
+          taken.end == m.end &&
+          (begin == held || (repaired && begin > held && begin < cut));
+      if (!touches && !reads_on(taken, reached, mode, chain))
         return o.context.held;
       const auto from = static_cast<TextOffset>(o.reading.at - m.src);
       const auto end = static_cast<TextOffset>(taken.end - m.src);
       const auto indent = o.reading.indented;
       const auto [at, added] = readers.try_emplace(
-          std::tuple{node, from, indent.level, indent.bracket, taken.terminal(), end,
-                     o.context.held},
+          std::tuple{node, from, indent.level, indent.bracket, taken.terminal(),
+                     end, o.context.held},
           _readers.size());
       if (added)
-        _readers.push_back({node, from, indent, taken.terminal(), begin, end, o.context.held});
+        _readers.push_back(
+            {node, from, indent, taken.terminal(), begin, end, o.context.held});
       return at->second;
     };
     while (!later.empty()) {
@@ -256,41 +330,67 @@ class Stand : private Machine::CaretTests {
         open.pop_back();
         if (o.alone) _stacks.round();
         const auto state = _stacks.state(o.reading.node);
-        const std::uint16_t mode = t.readMode(state, o.reading.indented.muted());
+        const std::uint16_t mode =
+            t.readMode(state, o.reading.indented.muted());
         chain = o.context.tests;
         Explorer x(m, _stacks, o.reading, {.routes = &routes});
         x.invented = o.invented;
         const auto reads = m.endReads;
+        const auto first = _stacks.size();
         _sharing = &routes;
         const Exit exit = step_down(x, o.again);
         _sharing = nullptr;
+        // The first state that reads after unconditional reductions owns the
+        // token.
+        auto node = o.reading.node;
+        if (mode == kNoToken) {
+          node = x.taken.end ? _stacks.parent(x.node) : x.node;
+          if (!o.reading.tok.end) {
+            for (auto k = first; k < _stacks.size(); ++k) {
+              const auto next = _stacks.base() + static_cast<std::uint32_t>(k);
+              if (t.readMode(_stacks.state(next), o.reading.indented.muted()) ==
+                  kNoToken)
+                continue;
+              node = next;
+              break;
+            }
+          }
+        }
         // Met before its shift, it reads on alone on probes, its tests left as
         // they were, to the token it acts on or shifts.
         Token taken = x.taken;
-        if (exit == Exit::joined && taken.end == nullptr && o.again.step == nullptr) {
+        if (exit == Exit::joined && taken.end == nullptr &&
+            o.again.step == nullptr) {
           const std::size_t tests = _tests.size();
           const std::uint32_t kept = chain;
           _stacks.pinned(false);
           Explorer probe(m, _stacks, o.reading, {.keepShift = false});
-          if (probe.step() == Exit::shifted) taken = probe.taken;
-          else if (x.tok.end == nullptr) x.tok = probe.tok;
-          _tests.erase(_tests.begin() + static_cast<std::ptrdiff_t>(tests), _tests.end());
+          if (probe.step() == Exit::shifted)
+            taken = probe.taken;
+          else if (x.tok.end == nullptr)
+            x.tok = probe.tok;
+          _tests.erase(_tests.begin() + static_cast<std::ptrdiff_t>(tests),
+                       _tests.end());
           chain = kept;
         }
-        const Token seen = taken.end != nullptr ? taken : x.tok;
+        Token seen = taken.end != nullptr ? taken : x.tok;
         // A step with no token in hand reads the one it acts on.
-        if (o.reading.tok.end == nullptr && seen.end != nullptr && m.endReads != reads)
+        if (o.reading.tok.end == nullptr && seen.end != nullptr &&
+            m.endReads != reads)
           reached.insert(span(m, seen));
         // Met where its token's shift made a node another reading went on
         // from, it takes its step again alone if it holds other tokens; met
         // before, if it holds the token it shifts.
-        if (exit == Exit::joined && taken.end != nullptr && !o.alone && _turns.empty()) {
-          const auto node = mode != kNoToken ? o.reading.node : _stacks.parent(x.node);
+        if (exit == Exit::joined && taken.end != nullptr && !o.alone &&
+            _turns.empty()) {
           auto maker = shiftedBy.find(x.node);
-          if (maker == shiftedBy.end()) maker = shiftedBy.find(_stacks.first_of(x.node));
+          if (maker == shiftedBy.end())
+            maker = shiftedBy.find(_stacks.first_of(x.node));
           if (x.taken.end != nullptr
-                  ? maker == shiftedBy.end() || maker->second != holds_after(o, taken, node)
-                  : mode != kNoToken && holds_after(o, taken, node) != o.context.held) {
+                  ? maker == shiftedBy.end() ||
+                        maker->second != holds_after(o, taken, node)
+                  : mode != kNoToken &&
+                        holds_after(o, taken, node) != o.context.held) {
             routes.entries.clear();
             o.alone = true;
             open.push_back(o);
@@ -299,7 +399,8 @@ class Stand : private Machine::CaretTests {
         }
         // The ways down it parted into, each in the context it parted in.
         for (std::size_t k = 0, turn = 0; k < routes.entries.size(); ++k) {
-          for (; turn < _turns.size() && _turns[turn].first <= k; ++turn) {}
+          for (; turn < _turns.size() && _turns[turn].first <= k; ++turn) {
+          }
           Root parted = o.context;
           if (turn != 0) parted.tests = _turns[turn - 1].second;
           const Routes::Entry& way = routes.entries[k];
@@ -311,42 +412,70 @@ class Stand : private Machine::CaretTests {
         const Root before = o.context;
         o.context.tests = chain;
         if (exit == Exit::split) {
-          if (splits.emplace(x.site(x.arms), context(o.context), routes.last()).second) {
-            const Followed arms = followed(m, _stacks, x, x.arms, x.armCount, x.rereads);
+          if (splits.emplace(x.site(x.arms), context(o.context), routes.tail)
+                  .second) {
+            const Followed arms =
+                followed(m, _stacks, x, x.arms, x.armCount, x.rereads);
             Reading r = x.reading();
             for (std::uint32_t arm = arms.begin; arm != arms.end; ++arm) {
               r.resume = arm;
-              made.push_back({r, x.invented, {.pin = routes.last()}, o.context});
+              made.push_back({r, x.invented, {.pin = routes.tail}, o.context});
             }
           }
         } else if (exit == Exit::shifted) {
-          // The tokens read on to the caret, the one touching it last, are held.
-          const auto node = mode != kNoToken ? o.reading.node : _stacks.parent(x.node);
+          // The tokens read on to the caret, the one touching it last, are
+          // held.
           o.context.held = holds_after(o, x.taken, node);
           shiftedBy.emplace(x.node, o.context.held);
           Reading next = x.reading();
           next.tok = {nullptr, 0};
           made.push_back({next, x.invented, {}, o.context});
-        } else if (exit == Exit::refused && x.tok.terminal() == m.ended && x.tok.begin(m) == cut &&
-                   (held == cut ||
-                    (o.context.held != kNoStack && _readers[o.context.held].begin == held))) {
+        } else if (exit == Exit::refused && x.tok.terminal() == m.ended &&
+                   (held == cut || (o.context.held != kNoStack &&
+                                    _readers[o.context.held].begin >= held))) {
+          // A guard may need the candidate to finish reading the gap.
+          const auto at = x.tok.begin(m);
+          o.context.pendingGap = at < cut && held == cut &&
+                                 x.at == m.src + gap && at >= gap &&
+                                 m.endReads != reads;
           o.context.node = x.node;
           o.context.at = x.at;
           o.context.indented = x.indented;
-          if (known.insert(o.context).second) _roots.push_back(o.context);
+          if ((at == cut || o.context.pendingGap) &&
+              known.insert(o.context).second)
+            _roots.push_back(o.context);
         }
-        // A suffix can change which terminal reads a token whose reading goes on to
-        // the caret: the one touching it, or one before it that reads on that far.
-        // Try its other readings here and elect them on the edited text in keeps_held.
+        // The cut may shorten the preceding token or turn it into trivia.
+        // Try its other readings at the original boundary and validate them on
+        // the edit.
+        const auto initial = _stacks.state(node);
+        const auto lexer = t.readMode(initial, o.reading.indented.muted());
+        const bool reading =
+            lexer != kNoToken && !o.again.step && o.reading.resume == 2 * state;
+        if (reading && seen.begin(m) == cut && o.reading.at < m.end &&
+            m.endReads != reads) {
+          const auto prior = m.endReads;
+          seen = m.walk(o.reading.at, lexer, 1, o.reading.at);
+          if (m.endReads != prior) reached.insert(span(m, seen));
+        }
         const auto begin = seen.begin(m);
-        const bool touches = held < cut && begin == held;
-        if ((touches || reads_on(seen, reached, mode, o.context.tests)) &&
-            seen.terminal() != t.indentTerminal && seen.terminal() != t.dedentTerminal &&
-            mode != kNoToken && o.again.step == nullptr && o.reading.resume == 2 * state &&
-            o.reading.at <= m.src + begin) {
-          const auto reach = touches ? possible(mode) : t.setOf(t.lexStates[_atCut(begin)].reach);
-          const char* const end = touches ? m.end : seen.end;
-          const auto follow = t.setOf(t.followOf[state]);
+        if (reading && seen.terminal() != t.indentTerminal &&
+            seen.terminal() != t.dedentTerminal &&
+            o.reading.at <= m.src + begin && begin < cut &&
+            seen.end != nullptr &&
+            (begin == held || reads_on(seen, reached, lexer, chain))) {
+          auto end = m.end;
+          if (begin < held) {
+            const auto leaf = cst.leafAfter(begin);
+            end = seen.end;
+            if (begin < gap && leaf < cst.size() && cst[leaf].begin == begin)
+              end = m.src + (cst[leaf].isRecovered() ? gap : cst[leaf].end);
+            end = std::min(end, m.src + held);
+            reached.insert(span(m, token(begin, end, 0)));
+          }
+          const auto reach = possible(begin, end);
+          const auto follow = t.setOf(t.followOf[initial]);
+          o.context = before;
           // The other terminals, the highest first.
           for (std::uint32_t w = t.followWords; w-- != 0;)
             for (auto bits = reach[w] & follow[w]; bits;) {
@@ -355,9 +484,13 @@ class Stand : private Machine::CaretTests {
               const auto term = static_cast<std::uint16_t>(64 * w + bit);
               if (term == seen.terminal() && seen.end == end) continue;
               Reading other = o.reading;
-              other.resume += 1;
+              other.node = node;
+              other.resume = 2 * initial + 1;
               other.tok = token(begin, end, term);
-              made.push_back({other, o.invented, {}, before});
+              Root pending = before;
+              pending.held = holds_after(o, other.tok, node);
+              other.tok.head |= kReplaced | kTold;
+              made.push_back({other, o.invented, {}, pending});
             }
         }
         made.insert(made.end(), ways.begin(), ways.end());
@@ -377,7 +510,8 @@ class Stand : private Machine::CaretTests {
   // resuming at `resume` of `text`: with the member it is read for, and only
   // where the lexer still reads it and what stands before it once it is
   // written.
-  void offer(std::string_view text, TextOffset resume, std::vector<NextFeature>& out) {
+  void offer(std::string_view text, TextOffset resume,
+             std::vector<NextFeature>& out) {
     Machine& m = _m;
     const AstTables& ast = _language.ast;
     const auto replaced = text.substr(_cut, resume - _cut);
@@ -396,7 +530,8 @@ class Stand : private Machine::CaretTests {
         if (!replaced.empty()) {
           const auto begin = source.src + _cut;
           const auto tok = source.walk(begin, mode.mode, 1, begin);
-          mode.replaced = {tok.terminal(), static_cast<std::size_t>(tok.end - begin)};
+          mode.replaced = {tok.terminal(),
+                           static_cast<std::size_t>(tok.end - begin)};
         }
         if (_gap < _cut) {
           mode.trivia = trivia_at(source, _gap, _cut, mode.mode);
@@ -404,12 +539,15 @@ class Stand : private Machine::CaretTests {
           if (mode.trivia.end && mode.trivia.end > cut) {
             const auto width = t.word_width(cut, text.data() + text.size());
             source.read_to(source.src + _cut + width, t.terminalCount);
-            mode.inside = trivia_at(source, mode.trivia.begin, _cut, mode.mode).end != cut;
+            mode.inside =
+                trivia_at(source, mode.trivia.begin, _cut, mode.mode).end !=
+                cut;
           }
         }
       }
       const auto* follow = t.setOf(t.followOf[state]);
-      for (std::uint32_t w = 0; w < t.followWords; ++w) candidates[w] |= follow[w];
+      for (std::uint32_t w = 0; w < t.followWords; ++w)
+        candidates[w] |= follow[w];
     }
     struct Continuation {
       std::uint32_t tests, fresh;
@@ -420,23 +558,22 @@ class Stand : private Machine::CaretTests {
     Routes routes;
     std::map<std::uint32_t, bool> fits;
     // Each feature offered once, in the order first found.
-    using Key = std::tuple<std::uint16_t, std::string_view, std::uint8_t, const AstTypeTag*, bool>;
+    using Key = std::tuple<std::uint16_t, const PropertyMetaData*,
+                           const ReferenceFilter*, bool>;
     const auto key = [](const NextFeature& f) {
-      return Key{f.feature, f.property, f.narrow, f.type, f.entered};
+      return Key{f.feature, f.property, f.narrow, f.entered};
     };
     std::set<Key> offered;
     for (const NextFeature& f : out) offered.insert(key(f));
-    const auto keep = [&](const NextFeature& f) {
-      if (offered.insert(key(f)).second) out.push_back(f);
-    };
     for (std::uint32_t w = 0; w < t.followWords; ++w) {
       auto bits = candidates[w];
       if (w == 0) bits &= ~std::uint64_t{1};
       for (; bits != 0; bits &= bits - 1) {
-        const auto terminal = static_cast<std::uint16_t>(64 * w + std::countr_zero(bits));
+        const auto terminal =
+            static_cast<std::uint16_t>(64 * w + std::countr_zero(bits));
         // Indentation is made by the parse, never written.
-        if (t.terminalTrivia[terminal] != Trivia::none || terminal == t.indentTerminal ||
-            terminal == t.dedentTerminal)
+        if (t.terminalTrivia[terminal] != Trivia::none ||
+            terminal == t.indentTerminal || terminal == t.dedentTerminal)
           continue;
         throwIfCancelled(_stop);
         // The text ends at the caret in the token tried: a state that reads
@@ -453,15 +590,28 @@ class Stand : private Machine::CaretTests {
           const auto fits_text = [&](std::uint32_t tests) {
             const auto [fit, fresh] = fits.try_emplace(tests);
             if (fresh)
-              fit->second = written(terminal, mode, root, tests, replaced, suffix);
+              fit->second =
+                  written(terminal, mode, root, tests, replaced, suffix);
             return fit->second;
           };
-          if (!written(terminal, mode, root, root.tests, replaced, suffix)) continue;
+          // Validate a spelling only for a shift that can add a distinct
+          // feature.
+          const auto keep = [&](const NextFeature& f) {
+            const auto item = key(f);
+            if (offered.contains(item)) return;
+            if (!fits_text(root.tests))
+              open.clear();
+            else if (chain == root.tests || fits_text(chain)) {
+              offered.insert(item);
+              out.push_back(f);
+            }
+          };
           closure.context = std::uint64_t{mode.mode} << 32 | root.held;
           paths.clear();
           routes.pins.clear();
           open.push_back(
-              {{root.node, 2 * state + 1, root.at, pinned, root.indented}, {root.tests, 0, {}}});
+              {{root.node, 2 * state + 1, root.at, pinned, root.indented},
+               {root.tests, 0, {}}});
           // Each way down the stacks the readings share.
           while (!open.empty()) {
             throwIfCancelled(_stop);
@@ -469,7 +619,9 @@ class Stand : private Machine::CaretTests {
             const auto [tests, fresh, way] = open.back().context;
             chain = tests;
             open.pop_back();
-            Explorer x(m, _stacks, r, {.routes = &routes, .closure = &closure, .keepShift = false});
+            Explorer x(
+                m, _stacks, r,
+                {.routes = &routes, .closure = &closure, .keepShift = false});
             x.fresh = fresh;
             const Exit exit = step_down(x, way);
             for (const Routes::Entry& other : routes.entries)
@@ -478,37 +630,42 @@ class Stand : private Machine::CaretTests {
             if (exit == Exit::split) {
               if (paths.first(x, std::uint64_t{chain} << 32 | x.fresh)) {
                 // The arms go on with the tests before `takes` probes them.
-                const Continuation arms{chain, x.fresh, {.pin = routes.last()}};
-                paths.branch(x, followed(m, _stacks, x, x.arms, x.armCount, x.rereads), arms);
+                const Continuation arms{chain, x.fresh, {.pin = routes.tail}};
+                paths.branch(
+                    x, followed(m, _stacks, x, x.arms, x.armCount, x.rereads),
+                    arms);
               }
               continue;
             }
-            if (exit != Exit::shifted || x.taken.terminal() != terminal ||
-                (chain != root.tests && !fits_text(chain))) continue;
+            if (exit != Exit::shifted || x.taken.terminal() != terminal)
+              continue;
             // The member the token is read for: the write its own leaf
             // carries, else that of the innermost rule it begins.
             const std::uint32_t below = x.node;
             bool named = false;
             const auto each = [&](std::uint32_t state, auto&& visit) {
               if (const std::uint32_t list = ast.caretOf[state]; list != 0)
-                for (std::uint32_t k = ast.caretAt[list - 1]; k != ast.caretAt[list]; ++k)
+                for (std::uint32_t k = ast.caretAt[list - 1];
+                     k != ast.caretAt[list]; ++k)
                   visit(ast.caretWord[k]);
             };
             // `write` told at `node`, `above` frames under the token: its node
             // begins with the token where a state its rule begins in is
             // reached through frames this reading made of no text and
             // repetitions.
-            const auto add = [&](std::uint32_t write, std::uint32_t node, std::uint32_t above) {
+            const auto add = [&](std::uint32_t write, std::uint32_t node,
+                                 std::uint32_t above) {
               NextFeature next;
               next.feature = terminal;
-              const detail::FieldDesc& member = ast.meta->fields[ast.memberOf[write]];
-              next.property = member.name;
-              next.type = ast.meta->tag_of(member.owner);
-              next.narrow = ast.narrowOf[write];
-              for (; node != kNoStack && !next.entered; node = _stacks.parent(node), ++above) {
+              next.property = &ast.meta->fields[ast.memberOf[write]];
+              if (ast.meta->narrowOf != nullptr)
+                next.narrow = ast.meta->narrowOf[write];
+              for (; node != kNoStack && !next.entered;
+                   node = _stacks.parent(node), ++above) {
                 bool turn = false;
                 each(_stacks.state(node), [&](std::uint32_t word) {
-                  next.entered = next.entered || word == (kCaretNode | write << 16);
+                  next.entered =
+                      next.entered || word == (kCaretNode | write << 16);
                   turn = turn || word == kCaretTurn;
                 });
                 if (above >= x.fresh && !turn) break;
@@ -516,10 +673,12 @@ class Stand : private Machine::CaretTests {
               keep(next);
               named = true;
             };
-            each(x.from, [&](std::uint32_t word) {
-              if (word >> 30 == 0 && (word & 0xFFFF) == terminal) add(word >> 16, below, 0);
+            each(x.under(), [&](std::uint32_t word) {
+              if (word >> 30 == 0 && (word & 0xFFFF) == terminal)
+                add(word >> 16, below, 0);
             });
-            for (std::uint32_t node = below, above = 0; !named && node != kNoStack;
+            for (std::uint32_t node = below, above = 0;
+                 !named && node != kNoStack;
                  node = _stacks.parent(node), ++above) {
               each(_stacks.state(node), [&](std::uint32_t word) {
                 if (word >> 30 != kCaretRule >> 30) return;
@@ -554,10 +713,11 @@ class Stand : private Machine::CaretTests {
     const char* first;
   };
 
-  bool test(Machine::Predicate predicate, const char* p, const char* gap, Token tok,
-            Indented indent) override {
+  bool test(Machine::Predicate predicate, const char* p, const char* gap,
+            Token tok, Indented indent) override {
     if (!_capture || tok.end != _m.end) {
-      const auto result = _m.on_text([&] { return predicate(_m, p, gap, tok, indent); });
+      const auto result =
+          _m.on_text([&] { return predicate(_m, p, gap, tok, indent); });
       if (!result.atCut && tok.end != _m.end) return result.value;
       if (!_capture) {
         _m.forked = std::min(_m.forked, static_cast<TextOffset>(p - _m.src));
@@ -581,13 +741,16 @@ class Stand : private Machine::CaretTests {
   std::string_view splice(std::string_view word) {
     const auto limit = std::min(kMaxDocument, _spliced.max_size());
     const auto size = std::uint64_t{_cut} + word.size() + _suffix.size();
-    if (size > limit) throw std::length_error("completion text exceeds the document size limit");
+    if (size > limit)
+      throw std::length_error(
+          "completion text exceeds the document size limit");
     std::size_t at = _cut;
     const std::size_t room = limit - _suffix.size();
     if (_cut <= _suffix.size()) {
       const auto head = _spliced.empty() ? 0 : _spliced.size() - _suffix.size();
       const auto need = _cut + word.size();
-      const auto grown = std::min<std::uint64_t>(room, std::max<std::uint64_t>(need, 2 * std::uint64_t{head}));
+      const auto grown = std::min<std::uint64_t>(
+          room, std::max<std::uint64_t>(need, 2 * std::uint64_t{head}));
       at = (head >= need ? head : grown) - word.size();
     }
     if (_spliced.size() != at + word.size() + _suffix.size()) {
@@ -625,9 +788,10 @@ class Stand : private Machine::CaretTests {
       tok.end = m.src + (tok.end - _m.src);
       if (tok.begin(m) == _cut && tok.end == m.src + _cut) tok.end += length;
       held = std::min(held, judged(m, [&] {
-        return test.predicate(m, m.src + (test.at - _m.src), m.src + (test.gap - _m.src), tok,
-                              test.indent);
-      }));
+                        return test.predicate(m, m.src + (test.at - _m.src),
+                                              m.src + (test.gap - _m.src), tok,
+                                              test.indent);
+                      }));
     }
     return held;
   }
@@ -641,12 +805,14 @@ class Stand : private Machine::CaretTests {
     std::uint32_t held = kNoStack;
     Indented indented{};
     std::uint32_t tests = 0;
+    bool pendingGap = false;
     bool operator==(const Root&) const = default;
     struct Hash {
       std::size_t operator()(const Root& r) const {
-        return std::hash<std::uint64_t>{}(std::uint64_t{r.node} << 32 ^
-                                          reinterpret_cast<std::uintptr_t>(r.at) ^
-                                          std::uint64_t{r.held} << 40 ^ r.indented.level ^ r.tests);
+        return std::hash<std::uint64_t>{}(
+            std::uint64_t{r.node} << 32 ^
+            reinterpret_cast<std::uintptr_t>(r.at) ^
+            std::uint64_t{r.held} << 40 ^ r.indented.level ^ r.tests);
       }
     };
   };
@@ -684,7 +850,8 @@ class Stand : private Machine::CaretTests {
   [[nodiscard]] bool keeps_held(Machine& m, const Holder& held) {
     const std::uint32_t state = _stacks.state(held.node);
     const std::uint16_t mode = t.readMode(state, held.indented.muted());
-    const bool indent = held.terminal == t.indentTerminal || held.terminal == t.dedentTerminal;
+    const bool indent =
+        held.terminal == t.indentTerminal || held.terminal == t.dedentTerminal;
     if (indent) {
       Indented level = held.indented;
       const Token token = m.indentation(m.src + held.from, level);
@@ -693,52 +860,65 @@ class Stand : private Machine::CaretTests {
     const char* const start = m.src + held.begin;
     Token tok = m.walk(start, mode, 1, start);
     if (!t.retries[state]) {
-      if (tok.end != m.src + held.end || tok.terminal() == t.terminalCount) return false;
+      if (tok.end != m.src + held.end || tok.terminal() == t.terminalCount)
+        return false;
       if (tok.terminal() == held.terminal) return true;
     }
-    return takes(m, _stacks, {held.node, 0, m.src + held.from, tok, held.indented},
-                 2 * state + 1, 1, held.terminal, &tok) && tok.end == m.src + held.end;
+    return takes(m, _stacks,
+                 {held.node, 0, m.src + held.from, tok, held.indented},
+                 2 * state + 1, 1, held.terminal, &tok) &&
+           tok.end == m.src + held.end;
   }
 
-  // The candidate's opening must leave the tokens read on to it, and the token or
-  // trivia to its left, intact.
-  Fit keeps_before(Machine& m, std::string_view word, const Mode& site, const Root& root) {
+  // The candidate's opening must leave the tokens read on to it, and the token
+  // or trivia to its left, intact.
+  Fit keeps_before(Machine& m, std::string_view word, const Mode& site,
+                   const Root& root) {
     unsigned checked = 0;
     Fit kept = Fit::fits;
-    for (auto k = root.held; k != kNoStack && kept != Fit::refused; k = _readers[k].prior) {
+    for (auto k = root.held; k != kNoStack && kept != Fit::refused;
+         k = _readers[k].prior) {
       if ((checked++ & 1023) == 0) throwIfCancelled(_stop);
-      kept = std::min(kept, judged(m, [&] { return keeps_held(m, _readers[k]); }));
+      kept =
+          std::min(kept, judged(m, [&] { return keeps_held(m, _readers[k]); }));
     }
     if (kept == Fit::refused) return kept;
-    return std::min(kept, judged(m, [&] {
-      if (site.trivia.end) {
-        return (site.trivia.end != _before.text().data() + _cut &&
-                !t.word_width(word.data(), word.data() + word.size())) ||
-               trivia_at(m, site.trivia.begin, _cut, site.mode).end == m.src + _cut;
-      }
-      const char* start = m.src + _held;
-      return !_loose || _held == _cut ||
-             m.walk(start, t.modeFault[site.mode], 1, start).end <= m.src + _cut;
-    }));
+    return std::min(
+        kept, judged(m, [&] {
+          if (site.trivia.end || root.pendingGap) {
+            const auto from = root.pendingGap ? _gap : site.trivia.begin;
+            return (!root.pendingGap &&
+                    site.trivia.end != _before.text().data() + _cut &&
+                    !t.word_width(word.data(), word.data() + word.size())) ||
+                   trivia_at(m, from, _cut, site.mode).end == m.src + _cut;
+          }
+          const char* start = m.src + _held;
+          return !_loose || _held == _cut ||
+                 m.walk(start, t.modeFault[site.mode], 1, start).end <=
+                     m.src + _cut;
+        }));
   }
 
   // A pending test can read the token in any mode.
-  std::uint16_t reader(TextOffset begin, std::uint16_t mode, std::uint32_t tests) const {
+  std::uint16_t reader(TextOffset begin, std::uint16_t mode,
+                       std::uint32_t tests) const {
     return tests && _tests[tests - 1].first <= _m.src + begin ? kNoToken : mode;
   }
 
   // Where a token begins and ends, as one key.
   static std::uint64_t span(Machine& m, Token tok) {
-    return std::uint64_t{tok.begin(m)} << 32 | static_cast<TextOffset>(tok.end - m.src);
+    return std::uint64_t{tok.begin(m)} << 32 |
+           static_cast<TextOffset>(tok.end - m.src);
   }
 
   // Whether a token before the one touching the caret is read by a lexer that
   // goes on to the caret: reading it read the caret, its span then `reached`,
-  // or it is read for every terminal and the automaton from it reaches the caret.
-  bool reads_on(Token tok, const std::unordered_set<std::uint64_t>& reached, std::uint16_t mode,
-                std::uint32_t tests) {
+  // or it is read for every terminal and the automaton from it reaches the
+  // caret.
+  bool reads_on(Token tok, const std::unordered_set<std::uint64_t>& reached,
+                std::uint16_t mode, std::uint32_t tests) {
     const TextOffset begin = tok.begin(_m);
-    return tok.end <= _m.src + _held && tok.end > _m.src + begin &&
+    return begin < _held && tok.end > _m.src + begin &&
            (reached.contains(span(_m, tok)) ||
             (reader(begin, mode, tests) == kNoToken && _atCut(begin) != 0));
   }
@@ -749,7 +929,8 @@ class Stand : private Machine::CaretTests {
     explicit Spellings(const CancellationToken& stop) : _stop(stop) {}
 
     std::size_t add(std::size_t prior, char byte) {
-      const auto [at, fresh] = _known.try_emplace(std::pair{prior, byte}, _words.size());
+      const auto [at, fresh] =
+          _known.try_emplace(std::pair{prior, byte}, _words.size());
       if (fresh) _words.push_back({prior, _words[prior].length + 1, byte, {}});
       return at->second;
     }
@@ -760,7 +941,19 @@ class Stand : private Machine::CaretTests {
       return word;
     }
 
-    template<class Fits>
+    // A byte completing the first character may decide a guard to the left.
+    std::string_view opening(std::size_t word, char last,
+                             std::array<char, 4>& bytes) const {
+      const auto n = _words[word].length;
+      if (n >= bytes.size()) return {};
+      bytes[n] = last;
+      for (auto k = n; k; word = _words[word].prior)
+        bytes[--k] = _words[word].byte;
+      if (utf8Width(bytes[0]) != n + 1) return {};
+      return {bytes.data(), n + 1};
+    }
+
+    template <class Fits>
     Fit test(std::size_t word, bool matcher, Fits&& fits) {
       auto& known = _words[word].fits[matcher];
       if (!known) {
@@ -791,17 +984,30 @@ class Stand : private Machine::CaretTests {
     std::map<std::pair<std::size_t, char>, std::size_t> _known;
   };
 
-  // Whether a spelling can be written between the preceding text and the suffix.
-  [[nodiscard]] CURSIV_NOINLINE bool written(std::uint16_t terminal, const Mode& site, const Root& root,
-                             std::uint32_t tests, std::string_view replaced, CutLexer& suffix) {
+  // Whether a spelling can be written between the preceding text and the
+  // suffix.
+  [[nodiscard]] CURSIV_NOINLINE bool written(std::uint16_t terminal,
+                                             const Mode& site, const Root& root,
+                                             std::uint32_t tests,
+                                             std::string_view replaced,
+                                             CutLexer& suffix) {
     const auto mode = site.mode;
     if (site.inside) return false;
-    const auto fits = [&](std::string_view word, bool matcher = false, bool current = false) {
-      if (current && site.replaced.terminal >= t.terminalCount) return Fit::refused;
-      Machine m(t, current ? _before.text() : splice(word), _builder.stream(), _stop);
+    bool retry = false;
+    const auto fits = [&](std::string_view word, bool matcher = false,
+                          bool current = false) {
+      if (current && site.replaced.terminal >= t.terminalCount)
+        return Fit::refused;
+      Machine m(t, current ? _before.text() : splice(word), _builder.stream(),
+                _stop);
       m.matchTies = _m.matchTies;
       m.levels.base = &_m.levels;
-      const Fit before = matcher ? keeps_before(m, word, site, root) : Fit::fits;
+      const auto kept = [&] {
+        const Fit result = keeps_before(m, word, site, root);
+        retry |= result == Fit::refused;
+        return result;
+      };
+      const Fit before = matcher ? kept() : Fit::fits;
       if (before == Fit::refused) return Fit::refused;
       const char* begin = m.src + _cut;
       Token tok;
@@ -811,27 +1017,35 @@ class Stand : private Machine::CaretTests {
                   : m.walk(begin, mode, 1, begin);
         return tok.terminal() == terminal ||
                (tok.terminal() < t.terminalCount &&
-                takes(m, _stacks, {root.node, 0, m.src + (root.at - _m.src), tok, root.indented},
+                takes(m, _stacks,
+                      {root.node, 0, m.src + (root.at - _m.src), tok,
+                       root.indented},
                       2 * _stacks.state(root.node) + 1, 1, terminal, &tok));
       });
-      if (read != Fit::fits) return matcher || read == Fit::open ? Fit::opaque : Fit::refused;
+      if (read != Fit::fits)
+        return matcher || read == Fit::open ? Fit::opaque : Fit::refused;
       const auto length = static_cast<std::size_t>(tok.end - begin);
       if (current && length != word.size()) return Fit::elected;
       Fit fit = std::min(before, holds(m, tests, length));
-      if (fit != Fit::refused && !matcher) fit = std::min(fit, keeps_before(m, word, site, root));
+      if (fit != Fit::refused && !matcher) fit = std::min(fit, kept());
       return fit == Fit::refused ? Fit::elected : fit;
     };
-    if (!replaced.empty() && fits(replaced, false, true) == Fit::fits) return true;
+    if (!replaced.empty() && fits(replaced, false, true) == Fit::fits)
+      return true;
     // The terminal's own spellings first, then any text its lexer reads.
-    if (std::ranges::any_of(_language.grammar.terminals[terminal].spellings,
-                            [&](std::string_view word) { return fits(word) == Fit::fits; }))
+    if (std::ranges::any_of(
+            _language.grammar.terminals[terminal].spellings,
+            [&](std::string_view word) { return fits(word) == Fit::fits; }))
       return true;
     Spellings spelled(_stop);
     std::vector<std::uint32_t> room;
     bool opaque = false, elected = false;
-    for (bool letters : {true, false})
-      if (spelling(terminal, site, root, letters, spelled, suffix, room, opaque, elected, fits))
+    for (bool again : {false, true}) {
+      if (spelling(terminal, site, root, again, spelled, suffix, room, opaque,
+                   elected, fits))
         return true;
+      if (!retry) break;
+    }
     if (!opaque || elected) return false;
     Machine m(t, splice({}), _builder.stream(), _stop);
     m.matchTies = _m.matchTies;
@@ -839,27 +1053,30 @@ class Stand : private Machine::CaretTests {
     return holds(m, tests, 0) != Fit::refused;
   }
 
-  // The trivia covering the last byte before the cut, when the whole gap is trivia.
-  [[nodiscard]] TriviaSpan trivia_at(Machine& m, TextOffset from, TextOffset cut,
-                                std::uint16_t mode) {
+  // The trivia covering the last byte before the cut, when the whole gap is
+  // trivia.
+  [[nodiscard]] TriviaSpan trivia_at(Machine& m, TextOffset from,
+                                     TextOffset cut, std::uint16_t mode) {
     for (const char* p = m.src + from; p < m.src + cut;) {
       const Token tok = m.walk(p, mode, 1, p);
       if (tok.end <= p || tok.terminal() >= t.terminalCount ||
-          t.terminalTrivia[tok.terminal()] == Trivia::none) break;
+          t.terminalTrivia[tok.terminal()] == Trivia::none)
+        break;
       if (tok.end >= m.src + cut) return {tok.begin(m), tok.end};
       p = tok.end;
     }
     return {};
   }
 
-  // Try DFA spellings against the lexer and the predicates pending at the caret.
+  // Try DFA spellings against the lexer and the predicates pending at the
+  // caret.
   template <class Fits>
   bool spelling(std::uint16_t terminal, const Mode& site, const Root& root,
-                bool letters, Spellings& spelled, CutLexer& suffix,
-                std::vector<std::uint32_t>& room, bool& opaque, bool& elected, Fits&& fits) {
+                bool retry, Spellings& spelled, CutLexer& suffix,
+                std::vector<std::uint32_t>& room, bool& opaque, bool& elected,
+                Fits&& fits) {
     const auto mode = site.mode;
-    auto& sample = _samples[letters];
-    if (!sample) sample = samples(t, letters);
+    if (_samples.empty()) _samples = samples(t);
     const auto solo = t.tied ? t.tied[terminal].solo : kNoToken;
     const LexBlocks win = t.modes[solo == kNoToken ? mode : solo].win;
     struct End {
@@ -871,7 +1088,8 @@ class Stand : private Machine::CaretTests {
     const auto ending = [&](std::uint16_t state, bool eof) {
       const auto accept = t.lexStates[state].accept;
       auto how = win.at(0, accept);
-      if (how > kWinNone && t.resolutions[how & ~kWinResolved].test == LexTest::match)
+      if (how > kWinNone &&
+          t.resolutions[how & ~kWinResolved].test == LexTest::match)
         how = t.modes[mode].win.at(0, accept);
       End out;
       if (how != kWinNone) out.accept = accept;
@@ -885,7 +1103,8 @@ class Stand : private Machine::CaretTests {
         const auto& r = t.resolutions[how & ~kWinResolved];
         out.back = r.back;
         out.test = r.test;
-        if (r.token == terminal && (!eof || (r.test == LexTest::eof && r.back <= _suffix.size()))) {
+        if (r.token == terminal &&
+            (!eof || (r.test == LexTest::eof && r.back <= _suffix.size()))) {
           out.terminal = terminal;
           return out;
         }
@@ -901,14 +1120,16 @@ class Stand : private Machine::CaretTests {
       opaque |= result == Fit::opaque;
       elected |= result == Fit::elected;
       return result == Fit::fits ||
-             (result == Fit::open && _language.grammar.terminals[terminal].spellings.empty());
+             (result == Fit::open &&
+              _language.grammar.terminals[terminal].spellings.empty());
     };
-    // Keep paths that extend the text before the caret differently in any mode,
-    // its token's mode telling the last acceptance. Where that mode alone reads
-    // the token again, a plain token of it that runs into the spelling ends the
-    // path.
-    const TextOffset from = site.trivia.end ? site.trivia.begin : _held;
-    std::uint16_t left = 0, leftMode = mode;
+    // A longer plain match rules out the adjacent token if no other mode can
+    // read it, or if the same terminal extends within a single section.
+    const TextOffset from = site.trivia.end ? site.trivia.begin
+                            : _loose || _held == _cut
+                                ? _held
+                                : _readers[root.held].begin;
+    std::uint16_t left = 0, leftMode = mode, adjacent = kNoToken;
     bool alone = false;
     if (from < _cut) {
       left = _atCut(from);
@@ -918,13 +1139,13 @@ class Stand : private Machine::CaretTests {
       } else if (!site.trivia.end) {
         const Holder& held = _readers[root.held];
         leftMode = t.readMode(_stacks.state(held.node), held.indented.muted());
+        if (!t.sections) adjacent = held.terminal;
         alone = !t.retries[_stacks.state(held.node)] &&
                 held.terminal != t.indentTerminal &&
                 held.terminal != t.dedentTerminal;
       }
       if (leftMode == kNoToken) left = 0;
     }
-    if (!letters && left && sample == _samples[true]) return false;
     // Keep every distinct reading begun at a held token before the adjacent
     // one: its reader, the last end its reader takes, and its DFA state.
     using States = std::vector<std::uint64_t>;
@@ -940,7 +1161,8 @@ class Stand : private Machine::CaretTests {
     for (auto k = root.held; k != kNoStack; k = _readers[k].prior)
       if (const Holder& h = _readers[k]; h.begin < _held) {
         const auto mode = t.readMode(_stacks.state(h.node), h.indented.muted());
-        sides.push_back(std::uint64_t{reader(h.begin, mode, root.tests)} << 32 | _atCut(h.begin));
+        sides.push_back(std::uint64_t{reader(h.begin, mode, root.tests)} << 32 |
+                        _atCut(h.begin));
       }
     std::ranges::sort(sides);
     sides.erase(std::unique(sides.begin(), sides.end()), sides.end());
@@ -977,13 +1199,15 @@ class Stand : private Machine::CaretTests {
       // Only through the states past which the terminal can still end.
       for (unsigned c = 0; c < t.lexClassCount; ++c) {
         const std::uint16_t to = t.transition(s, c);
-        if (to == 0 || (*sample)[c] < 0 || !reachable(to)) continue;
+        if (to == 0 || _samples[c].empty() || !reachable(to)) continue;
         auto after = context;
         if (const auto side = static_cast<std::uint16_t>(context)) {
           const auto state = t.transition(side, c);
-          const auto accept = t.modes[leftMode].win.at(0, t.lexStates[state].accept);
-          if (alone && accept < kWinNone) continue;
-          const auto last = accept == kWinNone ? context & 0xFFFF0000u : std::uint64_t{accept} << 16;
+          const auto accept =
+              t.modes[leftMode].win.at(0, t.lexStates[state].accept);
+          if (accept < kWinNone && (alone || accept == adjacent)) continue;
+          const auto last = accept == kWinNone ? context & 0xFFFF0000u
+                                               : std::uint64_t{accept} << 16;
           after = (context & ~std::uint64_t{0xFFFFFFFF}) | last | state;
         }
         if (const auto prior = context >> 32) {
@@ -998,11 +1222,17 @@ class Stand : private Machine::CaretTests {
               const auto by = static_cast<std::uint16_t>(word >> 32);
               auto state = t.transition(static_cast<std::uint16_t>(word), c);
               const auto accept = t.lexStates[state].accept;
-              const bool ends = by == kNoToken ? accept != 0 : t.modes[by].win.at(0, accept) != kWinNone;
-              const std::uint64_t last = ends ? std::uint64_t{accept} << 16 : word & 0xFFFF0000u;
-              if (by != kNoToken && !ends && !lex_continues(t.modes[by].onward, state)) state = 0;
+              const bool ends = by == kNoToken
+                                    ? accept != 0
+                                    : t.modes[by].win.at(0, accept) != kWinNone;
+              const std::uint64_t last =
+                  ends ? std::uint64_t{accept} << 16 : word & 0xFFFF0000u;
+              if (by != kNoToken && !ends &&
+                  !lex_continues(t.modes[by].onward, state))
+                state = 0;
               if (state || last)
-                sides.push_back((word & ~std::uint64_t{0xFFFFFFFF}) | last | state);
+                sides.push_back((word & ~std::uint64_t{0xFFFFFFFF}) | last |
+                                state);
             }
             std::ranges::sort(sides);
             sides.erase(std::unique(sides.begin(), sides.end()), sides.end());
@@ -1012,13 +1242,24 @@ class Stand : private Machine::CaretTests {
         }
         if (to >= _reached.size()) _reached.resize(to + 1);
         const auto first = _reached[to];
-        if (first && (_queue[first - 1].context == after || !other.emplace(to, after).second))
+        if (first && (_queue[first - 1].context == after ||
+                      !other.emplace(to, after).second))
           continue;
-        const char b = static_cast<char>((*sample)[c]);
-        if (!letters && !left && s == 1) {
-          Machine m(t, splice({&b, 1}), _builder.stream(), _stop);
-          m.levels.base = &_m.levels;
-          if (keeps_before(m, {&b, 1}, site, root) == Fit::refused) continue;
+        const auto& sample = _samples[c];
+        char b = sample.front();
+        if (retry) {
+          std::array<char, 4> bytes;
+          if (auto prefix = spelled.opening(_queue[next].word, b, bytes);
+              !prefix.empty()) {
+            const auto possible = std::ranges::find_if(sample, [&](char last) {
+              bytes[prefix.size() - 1] = last;
+              Machine m(t, splice(prefix), _builder.stream(), _stop);
+              m.levels.base = &_m.levels;
+              return keeps_before(m, prefix, site, root) != Fit::refused;
+            });
+            if (possible == sample.end()) continue;
+            b = *possible;
+          }
         }
         if (!first) _reached[to] = _queue.size() + 1;
         const auto word = spelled.add(_queue[next].word, b);
@@ -1029,8 +1270,12 @@ class Stand : private Machine::CaretTests {
     // A finite path must leave room for the retained suffix. Cycles have no
     // length bound; each DFA state and successor list is visited once.
     if (room.empty()) {
-      constexpr std::uint32_t active = ~std::uint32_t{0}, unbounded = active - 1;
-      struct Bound { std::uint16_t state; std::uint32_t next = 0, length = 0; };
+      constexpr std::uint32_t active = ~std::uint32_t{0},
+                              unbounded = active - 1;
+      struct Bound {
+        std::uint16_t state;
+        std::uint32_t next = 0, length = 0;
+      };
       room.resize(t.lexStates.size());
       std::vector<Bound> work{{1}};
       room[1] = active;
@@ -1049,47 +1294,40 @@ class Stand : private Machine::CaretTests {
             continue;
           }
           here.length = room[to] == active || room[to] == unbounded
-                            ? unbounded : std::max(here.length, room[to]);
+                            ? unbounded
+                            : std::max(here.length, room[to]);
           continue;
         }
-        room[here.state] = here.length == unbounded ? unbounded : here.length + 1;
+        room[here.state] =
+            here.length == unbounded ? unbounded : here.length + 1;
         work.pop_back();
       }
     }
     if (room[1] <= _suffix.size() + 1) return false;
-    // The fixed suffix is read, not generated. Its walks share CutLexer results;
-    // no suffix position is added to the spelling search's state.
+    // The fixed suffix is read, not generated. Its walks share CutLexer
+    // results; no suffix position is added to the spelling search's state.
     for (std::size_t next = 1; next < _queue.size(); ++next) {
       if ((next & 63) == 0) throwIfCancelled(_stop);
       const auto& prefix = _queue[next];
       if (room[prefix.state] <= _suffix.size()) continue;
       const auto end = suffix(0, prefix.state);
-      if (ending(end, true).terminal == terminal && tried(prefix.word, false)) return true;
+      if (ending(end, true).terminal == terminal && tried(prefix.word, false))
+        return true;
     }
     return false;
   }
 
-  // A byte of each class, -1 for none: of letters and digits first with
-  // `letters`, else of the other bytes first.
-  static std::array<int, 256> samples(const Tables& t, bool letters) {
-    std::array<int, 256> sample;
-    sample.fill(-1);
-    const auto offer_byte = [&](unsigned b) {
-      if (sample[t.byteClass[b]] < 0) sample[t.byteClass[b]] = static_cast<int>(b);
-    };
-    const auto word_bytes = [&] {
-      for (unsigned b = 'a'; b <= 'z'; ++b) offer_byte(b);
-      for (unsigned b = 'A'; b <= 'Z'; ++b) offer_byte(b);
-      for (unsigned b = '0'; b <= '9'; ++b) offer_byte(b);
-    };
-    if (letters) word_bytes();
-    const auto in_word = [](unsigned b) {
-      return ((b | 0x20) >= 'a' && (b | 0x20) <= 'z') || (b >= '0' && b <= '9');
-    };
-    for (unsigned b = 0x21; b < 0x7F; ++b)
-      if (letters || !in_word(b)) offer_byte(b);
-    if (!letters) word_bytes();
-    for (unsigned b = 0; b < 256; ++b) offer_byte(b);
+  // Keep the printable representatives first, including the bytes a held guard
+  // may distinguish.
+  static std::vector<std::string> samples(const Tables& t) {
+    std::vector<std::string> sample(t.lexClassCount);
+    for (unsigned b = 0; b < 256; ++b)
+      sample[t.byteClass[b]].push_back(static_cast<char>(b));
+    for (auto& bytes : sample)
+      std::ranges::sort(bytes, {}, [&](unsigned char b) {
+        return std::tuple{t.wordBytes[b] != 1, b < 0x21 || b > 0x7e,
+                          b < 'a' || b > 'z', b};
+      });
     return sample;
   }
 
@@ -1121,15 +1359,16 @@ class Stand : private Machine::CaretTests {
     std::uint64_t context;
     std::uint16_t state;
   };
-  std::array<std::optional<std::array<int, 256>>, 2> _samples;
+  std::vector<std::string> _samples;
   std::vector<std::size_t> _reached;
   std::vector<Spelling> _queue;
 };
 
 }  // namespace
 
-void next_features(const Language& language, const Cst& cst, TextOffset at, TextOffset resume,
-                   std::vector<NextFeature>& out, const CancellationToken& cancelToken) {
+void next_features(const Language& language, const Cst& cst, TextOffset at,
+                   TextOffset resume, std::vector<NextFeature>& out,
+                   const CancellationToken& cancelToken) {
   throwIfCancelled(cancelToken);
   const std::string_view text = cst.text();
   if (resume < at || resume > text.size()) return;
@@ -1147,8 +1386,7 @@ void next_features(const Language& language, const Cst& cst, TextOffset at, Text
     resume = std::max(resume, cst[id].end);
     id = cst.leafAfter(cut);
   }
-  // Walk back over contiguous replacements, then keep the last written
-  // token. Reread it if it touches the caret.
+  // Walk back over contiguous replacements to the last written token.
   TextOffset held = cut, gap = 0;
   bool retreat = true;
   while (id > 0) {
@@ -1157,35 +1395,51 @@ void next_features(const Language& language, const Cst& cst, TextOffset at, Text
     if (leaf.begin == leaf.end) continue;
     if (id && leaf.element() == kSkippedElement) {
       const CstNode& invented = cst[before(id)];
-      if (invented.isRecovered() && invented.begin == leaf.begin && invented.end == leaf.begin) {
-        if (retreat && leaf.end == cut) held = cut = leaf.begin;
-        else retreat = false;
+      if (invented.isRecovered() && invented.begin == leaf.begin &&
+          invented.end == leaf.begin) {
+        if (retreat && leaf.end == cut)
+          held = cut = leaf.begin;
+        else
+          retreat = false;
         continue;
       }
     }
     retreat = false;
     if (leaf.end > cut || leaf.isHidden()) continue;
     gap = leaf.end;
-    if (gap == cut) held = leaf.begin;
+    if (gap == cut) {
+      held = leaf.begin;
+      // At EOF the newline can include the indentation of the line being typed.
+      if (language.tables.indentTerminal && cut == text.size()) {
+        auto indent = cut;
+        while (indent > held && indent_blank(text[indent - 1])) {
+          if ((--indent & 0xFFFF) == 0) throwIfCancelled(cancelToken);
+        }
+        if (indent > held && indent < cut &&
+            (text[indent - 1] == '\n' || text[indent - 1] == '\r'))
+          held = indent;
+      }
+    }
     break;
   }
-  // The states read up to the token that touches the caret or the first before
-  // it whose reading goes on to the caret, else to the first split the text
-  // before the caret does not tell the readings of apart.
+  // A guard on the last written token can read through trailing trivia.
+  // Start earlier if a token or a split still depends on the caret.
   CutLexer atCut(language.tables, text.substr(0, cut), cancelToken);
-  TextOffset open = held;
-  // Candidate starts and leaves both run backwards. Keep the first leaf ending past each start.
+  TextOffset open = gap ? cst[id].begin : held;
+  // Candidate starts and leaves both run backwards. Keep the first leaf ending
+  // past each start.
   NodeId found = cst.size(), prior = id;
-  if (prior < cst.size()) atCut.reaching(held, [&](TextOffset place) {
-    while (prior != kNoNode && cst[prior].end > place) {
-      found = prior;
-      prior = prior ? before(prior) : kNoNode;
-    }
-    if (found != cst.size() && cst[found].begin == place) open = place;
-  });
+  if (prior < cst.size())
+    atCut.reaching(open, [&](TextOffset place) {
+      while (prior != kNoNode && cst[prior].end > place) {
+        found = prior;
+        prior = prior ? before(prior) : kNoNode;
+      }
+      if (found != cst.size() && cst[found].begin == place) open = place;
+    });
   TextOffset from = open;
   for (;;) {
-    Stand stand(language, text, from, held, gap, cut, false, atCut, cancelToken);
+    Stand stand(language, cst, from, held, gap, cut, false, atCut, cancelToken);
     if (stand.forked() < from) {
       from = from == open ? stand.forked() : 0;
       continue;
@@ -1197,7 +1451,8 @@ void next_features(const Language& language, const Cst& cst, TextOffset at, Text
     if (from == cut) return;
     break;
   }
-  if (Stand plain(language, text, cut, held, gap, cut, true, atCut, cancelToken); plain.stands())
+  if (Stand plain(language, cst, cut, held, gap, cut, true, atCut, cancelToken);
+      plain.stands())
     plain.offer(text, resume, out);
 }
 

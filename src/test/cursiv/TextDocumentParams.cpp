@@ -4,10 +4,10 @@
 
 #include <string>
 
+#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
-#include "cursiv/text/LspPosition.hpp"
 
 namespace cursiv::test {
 

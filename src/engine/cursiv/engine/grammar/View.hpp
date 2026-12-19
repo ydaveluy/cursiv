@@ -119,8 +119,7 @@ consteval LowerDesc lower_desc() {
   d.rows = []<class... Rs>(TypeList<Rs...>) {
     return std::span<const RowDesc* const>(kRows<Rs...> + 1, sizeof...(Rs));
   }(typename Facts<G>::rows{});
-  d.entry =
-      &kRule<View<G>, declared_of_t<typename Facts<G>::stage::entry>>;
+  d.entry = &kRule<View<G>, declared_of_t<typename Facts<G>::stage::entry>>;
   return d;
 }
 template <class G>
@@ -132,6 +131,7 @@ inline constexpr const void* kRowOf<View<G>, D> =
 
 template <class G, class D>
   requires(!is_grammar<D>)
-inline constexpr const ImageStageDesc* kStageOf<View<G>, D> = &kStage<View<G>, D>;
+inline constexpr const ImageStageDesc* kStageOf<View<G>, D> =
+    &kStage<View<G>, D>;
 
 }  // namespace cursiv::engine::gen

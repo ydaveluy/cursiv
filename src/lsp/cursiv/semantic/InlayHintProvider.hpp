@@ -18,7 +18,7 @@ class InlayHintProvider {
 
   [[nodiscard]] virtual std::vector<lsp::InlayHint> getInlayHints(
       const Document& document, lsp::Range range,
-      const CancellationToken& = {}) const = 0;
+      const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

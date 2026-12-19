@@ -32,17 +32,16 @@ struct Doc : cursiv::AstNode {
 
 struct DocG : cursiv::GrammarSpec {
   struct WS : terminal<some(cr<R"( \t\n\r)">)> {};
-  struct NUM : terminal<option(lit<"-">) + some(d) +
-                        option(lit<"."> + some(d))> {};
+  struct NUM
+      : terminal<option(lit<"-">) + some(d) + option(lit<"."> + some(d))> {};
   struct STR : terminal<lit<"\""> + many(cr<R"(^")">) + lit<"\"">> {};
   struct BOOL : terminal<kw<"true"> | kw<"false">> {};
   struct NULLK : terminal<kw<"null">> {};
 
   struct ObjectRule;
   struct ArrayRule;
-  static constexpr auto scalar =
-      create<ast::Scalar>(assign<&ast::Scalar::text>(
-          ref<STR> | ref<NUM> | ref<BOOL> | ref<NULLK>));
+  static constexpr auto scalar = create<ast::Scalar>(
+      assign<&ast::Scalar::text>(ref<STR> | ref<NUM> | ref<BOOL> | ref<NULLK>));
   static constexpr auto value = ref<ObjectRule> | ref<ArrayRule> | scalar;
 
   struct MemberRule : rule<assign<&ast::Member::name>(ref<STR>) + lit<":"> +
@@ -51,9 +50,9 @@ struct DocG : cursiv::GrammarSpec {
       : rule<lit<"{"> +
              many(append<&ast::Object::members>(ref<MemberRule>), lit<",">) +
              lit<"}">> {};
-  struct ArrayRule : rule<lit<"["> +
-                          many(append<&ast::Array::items>(value), lit<",">) +
-                          lit<"]">> {};
+  struct ArrayRule
+      : rule<lit<"["> + many(append<&ast::Array::items>(value), lit<",">) +
+             lit<"]">> {};
   struct DocRule : rule<assign<&ast::Doc::value>(value)> {};
   using entry = DocRule;
   using ignored = WS;

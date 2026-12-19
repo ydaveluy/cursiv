@@ -20,7 +20,7 @@ class SelectionRangeProvider {
   // the tree does not cover: the reply is read by position.
   [[nodiscard]] virtual std::vector<lsp::SelectionRange> getSelectionRanges(
       const Document& document, std::span<const lsp::Position> positions,
-      const CancellationToken& = {}) const = 0;
+      const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

@@ -99,8 +99,9 @@ struct Greeting : cursiv::Extends<cursiv::AstNode> {
 };
 ```
 
-Parsing alone does not resolve it: build the document first, as described in
-[Document lifecycle](services.md#document-lifecycle).
+Read targets once the document reaches [`ComputedScopes`](services.md#document-lifecycle).
+Without a linker, both `reference` and `multi_reference` stay unresolved.
+A failed lookup before scopes are ready leaves the next read free to retry.
 
 | Access | Result |
 |---|---|
@@ -111,9 +112,10 @@ Parsing alone does not resolve it: build the document first, as described in
 | `.target()` | The target as an `AstNode*`, whichever candidate it is, or null |
 | `.refText` | The name as written |
 
-Check `.get()` for null before you use the target. Read the targets of a
-`multi_reference<T>` with `.size()` and `.get(index)`, or `.get<T>(index)`
-with several candidate types.
+Check `.get()` for null before you use the target. For a `multi_reference<T>`,
+use `.size()` and `.get(index)`. With several candidate types, `.get<T>(index)`
+reads the branch selected in declaration order. A narrowed site keeps the
+branch of the first declared type that accepts the narrowing.
 
 A reference cannot be copied: it is one place in one tree, as a node is. Read
 it where it stands, through `const auto&`.
@@ -128,6 +130,11 @@ const auto* model = cursiv::ast_cast<recipe::ast::Model>(root);
 ```
 
 For an exact class match, compare `node->type == &cursiv::kAstTypeTag<T>`.
+Each entry in `reflection.getTypeMetaData(node->type).properties` points to
+the declaration shared by the classes that inherit it. Read `property->name`,
+`property->owner` and `property->targets` to inspect the declaration.
+`reflection.referenceProperty(node->type, name)` returns the visible reference
+property or null if the name is missing or hidden by another kind of property.
 
 ## Walk a tree
 

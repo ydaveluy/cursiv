@@ -59,7 +59,8 @@ void mark_places(std::string_view line, std::vector<Place>& out) {
 }
 
 // Fill each top-level alternative to width, keeping quoted words intact.
-void wrap_line(std::string& out, std::string_view line, std::size_t width, std::vector<Place>& marks) {
+void wrap_line(std::string& out, std::string_view line, std::size_t width,
+               std::vector<Place>& marks) {
   const auto colon = line.find(": ");
   const bool split = colon != line.npos;
   auto prefix = split ? line.substr(0, colon + 2) : std::string_view{};
@@ -94,9 +95,12 @@ void wrap_line(std::string& out, std::string_view line, std::size_t width, std::
     for (std::size_t i = 0; i < body.size(); ++i) {
       if (marks[i] != Place::plain) continue;
       const char c = body[i];
-      if (c == '(' || c == '{') ++depth;
-      else if (c == ')' || c == '}') --depth;
-      else if (depth == 0 && c == '|' && i && body[i - 1] == ' ' && body.substr(i).starts_with("| ")) {
+      if (c == '(' || c == '{')
+        ++depth;
+      else if (c == ')' || c == '}')
+        --depth;
+      else if (depth == 0 && c == '|' && i && body[i - 1] == ' ' &&
+               body.substr(i).starts_with("| ")) {
         fill(i);
         begin = i + 1;
         prefix = "    | ";
@@ -173,7 +177,8 @@ void emit_class(std::string& out, const ImageClassDesc& cls) {
 
 }  // namespace
 
-void append_class_ranges(std::string& out, std::span<const unicode::Range> ranges,
+void append_class_ranges(std::string& out,
+                         std::span<const unicode::Range> ranges,
                          std::string_view escaped) {
   const auto put = [&](char32_t cp) {
     if (cp >= U'\t' && cp <= U'\r') {
@@ -182,7 +187,8 @@ void append_class_ranges(std::string& out, std::span<const unicode::Range> range
       constexpr char hex[] = "0123456789abcdef";
       out += {'\\', 'x', hex[cp >> 4], hex[cp & 15]};
     } else {
-      if (cp < 128 && escaped.find(static_cast<char>(cp)) != escaped.npos) out += '\\';
+      if (cp < 128 && escaped.find(static_cast<char>(cp)) != escaped.npos)
+        out += '\\';
       appendScalar(out, cp);
     }
   };
@@ -229,7 +235,8 @@ std::size_t GrammarPrinter::index_for(std::uint32_t rule) {
   if (const auto [at, fresh] = _names.try_emplace(name, 1); !fresh)
     name += "#" + std::to_string(++at->second);
   visit.entry = static_cast<std::uint32_t>(_entries.size());
-  _entries.push_back({.imageRule = rule, .name = std::move(name), .dependencies = {}});
+  _entries.push_back(
+      {.imageRule = rule, .name = std::move(name), .dependencies = {}});
   return visit.entry;
 }
 
@@ -268,7 +275,8 @@ GrammarPrinter::Prec GrammarPrinter::prec(ImageId id) const {
       case ImageKind::seq:
         return Prec::Sequence;
       case ImageKind::choice:
-        return n.count == 2 && printed_by_next(n, 0) ? Prec::Item : Prec::Choice;
+        return n.count == 2 && printed_by_next(n, 0) ? Prec::Item
+                                                     : Prec::Choice;
       case ImageKind::notOf:
       case ImageKind::andOf:
       case ImageKind::create:
@@ -316,7 +324,8 @@ detail::Descent<void> GrammarPrinter::emit_lit(std::string& out,
   if (expression) {
     const auto id = _image.children[n.first];
     const auto& guard = _image.nodes[id];
-    if (guard.kind != ImageKind::notOf || _image.nodes[_image.children[guard.first]].kind != ImageKind::cpset) {
+    if (guard.kind != ImageKind::notOf ||
+        _image.nodes[_image.children[guard.first]].kind != ImageKind::cpset) {
       out += "\\b(";
       co_await emit(out, id);
       out += ')';

@@ -1,45 +1,45 @@
 #include "arithmetics/Interpreter.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <memory>
+#include <memory_resource>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "arithmetics/Operator.hpp"
 
 namespace arith {
 
-// Every failure is `nullopt`, never an exception: most questions a validator
-// asks have no answer. The walk runs on explicit stacks, kept between
-// questions, so a long expression or chain of calls never uses the thread's.
-class Interpreter::Machine {
+namespace {
+
+// The stacks and bindings live for one expression or one module. A call
+// into an active definition fails without using the native call stack.
+class Machine {
  public:
-  // `remaining` is the steps left before the evaluation gives up, null for
-  // unlimited. A bounded run forgets the values earlier runs computed: what
-  // it can answer within its steps then depends on its own expression only.
-  [[nodiscard]] std::optional<double> run(const ast::Expression& expression,
-                                          std::size_t* remaining) {
-    // Most divisors a validator asks about are a number as written.
-    if (const auto* number = cursiv::ast_cast<ast::NumberLiteral>(&expression))
-      return number->value;
-    _remaining = remaining;
-    if (remaining != nullptr) _constants.clear();
-    // Only the calls a failed run left open: clearing the whole set would
-    // cost every bucket it ever grew, on each question.
-    for (const Frame& frame : _frames) _active.erase(frame.definition);
+  explicit Machine(std::size_t stepLimit) : _limit(stepLimit) {
+    _tasks.reserve(32);
+    _values.reserve(16);
+    _frames.reserve(12);
+  }
+
+  // Between statements only constants survive, even if a call failed.
+  void reset() {
+    for (const Frame& frame : _frames) frame.state->phase = State::Idle;
     _tasks.clear();
     _values.clear();
     _frames.clear();
+  }
+
+  [[nodiscard]] std::optional<double> run(const ast::Expression& expression) {
     Task task{Kind::evaluate, &expression};
     for (;;) {
       switch (task.kind) {
@@ -52,10 +52,10 @@ class Interpreter::Machine {
           task = {Kind::done, nullptr};
           break;
         case Kind::call:
-          task = enter(static_cast<const ast::Definition&>(*task.node));
+          task = enter(*task.state);
           break;
         case Kind::leave:
-          leave(static_cast<const ast::Definition&>(*task.node));
+          leave();
           task = {Kind::done, nullptr};
           break;
         default:
@@ -71,22 +71,39 @@ class Interpreter::Machine {
 
  private:
   enum class Kind : std::uint8_t { evaluate, apply, call, leave, done, failed };
+
+  struct State {
+    const ast::Definition* definition;
+    enum Phase { Idle, Active, Known } phase;
+    double constant;
+  };
+
+  // Both the local slots and the overflow table keep each state at a
+  // stable address while tasks and frames point to it.
+  State& stateOf(const ast::Definition& definition) {
+    for (std::size_t i = 0; i < _used; ++i)
+      if (_states[i].definition == &definition) return _states[i];
+    const State fresh{&definition, State::Idle, 0.0};
+    if (_used == std::size(_states))
+      return _overflow.try_emplace(&definition, fresh).first->second;
+    _states[_used] = fresh;
+    return _states[_used++];
+  }
+
   struct Task {
     Kind kind;
     const cursiv::AstNode* node;
+    State* state = nullptr;
   };
   // A call being evaluated: its parameters occupy `_values` from `first`
   // on, in declaration order, below every temporary its body pushes.
   struct Frame {
-    const ast::Definition* definition;
+    State* state;
     std::size_t first;
   };
 
   Task evaluate(const ast::Expression& expression) {
-    if (_remaining != nullptr) {
-      if (*_remaining == 0) return {Kind::failed, nullptr};
-      --*_remaining;
-    }
+    if (_limit && _steps++ == _limit) return {Kind::failed, nullptr};
 
     if (expression.type == &cursiv::kAstTypeTag<ast::NumberLiteral>) {
       _values.push_back(
@@ -128,10 +145,19 @@ class Interpreter::Machine {
     if (target->type == &cursiv::kAstTypeTag<ast::DeclaredParameter>) {
       if (_frames.empty() || !call.args.empty()) return {Kind::failed, nullptr};
       const Frame& frame = _frames.back();
-      if (target->parent != frame.definition) return {Kind::failed, nullptr};
-      const auto place = _places.find(target);
-      if (place == _places.end()) return {Kind::failed, nullptr};
-      const double value = _values[frame.first + place->second];
+      const auto* definition = frame.state->definition;
+      if (target->parent != definition) return {Kind::failed, nullptr};
+      const auto& args = definition->args;
+      // Long parameter lists are in source order. The pointer identifies
+      // the parameter even when two nodes share a record.
+      auto start = args.begin();
+      constexpr std::size_t kLinearSearch = 8;
+      if (args.size() > kLinearSearch)
+        start = std::ranges::lower_bound(args, target->cstNodeId, {},
+                                         &cursiv::AstNode::cstNodeId);
+      const auto place = std::find(start, args.end(), target);
+      if (place == args.end()) return {Kind::failed, nullptr};
+      const double value = _values[frame.first + (place - args.begin())];
       _values.push_back(value);
       return {Kind::done, nullptr};
     }
@@ -139,66 +165,52 @@ class Interpreter::Machine {
     if (target->type != &cursiv::kAstTypeTag<ast::Definition>)
       return {Kind::failed, nullptr};
     const auto& definition = static_cast<const ast::Definition&>(*target);
-    if (definition.args.size() != call.args.size())
+    if (!definition.expr || definition.args.size() != call.args.size()
+        || (_limit && _limit - _steps < call.args.size()))
       return {Kind::failed, nullptr};
-    if (_active.contains(&definition)) return {Kind::failed, nullptr};
-    if (definition.expr == nullptr) return {Kind::failed, nullptr};
-
-    if (const auto known = _constants.find(&definition);
-        known != _constants.end()) {
-      _values.push_back(known->second);
+    State& state = stateOf(definition);
+    if (state.phase == State::Active) return {Kind::failed, nullptr};
+    if (state.phase == State::Known) {
+      _values.push_back(state.constant);
       return {Kind::done, nullptr};
     }
+    if (call.args.empty()) return enter(state);
 
-    // The arguments are evaluated in the caller's frame, the body in the
-    // callee's: a parameter of the same name does not leak between the two.
-    if (call.args.empty()) return enter(definition);
-    // Each argument costs a step: stop before queuing more than the budget.
-    if (_remaining != nullptr && *_remaining < call.args.size())
-      return {Kind::failed, nullptr};
-    _tasks.emplace_back(Kind::call, &definition);
-    for (std::size_t at = call.args.size(); at-- > 1;) {
-      if (definition.args[at] == nullptr || call.args[at] == nullptr)
-        return {Kind::failed, nullptr};
-      _tasks.emplace_back(Kind::evaluate, call.args[at]);
+    // Evaluate arguments in the caller's frame before entering the body.
+    _tasks.emplace_back(Kind::call, nullptr, &state);
+    for (std::size_t i = call.args.size(); i-- > 1;) {
+      if (!definition.args[i] || !call.args[i]) return {Kind::failed, nullptr};
+      _tasks.emplace_back(Kind::evaluate, call.args[i]);
     }
-    if (definition.args.front() == nullptr || call.args.front() == nullptr)
+    if (!definition.args.front() || !call.args.front())
       return {Kind::failed, nullptr};
     return {Kind::evaluate, call.args.front()};
   }
 
   // The arguments are on the value stack, the first deepest.
-  Task enter(const ast::Definition& definition) {
-    const std::size_t count = definition.args.size();
-    const std::size_t first = _values.size() - count;
-    // Learn the parameters' places on the first call, so the body reads them
-    // without a search.
-    if (count != 0 && !_places.contains(definition.args.front()))
-      for (std::size_t at = 0; at < count; ++at)
-        _places.emplace(definition.args[at], at);
-    _frames.push_back({&definition, first});
-    _active.insert(&definition);
-    _tasks.emplace_back(Kind::leave, &definition);
-    return {Kind::evaluate, definition.expr};
+  Task enter(State& state) {
+    state.phase = State::Active;
+    _frames.push_back({&state, _values.size() - state.definition->args.size()});
+    _tasks.emplace_back(Kind::leave, nullptr);
+    return {Kind::evaluate, state.definition->expr};
   }
 
-  void leave(const ast::Definition& definition) {
-    const std::size_t first = _frames.back().first;
-    const double result = _values.back();
-    _values[first] = result;
-    _values.erase(_values.begin() + first + 1, _values.end());
+  void leave() {
+    const Frame frame = _frames.back();
     _frames.pop_back();
-    _active.erase(&definition);
-    if (definition.args.empty())
-      _constants.emplace(&definition, result);
+    const double result = _values.back();
+    _values[frame.first] = result;
+    _values.erase(_values.begin() + frame.first + 1, _values.end());
+    frame.state->phase =
+        frame.state->definition->args.empty() ? State::Known : State::Idle;
+    frame.state->constant = result;
   }
 
   bool apply(const ast::BinaryExpression& binary) {
     const double right = _values.back();
     _values.pop_back();
     const double left = _values.back();
-    // The operator table throws on a zero divisor; on this path that is an
-    // answerless question, not an unwind.
+    // A zero divisor leaves the expression without a value.
     if ((binary.op == ast::Operator::divide
          || binary.op == ast::Operator::modulo)
         && right == 0.0) {
@@ -210,42 +222,39 @@ class Interpreter::Machine {
     return true;
   }
 
-  std::size_t* _remaining = nullptr;
-  std::vector<Task> _tasks;
-  std::vector<double> _values;
-  std::vector<Frame> _frames;
-  // The definitions whose bodies are being evaluated, so a cycle answers
-  // nothing instead of running for ever.
-  std::unordered_set<const ast::Definition*> _active;
-  std::unordered_map<const ast::Definition*, double> _constants;
-  // Each parameter's index among its definition's.
-  std::unordered_map<const ast::AbstractDefinition*, std::size_t> _places;
+  const std::size_t _limit;
+  std::size_t _steps = 0;
+  // Short evaluations fit on the stack. The arena grows for deeper walks.
+  std::byte _storage[3072];
+  std::pmr::monotonic_buffer_resource _arena{_storage, sizeof _storage};
+  std::pmr::vector<Task> _tasks{&_arena};
+  std::pmr::vector<double> _values{&_arena};
+  std::pmr::vector<Frame> _frames{&_arena};
+  State _states[12];
+  std::size_t _used = 0;
+  std::unordered_map<const ast::Definition*, State> _overflow;
 };
 
-Interpreter::Interpreter() : _machine(std::make_unique<Machine>()) {}
+}  // namespace
 
-Interpreter::~Interpreter() = default;
-
-std::optional<double> Interpreter::evaluate(const ast::Expression& expression,
-                                            std::size_t stepLimit) {
-  std::size_t steps = stepLimit;
-  return _machine->run(expression, stepLimit != 0 ? &steps : nullptr);
+std::optional<double> DefaultInterpreter::evaluate(
+    const ast::Expression& expression, std::size_t stepLimit) const {
+  if (const auto* number = cursiv::ast_cast<ast::NumberLiteral>(&expression))
+    return number->value;
+  return Machine(stepLimit).run(expression);
 }
 
-EvaluationResult interpret_evaluations(const ast::Module& module) {
+EvaluationResult DefaultInterpreter::evaluateModule(
+    const ast::Module& module) const {
   EvaluationResult results;
-  Interpreter interpreter;
-  for (const ast::Statement* const statement : module.statements) {
-    if (statement == nullptr
-        || statement->type != &cursiv::kAstTypeTag<ast::Evaluation>)
-      continue;
-    const auto& evaluation = static_cast<const ast::Evaluation&>(*statement);
-    // One that answers nothing does not stop the others: they are still
-    // answers.
-    results.emplace(&evaluation,
-                    evaluation.expression == nullptr
-                        ? std::nullopt
-                        : interpreter.evaluate(*evaluation.expression));
+  Machine machine(0);
+  for (const auto* statement : module.statements) {
+    const auto* evaluation = cursiv::ast_cast<ast::Evaluation>(statement);
+    if (!evaluation) continue;
+    machine.reset();
+    const auto* expression = evaluation->expression;
+    results.emplace_back(evaluation,
+                         expression ? machine.run(*expression) : std::nullopt);
   }
   return results;
 }

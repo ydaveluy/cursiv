@@ -7,16 +7,16 @@
 #include <variant>
 #include <vector>
 
-#include "cursiv/utils/Cancellation.hpp"
-#include "cursiv/workspace/Document.hpp"
-#include "cursiv/services/LspServices.hpp"
-#include "cursiv/symbols/DocumentSymbolProvider.hpp"
 #include "cursiv/Disposable.hpp"
 #include "cursiv/DocumentDisposable.hpp"
 #include "cursiv/ExpectFunction.hpp"
 #include "cursiv/ExpectedBase.hpp"
 #include "cursiv/ParseHelper.hpp"
 #include "cursiv/ReplacedIndices.hpp"
+#include "cursiv/services/LspServices.hpp"
+#include "cursiv/symbols/DocumentSymbolProvider.hpp"
+#include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/workspace/Document.hpp"
 
 namespace cursiv::test {
 

@@ -376,10 +376,11 @@ a `nest` makes a new node on each turn. Directives inside a
 would never run.
 
 `flag<&T::m>(e)` sets the property whenever `e` succeeds, including an empty
-match. The generator warns when `e` can succeed without consuming a token,
-including through a rule call. For a presence flag, initialize the property to
-`false` and write `option(flag<&Decl::isStatic>(kw<"static">))`. Both `indent`
-and `dedent` consume a parser token even at a zero-width source position.
+match. The generator warns when `e` can succeed without consuming a token or
+meeting a [condition](#conditions), including through a rule call. For a
+presence flag, initialize the property to `false` and write
+`option(flag<&Decl::isStatic>(kw<"static">))`. Both `indent` and `dedent`
+consume a parser token even at a zero-width source position.
 
 `nest` wraps the current node, so a `create`, an adoption or a write must come
 before it. Its member must be able to hold that node:

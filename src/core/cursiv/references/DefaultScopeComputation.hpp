@@ -1,5 +1,6 @@
 #pragma once
 
+#include <span>
 #include <vector>
 
 #include "cursiv/references/ScopeComputation.hpp"
@@ -20,11 +21,11 @@ class DefaultScopeComputation : public ScopeComputation,
 
   [[nodiscard]] std::vector<AstNodeDescription> collectExportedSymbols(
       const Document& document,
-      const CancellationToken& cancelToken = kNoCancel) const override;
+      const CancellationToken& cancelToken) const override;
 
   [[nodiscard]] LocalSymbols collectLocalSymbols(
       const Document& document,
-      const CancellationToken& cancelToken = kNoCancel) const override;
+      const CancellationToken& cancelToken) const override;
 
  protected:
   // Describes `parent`, then every node `children` hands to its callback. The
@@ -41,10 +42,18 @@ class DefaultScopeComputation : public ScopeComputation,
                                  std::vector<AstNodeDescription>& exported,
                                  const Document& document) const;
 
-  // Adds one node to its container's symbols when it has a name. A language
-  // overrides it to widen visibility.
+  // Adds what `node` declares, under the containers that see it. Runs for
+  // every node, several at once in a large document: it reads the document
+  // and writes only to `symbols`. A language overrides it to widen visibility.
   virtual void addLocalSymbol(AstNode& node, const Document& document,
-                              LocalSymbols& symbols) const;
+                              LocalSymbols::Builder& symbols) const;
+
+ private:
+  // One run of nodes, on one thread. Out of line, so that the default
+  // `addLocalSymbol` is inlined into its loop.
+  void addLocalSymbols(std::span<AstNode* const> nodes,
+                       const Document& document,
+                       LocalSymbols::Builder& symbols) const;
 };
 
 }  // namespace cursiv

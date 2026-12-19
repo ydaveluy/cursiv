@@ -10,9 +10,9 @@
 #include <string_view>
 #include <vector>
 
+#include "cursiv/GrammarActions.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/AstReflection.hpp"
-#include "cursiv/GrammarActions.hpp"
 
 namespace cursiv::recovery_metric {
 

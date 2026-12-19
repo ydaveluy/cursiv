@@ -27,6 +27,7 @@
 #include "cursiv/syntax-tree/AstReflection.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
+#include "recovery_metric/MetricLanguage.hpp"
 #include "recovery_metric/support/FaultClass.hpp"
 #include "recovery_metric/support/FaultCorpus.hpp"
 #include "recovery_metric/support/FaultWindow.hpp"
@@ -37,7 +38,6 @@
 #include "recovery_metric/support/RepairTally.hpp"
 #include "recovery_metric/support/RepairTwin.hpp"
 #include "recovery_metric/support/RepairVerdict.hpp"
-#include "recovery_metric/MetricLanguage.hpp"
 
 namespace metric = cursiv::recovery_metric;
 
@@ -91,7 +91,7 @@ std::uint64_t parse(const cursiv::bench::PerfCounters& pc, int reps,
     out.reset();
     const cursiv::bench::PerfSample from = pc.read();
     pc.enable();
-    out.emplace(parser.parse(text));
+    out.emplace(parser.parse(text, cursiv::kNoCancel));
     pc.disable();
     const cursiv::bench::PerfSample d =
         cursiv::bench::perfDelta(from, pc.read());
@@ -271,8 +271,7 @@ int main(int argc, char** argv) {
         " parses" +
         (pinned ? ", pinned on cpu " + std::to_string(cpu) : ", unpinned");
 
-  std::vector<metric::MetricLanguage> langs =
-      metric::languages();
+  std::vector<metric::MetricLanguage> langs = metric::languages();
   std::sort(langs.begin(), langs.end(),
             [](const auto& a, const auto& b) { return a.rank < b.rank; });
   for (const metric::MetricLanguage& l : langs) {

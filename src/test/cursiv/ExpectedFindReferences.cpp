@@ -46,7 +46,8 @@ Disposable expectFindReferences(
                          ? detail::NavigationQuery::ReferencesWithDeclaration
                          : detail::NavigationQuery::References;
   for (auto caret : marked.indices)
-    detail::check_navigation(services, *document, caret, query, targets);
+    detail::check_navigation(services, *document, caret, query, targets,
+                             kNoCancel);
 
   if (expectedFindReferences.disposeAfterCheck) disposable.dispose();
   return disposable;

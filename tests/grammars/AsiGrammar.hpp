@@ -16,8 +16,7 @@ struct G : cursiv::GrammarSpec {
   // Two readings of `/`: an operator after an operand, a regex where an
   // operand is expected -- after `return`, never after a name.
   struct REGEX : terminal<lit<"/"> + some(cr<"a-z ">) + lit<"/">> {};
-  static constexpr auto eos =
-      implied(lit<";">, gap::line | &lit<"}"> | eof);
+  static constexpr auto eos = implied(lit<";">, gap::line | &lit<"}"> | eof);
   struct Expr;
   // A name, called any number of times: `a \n (b)` is one call. A postfix
   // `++` may not follow a line break: `a \n ++` ends the statement at `a`.
@@ -31,25 +30,29 @@ struct G : cursiv::GrammarSpec {
                     many(lit<"/"> + append<&ast::Stmt::divs>(ref<Expr>)) +
                     option(!gap::line + flag<&ast::Stmt::inc>(lit<"++">)))> {};
   struct Stmt;
-  struct Block : rule<create<ast::Stmt>(
-                     lit<"{"> + many(append<&ast::Stmt::body>(ref<Stmt>)) +
-                     lit<"}">)> {};
+  struct Block
+      : rule<create<ast::Stmt>(
+            lit<"{"> + many(append<&ast::Stmt::body>(ref<Stmt>)) + lit<"}">)> {
+  };
   // `return \n x` is a bare return, then `x`: the operand may not follow a
   // line break.
-  struct Return : rule<create<ast::Stmt>(
-                      flag<&ast::Stmt::ret>(kw<"return">) +
-                      option(!gap::line + append<&ast::Stmt::args>(ref<Expr>)) +
-                      eos)> {};
+  struct Return
+      : rule<create<ast::Stmt>(
+            flag<&ast::Stmt::ret>(kw<"return">) +
+            option(!gap::line + append<&ast::Stmt::args>(ref<Expr>)) + eos)> {};
   struct Empty : rule<create<ast::Stmt>(flag<&ast::Stmt::empty>(lit<";">))> {};
   struct ExprStmt : rule<!lit<"{"> + ref<Expr> + eos> {};
   // `go` is a keyword and a name both, as `yield` is: `go c` hands over,
   // `go \n c` is a bare `go` then `c`, and `go(c)` a call of the name.
-  struct Go : rule<create<ast::Stmt>(
-                  flag<&ast::Stmt::go>(kw<"go">) +
-                  option(!gap::line + append<&ast::Stmt::args>(ref<Expr>)) + eos)> {};
-  struct Stmt : rule<ref<ExprStmt> | ref<Block> | ref<Return> | ref<Go> |
-                     ref<Empty>> {};
-  struct Doc : rule<create<ast::Doc>(many(append<&ast::Doc::body>(ref<Stmt>)))> {};
+  struct Go
+      : rule<create<ast::Stmt>(
+            flag<&ast::Stmt::go>(kw<"go">) +
+            option(!gap::line + append<&ast::Stmt::args>(ref<Expr>)) + eos)> {};
+  struct Stmt
+      : rule<ref<ExprStmt> | ref<Block> | ref<Return> | ref<Go> | ref<Empty>> {
+  };
+  struct Doc
+      : rule<create<ast::Doc>(many(append<&ast::Doc::body>(ref<Stmt>)))> {};
   using entry = Doc;
   using ignored = list<WS, COMMENT>;
 };
@@ -111,9 +114,8 @@ struct G : cursiv::GrammarSpec {
   struct Expr : rule<create<ast::Node>(
                     append<&ast::Node::children>(ref<Atom>) +
                     many(append<&ast::Node::children>(ref<BinaryOp>)))> {};
-  struct Doc
-      : rule<create<ast::Doc>(
-            many(append<&ast::Doc::items>(ref<Expr>) + lit<";">))> {};
+  struct Doc : rule<create<ast::Doc>(
+                   many(append<&ast::Doc::items>(ref<Expr>) + lit<";">))> {};
   using entry = Doc;
   using ignored = WS;
 };
@@ -125,26 +127,24 @@ namespace block {
 struct G : Words {
   static constexpr auto Eos = implied(lit<";">, gap::line | &lit<"}"> | eof);
   struct Name : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>))> {};
-  struct Obj
-      : rule<create<ast::Obj>(lit<"{"> +
-                              option(append<&ast::Node::body>(ref<Name>)) +
-                              lit<"}">)> {};
+  struct Obj : rule<create<ast::Obj>(
+                   lit<"{"> + option(append<&ast::Node::body>(ref<Name>)) +
+                   lit<"}">)> {};
   struct Primary : rule<ref<Name> | ref<Obj>> {};
   struct Declarator
       : rule<create<ast::Var>(append<&ast::Node::body>(ref<Obj>) + lit<"="> +
                               append<&ast::Node::body>(ref<Primary>))> {};
   struct Stmt;
   struct Block
-      : rule<create<ast::Block>(lit<"{"> +
-                                many(append<&ast::Node::body>(ref<Stmt>)) +
-                                lit<"}">)> {};
-  struct VarStmt
-      : rule<create<ast::Node>(!lit<"{"> +
-                               append<&ast::Node::body>(ref<Declarator>)) +
-             Eos> {};
+      : rule<create<ast::Block>(
+            lit<"{"> + many(append<&ast::Node::body>(ref<Stmt>)) + lit<"}">)> {
+  };
+  struct VarStmt : rule<create<ast::Node>(!lit<"{"> + append<&ast::Node::body>(
+                                                          ref<Declarator>)) +
+                        Eos> {};
   struct ExprStmt
-      : rule<create<ast::Node>(!lit<"{"> +
-                               append<&ast::Node::body>(ref<Primary>) + Eos)> {};
+      : rule<create<ast::Node>(
+            !lit<"{"> + append<&ast::Node::body>(ref<Primary>) + Eos)> {};
   struct Stmt : rule<ref<Block> | ref<VarStmt> | ref<ExprStmt>> {};
   struct Doc
       : rule<create<ast::Doc>(many(append<&ast::Doc::items>(ref<Stmt>)))> {};
@@ -158,10 +158,9 @@ struct G : Words {
 namespace optgap {
 struct G : Words {
   struct Bang : rule<option(lit<"!">)> {};
-  struct Doc
-      : rule<create<ast::Doc>(many(kw<"go"> + !gap::line + ref<Bang> +
-                                   append<&ast::Doc::names>(ref<ID>) +
-                                   lit<";">))> {};
+  struct Doc : rule<create<ast::Doc>(many(kw<"go"> + !gap::line + ref<Bang> +
+                                          append<&ast::Doc::names>(ref<ID>) +
+                                          lit<";">))> {};
   using entry = Doc;
   using ignored = WS;
 };
@@ -171,9 +170,9 @@ struct G : Words {
 namespace close {
 struct G : Words {
   struct Bang : rule<option(lit<"!">)> {};
-  struct Doc
-      : rule<create<ast::Doc>(many(append<&ast::Doc::names>(ref<ID>) +
-                                   !gap::line + ref<Bang> + lit<";">))> {};
+  struct Doc : rule<create<ast::Doc>(many(append<&ast::Doc::names>(ref<ID>) +
+                                          !gap::line + ref<Bang> + lit<";">))> {
+  };
   using entry = Doc;
   using ignored = WS;
 };
@@ -191,21 +190,21 @@ struct G : Words {
                      implied(ref<SEMI>, gap::line | eof)> {};
   // `use a in b`: `in` opens the source, `inner` is a second name on the
   // same line.
-  struct Use : rule<kw<"use"> + ref<ID> +
-                    option(!kw<"in"> + !gap::line + ref<ID>) +
-                    option(kw<"in"> + ref<ID>) +
-                    implied(lit<";">, gap::line | &lit<"}"> | eof)> {};
+  struct Use
+      : rule<kw<"use"> + ref<ID> + option(!kw<"in"> + !gap::line + ref<ID>) +
+             option(kw<"in"> + ref<ID>) +
+             implied(lit<";">, gap::line | &lit<"}"> | eof)> {};
   // Names each ended by a `.`, implied before `END` in any case.
   struct Blk : rule<kw<"begin"> +
                     many(ref<ID> + implied(lit<".">, gap::line | &ikw<"end">)) +
                     ikw<"end">> {};
   // An operand on the same line only, and a call whose `(` does not open a
   // line.
-  struct Tail : rule<kw<"tail"> + option(!(gap::line | eof) + ref<ID>) +
-                     lit<";">> {};
-  struct Call : rule<kw<"call"> +
-                     option(!(gap::line + &lit<"(">) + lit<"("> + lit<")">) +
-                     lit<";">> {};
+  struct Tail
+      : rule<kw<"tail"> + option(!(gap::line | eof) + ref<ID>) + lit<";">> {};
+  struct Call
+      : rule<kw<"call"> + option(!(gap::line + &lit<"(">)+lit<"("> + lit<")">) +
+             lit<";">> {};
   // A condition in front of an optional tail, then the implied `;`: a
   // refused guard leaves the implied token in hand for the repair.
   struct Bang : rule<kw<"bang"> + ref<ID> + option(gap::none + lit<"!">) +
@@ -223,14 +222,15 @@ struct G : Words {
 namespace brace {
 struct G : Words {
   struct Stmt;
-  struct Block : rule<create<ast::Stmt>(
-                     lit<"{"> + many(append<&ast::Stmt::body>(ref<Stmt>)) +
-                     lit<"}">)> {};
-  struct Name : rule<create<ast::Stmt>(
-                    assign<&ast::Stmt::head>(ref<ID>) +
-                    implied(lit<";">, &cr<"}"> | eof))> {};
+  struct Block
+      : rule<create<ast::Stmt>(
+            lit<"{"> + many(append<&ast::Stmt::body>(ref<Stmt>)) + lit<"}">)> {
+  };
+  struct Name : rule<create<ast::Stmt>(assign<&ast::Stmt::head>(ref<ID>) +
+                                       implied(lit<";">, &cr<"}"> | eof))> {};
   struct Stmt : rule<ref<Block> | ref<Name>> {};
-  struct Doc : rule<create<ast::Doc>(many(append<&ast::Doc::body>(ref<Stmt>)))> {};
+  struct Doc
+      : rule<create<ast::Doc>(many(append<&ast::Doc::body>(ref<Stmt>)))> {};
   using entry = Doc;
   using ignored = WS;
 };
@@ -241,16 +241,17 @@ struct G : Words {
 namespace doc {
 struct G : Words {
   struct NUM : terminal<some(cr<"0-9">)> {};
-  struct Tail : rule<create<ast::Stmt>(
-                    option(assign<&ast::Stmt::head>(ref<NUM>)))> {};
-  struct Simple : rule<create<ast::Stmt>(
-                      assign<&ast::Stmt::head>(ref<ID>) +
-                      implied(lit<";">, gap::line | eof))> {};
-  struct Item : rule<create<ast::Stmt>(
-                    lit<"@"> + assign<&ast::Stmt::head>(ref<ID>) +
-                    append<&ast::Stmt::body>(ref<Tail>))> {};
+  struct Tail
+      : rule<create<ast::Stmt>(option(assign<&ast::Stmt::head>(ref<NUM>)))> {};
+  struct Simple : rule<create<ast::Stmt>(assign<&ast::Stmt::head>(ref<ID>) +
+                                         implied(lit<";">, gap::line | eof))> {
+  };
+  struct Item
+      : rule<create<ast::Stmt>(lit<"@"> + assign<&ast::Stmt::head>(ref<ID>) +
+                               append<&ast::Stmt::body>(ref<Tail>))> {};
   struct Stmt : rule<ref<Simple> | ref<Item>> {};
-  struct Doc : rule<create<ast::Doc>(many(append<&ast::Doc::body>(ref<Stmt>)))> {};
+  struct Doc
+      : rule<create<ast::Doc>(many(append<&ast::Doc::body>(ref<Stmt>)))> {};
   using entry = Doc;
   using ignored = WS;
   using hidden = list<COMMENT>;
@@ -296,9 +297,10 @@ struct G : Words {
                     option(lit<"?"> + append<&ast::Stmt::args>(ref<Expr>) +
                            lit<":"> + append<&ast::Stmt::args>(ref<Expr>)))> {};
   struct Stmt : rule<ref<Expr> + implied(lit<";">, &lit<"?>">)> {};
-  struct Doc : rule<create<ast::Doc>(
-                   lit<"<?"> + many(append<&ast::Doc::body>(ref<Stmt>)) +
-                   lit<"?>">)> {};
+  struct Doc
+      : rule<create<ast::Doc>(
+            lit<"<?"> + many(append<&ast::Doc::body>(ref<Stmt>)) + lit<"?>">)> {
+  };
   using entry = Doc;
   using ignored = WS;
 };
@@ -350,8 +352,7 @@ struct G : Words {
              (kw<"close"> + ref<optgap::close::G::Doc>) |
              (kw<"more"> + ref<more::G::Doc>) |
              (kw<"brace"> + ref<brace::G::Doc>) |
-             (kw<"doc"> + ref<doc::G::Doc>) |
-             (kw<"prec"> + ref<prec::G::Doc>) |
+             (kw<"doc"> + ref<doc::G::Doc>) | (kw<"prec"> + ref<prec::G::Doc>) |
              (kw<"held"> + ref<held::G::Root>) |
              (kw<"tag"> + ref<tag::G::Doc>) |
              (kw<"namedtag"> + ref<tag::WithLine::Doc>) |

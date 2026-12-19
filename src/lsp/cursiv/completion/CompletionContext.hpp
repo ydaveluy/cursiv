@@ -63,7 +63,7 @@ struct CompletionContext {
 
   // The node of the leaf at the last token begun before the caret, or at the
   // start of a data rule the caret writes in. Null where no leaf stands there
-  // or before it. It decodes the tree, so it is found only when asked for.
+  // or before it. Found only when asked for.
   [[nodiscard]] AstNode* node() const;
 
  private:

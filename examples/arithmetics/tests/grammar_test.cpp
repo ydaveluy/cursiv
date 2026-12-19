@@ -34,9 +34,12 @@
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/JsonValue.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
-#include "cursiv/validation/ValidationAcceptor.hpp"
+#include "cursiv/validation/DocumentValidator.hpp"
 #include "cursiv/workspace/Document.hpp"
+#include "cursiv/workspace/DocumentBuilder.hpp"
+#include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/LocalFileSystemProvider.hpp"
+#include "cursiv/workspace/MemoryFileSystemProvider.hpp"
 
 namespace {
 
@@ -98,6 +101,57 @@ void a_call_reaching_zero_is_an_error() {
 void a_call_reaching_a_number_says_nothing() {
   const World world;
   ct::expectNoIssues(world.validate("module m\ndef two: 2;\n1 / two;\n"));
+}
+
+void the_validator_and_cli_use_the_installed_interpreter() {
+  struct Fixed final : arith::Interpreter {
+    std::optional<double> evaluate(const arith::ast::Expression&,
+                                   std::size_t) const override {
+      return 1.0;
+    }
+    arith::EvaluationResult evaluateModule(
+        const arith::ast::Module& module) const override {
+      const auto* first =
+          cursiv::ast_cast<arith::ast::Evaluation>(module.statements.front());
+      return {{first, 42.0}};
+    }
+  };
+
+  World world;
+  world.services.language.interpreter = std::make_unique<Fixed>();
+  const auto said = world.validate("module m\n1 / 0;\n");
+  ct::expectNoIssues(said);
+  std::ostringstream out, err;
+  CHECK(arith::eval_document(*said.document, "m.calc", out, err)
+        == cursiv::kClean);
+  CHECK(out.str() == "line 2: 1 / 0 ===> 42\n");
+  CHECK(err.str().empty());
+}
+
+void divisors_follow_edits_to_a_shared_definition() {
+  auto disk = std::make_unique<cursiv::MemoryFileSystemProvider>();
+  auto& files = *disk;
+  auto services =
+      cursiv::createLanguage<Services, Shared, arith::install_core_module>(
+          std::move(disk));
+  constexpr std::string_view definitions = "file:///values.calc";
+  constexpr std::string_view uses = "file:///uses.calc";
+  std::string text = "module uses\n";
+  for (int i = 0; i < 1024; ++i) text += "1 / f(1); 1 % f(2);\n";
+  files.addFile(uses, std::move(text));
+  files.addFile(definitions, "module values def z: 1; def f(x): x - z;");
+  auto& builder = *services.shared->documentBuilder;
+  const std::string_view both[]{definitions, uses};
+  builder.update(both, {}, cursiv::kNoCancel);
+  const auto document = services.shared->documents->getDocument(uses);
+  CHECK(document != nullptr);
+  if (!document) return;
+  CHECK(std::ranges::count(document->diagnostics, kDivByZero,
+                           &cursiv::Diagnostic::message)
+        == 1024);
+  files.addFile(definitions, "module values def z: 3; def f(x): x - z;");
+  builder.update({&definitions, 1}, {}, cursiv::kNoCancel);
+  CHECK(document->diagnostics.empty());
 }
 
 // A divisor that calls its own host must neither hang nor crash the pass: the
@@ -323,8 +377,8 @@ void the_quick_fix_writes_only_a_number_the_grammar_reads() {
   lsp::CodeActionParams params;
   params.range.end.line = 5;
   const std::vector<lsp::CodeAction> actions =
-      editor.language.codeActionProvider->getCodeActions(*said.document,
-                                                         params);
+      editor.language.codeActionProvider->getCodeActions(*said.document, params,
+                                                         cursiv::kNoCancel);
   std::vector<std::string> titles;
   for (const lsp::CodeAction& action : actions) titles.push_back(action.title);
   CHECK((titles
@@ -353,8 +407,8 @@ void a_value_is_written_as_javascript_writes_it() {
         == "Infinity");
 }
 
-// The definitions without parameters are values: each is computed once, so a
-// chain that doubles at every level costs one step per level.
+// Every level adds a sum and two calls. The second call reuses the first
+// result within a run, but a bounded run starts with no known constants.
 void a_shared_constant_is_computed_once() {
   const World world;
   std::string text = "module m\ndef d0: 1;\n";
@@ -367,9 +421,18 @@ void a_shared_constant_is_computed_once() {
   ct::expectNoIssues(said);
   const auto& module =
       static_cast<const arith::ast::Module&>(*said.document->parseResult.value);
-  const arith::EvaluationResult results = arith::interpret_evaluations(module);
+  const auto& interpreter = *world.services.language.interpreter;
+  const auto results = interpreter.evaluateModule(module);
   CHECK(results.size() == 1);
-  CHECK(results.begin()->second == 18446744073709551616.0);
+  if (results.size() != 1) return;
+  const auto& [evaluation, value] = *results.begin();
+  CHECK(value == 18446744073709551616.0);
+
+  constexpr std::size_t kSteps = 2 + 3 * kLevels;
+  const auto& expression = *evaluation->expression;
+  CHECK(interpreter.evaluate(expression, kSteps) == value);
+  CHECK(!interpreter.evaluate(expression, kSteps - 1));
+  CHECK(interpreter.evaluate(expression, kSteps) == value);
 }
 
 #if defined(__linux__)
@@ -382,7 +445,7 @@ constexpr std::size_t kSmallStack = 256 * 1024;
 #endif
 
 struct Walk {
-  const arith::ArithmeticsValidator* validator = nullptr;
+  const Services* services = nullptr;
   const cursiv::Document* document = nullptr;
   std::size_t said = 0;
   arith::EvaluationResult results;
@@ -391,21 +454,12 @@ struct Walk {
 void* walk(void* arg) {
   auto* job = static_cast<Walk*>(arg);
   std::vector<cursiv::Diagnostic> found;
-  const auto collect = [&found](cursiv::Diagnostic&& diagnostic) {
-    found.push_back(std::move(diagnostic));
-  };
-  cursiv::ValidationAcceptor accept(cursiv::ValidationAcceptor::Sink(collect),
-                                    *job->document, "arithmetics");
+  job->services->documentValidator->validateDocument(*job->document, found,
+                                                     cursiv::kNoCancel);
+  job->said = found.size();
   const auto& module =
       static_cast<const arith::ast::Module&>(*job->document->parseResult.value);
-  job->validator->checkDivisionsByZero(*job->document, accept, {});
-  job->validator->checkFunctionRecursion(module, accept);
-  for (const arith::ast::Statement* const statement : module.statements)
-    if (statement->type == &cursiv::kAstTypeTag<arith::ast::Definition>)
-      job->validator->checkNormalizable(
-          static_cast<const arith::ast::Definition&>(*statement), accept);
-  job->said = found.size();
-  job->results = arith::interpret_evaluations(module);
+  job->results = job->services->interpreter->evaluateModule(module);
   return nullptr;
 }
 
@@ -426,9 +480,8 @@ void a_deep_module_fits_a_small_stack() {
   const ct::ValidationResult said = world.validate(text);
   ct::expectNoIssues(said);
 
-  const arith::ArithmeticsValidator validator(world.services.language);
   Walk job;
-  job.validator = &validator;
+  job.services = &world.services.language;
   job.document = said.document.get();
   pthread_attr_t attr;
   pthread_attr_init(&attr);
@@ -443,10 +496,9 @@ void a_deep_module_fits_a_small_stack() {
   std::vector<double> values;
   for (const auto& [evaluation, value] : job.results)
     values.push_back(value.value_or(-1.0));
-  std::ranges::sort(values);
   CHECK(values
-        == std::vector<double>{static_cast<double>(kLevels),
-                               static_cast<double>(kTerms)});
+        == std::vector<double>{static_cast<double>(kTerms),
+                               static_cast<double>(kLevels)});
 }
 #endif
 
@@ -462,6 +514,7 @@ void calls_keep_parameters_and_pending_operands() {
       "def z: 5;\n"
       "def wrap(x): z + pack(x, id(z));\n"
       "def bad(x): 1 / (x - x);\n"
+      "def wide(a,b,c,d,e,f,g,h,i,j): j - a;\n"
       "body(2, 3);\n"
       "pack(id(2), id(3));\n"
       "id(id(4));\n"
@@ -470,26 +523,26 @@ void calls_keep_parameters_and_pending_operands() {
       "body(2, 3) / (1 - 1);\n"
       "pack(bad(1), id(9));\n"
       "1 + z * 2;\n"
-      "body(7, 8);\n");
+      "body(7, 8);\n"
+      "wide(1,2,3,4,5,6,7,8,9,10);\n");
   const auto* const module = cursiv::ast_cast<const arith::ast::Module>(
       said.document->parseResult.value);
   CHECK(module != nullptr);
   if (module == nullptr) return;
-  arith::Interpreter interpreter;
+  const auto& interpreter = *world.services.language.interpreter;
   std::vector<std::optional<double>> values;
   const arith::ast::Expression* first = nullptr;
-  for (const arith::ast::Statement* statement : module->statements) {
-    const auto* const evaluation =
-        cursiv::ast_cast<const arith::ast::Evaluation>(statement);
-    if (evaluation == nullptr) continue;
+  for (const auto& [evaluation, value] : interpreter.evaluateModule(*module)) {
     CHECK(evaluation->expression != nullptr);
     if (evaluation->expression == nullptr) return;
     if (first == nullptr) first = evaluation->expression;
-    values.push_back(interpreter.evaluate(*evaluation->expression));
+    CHECK(interpreter.evaluate(*evaluation->expression) == value);
+    values.push_back(value);
   }
-  CHECK((values == std::vector<std::optional<double>>{
-                       66.0, 23.0, 4.0, 142.0, 50.0, std::nullopt,
-                       std::nullopt, 11.0, 181.0}));
+  CHECK((values
+         == std::vector<std::optional<double>>{66.0, 23.0, 4.0, 142.0, 50.0,
+                                               std::nullopt, std::nullopt, 11.0,
+                                               181.0, 9.0}));
   CHECK(first != nullptr);
   if (first != nullptr) {
     CHECK(!interpreter.evaluate(*first, 1).has_value());
@@ -533,7 +586,8 @@ void every_evaluation_is_said() {
   std::filesystem::remove(file);
 }
 
-// Every operator can replace the colon at the same cost. Expect declaration order.
+// Every operator can replace the colon at the same cost. Expect declaration
+// order.
 void a_misplaced_colon_names_every_operator() {
   const World world;
   const std::string text = "module m\nf(x, y):\n    x^y;\n";
@@ -549,6 +603,8 @@ int main() {
   a_literal_zero_divisor_is_an_error();
   a_call_reaching_zero_is_an_error();
   a_call_reaching_a_number_says_nothing();
+  the_validator_and_cli_use_the_installed_interpreter();
+  divisors_follow_edits_to_a_shared_definition();
   a_recursive_divisor_neither_hangs_nor_reports();
   a_definition_calling_itself_names_its_own_call();
   a_mutual_cycle_is_said_at_each_of_its_call_sites();

@@ -17,8 +17,8 @@
 #include "cursiv/TextDocumentParams.hpp"
 #include "cursiv/ValidationHelper.hpp"
 #include "cursiv/actions/CodeActionProvider.hpp"
-#include "cursiv/services/LspServices.hpp"
 #include "cursiv/actions/JsonBridge.hpp"
+#include "cursiv/services/LspServices.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/text/LspPosition.hpp"
 #include "cursiv/utils/Cancellation.hpp"
@@ -74,6 +74,11 @@ CodeActionResult testCodeAction(const LspServices& services, std::string input,
   expectedFunction(std::to_string(actions.size()), "1");
   if (actions.empty()) return result;
 
+  // An editor resolves the chosen action when it comes without its edit.
+  const CodeActionProvider& provider = *services.codeActionProvider;
+  if (!actions.front().edit.has_value() && provider.resolvesCodeActions())
+    actions.front() = provider.resolveCodeAction(
+        *before.document, std::move(actions.front()), kNoCancel);
   result.action = std::move(actions.front());
   const lsp::CodeAction& action = *result.action;
   // Only the edits filed under this document change its text; an action may

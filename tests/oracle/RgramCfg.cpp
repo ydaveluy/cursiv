@@ -255,8 +255,8 @@ RgramVerdict RgramCfg::read(const RgramDocument& d, bool tree) const {
   std::vector<std::vector<Item>> sets(n + 1);
   std::vector<std::unordered_set<std::uint64_t>> seen(n + 1);
   const auto add = [&](unsigned i, Item it) {
-    const std::uint64_t key = (std::uint64_t{it.k} << 40) |
-                              (std::uint64_t{it.dot} << 20) | it.from;
+    const std::uint64_t key =
+        (std::uint64_t{it.k} << 40) | (std::uint64_t{it.dot} << 20) | it.from;
     if (!seen[i].insert(key).second) return false;
     sets[i].push_back(it);
     return true;
@@ -290,7 +290,8 @@ RgramVerdict RgramCfg::read(const RgramDocument& d, bool tree) const {
         }
         const Sym& s = p.rhs[it.dot];
         if (s.kind == Sym::Kind::nt) {
-          for (const unsigned k : of[s.nt]) changed = add(i, {k, 0, i}) || changed;
+          for (const unsigned k : of[s.nt])
+            changed = add(i, {k, 0, i}) || changed;
           // What derives nothing here was completed before this item came.
           for (std::size_t c = 0; c < sets[i].size(); ++c) {
             const Item e = sets[i][c];
@@ -319,8 +320,7 @@ RgramVerdict RgramCfg::read(const RgramDocument& d, bool tree) const {
   std::map<Key, std::vector<unsigned>> done;
   for (unsigned j = 0; j <= n; ++j)
     for (const Item& it : sets[j])
-      if (complete(it) &&
-          !(region[prods[it.k].lhs] != 0 && gapped(it.from, j)))
+      if (complete(it) && !(region[prods[it.k].lhs] != 0 && gapped(it.from, j)))
         done[{prods[it.k].lhs, it.from, j}].push_back(it.k);
   std::map<Key, Vals> memo;
   std::set<Key> busy;

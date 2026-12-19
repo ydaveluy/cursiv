@@ -37,7 +37,7 @@ struct RepairTwin {
   [[nodiscard]] static std::unique_ptr<RepairTwin> read(const Parser& parser,
                                                         std::string text) {
     auto twin = std::make_unique<RepairTwin>(std::move(text));
-    twin->result = parser.parse(twin->text);
+    twin->result = parser.parse(twin->text, cursiv::kNoCancel);
     const Cst& cst = twin->result.cst();
     if (!cst.accepted() || cst.recovered() || twin->result.value == nullptr)
       return nullptr;

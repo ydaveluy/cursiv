@@ -65,21 +65,20 @@ void DomainModelScopeComputation::addExportedSymbol(
 cursiv::LocalSymbols DomainModelScopeComputation::collectLocalSymbols(
     const cursiv::Document& document,
     const cursiv::CancellationToken& cancelToken) const {
-  cursiv::LocalSymbols symbols;
   const auto* const root =
       cursiv::ast_cast<ast::DomainModel>(document.parseResult.value);
-  if (root == nullptr) return symbols;
+  if (root == nullptr) return {};
 
+  cursiv::LocalSymbols::Builder symbols;
   symbols.reserve(document.parseResult.nodes().size() / 4);
   processContainer(*root, root->elements, document, symbols, cancelToken);
-  symbols.buildIndex();
-  return symbols;
+  return symbols.build();
 }
 
 void DomainModelScopeComputation::processContainer(
     const cursiv::AstNode& root,
     std::span<ast::AbstractElement* const> elements,
-    const cursiv::Document& document, cursiv::LocalSymbols& symbols,
+    const cursiv::Document& document, cursiv::LocalSymbols::Builder& symbols,
     const cursiv::CancellationToken& cancelToken) const {
   // One `Level` per open container, so packages nested a thousand deep hold
   // no native frame each. Each collects what it declares in element order,
@@ -108,7 +107,7 @@ void DomainModelScopeComputation::processContainer(
         if (element->name.empty()) continue;
         const std::string_view name =
             qualifier.empty() ? element->name
-                              : document.keepText(qualifier, element->name)
+                              : symbols.keepText(qualifier, element->name)
                                     .substr(qualifier.size());
         if (auto description =
                 _dm.astNodeDescriptionProvider->createDescription(

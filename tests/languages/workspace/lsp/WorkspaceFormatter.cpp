@@ -10,8 +10,8 @@ namespace {
 
 }  // namespace
 
-void WorkspaceFormatter::formatWorkspace(
-    cursiv::FormattingBuilder& builder, const ast::Workspace* model) const {
+void WorkspaceFormatter::formatWorkspace(cursiv::FormattingBuilder& builder,
+                                         const ast::Workspace* model) const {
   auto formatter = builder.getNodeFormatter(model);
   formatter.properties<&ast::Workspace::elements>().prepend(noIndent);
 }
@@ -27,7 +27,7 @@ void WorkspaceFormatter::formatPackageDeclaration(
 }
 
 void WorkspaceFormatter::formatEntity(cursiv::FormattingBuilder& builder,
-                                        const ast::Entity* entity) const {
+                                      const ast::Entity* entity) const {
   auto formatter = builder.getNodeFormatter(entity);
   formatter.keyword("entity").append(oneSpace);
   // An entity without `extends` holds a reference with no text.
@@ -40,13 +40,13 @@ void WorkspaceFormatter::formatEntity(cursiv::FormattingBuilder& builder,
 }
 
 void WorkspaceFormatter::formatDataType(cursiv::FormattingBuilder& builder,
-                                          const ast::DataType* dataType) const {
+                                        const ast::DataType* dataType) const {
   auto formatter = builder.getNodeFormatter(dataType);
   formatter.keyword("datatype").append(oneSpace);
 }
 
 void WorkspaceFormatter::formatFeature(cursiv::FormattingBuilder& builder,
-                                         const ast::Feature* feature) const {
+                                       const ast::Feature* feature) const {
   auto formatter = builder.getNodeFormatter(feature);
   if (feature->many) {
     formatter.keyword("many").append(oneSpace);
@@ -59,14 +59,13 @@ void WorkspaceFormatter::formatMultilineComment(
   const auto docComment = has_doc_marker(comment.text());
   comment.replace(cursiv::AbstractFormatter::formatMultilineComment(
       comment, {.start = docComment ? "/**" : "/*",
-                       .end = "*/",
-                       .newLineStart = docComment ? " *" : "",
-                       .tagStart = docComment ? std::optional<std::string>{"@"}
-                                              : std::nullopt}));
+                .end = "*/",
+                .newLineStart = docComment ? " *" : "",
+                .tagStart = docComment ? std::optional<std::string>{"@"}
+                                       : std::nullopt}));
 }
 
-void WorkspaceFormatter::formatLineComment(
-    HiddenNodeFormatter& comment) const {
+void WorkspaceFormatter::formatLineComment(HiddenNodeFormatter& comment) const {
   comment.replace(cursiv::AbstractFormatter::formatLineComment(comment));
 }
 

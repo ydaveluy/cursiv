@@ -14,7 +14,8 @@ struct DomainModelSharedServices : DomainModelSharedCoreServices,
                                    cursiv::SharedLspServices {};
 
 struct DomainModelServices final
-    : cursiv::LspServicesFor<DomainModelCoreServices, DomainModelSharedServices> {
+    : cursiv::LspServicesFor<DomainModelCoreServices,
+                             DomainModelSharedServices> {
   using LspServicesFor::LspServicesFor;
 };
 

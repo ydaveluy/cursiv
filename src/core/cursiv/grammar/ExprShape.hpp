@@ -67,7 +67,8 @@ struct ExprShape<Implied<T, C>> : ExprAtom<Implied<T, C>> {};
 template <std::uint64_t M, bool N, str S>
 struct ExprShape<CpSet<M, N, S>> : ExprAtom<CpSet<M, N, S>> {};
 template <str S, bool CI, class Gd, bool Keyword>
-struct ExprShape<Lit<S, CI, Gd, Keyword>> : ExprAtom<Lit<S, CI, Gd, Keyword>> {};
+struct ExprShape<Lit<S, CI, Gd, Keyword>> : ExprAtom<Lit<S, CI, Gd, Keyword>> {
+};
 // One child and nothing else: the doc text is not a shape, so a splice rebuilds
 // the body and carries the text across unchanged.
 template <class E, str T>
@@ -135,7 +136,8 @@ struct ExprShape<Skip<I, H, E>> {
 };
 
 // Rebuild the same expression after transforming each child.
-template <class E, template <class> class Transform, class Children = typename ExprShape<E>::children>
+template <class E, template <class> class Transform,
+          class Children = typename ExprShape<E>::children>
 struct rebuild;
 template <class E, template <class> class Transform, class... Ks>
 struct rebuild<E, Transform, TypeList<Ks...>> {
@@ -216,8 +218,6 @@ template <class... Es>
 inline constexpr bool apart<Choice<Es...>> = (apart<Es> || ...);
 template <class I, class H, class E>
 inline constexpr bool apart<Skip<I, H, E>> = apart<E>;
-template <class E, str T>
-inline constexpr bool apart<Doc<E, T>> = apart<E>;
 
 // What a directive reads its value from: an operand with a directive of its
 // own that no creation encloses builds its value apart, as a rule does.

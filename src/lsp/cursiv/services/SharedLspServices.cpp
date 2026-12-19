@@ -5,19 +5,19 @@
 
 #include <memory>
 
-#include "cursiv/utils/FunctionRef.hpp"
+#include "cursiv/McpService.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/completion/DefaultFuzzyMatcher.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/content/TextDocumentContentProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/runtime/DefaultLanguageServer.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/services/ExecuteCommandHandler.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/symbols/DefaultNodeKindProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/symbols/DefaultWorkspaceSymbolProvider.hpp"  // NOLINT(misc-include-cleaner)
+#include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/workspace/DefaultConfigurationProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/workspace/DocumentSaveHandler.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/workspace/FileOperationHandler.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/workspace/LspDocumentBuilder.hpp"
 #include "cursiv/workspace/NotebookDocuments.hpp"  // NOLINT(misc-include-cleaner)
-#include "cursiv/McpService.hpp"  // NOLINT(misc-include-cleaner)
 
 namespace cursiv {
 

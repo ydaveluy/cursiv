@@ -1,6 +1,7 @@
 #include "cursiv/engine/grammar/Lower.hpp"
 
 #include <algorithm>
+#include <array>
 #include <initializer_list>
 #include <iterator>
 #include <map>
@@ -11,11 +12,11 @@
 #include <unordered_map>
 #include <utility>
 
-#include "cursiv/grammar/expr.hpp"
 #include "cursiv/engine/grammar/StrongComponents.hpp"
 #include "cursiv/engine/grammar/Worklist.hpp"
 #include "cursiv/engine/lexer/LexAutomaton.hpp"
 #include "cursiv/engine/parser/Bits.hpp"
+#include "cursiv/grammar/expr.hpp"
 #include "cursiv/utils/Descent.hpp"
 
 namespace cursiv::engine::gen {
@@ -51,8 +52,10 @@ class Lowering {
     named.insert(named.end(), _cfg.closes.begin(), _cfg.closes.end());
     std::ranges::sort(named);
     if (std::ranges::adjacent_find(named) != named.end())
-      throw Refused("a bracket is named by more than one of indent_open, indent_block and "
-                    "indent_close");
+      throw Refused(
+          "a bracket is named by more than one of indent_open, indent_block "
+          "and "
+          "indent_close");
     if (_image.indentNewline != kNoImage)
       _cfg.lines.assign(1, _cfg.newline = terminal_of(_image.indentNewline));
     const Symbol entry = rule_symbol(_image.rule(*_desc.entry));
@@ -76,22 +79,29 @@ class Lowering {
       // No action is published for a data rule only conditions read: its
       // record writes nothing.
       const auto action = _action.find(closing);
-      const bool silent = stage.kind == ImageRuleKind::data && action == _action.end();
+      const bool silent =
+          stage.kind == ImageRuleKind::data && action == _action.end();
       if (stage.kind == ImageRuleKind::data && !silent)
         _cfg.dataRules.emplace_back(action->second, nt);
-      detail::descend(alternatives(body_of(rule), nt, silent ? kNone : entry_of(closing), {}));
+      detail::descend(alternatives(body_of(rule), nt,
+                                   silent ? kNone : entry_of(closing), {}));
     }
     // A section's text ends at its close, which its grammar reads nowhere, and
     // no line of it is measured as the document's.
     if (!_sections.empty()) {
       if (_cfg.indent != 0 || _cfg.dedent != 0)
-        throw Refused("the grammar uses indentation and embeds a grammar with `section<>`");
+        throw Refused(
+            "the grammar uses indentation and embeds a grammar with "
+            "`section<>`");
       for (const Production& p : _cfg.productions)
         if (const std::uint16_t end = _cfg.regions[p.region].end;
-            end != kEndOfInput && !std::ranges::binary_search(_sections, p.lhs) &&
+            end != kEndOfInput &&
+            !std::ranges::binary_search(_sections, p.lhs) &&
             std::ranges::find(p.rhs, Symbol{end}) != p.rhs.end())
-          throw Refused("the grammar closes a `section<>` on a token that the embedded grammar "
-                        "also reads, or that starts one of its tokens");
+          throw Refused(
+              "the grammar closes a `section<>` on a token that the embedded "
+              "grammar "
+              "also reads, or that starts one of its tokens");
     }
     _cfg.productionsOf.resize(_cfg.nonterminals);
     for (std::uint32_t p = 0; p < _cfg.productions.size(); ++p)
@@ -120,7 +130,9 @@ class Lowering {
     // Virtual-only starts can be shared below a level's gate. Bit zero marks
     // a lexical start; the remaining bits name virtual tokens.
     std::vector<std::uint16_t> virtuals;
-    for (std::uint16_t t = 0, end = static_cast<std::uint16_t>(_cfg.terminals.size()); t < end; ++t)
+    for (std::uint16_t t = 0,
+                       end = static_cast<std::uint16_t>(_cfg.terminals.size());
+         t < end; ++t)
       if (_cfg.terminals[t].body == kNoImage) virtuals.push_back(t);
     std::vector<Bits> first(_cfg.nonterminals);
     std::vector<std::vector<std::uint32_t>> callers(_cfg.nonterminals);
@@ -213,13 +225,15 @@ class Lowering {
     };
     std::vector<std::vector<std::uint32_t>> tested;
     std::map<std::vector<std::uint32_t>, std::uint32_t> listed;
-    const auto and_then = [&](std::uint32_t guard, std::span<const std::uint32_t> more) {
+    const auto and_then = [&](std::uint32_t guard,
+                              std::span<const std::uint32_t> more) {
       std::span<const std::uint32_t> prior;
       if (guard != kNone) prior = tested[guard];
       std::vector<std::uint32_t> list;
       list.reserve(prior.size() + more.size());
       std::ranges::set_union(prior, more, std::back_inserter(list));
-      const auto [known, fresh] = listed.try_emplace(list, static_cast<std::uint32_t>(tested.size()));
+      const auto [known, fresh] =
+          listed.try_emplace(list, static_cast<std::uint32_t>(tested.size()));
       if (fresh) tested.push_back(std::move(list));
       return known->second;
     };
@@ -233,7 +247,8 @@ class Lowering {
     const auto ask = [&](std::uint32_t nt) {
       const auto [known, fresh] = asks.try_emplace(nt);
       if (!fresh) return known->second;
-      const Production& first = _cfg.productions[_cfg.productionsOf[nt].front()];
+      const Production& first =
+          _cfg.productions[_cfg.productionsOf[nt].front()];
       const std::uint32_t rule = first.rule;
       known->second = _cfg.addCondition(nt, first.region);
       _cfg.productions.back().rule = rule;
@@ -254,8 +269,9 @@ class Lowering {
         for (const std::uint32_t p : _cfg.productionsOf[at]) {
           const Production& q = _cfg.productions[p];
           std::uint32_t list = kSeveral;
-          if (q.rhs.empty() && q.tests.size() == 1 && q.tests.front().ahead.empty() &&
-              q.tests.front().condition == 0 && q.tests.front().gap != Test::Gap::any) {
+          if (q.rhs.empty() && q.tests.size() == 1 &&
+              q.tests.front().ahead.empty() && q.tests.front().condition == 0 &&
+              q.tests.front().gap != Test::Gap::any) {
             list = and_then(kNone, std::span(&at, 1));
           } else if (!q.rhs.empty() && q.tests.empty() &&
                      std::ranges::all_of(q.rhs, [&](Symbol s) {
@@ -264,15 +280,19 @@ class Lowering {
             list = kNone;
             for (const Symbol s : q.rhs) {
               const std::uint32_t read = gaps[index_of(s)];
-              if (read == kUntold) open.push_back(index_of(s));
-              else if (list != kSeveral) list = read >= kOpen ? kSeveral : and_then(list, tested[read]);
+              if (read == kUntold)
+                open.push_back(index_of(s));
+              else if (list != kSeveral)
+                list = read >= kOpen ? kSeveral : and_then(list, tested[read]);
             }
           }
           ways.push_back(list);
         }
         if (open.size() != waits) continue;
         std::uint32_t list = ways.size() == 1 ? ways.front() : kSeveral;
-        if (ways.size() > 1 && std::ranges::none_of(ways, [&](std::uint32_t w) { return w == kSeveral; })) {
+        if (ways.size() > 1 && std::ranges::none_of(ways, [&](std::uint32_t w) {
+              return w == kSeveral;
+            })) {
           list = and_then(kNone, std::span(&at, 1));
         }
         gaps[at] = list;
@@ -315,7 +335,9 @@ class Lowering {
           const std::uint32_t p = _cfg.productionsOf[from.nt][k];
           std::uint32_t guard = from.guard;
           leading(p, [&](std::size_t i, Symbol s) {
-            if (const std::uint32_t g = is_terminal(s) ? kSeveral : gaps_of(index_of(s)); g != kSeveral) {
+            if (const std::uint32_t g =
+                    is_terminal(s) ? kSeveral : gaps_of(index_of(s));
+                g != kSeveral) {
               guard = and_then(guard, tested[g]);
               return;
             }
@@ -337,8 +359,9 @@ class Lowering {
             if (copied) {
               const auto [copy, made] = copies.try_emplace({s, level});
               if (made) {
-                copy->second = is_terminal(s) ? Symbol{add_terminal(_cfg.terminals[s])}
-                                              : nonterminal(copy_of(index_of(s)));
+                copy->second = is_terminal(s)
+                                   ? Symbol{add_terminal(_cfg.terminals[s])}
+                                   : nonterminal(copy_of(index_of(s)));
                 if (!is_terminal(s)) {
                   blank.push_back(blank[index_of(s)]);
                   seen.push_back(kNone);
@@ -346,9 +369,11 @@ class Lowering {
                 } else {
                   // A copy of a bracket or of the line's terminal holds its
                   // role too: the newest terminal, it ends each list.
-                  for (auto* named : {&_cfg.opens, &_cfg.blocks, &_cfg.closes, &_cfg.lines})
+                  for (auto* named :
+                       {&_cfg.opens, &_cfg.blocks, &_cfg.closes, &_cfg.lines})
                     if (std::ranges::binary_search(*named, s))
-                      named->push_back(static_cast<std::uint16_t>(copy->second));
+                      named->push_back(
+                          static_cast<std::uint16_t>(copy->second));
                 }
               }
               mine = copy->second;
@@ -362,7 +387,8 @@ class Lowering {
               return;
             }
             const std::uint32_t n = index_of(mine);
-            const bool own = from.own && (copied || n >= reached.size() || reached[n] != kSeveral);
+            const bool own = from.own && (copied || n >= reached.size() ||
+                                          reached[n] != kSeveral);
             if (seen[n] != level) {
               seen[n] = level;
               entered[n] = guard;
@@ -499,7 +525,8 @@ class Lowering {
     for (std::size_t k = 0; k < _cfg.productionsOf[nt].size(); ++k) {
       Production copy = _cfg.productions[_cfg.productionsOf[nt][k]];
       copy.lhs = made;
-      _cfg.productionsOf[made].push_back(static_cast<std::uint32_t>(_cfg.productions.size()));
+      _cfg.productionsOf[made].push_back(
+          static_cast<std::uint32_t>(_cfg.productions.size()));
       _cfg.productions.push_back(std::move(copy));
     }
     return made;
@@ -530,7 +557,8 @@ class Lowering {
   // symbol of a scope written where it stands after a gap of its caller's.
   void put(Alternative& out, Symbol s) {
     if (out.size() >= kProductionLimit)
-      throw Refused("a rule repeats what it reads too many times to be written out");
+      throw Refused(
+          "a rule repeats what it reads too many times to be written out");
     if (_conditional) s = unread(s);
     const auto opening = std::exchange(out.opening, kNoToken);
     const auto gap = opening == kNoToken ? _region : opening;
@@ -544,7 +572,8 @@ class Lowering {
   Symbol unread(Symbol s) {
     const std::uint16_t end = _cfg.regions[_region].end;
     if (end == kEndOfInput || !is_terminal(s) ||
-        (s != end && (!_cfg.terminals[s].literal() || _cfg.terminals[s].text != _cfg.terminals[end].text)))
+        (s != end && (!_cfg.terminals[s].literal() ||
+                      _cfg.terminals[s].text != _cfg.terminals[end].text)))
       return s;
     if (_cfg.unread == 0) {
       _cfg.unread = add_terminal({.name = "past the section"});
@@ -561,10 +590,12 @@ class Lowering {
   void inspect_rules(std::uint32_t entry) {
     std::vector<std::uint32_t> rules;
     std::vector<bool> seen, visited;
-    // What conversions to an enum read: payloads, operators and data rule bodies.
+    // What conversions to an enum read: payloads, operators and data rule
+    // bodies.
     std::vector<ImageId> readByEnum;
     const auto names = [](const void* row) {
-      return row != nullptr && static_cast<const RowDesc*>(row)->namesEnumerator;
+      return row != nullptr &&
+             static_cast<const RowDesc*>(row)->namesEnumerator;
     };
     const auto enum_read = [&](std::uint32_t rule) {
       if (rule >= _enumRead.size()) _enumRead.resize(rule + 1, false);
@@ -619,13 +650,15 @@ class Lowering {
         const ImageNode n = _image.nodes[id];
         if (n.kind == ImageKind::ref || n.kind == ImageKind::embed) reach(n.a);
         if (n.kind == ImageKind::flag) _cfg.flags.emplace_back(id, rule);
-        if ((n.kind == ImageKind::assign || n.kind == ImageKind::append) && names(n.row))
+        if ((n.kind == ImageKind::assign || n.kind == ImageKind::append) &&
+            names(n.row))
           readByEnum.push_back(_image.children[n.first]);
         if (n.kind == ImageKind::doc) {
           const auto& word = _image.nodes[_image.children[n.first]];
           document({word.text, (word.flags & kLitFolded) != 0, n.text});
         }
-        for (std::uint32_t i = 0; i < n.count; ++i) open.push_back(_image.children[n.first + i]);
+        for (std::uint32_t i = 0; i < n.count; ++i)
+          open.push_back(_image.children[n.first + i]);
       }
     }
     // A conversion reads the terminals it calls, and those of the data rules
@@ -650,10 +683,12 @@ class Lowering {
   }
 
   // Intern a record marker with no AST action.
-  std::uint32_t marked(WriteKind kind, std::string_view text = {}, std::uint16_t fold = 0) {
+  std::uint32_t marked(WriteKind kind, std::string_view text = {},
+                       std::uint16_t fold = 0) {
     const auto [known, fresh] = _marks.try_emplace({kind, text, fold}, 0);
     if (fresh) {
-      if (_cfg.rows.size() >= kActionLimit) throw Refused("the grammar publishes too many actions");
+      if (_cfg.rows.size() >= kActionLimit)
+        throw Refused("the grammar publishes too many actions");
       _cfg.texts.push_back(std::make_unique<const RowDesc>(
           RowDesc{.kind = kind, .name = text, .fold = fold}));
       _cfg.rows.push_back(_cfg.texts.back().get());
@@ -676,25 +711,34 @@ class Lowering {
     return _image.node(*_image.stage(rule).body, _image.folds(rule));
   }
 
-  std::uint16_t grammar_region(const ImageTrivia& trivia, std::uint16_t end, std::uint32_t grammar) {
-    for (auto rule : trivia.ignored) _cfg.terminals[terminal_of(_image.rule(*rule))].trivia = Trivia::ignored;
-    for (auto rule : trivia.hidden) _cfg.terminals[terminal_of(_image.rule(*rule))].trivia = Trivia::hidden;
-    return region_of(trivia, end, grammar);
+  std::uint16_t grammar_region(const ImageTrivia& trivia, std::uint16_t end,
+                               std::uint32_t grammar) {
+    for (auto rule : trivia.ignored)
+      _cfg.terminals[terminal_of(_image.rule(*rule))].trivia = Trivia::ignored;
+    for (auto rule : trivia.hidden)
+      _cfg.terminals[terminal_of(_image.rule(*rule))].trivia = Trivia::hidden;
+    // Only a delimiter that looks past its end depends on the enclosing
+    // section.
+    const auto body = _cfg.terminals[end].body;
+    const bool guarded = body != kNoImage && (spelling(body) & kLook);
+    return region_of(trivia, end, grammar, guarded ? _region : kNoToken);
   }
 
   // How `alt` stands in the fold under way: `led` where its first symbol
   // carries the fold, `reads` where that symbol is the fold's prefix.
   [[nodiscard]] Production::PrefixTurn turn_of(const Alternative& alt) const {
-    if (_fold == kNone || alt.symbols.empty()) return Production::PrefixTurn::none;
+    if (_fold == kNone || alt.symbols.empty())
+      return Production::PrefixTurn::none;
     const Symbol lead = alt.symbols.front();
     if (!is_terminal(lead) && index_of(lead) < _prefixes.size() &&
         _prefixes[index_of(lead)] == _fold)
       return Production::PrefixTurn::led;
-    return alt.prefix == _fold ? Production::PrefixTurn::reads : Production::PrefixTurn::none;
+    return alt.prefix == _fold ? Production::PrefixTurn::reads
+                               : Production::PrefixTurn::none;
   }
 
-  void produce(std::uint32_t lhs, Alternative&& rhs, std::uint32_t entry = kNone,
-               std::uint32_t rank = 0) {
+  void produce(std::uint32_t lhs, Alternative&& rhs,
+               std::uint32_t entry = kNone, std::uint32_t rank = 0) {
     // An alternative that ends before its scope's first token reads an empty
     // symbol where that token would stand, after the caller's gap.
     if (rhs.opening != kNoToken && rhs.opening != _region) put(rhs, empty());
@@ -703,10 +747,12 @@ class Lowering {
     made.rule = _rule;
     made.alternative = _alternative;
     made.prefixTurn = turn_of(rhs);
-    if (made.prefixTurn != Production::PrefixTurn::none) slot(_prefixes, lhs) = _fold;
+    if (made.prefixTurn != Production::PrefixTurn::none)
+      slot(_prefixes, lhs) = _fold;
     made.rhs = std::move(rhs.symbols);
     rhs.scopes.resize(made.rhs.size(), _region);
-    if (std::ranges::any_of(rhs.scopes, [&](std::uint16_t s) { return s != _region; }))
+    if (std::ranges::any_of(rhs.scopes,
+                            [&](std::uint16_t s) { return s != _region; }))
       made.scopes = std::move(rhs.scopes);
     made.entry = entry;
     made.region = _region;
@@ -727,17 +773,21 @@ class Lowering {
         if (tokens.empty()) return false;
         if (std::ranges::binary_search(tokens, t)) return true;
         const auto copy = _twins.find({t, role});
-        return copy != _twins.end() && std::ranges::binary_search(tokens, copy->second);
+        return copy != _twins.end() &&
+               std::ranges::binary_search(tokens, copy->second);
       };
-      if (passed(scope.ignored, Trivia::ignored) || passed(scope.hidden, Trivia::hidden))
-        throw Refused("a rule reads " + _cfg.terminals[t].name +
-                      ", which its trivia scope passes: it never comes as a token there");
+      if (passed(scope.ignored, Trivia::ignored) ||
+          passed(scope.hidden, Trivia::hidden))
+        throw Refused(
+            "a rule reads " + _cfg.terminals[t].name +
+            ", which its trivia scope passes: it never comes as a token there");
       return twin(t, Trivia::none);
     }
     // A rule is lowered once a scope. A condition reads a copy of its own in a
     // section only, where it names the close its own way.
     const bool apart = _conditional && _cfg.regions[_region].end != kEndOfInput;
-    Symbol& known = slot(apart ? scope().conditionalRules : scope().rules, rule);
+    Symbol& known =
+        slot(apart ? scope().conditionalRules : scope().rules, rule);
     if (known == kNone) {
       const std::uint32_t nt = _cfg.nonterminals++;
       _cfg.rules.push_back({rule, nt, _region, apart});
@@ -775,7 +825,8 @@ class Lowering {
     // only where it converts. No action is published for one that only
     // conditions name: it writes no leaf.
     if (const auto action = _action.find(stage->convertRow);
-        action != _action.end() && (!made || _cfg.rows[action->second]->converts != Converts::nothing))
+        action != _action.end() &&
+        (!made || _cfg.rows[action->second]->converts != Converts::nothing))
       t.entry = entry_of(stage->convertRow);
     // A leaf folds whole when it reads a folded word and no exact cased
     // word. An enum conversion otherwise folds its folded words individually.
@@ -784,10 +835,12 @@ class Lowering {
       fold = 1;
     } else if (!folded.empty()) {
       fold = static_cast<std::uint16_t>(_cfg.foldedSets.size() + 2);
-      std::ranges::sort(folded, {}, [](const auto& w) { return GrammarWord::key(w.text); });
+      std::ranges::sort(folded, {},
+                        [](const auto& w) { return GrammarWord::key(w.text); });
       _cfg.foldedSets.push_back(std::move(folded));
     }
-    if (fold != 0) t.entry = _cfg.fuse(marked(WriteKind::fold, {}, fold), t.entry);
+    if (fold != 0)
+      t.entry = _cfg.fuse(marked(WriteKind::fold, {}, fold), t.entry);
     return static_cast<std::uint16_t>(known);
   }
 
@@ -803,25 +856,34 @@ class Lowering {
   void newline_trivia() {
     if (_image.indentNewlineIn == kNoImage) return;
     if (_cfg.newline == 0)
-      throw Refused("indent_newline_in names trivia, but indent_newline names no line terminal");
+      throw Refused(
+          "indent_newline_in names trivia, but indent_newline names no line "
+          "terminal");
     std::vector<std::uint16_t> named;
-    const auto choice = [](const ImageNode& n) { return n.kind == ImageKind::choice; };
+    const auto choice = [](const ImageNode& n) {
+      return n.kind == ImageKind::choice;
+    };
     walk(_image.indentNewlineIn, choice, [&](ImageId, const ImageNode& n) {
-      if (n.kind != ImageKind::ref || _image.stage(n.a).kind != ImageRuleKind::terminal)
+      if (n.kind != ImageKind::ref ||
+          _image.stage(n.a).kind != ImageRuleKind::terminal)
         throw Refused("indent_newline_in names a token that is not trivia");
       named.push_back(terminal_of(n.a));
       return true;
     });
     std::ranges::sort(named);
-    for (std::uint16_t t = 1, end = static_cast<std::uint16_t>(_cfg.terminals.size()); t < end; ++t) {
+    for (std::uint16_t t = 1,
+                       end = static_cast<std::uint16_t>(_cfg.terminals.size());
+         t < end; ++t) {
       const Terminal& x = _cfg.terminals[t];
       if (x.trivia != Trivia::none &&
-          (std::ranges::binary_search(named, t) || std::ranges::binary_search(named, x.twin)))
+          (std::ranges::binary_search(named, t) ||
+           std::ranges::binary_search(named, x.twin)))
         _cfg.newlineIn.push_back(t);
     }
     // Each named token is trivia itself or through a twin some scope passes.
     for (const std::uint16_t n : named)
-      if (_cfg.terminals[n].trivia == Trivia::none && !_twins.contains({n, Trivia::ignored}) &&
+      if (_cfg.terminals[n].trivia == Trivia::none &&
+          !_twins.contains({n, Trivia::ignored}) &&
           !_twins.contains({n, Trivia::hidden}))
         throw Refused("indent_newline_in names a token that is not trivia");
   }
@@ -829,7 +891,8 @@ class Lowering {
   // The tokens `id` names as brackets: each one token.
   void brackets(ImageId id, std::vector<std::uint16_t>& out) {
     if (id == kNoImage) return;
-    if (!named(id, out)) throw Refused("an indentation bracket is not one token");
+    if (!named(id, out))
+      throw Refused("an indentation bracket is not one token");
   }
 
   // Terminal `t` as a scope passes it with `role`: a twin of it where the
@@ -851,12 +914,15 @@ class Lowering {
   // the node's production gives each operand's record its entry. The states
   // settle which operator an operand belongs to, from the table. A prefix
   // operator is preferred to a primary that reads the same text.
-  void infix(std::uint32_t rule, std::uint32_t nt, const ImageStageDesc& stage) {
+  void infix(std::uint32_t rule, std::uint32_t nt,
+             const ImageStageDesc& stage) {
     const bool prefixed =
-        std::any_of(stage.levels, stage.levels + stage.levelCount, [](const ImageStageLevelDesc& level) {
-          return level.group == Association::Prefix;
-        });
-    produce(nt, {rule_symbol(_image.rule(*stage.primary))}, kNone, prefixed ? 1 : 0);
+        std::any_of(stage.levels, stage.levels + stage.levelCount,
+                    [](const ImageStageLevelDesc& level) {
+                      return level.group == Association::Prefix;
+                    });
+    produce(nt, {rule_symbol(_image.rule(*stage.primary))}, kNone,
+            prefixed ? 1 : 0);
     Infix table;
     for (std::uint32_t l = 0; l < stage.levelCount; ++l) {
       const ImageStageLevelDesc& level = stage.levels[l];
@@ -865,7 +931,8 @@ class Lowering {
       told.operators = _cfg.nonterminals++;
       for (std::uint32_t k = 0; k < level.count; ++k) {
         Alternative read;
-        detail::descend(emit(_image.node(*level.ops[k].op, _image.folds(rule)), read));
+        detail::descend(
+            emit(_image.node(*level.ops[k].op, _image.folds(rule)), read));
         produce(told.operators, std::move(read), entry_of(level.ops[k].row));
       }
       told.node = static_cast<std::uint32_t>(_cfg.productions.size());
@@ -881,7 +948,8 @@ class Lowering {
           break;
         default:
           produce(nt, {self, ops, self}, entry_of(stage.climbRow));
-          _cfg.productions.back().takes = {entry_of(stage.leftRow), kNone, entry_of(stage.rightRow)};
+          _cfg.productions.back().takes = {entry_of(stage.leftRow), kNone,
+                                           entry_of(stage.rightRow)};
       }
     }
     _cfg.infixes.push_back(std::move(table));
@@ -921,7 +989,7 @@ class Lowering {
         }
         return hasFolded;
       }
-      return spelling(id) == kFolded;
+      return (spelling(id) & ~kLook) == kFolded;
     }
     t.name = "'" + std::string(n.text) + "'";
     t.text = n.text;
@@ -930,15 +998,15 @@ class Lowering {
     return t.folded;
   }
 
-  // What reads `id`, past parts that only test: folded or exact cased
-  // literals, and other nodes. Known per node once its walk ends.
-  enum : std::uint8_t { kFolded = 1, kExact = 2, kOther = 4 };
+  // What reads `id` and whether it may inspect text beyond its end.
+  enum : std::uint8_t { kFolded = 1, kExact = 2, kOther = 4, kLook = 8 };
   std::uint8_t spelling(ImageId root) {
     constexpr std::uint32_t kReady = 1u << 31;
     std::vector<std::pair<ImageId, std::uint8_t>> nodes;
     std::vector<std::uint32_t> starts, edges;
     const auto reach = [&](ImageId id, std::uint8_t& flags) {
-      const auto [it, fresh] = _spells.try_emplace(_image.bare(id), static_cast<std::uint32_t>(nodes.size()));
+      const auto [it, fresh] = _spells.try_emplace(
+          _image.bare(id), static_cast<std::uint32_t>(nodes.size()));
       if (fresh) nodes.emplace_back(it->first, 0);
       if (it->second & kReady)
         flags |= static_cast<std::uint8_t>(it->second);
@@ -957,6 +1025,8 @@ class Lowering {
             own = kFolded;
           else if (detail::has_cased_letter(n.text))
             own = kExact;
+          if ((n.flags & kLitGuardExpr) || word_guarded(_image, n))
+            own |= kLook;
           break;
         case ImageKind::through:
           own = kOther;
@@ -965,12 +1035,18 @@ class Lowering {
         case ImageKind::choice:
         case ImageKind::repeat:
         case ImageKind::mark:
-          for (std::uint32_t k = 0; k < n.count; ++k) reach(_image.children[n.first + k], own);
+          for (std::uint32_t k = 0; k < n.count; ++k)
+            reach(_image.children[n.first + k], own);
           break;
         case ImageKind::epsilon:
+          break;
         case ImageKind::eof:
         case ImageKind::notOf:
         case ImageKind::andOf:
+          own = kLook;
+          break;
+        case ImageKind::scan:
+          own = kOther | kLook;
           break;
         default:
           own = kOther;
@@ -982,7 +1058,8 @@ class Lowering {
       std::uint8_t joined = 0;
       for (const auto v : group) {
         joined |= nodes[v].second;
-        for (auto k = starts[v]; k < starts[v + 1]; ++k) joined |= nodes[edges[k]].second;
+        for (auto k = starts[v]; k < starts[v + 1]; ++k)
+          joined |= nodes[edges[k]].second;
       }
       for (const auto v : group) {
         nodes[v].second = joined;
@@ -1010,14 +1087,16 @@ class Lowering {
       const ImageNode n = _image.nodes[child];
       if (n.kind == ImageKind::choice) {
         if (opened.insert(child).second)
-          for (std::uint32_t k = n.count; k-- > 0;) todo.push_back(_image.children[n.first + k]);
+          for (std::uint32_t k = n.count; k-- > 0;)
+            todo.push_back(_image.children[n.first + k]);
         continue;
       }
       const bool lit = n.kind == ImageKind::lit;
       if (folded && lit && (n.flags & kLitFolded))
         folded->push_back({n.text, (n.flags & kLitGuardExpr) ? child
-                                   : word_guarded(_image, n) ? FoldedWord::kWord
-                                                             : FoldedWord::kPlain});
+                                   : word_guarded(_image, n)
+                                       ? FoldedWord::kWord
+                                       : FoldedWord::kPlain});
       else if (folded && !lit && (spelling(child) & kFolded))
         elsewhere = true;
       if (!lit || (n.flags & (kLitGuardExpr | kLitKeyword)) == kLitGuardExpr ||
@@ -1027,8 +1106,9 @@ class Lowering {
         continue;
       }
       if (exhaustive)
-        terminal.words.push_back({n.text, (n.flags & kLitFolded) != 0,
-                                  outer.kind == ImageKind::doc ? outer.text : terminal.doc});
+        terminal.words.push_back(
+            {n.text, (n.flags & kLitFolded) != 0,
+             outer.kind == ImageKind::doc ? outer.text : terminal.doc});
     }
     if (elsewhere) *folded = {{"", id}};
     if (!exhaustive) terminal.words.clear();
@@ -1037,7 +1117,8 @@ class Lowering {
 
   // The nonterminal kept in `symbols` for `id`, and whether this call made
   // it: its maker then writes its productions.
-  std::pair<std::uint32_t, bool> auxiliary(std::vector<Symbol>& symbols, ImageId id) {
+  std::pair<std::uint32_t, bool> auxiliary(std::vector<Symbol>& symbols,
+                                           ImageId id) {
     Symbol& known = slot(symbols, id);
     if (known != kNone) return {index_of(known), false};
     const std::uint32_t nt = _cfg.nonterminals++;
@@ -1048,8 +1129,8 @@ class Lowering {
   // One production per alternative of `id`, each reading `before` first, its
   // record carrying `closing`, and over a fold's prefix ranked with all it
   // makes after what earlier alternatives make.
-  Descent<void> alternatives(ImageId id, std::uint32_t lhs, std::uint32_t closing,
-                             Alternative before) {
+  Descent<void> alternatives(ImageId id, std::uint32_t lhs,
+                             std::uint32_t closing, Alternative before) {
     const ImageNode n = _image.nodes[id];
     if (n.kind != ImageKind::choice) {
       Alternative alt = std::move(before);
@@ -1081,7 +1162,8 @@ class Lowering {
         // section's close.
         const std::uint32_t read = _cfg.nonterminals++;
         produce(read, std::move(out));
-        _cfg.productions.back().tests.emplace_back().ahead = {_cfg.regions[_region].end};
+        _cfg.productions.back().tests.emplace_back().ahead = {
+            _cfg.regions[_region].end};
         out = {nonterminal(read)};
         co_return;
       }
@@ -1095,14 +1177,17 @@ class Lowering {
           co_await emit(_image.children[read.first + read.count - 1], closing);
           if (closing.size() != 1 || !is_terminal(closing.back()))
             throw Refused("a section closes on more than one token");
-          _region = grammar_region(_image.rules[n.a]->section->trivia,
-                                   static_cast<std::uint16_t>(closing.back()), n.a);
+          _region =
+              grammar_region(_image.rules[n.a]->section->trivia,
+                             static_cast<std::uint16_t>(closing.back()), n.a);
         } else {
           // A nest in a scope wraps the preceding symbols in the caller's
           // scope, and the scope ends under a nonterminal of its own.
           const bool wrapping = wraps(body);
-          _region = region_of(*n.trivia, _cfg.regions[outer].end, _cfg.regions[outer].grammar,
-                              wrapping ? outer : kNoToken, out.opening);
+          _region =
+              region_of(*n.trivia, _cfg.regions[outer].end,
+                        _cfg.regions[outer].grammar, _cfg.regions[outer].host,
+                        wrapping ? outer : kNoToken, out.opening);
           if (wrapping) {
             const auto opening = out.opening;
             if (opening == kNoToken) out.opening = outer;
@@ -1162,9 +1247,12 @@ class Lowering {
         };
         for (const Symbol s : read.symbols)
           for (const auto* named : {&_cfg.opens, &_cfg.blocks, &_cfg.closes})
-            if (is_terminal(s) && std::ranges::any_of(*named, [&](std::uint16_t b) { return spelled(b, s); }))
-              throw Refused("an implied token cannot be a bracket named by indent_open, "
-                            "indent_block or indent_close");
+            if (is_terminal(s) &&
+                std::ranges::any_of(
+                    *named, [&](std::uint16_t b) { return spelled(b, s); }))
+              throw Refused(
+                  "an implied token cannot be a bracket named by indent_open, "
+                  "indent_block or indent_close");
         produce(nt, std::move(read));
         std::vector<Test> tests = co_await asked(_image.children[n.first + 1]);
         produce(nt, {}, kNone, 1);
@@ -1217,8 +1305,10 @@ class Lowering {
         terminal.doc = GrammarWord::shared_doc(terminal.doc, n.text);
         const auto group = _texts.find(terminal.text);
         if (_conditional || group == _texts.end()) co_return;
-        const auto docs = terminal.folded ? group->second.all
-            : GrammarWord::shared_doc(_exactDocs[terminal.text], group->second.folded);
+        const auto docs =
+            terminal.folded ? group->second.all
+                            : GrammarWord::shared_doc(_exactDocs[terminal.text],
+                                                      group->second.folded);
         if (!docs.empty()) co_return;
         const auto [nt, made] = auxiliary(nodes(), id);
         if (made) produce(nt, {out.back()}, marked(WriteKind::doc, n.text));
@@ -1253,9 +1343,12 @@ class Lowering {
           out = {nonterminal(nt)};
         }
         co_return;
-      case ImageKind::mark: unsupported("a mark");
-      case ImageKind::same: unsupported("an echo");
-      case ImageKind::commit: unsupported("a commit");
+      case ImageKind::mark:
+        unsupported("a mark");
+      case ImageKind::same:
+        unsupported("an echo");
+      case ImageKind::commit:
+        unsupported("a commit");
     }
   }
 
@@ -1270,9 +1363,11 @@ class Lowering {
       co_return all;
     }
     const ImageNode tested = _image.nodes[_image.children[n.first]];
-    const auto alternatives = std::span(_image.children).subspan(tested.first, tested.count);
+    const auto alternatives =
+        std::span(_image.children).subspan(tested.first, tested.count);
     if (n.kind != ImageKind::andOf || tested.kind != ImageKind::choice ||
-        std::ranges::none_of(alternatives, [&](ImageId child) { return is_gap(child); })) {
+        std::ranges::none_of(alternatives,
+                             [&](ImageId child) { return is_gap(child); })) {
       all.push_back(co_await condition(n));
       co_return all;
     }
@@ -1310,23 +1405,30 @@ class Lowering {
   // What the condition `n`, an `&e` or a `!e`, asks of the text that comes.
   Descent<Test> condition(ImageNode n) {
     Test test;
-    test.unless = n.kind == ImageKind::notOf;
-    test.elected = _image.nodes[_image.children[n.first]].kind == ImageKind::trigger;
+    // Nested lookaheads test the same input. Only their polarity composes.
+    ImageId body;
+    do {
+      test.unless ^= n.kind == ImageKind::notOf;
+      body = _image.children[n.first];
+      n = _image.nodes[body];
+    } while (n.kind == ImageKind::notOf || n.kind == ImageKind::andOf);
+    test.elected = n.kind == ImageKind::trigger;
     const bool outer = std::exchange(_conditional, true);
-    if (named(_image.children[n.first], test.ahead)) {
+    if (named(body, test.ahead)) {
       _conditional = outer;
       co_return test;
     }
     // What it reads is more than a token: a production of its own reads
     // that from where the condition stands.
-    refuse_recursion(_image.children[n.first]);
+    refuse_recursion(body);
     test.ahead.clear();
     Alternative read;
-    co_await emit(_image.children[n.first], read);
+    co_await emit(body, read);
     _conditional = outer;
     produce(_cfg.nonterminals++, std::move(read));
     _cfg.productions.back().start = true;
-    _cfg.conditions.push_back(static_cast<std::uint32_t>(_cfg.productions.size()) - 1);
+    _cfg.conditions.push_back(
+        static_cast<std::uint32_t>(_cfg.productions.size()) - 1);
     test.condition = static_cast<std::uint32_t>(_cfg.conditions.size());
     co_return test;
   }
@@ -1337,14 +1439,19 @@ class Lowering {
     // The data rules the image `id` calls, each where it is named.
     const auto calls = [&](ImageId id) {
       std::vector<std::uint32_t> out;
-      const auto expands = [](const ImageNode& n) { return n.kind != ImageKind::embed && n.kind != ImageKind::ref; };
+      const auto expands = [](const ImageNode& n) {
+        return n.kind != ImageKind::embed && n.kind != ImageKind::ref;
+      };
       walk(id, expands, [&](ImageId, const ImageNode& n) {
         if (n.kind == ImageKind::embed)
-          throw Refused("`section<G>(open, close)` is allowed in a rule, not in a condition");
+          throw Refused(
+              "`section<G>(open, close)` is allowed in a rule, not in a "
+              "condition");
         if (_image.stage(n.a).kind == ImageRuleKind::data) out.push_back(n.a);
         return true;
       });
-      if (_reads.size() < _image.rules.size()) _reads.resize(_image.rules.size(), 0);
+      if (_reads.size() < _image.rules.size())
+        _reads.resize(_image.rules.size(), 0);
       return out;
     };
     // Depth first: a rule met again on the way down calls itself.
@@ -1364,9 +1471,11 @@ class Lowering {
       const std::uint32_t rule = top.calls[top.next++];
       if (_reads[rule] == 2) continue;
       if (_reads[rule] == 1)
-        throw Refused("a condition cannot test a data rule that calls itself, directly or through "
-                      "other rules: test the terminals " + std::string(_image.rules[rule]->name) +
-                      " starts with");
+        throw Refused(
+            "a condition cannot test a data rule that calls itself, directly "
+            "or through "
+            "other rules: test the terminals " +
+            std::string(_image.rules[rule]->name) + " starts with");
       _reads[rule] = 1;
       path.push_back({rule, calls(body_of(rule))});
     }
@@ -1388,14 +1497,18 @@ class Lowering {
       case ImageKind::seq: {
         all.emplace_back();
         for (std::uint32_t i = 0; i < n.count; ++i) {
-          const std::vector<Test> more = co_await asked(_image.children[n.first + i]);
+          const std::vector<Test> more =
+              co_await asked(_image.children[n.first + i]);
           std::vector<Test> both;
           for (const Test& a : all)
             for (const Test& b : more) {
               // Two tests of the token, or two of the gap, are not one test.
               if ((a.gap != Test::Gap::any && b.gap != Test::Gap::any) ||
-                  ((!a.ahead.empty() || a.condition != 0) && (!b.ahead.empty() || b.condition != 0)))
-                unsupported("a condition of an implied token that asks two things of one text");
+                  ((!a.ahead.empty() || a.condition != 0) &&
+                   (!b.ahead.empty() || b.condition != 0)))
+                unsupported(
+                    "a condition of an implied token that asks two things of "
+                    "one text");
               Test joined = a.gap != Test::Gap::any ? a : b;
               const Test& token = !a.ahead.empty() || a.condition != 0 ? a : b;
               joined.ahead = token.ahead;
@@ -1442,7 +1555,8 @@ class Lowering {
     if (n.kind == ImageKind::gapHas && (n.flags & kGapLine) != 0) {
       test.gap = Test::Gap::line;
     } else if (n.kind == ImageKind::gapIs &&
-               _image.nodes[_image.children[n.first]].kind == ImageKind::epsilon) {
+               _image.nodes[_image.children[n.first]].kind ==
+                   ImageKind::epsilon) {
       test.gap = Test::Gap::empty;
     } else {
       test.gap = n.kind == ImageKind::gapHas ? Test::Gap::has : Test::Gap::is;
@@ -1468,7 +1582,9 @@ class Lowering {
     } else {
       _cfg.nonterminals += all + 1;
     }
-    const auto part = [&](std::uint32_t i) { return _image.children[n.first + i]; };
+    const auto part = [&](std::uint32_t i) {
+      return _image.children[n.first + i];
+    };
     std::uint32_t optional = 0;
     for (std::uint32_t i = 0; i < n.count; ++i) {
       const auto& item = _image.nodes[part(i)];
@@ -1479,7 +1595,8 @@ class Lowering {
     bool carriesOuter = false;
     if (prefix) {
       produce(start, std::move(out));
-      carriesOuter = _cfg.productions.back().prefixTurn != Production::PrefixTurn::none;
+      carriesOuter =
+          _cfg.productions.back().prefixTurn != Production::PrefixTurn::none;
       slot(_prefixes, start) = _fold = start;
       out = {nonterminal(end)};
     }
@@ -1506,7 +1623,8 @@ class Lowering {
         }
         const std::uint32_t then = done | 1u << i;
         if (!prefix && then != all) put(alt, nonterminal(start + then));
-        produce(start + (prefix ? then : done), std::move(alt), kNone, prefix ? 0 : i);
+        produce(start + (prefix ? then : done), std::move(alt), kNone,
+                prefix ? 0 : i);
       }
       if ((~done & all & ~optional) == 0) {
         if (prefix)
@@ -1527,18 +1645,22 @@ class Lowering {
       const ImageNode n = _image.nodes[id];
       if (expands(n)) {
         if (n.count && _expanded.first(id))
-          for (std::uint32_t i = 0; i < n.count; ++i) open.push_back(_image.children[n.first + i]);
-      } else if (!leaf(id, n)) return false;
+          for (std::uint32_t i = 0; i < n.count; ++i)
+            open.push_back(_image.children[n.first + i]);
+      } else if (!leaf(id, n))
+        return false;
       if (open.empty()) return true;
       id = open.back();
       open.pop_back();
     }
   }
 
-  // The distinct terminals a condition names, ascending, when it tests one token.
+  // The distinct terminals a condition names, ascending, when it tests one
+  // token.
   bool named(ImageId id, std::vector<std::uint16_t>& out) {
     const auto expands = [](const ImageNode& n) {
-      return n.kind == ImageKind::choice || n.kind == ImageKind::doc || n.kind == ImageKind::trigger ||
+      return n.kind == ImageKind::choice || n.kind == ImageKind::doc ||
+             n.kind == ImageKind::trigger ||
              (n.kind == ImageKind::seq && n.count == 1);
     };
     const auto terminal = [&](ImageId at, const ImageNode& n) {
@@ -1555,7 +1677,8 @@ class Lowering {
           break;
         case ImageKind::indent:
         case ImageKind::dedent:
-          out.push_back(static_cast<std::uint16_t>(unread(indentation(n.kind == ImageKind::indent))));
+          out.push_back(static_cast<std::uint16_t>(
+              unread(indentation(n.kind == ImageKind::indent))));
           break;
         case ImageKind::ref: {
           const Symbol s = rule_symbol(n.a);
@@ -1616,7 +1739,8 @@ class Lowering {
     Alternative own;
     std::uint32_t at = 0;
     for (; at < count && !wraps(part(at)); ++at) co_await emit(part(at), own);
-    produce(nt, std::move(own), made.kind == ImageKind::nest ? marked(WriteKind::nestBody) : entry);
+    produce(nt, std::move(own),
+            made.kind == ImageKind::nest ? marked(WriteKind::nestBody) : entry);
     put(out, nonterminal(nt));
     if (made.kind == ImageKind::nest) {
       const std::uint32_t whole = _cfg.nonterminals++;
@@ -1665,7 +1789,8 @@ class Lowering {
         q.rank = next;
         ++at;
       }
-      if (q.prefixTurn != Production::PrefixTurn::none) next = std::max(next, q.rank + 1);
+      if (q.prefixTurn != Production::PrefixTurn::none)
+        next = std::max(next, q.rank + 1);
     }
     _fold = outer;
   }
@@ -1675,7 +1800,8 @@ class Lowering {
   std::uint32_t rank_branch(std::size_t from, std::uint32_t base) {
     std::uint32_t next = base;
     for (auto p = from; p < _cfg.productions.size(); ++p)
-      if (Production& q = _cfg.productions[p]; q.prefixTurn != Production::PrefixTurn::none) {
+      if (Production& q = _cfg.productions[p];
+          q.prefixTurn != Production::PrefixTurn::none) {
         q.rank += base;
         next = std::max(next, q.rank + 1);
       }
@@ -1700,7 +1826,8 @@ class Lowering {
 
   // A directive stands over what it wraps: a nonterminal of its own reads
   // that, and its record applies the directive.
-  Descent<void> over(ImageId id, ImageId payload, std::uint32_t entry, Alternative& out) {
+  Descent<void> over(ImageId id, ImageId payload, std::uint32_t entry,
+                     Alternative& out) {
     const auto [nt, made] = auxiliary(nodes(), id);
     if (made) co_await alternatives(payload, nt, entry, {});
     put(out, nonterminal(nt));
@@ -1753,10 +1880,16 @@ class Lowering {
   // The published actions, by the address the image names each with; the
   // actions that carry a use's text, by that text.
   std::unordered_map<const void*, std::uint16_t> _action;
-  std::map<std::tuple<WriteKind, std::string_view, std::uint16_t>, std::uint16_t> _marks;
-  // Folded uses can match every spelling in their group; exact uses match only their own.
-  struct Texts { std::string_view all, folded; };
-  std::unordered_map<std::string_view, Texts, decltype(&foldedHash), decltype(&foldedEqual)>
+  std::map<std::tuple<WriteKind, std::string_view, std::uint16_t>,
+           std::uint16_t>
+      _marks;
+  // Folded uses can match every spelling in their group; exact uses match only
+  // their own.
+  struct Texts {
+    std::string_view all, folded;
+  };
+  std::unordered_map<std::string_view, Texts, decltype(&foldedHash),
+                     decltype(&foldedEqual)>
       _texts{0, foldedHash, foldedEqual};
   std::unordered_map<std::string_view, std::string_view> _exactDocs;
   // By image rule, the terminals whose text a conversion to an enum reads.
@@ -1766,6 +1899,7 @@ class Lowering {
   // Terminals are kept in scope 0 alone.
   struct Scope {
     std::vector<Symbol> rules, nodes, conditionalRules, conditionalNodes;
+    std::uint32_t hosts = 0;
   };
   // A symbol that reads nothing, one per use: what may follow it is its use's.
   Symbol empty() {
@@ -1774,20 +1908,29 @@ class Lowering {
     return made;
   }
   Scope& scope() { return _scopes[_region]; }
-  std::vector<Symbol>& nodes() { return _conditional ? scope().conditionalNodes : scope().nodes; }
+  std::vector<Symbol>& nodes() {
+    return _conditional ? scope().conditionalNodes : scope().nodes;
+  }
   // How a region reads its gaps.
-  static auto reading(const Region& r) { return std::tie(r.ignored, r.hidden, r.end, r.grammar); }
+  static auto reading(const Region& r) {
+    return std::tie(r.ignored, r.hidden, r.end, r.grammar);
+  }
   // The scope of the given trivia rules in the scope under way, or in a section
   // of `grammar` that ends at `end`, made where new. One that wraps a nest is
   // `around` where it reads alike, else kept apart from it and from `opening`.
-  std::uint16_t region_of(const ImageTrivia& trivia, std::uint16_t end, std::uint32_t grammar,
-                          std::uint16_t around = kNoToken, std::uint16_t opening = kNoToken) {
+  std::uint16_t region_of(const ImageTrivia& trivia, std::uint16_t end,
+                          std::uint32_t grammar, std::uint16_t host,
+                          std::uint16_t around = kNoToken,
+                          std::uint16_t opening = kNoToken) {
     Region region;
     region.end = end;
     region.grammar = grammar;
-    const auto listed = [&](ImageRules rules, Trivia role, std::vector<std::uint16_t>& out) {
+    region.host = host;
+    const auto listed = [&](ImageRules rules, Trivia role,
+                            std::vector<std::uint16_t>& out) {
       out.reserve(rules.size());
-      for (auto rule : rules) out.push_back(twin(terminal_of(_image.rule(*rule)), role));
+      for (auto rule : rules)
+        out.push_back(twin(terminal_of(_image.rule(*rule)), role));
       sort_unique(out);
     };
     listed(trivia.ignored, Trivia::ignored, region.ignored);
@@ -1795,15 +1938,33 @@ class Lowering {
     if (around != kNoToken) {
       if (reading(region) == reading(_cfg.regions[around])) return around;
       region.apart = static_cast<std::uint16_t>(*_readings.find(around));
-      if (opening != kNoToken && region == _cfg.regions[opening]) region.apart = opening;
+      if (opening != kNoToken && region == _cfg.regions[opening])
+        region.apart = opening;
     }
     const auto index = _cfg.regions.size();
     _cfg.regions.push_back(std::move(region));
     const auto [known, fresh] = _regionIds.insert(index);
-    if (fresh && index == kNoToken) throw Refused("the grammar has too many trivia scopes");
+    if (fresh && index == kNoToken)
+      throw Refused("the grammar has too many trivia scopes");
     if (fresh) {
       _scopes.resize(_cfg.regions.size());
-      _readings.insert(index);
+      const auto key = *_readings.insert(index).first;
+      // Share the host's set of readings, copying only the path for this 16-bit
+      // key.
+      if (host != kNoToken) {
+        auto prior = _scopes[host].hosts;
+        _scopes.back().hosts = static_cast<std::uint32_t>(_hosts.size());
+        for (unsigned bit = 0; bit < 16; ++bit) {
+          _hosts.push_back(_hosts[prior]);
+          auto& link = _hosts.back()[(key >> bit) & 1];
+          prior =
+              std::exchange(link, static_cast<std::uint32_t>(_hosts.size()));
+        }
+        if (prior)
+          throw Refused(
+              "a recursive chain of sections needs a closing token without "
+              "lookahead");
+      }
     } else {
       _cfg.regions.pop_back();
     }
@@ -1812,15 +1973,20 @@ class Lowering {
 
   struct RegionOrder {
     const std::vector<Region>& regions;
-    bool operator()(std::size_t a, std::size_t b) const { return regions[a] < regions[b]; }
+    bool operator()(std::size_t a, std::size_t b) const {
+      return regions[a] < regions[b];
+    }
   };
   std::set<std::size_t, RegionOrder> _regionIds{RegionOrder{_cfg.regions}};
   // The first region of each reading.
   struct ReadingOrder {
     const std::vector<Region>& regions;
-    bool operator()(std::size_t a, std::size_t b) const { return reading(regions[a]) < reading(regions[b]); }
+    bool operator()(std::size_t a, std::size_t b) const {
+      return reading(regions[a]) < reading(regions[b]);
+    }
   };
   std::set<std::size_t, ReadingOrder> _readings{ReadingOrder{_cfg.regions}};
+  std::vector<std::array<std::uint32_t, 2>> _hosts{{}};
   std::vector<Scope> _scopes = std::vector<Scope>(1);
   // Per terminal and role, its twin.
   std::map<std::pair<std::uint16_t, Trivia>, std::uint16_t> _twins;

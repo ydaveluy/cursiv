@@ -17,8 +17,11 @@
 
 namespace cursiv::engine {
 
-// A mark's bytes: not begun, begun and not ended, or both.
+inline constexpr std::uint32_t kMatchEntry = kNoToken - 1;
+inline constexpr std::uint32_t kMatchState = kNoToken - 2;
 inline constexpr TextOffset kNoMark = ~TextOffset{0};
+
+// A mark's bytes: not begun, begun and not ended, or both.
 struct MatchMark {
   TextOffset begin = kNoMark;
   TextOffset end = kNoMark;
@@ -54,29 +57,31 @@ class Matching {
   // not to hold: a search keeps what it finds unless that lies below it.
   std::size_t assumed = 0;
 
-  // An exact-span search needs one specified end of its root, even if a longer one exists.
+  // An exact-span search needs one specified end of its root, even if a longer
+  // one exists.
   static constexpr std::uint32_t kExactRoot = ~std::uint32_t{0};
-  void start(Machine& machine, const MatchThread& first, bool any, TextOffset wanted = kNoMark) {
+  void start(Machine& machine, const MatchThread& first, bool any,
+             TextOffset wanted = kNoMark) {
     _machine = &machine;
     _endReads = machine.endReads;
     _any = any;
     _wanted = wanted;
     _furthest = kNoMark;
-    _made = 0;
     _jumped = false;
     _todo.clear();
-    _seen.clear();
-    _calls.resize(1);
-    _calls.front().called = {first.entry, first.at};
+    if (_made == kUnchecked) _seen.clear();
+    _made = 1;
+    _calls.front().called.at = first.at;
     _calls.front().assumes = false;
-    _callOf.clear();
-    _callers.clear();
-    _pending.clear();
+    if (_calls.size() > 1) {
+      _calls.resize(1);
+      _callOf.clear();
+      _callers.clear();
+      _pending.clear();
+    }
     _passed.clear();
     asked.clear();
     assumed = std::numeric_limits<std::size_t>::max();
-    _alone.state = 0;
-    go(first);
   }
   // Where one thread stopped reading an entry alone: the state a search
   // reads on from at `at`, its furthest end so far, and whether a scanner
@@ -87,18 +92,15 @@ class Matching {
     TextOffset furthest;
     bool jumped;
   };
-  // Its first thread reads on from where it `stopped` alone, the text's end
-  // watched since `endReads`.
-  void read_on(const Alone& stopped, std::uint64_t endReads) {
-    _alone = stopped;
-    _furthest = stopped.furthest;
-    _jumped = stopped.jumped;
-    _endReads = endReads;
-  }
   // Whether a thread waits, no condition waits for its answer, and more may
   // be found.
-  [[nodiscard]] bool runs() const { return !_todo.empty() && asked.empty() && !(_any && found()); }
-  [[nodiscard]] bool done() const { return (_any && found()) || (_todo.empty() && asked.empty()); }
+  [[nodiscard]] bool runs() const {
+    return !_todo.empty() && asked.empty() && !(_any && found());
+  }
+  [[nodiscard]] bool done() const {
+    return (_any && found()) ||
+           (_todo.empty() && asked.empty() && _pending.empty());
+  }
   [[nodiscard]] bool found() const { return _furthest != kNoMark; }
   [[nodiscard]] TextOffset furthest() const { return _furthest; }
 
@@ -107,7 +109,6 @@ class Matching {
     if ((_steps += steps) >= 0x400) charge();
   }
   MatchThread take() {
-    watch();
     const MatchThread th = _todo.back();
     _todo.pop_back();
     return th;
@@ -118,14 +119,15 @@ class Matching {
     } else {
       if (!_seen.try_emplace(next, {}).second) return;
       if (next.call == 0 && next.marks == decltype(next.marks){}) {
-        const auto key = stretch_place(kUnmatched, next.entry, next.at);
-        if (_machine->unmatched(key)) return;
+        const auto key = stretch_place(kMatchEntry, next.entry, next.at);
+        if (_machine->matched(key, false)) return;
         _passed.push_back(key);
       }
     }
     _todo.push_back(next);
   }
-  // A scanner can end beyond a DFA checkpoint that cannot reach that end itself.
+  // A scanner can end beyond a DFA checkpoint that cannot reach that end
+  // itself.
   void end(std::uint32_t call, TextOffset at, bool jumped = false) {
     if (jumped) _jumped = true;
     if (call != 0) return ended(call, at, at);
@@ -145,24 +147,25 @@ class Matching {
   // past one byte of `suffix` after it where given.
   void call(Machine& m, std::uint32_t callee, const MatchThread& then,
             const std::uint64_t* suffix = nullptr);
-  bool propagate(Machine& m);
-  // Takes the steps of its threads until none runs.
-  void run(Machine& m);
+  void propagate(Machine& m);
+  void step(Machine& m, const MatchThread& th, const Alone* stopped = nullptr);
   // The furthest end of `entry` at `begin`, null for none, where one thread
   // reads it within its first stride and only ends: false where a search
   // must read on from where it `stopped`.
-  [[nodiscard]] static bool alone(Machine& m, std::uint32_t entry, const char* begin,
-                                  const char*& found, Alone& stopped);
+  [[nodiscard]] static bool alone(Machine& m, std::uint32_t entry,
+                                  const char* begin, const char*& found,
+                                  Alone& stopped);
   // The place past `p` where a thread stops to be watched and weighed: a
   // stride of the text on.
   [[nodiscard]] static const char* stride(const Machine& m, const char* p) {
-    return p + std::min(m.mark - p, kQuietSpan - ((p - m.src) & (kQuietSpan - 1)));
+    return p +
+           std::min(m.mark - p, kQuietSpan - ((p - m.src) & (kQuietSpan - 1)));
   }
   // At a stride, charges the bytes from `from` to the stride's end and reuses
   // a known suffix for a markless thread. Called rules need every end. The
   // root needs only the furthest one.
-  bool passes(Machine& m, const MatchThread& th, std::uint32_t state, const char* p,
-              const char*& from, const char*& limit) {
+  bool passes(Machine& m, const MatchThread& th, std::uint32_t state,
+              const char* p, const char*& from, const char*& limit) {
     if (p >= m.mark) m.watch(p);
     if (limit > from) watch(static_cast<std::uint32_t>(limit - from));
     from = p;
@@ -170,10 +173,8 @@ class Matching {
     if (th.marks != decltype(th.marks){}) return true;
     const auto at = static_cast<TextOffset>(p - m.src);
     const auto key = stretch_place(kMatchState, state, at);
-    const auto it = m.stretches.find(key);
-    if (it != m.stretches.end() && (it->second.end == at || th.call == 0)) {
-      m.recall(it->second);
-      if (it->second.end != at) end(0, it->second.end);
+    if (const auto* known = m.matched(key, th.call == 0)) {
+      if (known->end != kNoMark) end(0, known->end);
       return false;
     }
     if (th.call == 0) _passed.push_back(key);
@@ -189,8 +190,7 @@ class Matching {
 
  private:
   static constexpr std::uint32_t kNoLink = ~std::uint32_t{0};
-  // The threads a search reads as they come, and their runs whole, before it
-  // reads each once and their runs through the known runs.
+  // The first threads run without consulting the set of visited threads.
   static constexpr std::uint32_t kUnchecked = 32;
   using Ranges = std::map<TextOffset, TextOffset>;
   struct Call {
@@ -212,14 +212,12 @@ class Matching {
   void charge();
   template <class Each>
   void add(Ranges& ranges, TextOffset first, TextOffset last, Each each);
-  // Whether the test of end `x` holds at `p`.
-  [[nodiscard]] static bool holds(Machine& m, const MatchEnd& x, const char* p);
   // The bytes the scanner of exit `e` reads from `at`: none where it refuses.
-  [[nodiscard]] static std::size_t scanned(Machine& m, const MatchTables& a, const MatchExit& e,
-                                           const char* at);
+  [[nodiscard]] static std::size_t scanned(Machine& m, const MatchTables& a,
+                                           const MatchExit& e, const char* at);
   // Thread `th` takes exit `e` at `at`.
-  void leave(Machine& m, const MatchTables& a, const MatchThread& th, const MatchExit& e,
-             TextOffset at);
+  void leave(Machine& m, const MatchTables& a, const MatchThread& th,
+             const MatchExit& e, TextOffset at);
   void ended(std::uint32_t call, TextOffset first, TextOffset last);
   void resume(std::uint32_t caller, TextOffset first, TextOffset last);
 
@@ -250,7 +248,8 @@ class Matching {
     }
 
    private:
-    static_assert(std::has_unique_object_representations_v<Key> && sizeof(Key) % 4 == 0);
+    static_assert(std::has_unique_object_representations_v<Key> &&
+                  sizeof(Key) % 4 == 0);
     struct Slot {
       Key key{};
       [[no_unique_address]] Value value{};
@@ -273,7 +272,8 @@ class Matching {
       }
     }
     void grow() {
-      const auto held = std::exchange(_slots, std::vector<Slot>(2 * _slots.size()));
+      const auto held =
+          std::exchange(_slots, std::vector<Slot>(2 * _slots.size()));
       for (const Slot& slot : held)
         if (slot.stamp == _stamp) place(slot.key) = slot;
     }
@@ -281,7 +281,6 @@ class Matching {
     std::uint32_t _stamp = 1;
     std::size_t _size = 0;
   };
-
 
   Machine* _machine = nullptr;
   std::uint64_t _endReads = 0;
@@ -292,12 +291,10 @@ class Matching {
   std::uint32_t _made = 0;
   // Whether a scanner's end was found.
   bool _jumped = false;
-  // Where its first thread stopped reading alone, until that thread is taken.
-  Alone _alone{};
   std::uint32_t _steps = 0;
   std::vector<MatchThread> _todo;
   Table<MatchThread, Seen> _seen;
-  std::vector<Call> _calls;
+  std::vector<Call> _calls{1};
   Table<Place, std::uint32_t> _callOf;
   std::vector<Caller> _callers;
   std::vector<std::uint32_t> _pending;

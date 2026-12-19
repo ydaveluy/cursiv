@@ -2,9 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
-#include <limits>
 #include <memory>
-#include <new>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -15,49 +13,10 @@
 
 namespace cursiv {
 
-std::string_view ParseResult::Tree::keepText(std::span<const std::string_view> parts, Joined* last) const {
-  std::size_t size = 0, prefix = 0;
-  auto middle = parts.size();
-  for (std::size_t i = 0; i < parts.size(); ++i) {
-    const auto part = parts[i];
-    if (part.size() > std::numeric_limits<std::size_t>::max() - size) throw std::bad_alloc();
-    if (last && !part.empty() && part.data() == last->text.data() && part.size() == last->text.size()) {
-      middle = i;
-      prefix = size;
-    }
-    size += part.size();
-  }
-  const auto copy = [](char* dest, std::span<const std::string_view> from) {
-    for (const auto part : from) {
-      if (!part.empty()) std::char_traits<char>::copy(dest, part.data(), part.size());
-      dest += part.size();
-    }
-  };
-  std::size_t spare = 0;
-  if (last != nullptr && middle < parts.size()) {
-    const auto suffix = size - prefix - last->text.size();
-    const auto storage = last->storage;
-    const auto left = static_cast<std::size_t>(last->text.data() - storage.data());
-    if (prefix <= left && suffix <= storage.size() - left - last->text.size()) {
-      char* const begin = storage.data() + left - prefix;
-      copy(begin, parts.first(middle));
-      copy(begin + prefix + last->text.size(), parts.subspan(middle + 1));
-      return last->text = {begin, size};
-    }
-    if (size <= std::numeric_limits<std::size_t>::max() / 2) spare = size;
-  }
-  const auto capacity = std::max<std::size_t>(1, size + spare);
-  char* const storage = static_cast<char*>(cst._pool->allocate(capacity, alignof(char)));
-  char* const begin = storage + spare / 2;
-  copy(begin, parts);
-  const std::string_view text(begin, size);
-  if (last) *last = {{storage, capacity}, text};
-  return text;
-}
-
 ParseResult::ParseResult() : ParseResult(Cst()) {}
 
-ParseResult::ParseResult(Cst&& tree) : _tree(std::make_unique<Tree>(std::move(tree))) {}
+ParseResult::ParseResult(Cst&& tree)
+    : _tree(std::make_unique<Tree>(std::move(tree))) {}
 
 // Hand-written so the source reports itself empty, as an assignment leaves it:
 // `= default` would keep `value` over a tree it gave away.
@@ -77,10 +36,10 @@ void ParseResult::destroyNodes() noexcept {
 ParseResult& ParseResult::operator=(ParseResult&& src) noexcept {
   if (this == &src) return *this;
   destroyNodes();
+  references = std::move(src.references);
   _tree = std::move(src._tree);
   _grammarOwner = std::move(src._grammarOwner);
   value = src.value;
-  references = std::move(src.references);
   diagnostics = std::move(src.diagnostics);
   error = src.error;
   accepted = src.accepted;
@@ -107,7 +66,8 @@ void ParseResult::bindGrammar(std::shared_ptr<const Grammar> grammar) noexcept {
 // The tree takes the text first: its nodes point into it.
 void ParseResult::bindTranslation(
     std::string_view document, std::unique_ptr<SourceTranslation> translation) {
-  assert(_tree->cst.translation() == nullptr && "a result binds one translation");
+  assert(_tree->cst.translation() == nullptr &&
+         "a result binds one translation");
   const SourceTranslation& bound = *translation;
   CstBuilder(_tree->cst).bindTranslation(document, std::move(translation));
   bound.toDocument(std::span(diagnostics));

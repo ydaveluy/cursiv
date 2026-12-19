@@ -7,8 +7,8 @@
 #include <string>
 #include <vector>
 
-#include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/content/TextDocumentContentProvider.hpp"
+#include "cursiv/services/SharedCoreServices.hpp"
 
 // Serves a virtual document the store holds, by URI and for the declared
 // schemes; what the store does not hold does not exist.

@@ -7,18 +7,19 @@
 #include <type_traits>
 #include <utility>
 
-#include "cursiv/grammar/ExprShape.hpp"
 #include "cursiv/engine/grammar/Distribute.hpp"
 #include "cursiv/engine/grammar/InfixOp.hpp"
-#include "cursiv/engine/grammar/Row.hpp"
 #include "cursiv/engine/grammar/LowerDesc.hpp"
+#include "cursiv/engine/grammar/Row.hpp"
+#include "cursiv/grammar/ExprShape.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
 #include "cursiv/grammar/expr.hpp"
 #include "cursiv/utils/typelist.hpp"
 
 namespace cursiv::engine {
 
-template <class St, class E, class Children = typename detail::ExprShape<E>::children>
+template <class St, class E,
+          class Children = typename detail::ExprShape<E>::children>
 struct RowsOf;
 template <class St, class E>
 using rows_of_t = typename RowsOf<St, E>::type;
@@ -27,8 +28,8 @@ struct RowsOf<St, E, TypeList<Ks...>> : detail::tl_cat<rows_of_t<St, Ks>...> {};
 template <class St, class D, class E>
   requires detail::is_directive<D>
 struct RowsOf<St, D, TypeList<E>>
-    : detail::tl_cat<TypeList<typename directive_row<St, D>::type>, rows_of_t<St, E>> {
-};
+    : detail::tl_cat<TypeList<typename directive_row<St, D>::type>,
+                     rows_of_t<St, E>> {};
 
 // What turns a span into a value, named by the rule that owns it: two rules
 // returning one type may declare two converters.
@@ -49,31 +50,36 @@ using body_rows_t =
 template <class RR>
 using close_row_t = Row<WriteKind::close, detail::rule_type_t<RR>>;
 template <class RR>
-using close_rows_t =
-    std::conditional_t<detail::is_node_rule<RR>, TypeList<close_row_t<RR>>, TypeList<>>;
+using close_rows_t = std::conditional_t<detail::is_node_rule<RR>,
+                                        TypeList<close_row_t<RR>>, TypeList<>>;
 
 template <class S, class R,
           bool Infix = detail::is_infix_rule<typename S::template rule<R>>>
 struct RuleRows {
   using type =
       detail::tl_cat_t<typename ConvertOf<typename S::template rule<R>>::type,
-               close_rows_t<typename S::template rule<R>>, body_rows_t<S, R>>;
+                       close_rows_t<typename S::template rule<R>>,
+                       body_rows_t<S, R>>;
 };
 // A binary operator writes the value of its own source.
 template <class S, class T, class Ops>
 struct op_rows;
 template <class S, class T, class... Ops>
 struct op_rows<S, T, TypeList<Ops...>> {
-  using type = TypeList<owned_row<T::op_pointer, infix_src<S, Ops, T::op_pointer>>...>;
+  using type =
+      TypeList<owned_row<T::op_pointer, infix_src<S, Ops, T::op_pointer>>...>;
 };
 // A prefix or postfix level builds its own node and writes its own members.
 template <class S, class T, class L, bool Unary = detail::is_unary_level<L>>
-struct level_rows : op_rows<S, T, typename detail::alts_list<typename L::op_expr>::type> {};
+struct level_rows
+    : op_rows<S, T, typename detail::alts_list<typename L::op_expr>::type> {};
 template <class S, class T, class L>
 struct level_rows<S, T, L, true> {
   using type = detail::tl_cat_t<
-      TypeList<Row<WriteKind::climb, typename L::node_type>, owned_row<L::operand_pointer>>,
-      typename op_rows<S, L, typename detail::alts_list<typename L::op_expr>::type>::type>;
+      TypeList<Row<WriteKind::climb, typename L::node_type>,
+               owned_row<L::operand_pointer>>,
+      typename op_rows<
+          S, L, typename detail::alts_list<typename L::op_expr>::type>::type>;
 };
 template <class S, class T, class Lvls = typename T::levels>
 struct infix_level_rows;
@@ -84,10 +90,11 @@ struct infix_level_rows<S, T, detail::Levels<Ls...>>
 template <class S, class R>
 struct RuleRows<S, R, true> {
   using T = typename S::template rule<R>;
-  using type = detail::tl_cat_t<TypeList<Row<WriteKind::climb, typename T::node_type>,
-                                 owned_row<T::left_pointer>>,
-                        typename infix_level_rows<S, T>::type,
-                        TypeList<owned_row<T::right_pointer>>>;
+  using type =
+      detail::tl_cat_t<TypeList<Row<WriteKind::climb, typename T::node_type>,
+                                owned_row<T::left_pointer>>,
+                       typename infix_level_rows<S, T>::type,
+                       TypeList<owned_row<T::right_pointer>>>;
 };
 
 template <class S, class Rules>

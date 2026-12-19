@@ -24,8 +24,8 @@
 #include "cursiv/grammar/expr.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstBuilder.hpp"
-#include "grammars/AsiGrammar.hpp"
 #include "fuzz/InfixEntryGrammar.hpp"
+#include "grammars/AsiGrammar.hpp"
 #include "infixentry/generated/InfixEntryG/Module.hpp"
 
 // A run the end of the text also closes is spelled with its closers alone.
@@ -34,17 +34,26 @@ using ClosedBy =
     typename cursiv::fuzzer::detail::closed_by<std::remove_cvref_t<E>>::type;
 template <class E>
 using Plain = std::remove_cvref_t<E>;
-using ScopedKeyword = cursiv::detail::scoped_t<
-    finfix::InfixEntryG, Plain<decltype(finfix::InfixEntryG::kw<"if">)>>;
-static_assert(cursiv::fuzzer::detail::model::text_of<ScopedKeyword>::value == "if");
+using ScopedKeyword =
+    cursiv::detail::scoped_t<finfix::InfixEntryG,
+                             Plain<decltype(finfix::InfixEntryG::kw<"if">)>>;
+static_assert(cursiv::fuzzer::detail::model::text_of<ScopedKeyword>::value ==
+              "if");
 using FuzzGrammar = finfix::InfixEntryG;
-using Nested = decltype(FuzzGrammar::nest<finfix::ast::Bin, &finfix::ast::Bin::left>(FuzzGrammar::lit<"+">));
-static_assert(cursiv::fuzzer::detail::text_entry<FuzzGrammar, Nested>() == nullptr);
-static_assert(cursiv::fuzzer::detail::model::kind_of<decltype(FuzzGrammar::indent)>() ==
+using Nested =
+    decltype(FuzzGrammar::nest<finfix::ast::Bin, &finfix::ast::Bin::left>(
+        FuzzGrammar::lit<"+">));
+static_assert(cursiv::fuzzer::detail::text_entry<FuzzGrammar, Nested>() ==
+              nullptr);
+static_assert(
+    cursiv::fuzzer::detail::model::kind_of<decltype(FuzzGrammar::indent)>() ==
+    cursiv::fuzzer::detail::ElementKind::layout);
+static_assert(cursiv::fuzzer::detail::model::kind_of<
+                  FuzzGrammar::terminal<FuzzGrammar::dedent>>() ==
               cursiv::fuzzer::detail::ElementKind::layout);
-static_assert(cursiv::fuzzer::detail::model::kind_of<FuzzGrammar::terminal<FuzzGrammar::dedent>>() ==
-              cursiv::fuzzer::detail::ElementKind::layout);
-static_assert(cursiv::fuzzer::detail::Spell<finfix::InfixEntryG, ScopedKeyword, 0>::min == 2);
+static_assert(
+    cursiv::fuzzer::detail::Spell<finfix::InfixEntryG, ScopedKeyword, 0>::min ==
+    2);
 static_assert(std::is_same_v<ClosedBy<decltype(cursiv::GrammarSpec::lit<"*/"> |
                                                cursiv::GrammarSpec::eof)>,
                              Plain<decltype(cursiv::GrammarSpec::lit<"*/">)>>);
@@ -68,28 +77,30 @@ void trees_compare_at_any_depth(const cursiv::Parser& parser,
       reflection, cursiv::fuzzer::detail::kActions<finfix::InfixEntryG>};
   std::string text = "1";
   for (int i = 0; i < 100000; ++i) text += "+1";
-  const auto a = parser.parse(text);
-  const auto b = parser.parse(text);
+  const auto a = parser.parse(text, cursiv::kNoCancel);
+  const auto b = parser.parse(text, cursiv::kNoCancel);
   CHECK(a.value != nullptr && b.value != nullptr);
   CHECK(compare.run(*a.value, *b.value).equal);
 
-  const auto left = parser.parse("1+2+3");
-  const auto right = parser.parse("1+9+3");
+  const auto left = parser.parse("1+2+3", cursiv::kNoCancel);
+  const auto right = parser.parse("1+9+3", cursiv::kNoCancel);
   const auto apart = compare.run(*left.value, *right.value);
   CHECK(!apart.equal && apart.where == "/left/right/text");
   CHECK(apart.want == "text=2" && apart.got == "text=9");
-  const auto word = parser.parse("1+2+\"a\"\"b\"");
+  const auto word = parser.parse("1+2+\"a\"\"b\"", cursiv::kNoCancel);
   const auto other = compare.run(*left.value, *word.value);
   CHECK(!other.equal && other.where == "/right");
 
   // An optional member left empty differs from one that holds a value, even
   // one no reader can show.
-  const auto bare = parser.parse("held $a");
-  const auto filled = parser.parse("held $a $b");
+  const auto bare = parser.parse("held $a", cursiv::kNoCancel);
+  const auto filled = parser.parse("held $a $b", cursiv::kNoCancel);
   CHECK(bare.value != nullptr && filled.value != nullptr);
   const auto held = compare.run(*bare.value, *filled.value);
   CHECK(!held.equal && held.where == "/first");
-  CHECK(compare.run(*bare.value, *parser.parse("held $b").value).equal);
+  CHECK(compare
+            .run(*bare.value, *parser.parse("held $b", cursiv::kNoCancel).value)
+            .equal);
 }
 
 // Each child's subtree stays inside its parent's: a parent one record too
@@ -249,14 +260,15 @@ struct SpacedPrefix : SharedPrefix {
 };
 struct VisibleSpace : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
-  struct Root : rule<create<Doc>(lit<"["> + tight(option(ref<WS>) + lit<"x"> + lit<"]">))> {};
+  struct Root : rule<create<Doc>(lit<"["> + tight(option(ref<WS>) + lit<"x"> +
+                                                  lit<"]">))> {};
   using entry = Root;
   using ignored = WS;
 };
 struct Adjacent : cursiv::GrammarSpec {
   struct WS : terminal<lit<" ">> {};
-  struct Root : rule<create<Doc>(lit<"("> + gap::none + cr<"a-z"> +
-                                 gap::none + any + lit<")"> + lit<";">)> {};
+  struct Root : rule<create<Doc>(lit<"("> + gap::none + cr<"a-z"> + gap::none +
+                                 any + lit<")"> + lit<";">)> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -319,8 +331,8 @@ struct Brackets : cursiv::GrammarSpec {
   static constexpr auto indent_block = lit<"{">;
   static constexpr auto indent_close = lit<"}"> | lit<")">;
   static constexpr auto item = ref<Line> | lit<"x">;
-  struct Root : rule<create<Doc>(ref<Open> + item + lit<"{"> + item +
-                                 lit<"}"> + item + lit<")"> + item)> {};
+  struct Root : rule<create<Doc>(ref<Open> + item + lit<"{"> + item + lit<"}"> +
+                                 item + lit<")"> + item)> {};
   using entry = Root;
 };
 struct ForcedLine : Brackets {
@@ -376,7 +388,7 @@ void a_literal_guard_holds_after_its_text() {
   CHECK(spelled(cursiv::GrammarSpec::kw<"["> + cursiv::GrammarSpec::cr<"0~">) ==
         "[0");
   CHECK(spelled(G::lit<"a", !G::lit<"b">> + G::cr<"b-c">) == "ac");
-  CHECK(spelled(!(G::ikw<"IF"> | G::lit<"j">) + G::cr<"i-k">) == "k");
+  CHECK(spelled(!(G::ikw<"IF"> | G::lit<"j">)+G::cr<"i-k">) == "k");
   CHECK(spelled<G>(
             cursiv::GrammarSpec::lit<"a", !cursiv::GrammarSpec::ref<G::NUM>> +
             cursiv::GrammarSpec::cr<"b">) == std::nullopt);
@@ -387,11 +399,8 @@ template <class G>
 std::optional<std::string> first_sentence() {
   namespace fd = cursiv::fuzzer::detail;
   const fd::GrammarCost cost(fd::kDeclaredModel<G>, fd::kActions<G>);
-  const fd::GrammarGenerator gen{fd::kDeclaredModel<G>,
-                                 fd::kLexicon<G>,
-                                 fd::kActions<G>,
-                                 cost,
-                                 8};
+  const fd::GrammarGenerator gen{fd::kDeclaredModel<G>, fd::kLexicon<G>,
+                                 fd::kActions<G>, cost, 8};
   fd::FixedSource first;
   cursiv::fuzzer::WalkTree tree;
   auto sentence = gen.generate(first, tree);
@@ -436,11 +445,8 @@ void a_non_associative_level_is_not_chained() {
   namespace fd = cursiv::fuzzer::detail;
   using G = fnonassoc::G;
   const fd::GrammarCost cost(fd::kDeclaredModel<G>, fd::kActions<G>);
-  const fd::GrammarGenerator gen{fd::kDeclaredModel<G>,
-                                 fd::kLexicon<G>,
-                                 fd::kActions<G>,
-                                 cost,
-                                 8};
+  const fd::GrammarGenerator gen{fd::kDeclaredModel<G>, fd::kLexicon<G>,
+                                 fd::kActions<G>, cost, 8};
   Chained longest;
   cursiv::fuzzer::WalkTree tree;
   const fd::GrammarDerivation d = gen.generate(longest, tree);
@@ -448,7 +454,8 @@ void a_non_associative_level_is_not_chained() {
   CHECK(std::ranges::count(d.text, '<') == 1);
 }
 
-// After adoption a write targets the adopted node and builds its operand separately.
+// After adoption a write targets the adopted node and builds its operand
+// separately.
 namespace finline {
 struct Child : cursiv::Extends<cursiv::AstNode> {};
 struct Root : cursiv::Extends<cursiv::AstNode> {
@@ -461,12 +468,13 @@ struct G : cursiv::GrammarSpec {
   struct Name : terminal<as<&finfix::from_parts>(lit<"n">)> {};
   struct Refused : terminal<as<&finfix::checked>(lit<"no">)> {};
   struct Head : rule<create<Root>(lit<"h">)> {};
-  struct Top
-      : rule<flag<&Root::marked>(ref<Head> + lit<":"> +
-                                 assign<&Root::child>(create<Child>(lit<"x">))) +
-             append<&Root::names>(ref<Name>) + append<&Root::names>(ref<Refused>) +
-             append<&Root::names>(lit<"z">) +
-             flag<&Root::empty>(eof)> {};
+  struct Top : rule<flag<&Root::marked>(
+                        ref<Head> + lit<":"> +
+                        assign<&Root::child>(create<Child>(lit<"x">))) +
+                    append<&Root::names>(ref<Name>) +
+                    append<&Root::names>(ref<Refused>) +
+                    append<&Root::names>(lit<"z">) + flag<&Root::empty>(eof)> {
+  };
   using entry = Top;
 };
 }  // namespace finline
@@ -475,19 +483,17 @@ void an_operand_builds_the_value_of_its_member() {
   namespace fd = cursiv::fuzzer::detail;
   using G = finline::G;
   const fd::GrammarCost cost(fd::kDeclaredModel<G>, fd::kActions<G>);
-  const fd::GrammarGenerator gen{fd::kDeclaredModel<G>,
-                                 fd::kLexicon<G>,
-                                 fd::kActions<G>,
-                                 cost,
-                                 8};
+  const fd::GrammarGenerator gen{fd::kDeclaredModel<G>, fd::kLexicon<G>,
+                                 fd::kActions<G>, cost, 8};
   fd::FixedSource first;
   cursiv::fuzzer::WalkTree tree;
   const fd::GrammarDerivation d = gen.generate(first, tree);
   CHECK(d.complete);
   const auto* const root = cursiv::ast_cast<finline::Root>(d.tree);
-  CHECK(root != nullptr && root->child != nullptr && root->marked && root->empty);
-  CHECK(root && root->names.size() == 2 && root->names[0].refText == "parts:n" &&
-        root->names[1].refText == "z");
+  CHECK(root != nullptr && root->child != nullptr && root->marked &&
+        root->empty);
+  CHECK(root && root->names.size() == 2 &&
+        root->names[0].refText == "parts:n" && root->names[1].refText == "z");
   CHECK(d.unwritten.empty());
 }
 
@@ -528,17 +534,16 @@ struct G : cursiv::GrammarSpec {
   using ignored = WS;
 };
 struct Dangling : G {
-  struct Body
-      : rule<create<If>(kw<"if"> + assign<&If::then>(ref<Body>) +
-                        option(kw<"else"> +
-                               assign<&If::otherwise>(ref<Body>))) |
-             create<Skip>(kw<"skip">)> {};
+  struct Body : rule<create<If>(kw<"if"> + assign<&If::then>(ref<Body>) +
+                                option(kw<"else"> +
+                                       assign<&If::otherwise>(ref<Body>))) |
+                     create<Skip>(kw<"skip">)> {};
   using entry = Body;
 };
 struct LeftRecursive : G {
-  struct Body : rule<create<Bang>(assign<&Bang::operand>(ref<Body>) +
-                                  lit<"!">) |
-                     create<Skip>(kw<"skip">)> {};
+  struct Body
+      : rule<create<Bang>(assign<&Bang::operand>(ref<Body>) + lit<"!">) |
+             create<Skip>(kw<"skip">)> {};
   using entry = Body;
 };
 }  // namespace freread
@@ -580,32 +585,32 @@ void reread(Scripted script, std::string_view text, auto&& check) {
 void the_preferred_reading_is_found() {
   using cursiv::ast_cast;
   // An earlier alternative reads the same text.
-  reread<freread::G>(
-      {{1, 1, 0}, {}}, "(\ta\t,\t)", [](auto* written, auto* preferred) {
-        const auto* w = ast_cast<freread::List>(written);
-        const auto* p = ast_cast<freread::List>(preferred);
-        CHECK(w && w->items.size() == 1 &&
-              ast_cast<freread::Pair>(w->items[0]));
-        CHECK(p && p->items.size() == 1 &&
-              ast_cast<freread::Name>(p->items[0]));
-      });
+  reread<freread::G>({{1, 1, 0}, {}}, "(\ta\t,\t)",
+                     [](auto* written, auto* preferred) {
+                       const auto* w = ast_cast<freread::List>(written);
+                       const auto* p = ast_cast<freread::List>(preferred);
+                       CHECK(w && w->items.size() == 1 &&
+                             ast_cast<freread::Pair>(w->items[0]));
+                       CHECK(p && p->items.size() == 1 &&
+                             ast_cast<freread::Name>(p->items[0]));
+                     });
   // An option is present as early as it can be.
-  reread<freread::Dangling>(
-      {{0, 0, 1, 1}, {0, 1}}, "if\tif\tskip\telse\tskip",
-      [](auto* written, auto* preferred) {
-        const auto* w = ast_cast<freread::If>(written);
-        const auto* p = ast_cast<freread::If>(preferred);
-        CHECK(w && w->otherwise);
-        CHECK(p && !p->otherwise);
-        const auto* inner = p ? ast_cast<freread::If>(p->then) : nullptr;
-        CHECK(inner && inner->otherwise);
-      });
+  reread<freread::Dangling>({{0, 0, 1, 1}, {0, 1}}, "if\tif\tskip\telse\tskip",
+                            [](auto* written, auto* preferred) {
+                              const auto* w = ast_cast<freread::If>(written);
+                              const auto* p = ast_cast<freread::If>(preferred);
+                              CHECK(w && w->otherwise);
+                              CHECK(p && !p->otherwise);
+                              const auto* inner =
+                                  p ? ast_cast<freread::If>(p->then) : nullptr;
+                              CHECK(inner && inner->otherwise);
+                            });
   // A left recursion has an order of its own, which the walk does not search.
-  reread<freread::LeftRecursive>(
-      {{0, 1}, {}}, "skip\t!", [](auto* written, auto* preferred) {
-        CHECK(ast_cast<freread::Bang>(written));
-        CHECK(preferred == nullptr);
-      });
+  reread<freread::LeftRecursive>({{0, 1}, {}}, "skip\t!",
+                                 [](auto* written, auto* preferred) {
+                                   CHECK(ast_cast<freread::Bang>(written));
+                                   CHECK(preferred == nullptr);
+                                 });
 }
 
 // Two values a floating type tells apart never read as one.
@@ -664,8 +669,8 @@ int main() {
   // Every write of this grammar is modelled, a converter's whole list included.
   CHECK(cursiv::fuzzer::lane<finfix::InfixEntryG>(
             "infix_entry", *parser, *reflection, 300, 0x1f1f1f) == 0);
-  cursiv::fuzzer::lane<finfix::InfixSequenceG>(
-      "infix_sequence", *parser, *reflection, 300, 0x2f2f2f);
+  cursiv::fuzzer::lane<finfix::InfixSequenceG>("infix_sequence", *parser,
+                                               *reflection, 300, 0x2f2f2f);
   // An implied token is always written out: the walk cannot tell where the
   // parser would imply it.
   const std::unique_ptr<cursiv::Parser> asi =
@@ -674,17 +679,18 @@ int main() {
       "asi", *asi, *tasi::generated::G::createAstReflection(), 300, 0x3f3f3f);
   // Every reading of the first `go` fails at `@`, three real tokens past the
   // bare `go`'s: the repair mends `@` alone.
-  const cursiv::ParseResult mended = asi->parse("go a\ngo b\n@c\n");
+  const cursiv::ParseResult mended =
+      asi->parse("go a\ngo b\n@c\n", cursiv::kNoCancel);
   CHECK(mended.diagnostics.size() == 1 && mended.diagnostics[0].begin == 10);
   constexpr std::string_view block = "{ (a; } b(); } c();";
-  const auto groups = asi->parse(block);
+  const auto groups = asi->parse(block, cursiv::kNoCancel);
   const auto* doc = groups.valueAs<tasi::ast::Doc>();
   CHECK(groups.diagnostics.size() == 1 &&
         groups.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
         groups.diagnostics[0].begin == 2 && groups.diagnostics[0].end == 3);
   CHECK(doc && doc->body.size() == 2 && doc->body[0]->body.size() == 2 &&
-        doc->body[0]->body[0]->body.size() == 1 && doc->body[0]->body[1]->head == "b" &&
-        doc->body[1]->head == "c");
+        doc->body[0]->body[0]->body.size() == 1 &&
+        doc->body[0]->body[1]->head == "b" && doc->body[1]->head == "c");
   CHECK(cursiv::fuzzer::detail::CstInvariants{}.run(groups.cst(), block).ok);
   return cursiv::test::report("gen_fuzz_test");
 }

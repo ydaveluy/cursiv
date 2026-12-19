@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/ranges/FoldingRangeProvider.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/AstReflection.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
@@ -19,7 +20,6 @@
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
-#include "cursiv/ranges/FoldingRangeProvider.hpp"
 
 namespace cursiv {
 

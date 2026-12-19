@@ -3,10 +3,10 @@
 // The conformance cases of the grammar reference, one grammar each. Letters
 // are distinct tokens, blanks are skipped and the whole input is read.
 
+#include "ConditionContractGrammar.hpp"
 #include "cursiv/grammar/Conversion.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
-#include "ConditionContractGrammar.hpp"
 namespace tconformance {
 
 namespace ast {
@@ -125,10 +125,12 @@ struct CaretGuards : cursiv::GrammarSpec {
   struct Stem : terminal<lit<"p"> | lit<"p!a">> {};
   struct Tail : terminal<lit<"!"> + cr<"ab"> + lit<"+">> {};
   struct Root : rule<create<ast::Won>(
-      (ref<Stem> + option(assign<&ast::Won::name>(ref<Tail>))) |
-      (ref<Plain> + (lit<";"> | lit<"!">)) | (ref<BeforeBang> + lit<"!!">) |
-      (lit<"@"> + ((assign<&ast::Won::name>(ref<Label>) + lit<":">) |
-                   (assign<&ast::Won::token>(ref<Number>) + lit<";">))))> {};
+                    (ref<Stem> + option(assign<&ast::Won::name>(ref<Tail>))) |
+                    (ref<Plain> + (lit<";"> | lit<"!">)) |
+                    (ref<BeforeBang> + lit<"!!">) |
+                    (lit<"@"> +
+                     ((assign<&ast::Won::name>(ref<Label>) + lit<":">) |
+                      (assign<&ast::Won::token>(ref<Number>) + lit<";">))))> {};
 };
 
 // The tie of `Arms` where one terminal is read behind a condition the lexer
@@ -180,7 +182,7 @@ struct KeywordTieBoundary : cursiv::GrammarSpec {
 struct FirstArm : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct Root : rule<create<ast::First>(lit<"if"> + kw<"then">) |
-                    create<ast::Second>(kw<"if"> + lit<"then">)> {};
+                     create<ast::Second>(kw<"if"> + lit<"then">)> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -215,11 +217,12 @@ struct Elected : cursiv::GrammarSpec {
                                  option(flag<&ast::Tally::tail>(kw<"if">)))) |
              (lit<"5"> + create<ast::Kept>(assign<&ast::Kept::value>(
                              ref<BadLit> | ref<GoodKw>))) |
-             (lit<"6"> + (create<ast::First>(kw<"left"> + lit<"1"> + lit<"2"> + lit<"3"> +
-                                              ref<NAME> + lit<"?">) |
-                          create<ast::Second>(kw<"right"> + lit<"1"> + lit<":"> + lit<"2"> +
-                                               lit<"3"> + ref<NAME> + lit<"!">) |
-                          create<ast::First>(kw<"stop">)))> {};
+             (lit<"6"> +
+              (create<ast::First>(kw<"left"> + lit<"1"> + lit<"2"> + lit<"3"> +
+                                  ref<NAME> + lit<"?">) |
+               create<ast::Second>(kw<"right"> + lit<"1"> + lit<":"> +
+                                   lit<"2"> + lit<"3"> + ref<NAME> + lit<"!">) |
+               create<ast::First>(kw<"stop">)))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -229,8 +232,7 @@ struct LiteralsRank : cursiv::GrammarSpec {
   struct NAME : terminal<some(cr<"a-zA-Z">)> {};
   struct LITS : terminal<lit<"if"> | lit<"while">> {};
   struct Root : rule<create<ast::Won>(assign<&ast::Won::name>(ref<NAME>) |
-                                      assign<&ast::Won::token>(ref<LITS>))> {
-  };
+                                      assign<&ast::Won::token>(ref<LITS>))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -239,9 +241,9 @@ struct LiteralsRankRefuses : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct NAME : terminal<some(cr<"a-zA-Z">)> {};
   struct LITS : terminal<lit<"if"> | lit<"while">> {};
-  struct Root : rule<create<ast::Won>(
-                    (assign<&ast::Won::token>(ref<LITS>) + lit<";">) |
-                    (assign<&ast::Won::name>(ref<NAME>) + &eof))> {};
+  struct Root
+      : rule<create<ast::Won>((assign<&ast::Won::token>(ref<LITS>) + lit<";">) |
+                              (assign<&ast::Won::name>(ref<NAME>) + &eof))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -265,13 +267,14 @@ struct MixedRank : cursiv::GrammarSpec {
 struct MixedRefused : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct NAME : terminal<some(cr<"a-zA-Z">)> {};
-  struct MIX : terminal<(lit<"if"> | ref<NAME>) + !cr<"0-9">> {};
+  struct MIX : terminal<(lit<"if"> | ref<NAME>)+!cr<"0-9">> {};
   struct LEADING : terminal<&lit<"i"> + ref<MIX>> {};
   struct TRAILING : terminal<ref<MIX> + &lit<";">> {};
-  struct WAITING : terminal<(lit<"if"> | ref<NAME>) + &lit<";">> {};
+  struct WAITING : terminal<(lit<"if"> | ref<NAME>)+&lit<";">> {};
   template <class Token>
-  static constexpr auto pick =
-      (assign<&ast::Won::name>(ref<NAME>) | assign<&ast::Won::token>(ref<Token>)) + lit<";">;
+  static constexpr auto pick = (assign<&ast::Won::name>(ref<NAME>) |
+                                assign<&ast::Won::token>(ref<Token>)) +
+                               lit<";">;
   struct Root : rule<create<ast::Won>(pick<MIX> | (lit<"<"> + pick<LEADING>) |
                                       (lit<">"> + pick<TRAILING>) |
                                       (lit<"="> + pick<WAITING>))> {};
@@ -283,21 +286,21 @@ struct ConditionedRank : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct LIT_IF : terminal<lit<"if">> {};
   struct SEMI : terminal<lit<"if"> | (kw<"if"> + &lit<";">)> {};
-  struct Root : rule<create<ast::Pick>(
-                    (assign<&ast::Pick::literal>(ref<LIT_IF>) +
-                     (lit<";"> | lit<":">)) |
-                    (assign<&ast::Pick::keyword>(ref<SEMI>) +
-                     (lit<";"> | lit<":">)))> {};
+  struct Root
+      : rule<create<ast::Pick>(
+            (assign<&ast::Pick::literal>(ref<LIT_IF>) + (lit<";"> | lit<":">)) |
+            (assign<&ast::Pick::keyword>(ref<SEMI>) + (lit<";"> | lit<":">)))> {
+  };
   using entry = Root;
   using ignored = WS;
 };
 
 struct ConditionedRankSwapped : ConditionedRank {
-  struct Root : rule<create<ast::Pick>(
-                    (assign<&ast::Pick::keyword>(ref<SEMI>) +
-                     (lit<";"> | lit<":">)) |
-                    (assign<&ast::Pick::literal>(ref<LIT_IF>) +
-                     (lit<";"> | lit<":">)))> {};
+  struct Root
+      : rule<create<ast::Pick>(
+            (assign<&ast::Pick::keyword>(ref<SEMI>) + (lit<";"> | lit<":">)) |
+            (assign<&ast::Pick::literal>(ref<LIT_IF>) +
+             (lit<";"> | lit<":">)))> {};
   using entry = Root;
 };
 
@@ -335,8 +338,7 @@ struct PatternsTie : cursiv::GrammarSpec {
 
 struct PatternsTieSwapped : PatternsTie {
   struct Root : rule<create<ast::Won>(assign<&ast::Won::name>(ref<NAME>) |
-                                      assign<&ast::Won::token>(ref<TWO>))> {
-  };
+                                      assign<&ast::Won::token>(ref<TWO>))> {};
   using entry = Root;
 };
 
@@ -364,8 +366,9 @@ struct ConditionedTrivia : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct NOTE : terminal<kw<"if"> + &lit<";">> {};
   struct NAME : terminal<some(cr<"a-zA-Z">)> {};
-  struct Root : rule<create<ast::Won>(assign<&ast::Won::name>(ref<NAME>) +
-                                      lit<";">)> {};
+  struct Root
+      : rule<create<ast::Won>(assign<&ast::Won::name>(ref<NAME>) + lit<";">)> {
+  };
   using entry = Root;
   using ignored = WS;
   using hidden = NOTE;
@@ -389,8 +392,8 @@ struct GuardedLiteral : cursiv::GrammarSpec {
 struct FallbackKeyword : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct COMMENT : terminal<through(lit<"/*">, lit<"*/">)> {};
-  struct Root
-      : rule<create<ast::Doc>(lit<"x"> + (lit<"/", eof> | (kw<"/"> + lit<"**/">)))> {};
+  struct Root : rule<create<ast::Doc>(
+                    lit<"x"> + (lit<"/", eof> | (kw<"/"> + lit<"**/">)))> {};
   using entry = Root;
 };
 
@@ -439,12 +442,12 @@ struct ExpectedKeyword : cursiv::GrammarSpec {
   struct CHOSEN : terminal<ikw<"REM"> | ikw<"END">> {};
   struct TESTED : terminal<ikw<"REM"> + &lit<" ;">> {};
   struct MIXED : terminal<ikw<"REM"> | lit<"?">> {};
-  struct Root : rule<create<ast::Won>((assign<&ast::Won::token>(ikw<"REM">) |
-                                       (lit<"1"> + assign<&ast::Won::token>(ref<CHOSEN>)) |
-                                       (lit<"2"> + assign<&ast::Won::token>(ref<TESTED>)) |
-                                       (lit<"3"> + assign<&ast::Won::token>(ref<MIXED>))) +
-                                      lit<";"> +
-                                      assign<&ast::Won::name>(ref<NAME>))> {};
+  struct Root : rule<create<ast::Won>(
+                    (assign<&ast::Won::token>(ikw<"REM">) |
+                     (lit<"1"> + assign<&ast::Won::token>(ref<CHOSEN>)) |
+                     (lit<"2"> + assign<&ast::Won::token>(ref<TESTED>)) |
+                     (lit<"3"> + assign<&ast::Won::token>(ref<MIXED>))) +
+                    lit<";"> + assign<&ast::Won::name>(ref<NAME>))> {};
   using entry = Root;
   using ignored = WS;
   using hidden = REMARK;
@@ -515,123 +518,153 @@ struct Nested : cursiv::GrammarSpec {
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Name : rule<create<ast::Name>(assign<&ast::Name::name>(ref<ID>))> {};
   struct Type
-      : rule<create<ast::Binary>(lit<"("> + lit<")"> + assign<&ast::Binary::op>(lit<"->">) +
+      : rule<create<ast::Binary>(lit<"("> + lit<")"> +
+                                 assign<&ast::Binary::op>(lit<"->">) +
                                  assign<&ast::Binary::right>(ref<Type>)) |
              create<ast::Binary>(assign<&ast::Binary::left>(ref<Name>) +
                                  assign<&ast::Binary::op>(lit<"?">)) |
              ref<Name>> {};
   struct Receiver
-      : rule<ref<Type> +
-             option(nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">)))> {};
-  struct Root : rule<create<ast::Call>(assign<&ast::Call::callee>(ref<Receiver>) + lit<"."> +
-                                       assign<&ast::Call::argument>(ref<Name>))> {};
+      : rule<ref<Type> + option(nest<ast::Binary, &ast::Binary::left>(
+                             assign<&ast::Binary::op>(lit<"?">)))> {};
+  struct Root : rule<create<ast::Call>(
+                    assign<&ast::Call::callee>(ref<Receiver>) + lit<"."> +
+                    assign<&ast::Call::argument>(ref<Name>))> {};
   // The same over a prefix that is a left recursion of its own.
   struct Loop : rule<create<ast::Binary>(assign<&ast::Binary::left>(ref<Loop>) +
                                          assign<&ast::Binary::op>(lit<"?">)) |
                      ref<Name>> {};
-  struct Looped : rule<ref<Loop> + option(nest<ast::Call, &ast::Call::callee>(lit<"?">))> {};
-  struct LoopRoot : rule<create<ast::Call>(assign<&ast::Call::callee>(ref<Looped>) + lit<"."> +
-                                           assign<&ast::Call::argument>(ref<Name>))> {};
+  struct Looped : rule<ref<Loop> +
+                       option(nest<ast::Call, &ast::Call::callee>(lit<"?">))> {
+  };
+  struct LoopRoot : rule<create<ast::Call>(
+                        assign<&ast::Call::callee>(ref<Looped>) + lit<"."> +
+                        assign<&ast::Call::argument>(ref<Name>))> {};
   // The same over a prefix of several symbols, on the fold of an outer option.
   struct Merged
       : rule<create<ast::Binary>(
             assign<&ast::Binary::left>(ref<Name>) +
-            option(assign<&ast::Binary::op>(lit<":">) + assign<&ast::Binary::right>(ref<Type>) +
+            option(assign<&ast::Binary::op>(lit<":">) +
+                   assign<&ast::Binary::right>(ref<Type>) +
                    option(nest<ast::Call, &ast::Call::callee>(lit<"?">))))> {};
   // The same where a choice holds the nest.
   struct Chosen
       : rule<ref<Type> + (nest<ast::Binary, &ast::Binary::left>(
                               assign<&ast::Binary::op>(lit<"?">) + lit<".">) |
                           lit<".">)> {};
-  struct ChosenRoot : rule<create<ast::Call>(assign<&ast::Call::callee>(ref<Chosen>) +
-                                             assign<&ast::Call::argument>(ref<Name>))> {};
+  struct ChosenRoot
+      : rule<create<ast::Call>(assign<&ast::Call::callee>(ref<Chosen>) +
+                               assign<&ast::Call::argument>(ref<Name>))> {};
   // Choices over that prefix, some alternatives nesting: the first written
   // alternative that reads the text is chosen, and an option is present.
   struct Ordered
-      : rule<ref<Name> + ((lit<"?"> + lit<".">) |
-                          nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">) +
-                                                                lit<".">) |
-                          nest<ast::Call, &ast::Call::callee>(lit<"?"> + lit<".">))> {};
+      : rule<ref<Name> +
+             ((lit<"?"> + lit<".">) |
+              nest<ast::Binary, &ast::Binary::left>(
+                  assign<&ast::Binary::op>(lit<"?">) + lit<".">) |
+              nest<ast::Call, &ast::Call::callee>(lit<"?"> + lit<".">))> {};
   struct Inner
-      : rule<ref<Name> + (nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">) +
-                                                                (lit<"!"> | lit<".">)) |
-                          nest<ast::Call, &ast::Call::callee>(lit<"?"> + (lit<"."> | lit<"!">)))> {};
+      : rule<ref<Name> +
+             (nest<ast::Binary, &ast::Binary::left>(
+                  assign<&ast::Binary::op>(lit<"?">) + (lit<"!"> | lit<".">)) |
+              nest<ast::Call, &ast::Call::callee>(lit<"?"> +
+                                                  (lit<"."> | lit<"!">)))> {};
   struct Optional
-      : rule<ref<Name> + ((option(nest<ast::Call, &ast::Call::callee>(lit<"?">)) + lit<".">) |
-                          (nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">)) +
-                           lit<".">))> {};
+      : rule<ref<Name> +
+             ((option(nest<ast::Call, &ast::Call::callee>(lit<"?">)) +
+               lit<".">) |
+              (nest<ast::Binary, &ast::Binary::left>(
+                   assign<&ast::Binary::op>(lit<"?">)) +
+               lit<".">))> {};
   struct InOption
-      : rule<ref<Name> + option((lit<"?"> + lit<".">) |
-                                nest<ast::Binary, &ast::Binary::left>(
-                                    assign<&ast::Binary::op>(lit<"?">) + lit<".">))> {};
+      : rule<ref<Name> +
+             option((lit<"?"> + lit<".">) |
+                    nest<ast::Binary, &ast::Binary::left>(
+                        assign<&ast::Binary::op>(lit<"?">) + lit<".">))> {};
   struct Grouped
       : rule<ref<Name> +
-             (unordered(lit<".">, nest<ast::Call, &ast::Call::callee>(lit<"?">)) |
-              unordered(nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">)),
+             (unordered(lit<".">,
+                        nest<ast::Call, &ast::Call::callee>(lit<"?">)) |
+              unordered(nest<ast::Binary, &ast::Binary::left>(
+                            assign<&ast::Binary::op>(lit<"?">)),
                         lit<".">))> {};
   struct Counted
       : rule<ref<Name> +
-             (repeat<0, 2>(nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">))) |
+             (repeat<0, 2>(nest<ast::Binary, &ast::Binary::left>(
+                  assign<&ast::Binary::op>(lit<"?">))) |
               nest<ast::Call, &ast::Call::callee>(lit<"?"> + lit<"?">))> {};
   struct Present
       : rule<ref<Name> +
              option(nest<ast::Call, &ast::Call::callee>(lit<"!">) |
                     nest<ast::Call, &ast::Call::callee>(lit<"#">) | lit<"?">) +
-             option(nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<"?">)))> {};
+             option(nest<ast::Binary, &ast::Binary::left>(
+                 assign<&ast::Binary::op>(lit<"?">)))> {};
   template <class Choice>
-  struct Ended : rule<create<ast::Call>(assign<&ast::Call::argument>(ref<Choice>) + lit<";">)> {};
+  struct Ended : rule<create<ast::Call>(
+                     assign<&ast::Call::argument>(ref<Choice>) + lit<";">)> {};
   // A scope around such an option leaves the gap before it to the caller.
-  struct Opened : rule<ref<Name> + lit<":"> +
-                       tight(option(nest<ast::Call, &ast::Call::callee>(lit<"?">)))> {};
+  struct Opened
+      : rule<ref<Name> + lit<":"> +
+             tight(option(nest<ast::Call, &ast::Call::callee>(lit<"?">)))> {};
   // What follows a nest in a scope reads the scope's trivia.
-  struct Scoped : rule<ref<Name> + lit<":"> +
-                       tight((some(nest<ast::Call, &ast::Call::callee>(lit<"?">)) | lit<".">) +
-                             lit<"!">)> {};
+  struct Scoped
+      : rule<ref<Name> + lit<":"> +
+             tight((some(nest<ast::Call, &ast::Call::callee>(lit<"?">)) |
+                    lit<".">)+lit<"!">)> {};
   // What follows the scope reads the caller's, whatever the scope read last.
-  struct Closed : rule<ref<Name> + lit<":"> +
-                       tight(some(nest<ast::Call, &ast::Call::callee>(lit<"?">)) + option(lit<".">)) +
-                       lit<"!">> {};
+  struct Closed
+      : rule<ref<Name> + lit<":"> +
+             tight(some(nest<ast::Call, &ast::Call::callee>(lit<"?">)) +
+                   option(lit<".">)) +
+             lit<"!">> {};
   // A condition at the head of a scope leaves the gap after it to the caller.
-  struct Unless : rule<ref<Name> + lit<":"> +
-                       tight(!lit<"."> + nest<ast::Call, &ast::Call::callee>(lit<"?">))> {};
+  struct Unless
+      : rule<ref<Name> + lit<":"> +
+             tight(!lit<"."> + nest<ast::Call, &ast::Call::callee>(lit<"?">))> {
+  };
   struct UnlessOption
       : rule<ref<Name> + lit<":"> +
-             tight(!lit<"."> + option(nest<ast::Call, &ast::Call::callee>(lit<"?">)))> {};
-  // An option that nests within a turn of a left recursion, whose fold holds it.
+             tight(!lit<"."> +
+                   option(nest<ast::Call, &ast::Call::callee>(lit<"?">)))> {};
+  // An option that nests within a turn of a left recursion, whose fold holds
+  // it.
   struct Primary;
   struct Postfix
       : rule<ref<Primary> +
-             many(nest<ast::Binary, &ast::Binary::left>(assign<&ast::Binary::op>(lit<".">) +
-                                                       assign<&ast::Binary::right>(ref<Name>)) +
+             many(nest<ast::Binary, &ast::Binary::left>(
+                      assign<&ast::Binary::op>(lit<".">) +
+                      assign<&ast::Binary::right>(ref<Name>)) +
                   option(nest<ast::Call, &ast::Call::callee>(lit<"!">)))> {};
-  struct Primary : rule<create<ast::Call>(lit<"@"> + assign<&ast::Call::callee>(ref<Name>) +
-                                          option(assign<&ast::Call::argument>(ref<Postfix>))) |
-                        ref<Name>> {};
+  struct Primary
+      : rule<create<ast::Call>(
+                 lit<"@"> + assign<&ast::Call::callee>(ref<Name>) +
+                 option(assign<&ast::Call::argument>(ref<Postfix>))) |
+             ref<Name>> {};
   using entry = Root;
   using ignored = WS;
 };
 
 struct Turn : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
-  struct Item
-      : rule<create<ast::Turn>(
-            (append<&ast::Turn::letters>(lit<"a">) +
-             append<&ast::Turn::letters>(lit<"a">)) |
-            append<&ast::Turn::letters>(lit<"a">))> {};
-  struct Root : rule<create<ast::Turns>(
-                    many(append<&ast::Turns::turns>(ref<Item>)))> {};
+  struct Item : rule<create<ast::Turn>((append<&ast::Turn::letters>(lit<"a">) +
+                                        append<&ast::Turn::letters>(lit<"a">)) |
+                                       append<&ast::Turn::letters>(lit<"a">))> {
+  };
+  struct Root
+      : rule<create<ast::Turns>(many(append<&ast::Turns::turns>(ref<Item>)))> {
+  };
   using entry = Root;
   using ignored = WS;
 };
 
 struct TurnShortFirst : Turn {
   struct Item
-      : rule<create<ast::Turn>(
-            append<&ast::Turn::letters>(lit<"a">) |
-            (append<&ast::Turn::letters>(lit<"a">) +
-             append<&ast::Turn::letters>(lit<"a">)))> {};
-  struct Root : rule<create<ast::Turns>(
-                    many(append<&ast::Turns::turns>(ref<Item>)))> {};
+      : rule<create<ast::Turn>(append<&ast::Turn::letters>(lit<"a">) |
+                               (append<&ast::Turn::letters>(lit<"a">) +
+                                append<&ast::Turn::letters>(lit<"a">)))> {};
+  struct Root
+      : rule<create<ast::Turns>(many(append<&ast::Turns::turns>(ref<Item>)))> {
+  };
   using entry = Root;
 };
 
@@ -713,8 +746,9 @@ struct LongString : cursiv::GrammarSpec {
 struct Split : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct EmptyLine : rule<create<ast::Stated>(gap::line)> {};
-  struct Line : rule<create<ast::Stated>(lit<"a"> + append<&ast::Stated::body>(ref<EmptyLine>) +
-                                         many(lit<"b">) + gap::line + lit<"b">)> {};
+  struct Line : rule<create<ast::Stated>(
+                    lit<"a"> + append<&ast::Stated::body>(ref<EmptyLine>) +
+                    many(lit<"b">) + gap::line + lit<"b">)> {};
   struct Root
       : rule<create<ast::Doc>((lit<"a"> + lit<"b">) | (lit<"ab"> + lit<"c">))> {
   };
@@ -747,21 +781,20 @@ struct CallerLonger : cursiv::GrammarSpec {
 struct CallerMany : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct Inner : rule<many(lit<"x"> + lit<"a">)> {};
-  struct Root
-      : rule<create<ast::Doc>(ref<Inner> + option(lit<"x"> + lit<"ab"> + lit<"y">) +
-                              option(lit<"b">)) +
-             eof> {};
+  struct Root : rule<create<ast::Doc>(ref<Inner> +
+                                      option(lit<"x"> + lit<"ab"> + lit<"y">) +
+                                      option(lit<"b">)) +
+                     eof> {};
   using entry = Root;
   using ignored = WS;
 };
 
 struct UpToTwo : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
-  struct Root
-      : rule<create<ast::Doc>(repeat<0, 2>(lit<"x"> + lit<"a">) +
-                              option(lit<"x"> + lit<"ab"> + lit<"y">) +
-                              option(lit<"b">)) +
-             eof> {};
+  struct Root : rule<create<ast::Doc>(repeat<0, 2>(lit<"x"> + lit<"a">) +
+                                      option(lit<"x"> + lit<"ab"> + lit<"y">) +
+                                      option(lit<"b">)) +
+                     eof> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -771,20 +804,24 @@ struct TwoTokens : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct X : rule<create<ast::First>(lit<"x">)> {};
   struct Y : rule<create<ast::Second>(lit<"x">)> {};
-  struct Root : rule<(ref<X> + lit<"q"> + lit<"a"> + lit<"b">) | (ref<Y> + lit<"q"> + lit<"ab">)> {};
+  struct Root : rule<(ref<X> + lit<"q"> + lit<"a"> + lit<"b">) |
+                     (ref<Y> + lit<"q"> + lit<"ab">)> {};
   using entry = Root;
   using ignored = WS;
 };
 
 struct TwoTokensSwapped : TwoTokens {
-  struct Root : rule<(ref<Y> + lit<"q"> + lit<"ab">) | (ref<X> + lit<"q"> + lit<"a"> + lit<"b">)> {};
+  struct Root : rule<(ref<Y> + lit<"q"> + lit<"ab">) |
+                     (ref<X> + lit<"q"> + lit<"a"> + lit<"b">)> {};
   using entry = Root;
 };
 
-// Two parses read `if` apart: the first written as a name, the other as the keyword.
+// Two parses read `if` apart: the first written as a name, the other as the
+// keyword.
 struct KeywordOrName : TwoTokens {
   struct ID : terminal<some(cr<"a-z">)> {};
-  struct Root : rule<(ref<Y> + lit<"q"> + ref<ID>) | (ref<X> + lit<"q"> + kw<"if">)> {};
+  struct Root
+      : rule<(ref<Y> + lit<"q"> + ref<ID>) | (ref<X> + lit<"q"> + kw<"if">)> {};
   using entry = Root;
 };
 
@@ -792,7 +829,8 @@ struct KeywordOrName : TwoTokens {
 // reads it as a token.
 struct LineEnd : TwoTokens {
   struct NL : terminal<eol> {};
-  struct Root : rule<(ref<X> + lit<"q"> + lit<"a">) | (ref<Y> + lit<"q"> + ref<NL> + lit<"a">)> {};
+  struct Root : rule<(ref<X> + lit<"q"> + lit<"a">) |
+                     (ref<Y> + lit<"q"> + ref<NL> + lit<"a">)> {};
   using entry = Root;
 };
 
@@ -906,15 +944,15 @@ struct MemberCalls : cursiv::GrammarSpec {
       lit<"("> + assign<&ast::Call::argument>(ref<Expression>) + lit<")">));
   struct Expression
       : rule<(ref<Name> | (lit<"("> + ref<Expression> + lit<")">)) + calls +
-             many(nest<&ast::Call::callee>(lit<"."> +
-                                          assign<&ast::Call::argument>(ref<Name>)) +
+             many(nest<&ast::Call::callee>(
+                      lit<"."> + assign<&ast::Call::argument>(ref<Name>)) +
                   calls)> {};
   struct Root : rule<create<ast::Program>(
-                    many(append<&ast::Program::statements>(ref<Expression>)))> {};
+                    many(append<&ast::Program::statements>(ref<Expression>)))> {
+  };
   using entry = Root;
   using ignored = WS;
 };
-
 
 // `n.` the rule written without it. Cases 6 and 7 hold branches that stay.
 struct Twins : cursiv::GrammarSpec {
@@ -935,17 +973,16 @@ struct Twins : cursiv::GrammarSpec {
             (lit<"4"> +
              ((assign<&ast::Won::token>(ref<ID>) + option(lit<";">)) |
               assign<&ast::Won::name>(ref<ID>))) |
-            (lit<"4."> + assign<&ast::Won::token>(ref<ID>) +
-             option(lit<";">)) |
+            (lit<"4."> + assign<&ast::Won::token>(ref<ID>) + option(lit<";">)) |
             (lit<"5"> + option(assign<&ast::Won::token>(ref<ID>)) +
              option(assign<&ast::Won::name>(ref<ID>))) |
             (lit<"5."> + option(assign<&ast::Won::token>(ref<ID>) +
                                 option(assign<&ast::Won::name>(ref<ID>)))) |
             (lit<"6"> + ((assign<&ast::Won::token>(ref<ID>) + lit<";">) |
                          assign<&ast::Won::name>(ref<ID>))) |
-            (lit<"7"> + (assign<&ast::Won::token>(ref<ID>) |
-                         (assign<&ast::Won::name>(ref<ID>) +
-                          option(lit<";">)))))> {};
+            (lit<"7"> +
+             (assign<&ast::Won::token>(ref<ID>) |
+              (assign<&ast::Won::name>(ref<ID>) + option(lit<";">)))))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -956,17 +993,16 @@ struct Twins : cursiv::GrammarSpec {
 struct ClosedHead : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
-  struct Head : rule<create<ast::Stated>(kw<"t"> +
-                                         option(kw<"module"> + kw<"z">))> {};
-  struct Keyed : rule<create<ast::Stated>(kw<"a"> +
-                                          append<&ast::Stated::body>(ref<Head>) +
-                                          kw<"module"> + kw<"y"> + lit<";">)> {};
-  struct Named : rule<create<ast::Stated>(kw<"b"> +
-                                          append<&ast::Stated::body>(ref<Head>) +
-                                          assign<&ast::Stated::name>(ref<ID>) +
-                                          lit<";">)> {};
-  struct Root : rule<create<ast::Stated>(
-                    many(append<&ast::Stated::body>(ref<Keyed> | ref<Named>)))> {};
+  struct Head
+      : rule<create<ast::Stated>(kw<"t"> + option(kw<"module"> + kw<"z">))> {};
+  struct Keyed : rule<create<ast::Stated>(
+                     kw<"a"> + append<&ast::Stated::body>(ref<Head>) +
+                     kw<"module"> + kw<"y"> + lit<";">)> {};
+  struct Named : rule<create<ast::Stated>(
+                     kw<"b"> + append<&ast::Stated::body>(ref<Head>) +
+                     assign<&ast::Stated::name>(ref<ID>) + lit<";">)> {};
+  struct Root : rule<create<ast::Stated>(many(
+                    append<&ast::Stated::body>(ref<Keyed> | ref<Named>)))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -977,11 +1013,12 @@ struct SharedHead : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Path : rule<some(ref<ID>, lit<".">)> {};
-  struct Root
-      : rule<create<ast::Won>(kw<"ev">.doc<"An early event.">() +
-                              assign<&ast::Won::token>(ref<Path>) + kw<"early">) |
-             create<ast::Won>(kw<"ev">.doc<"A late event.">() +
-                              assign<&ast::Won::name>(ref<Path>) + kw<"late">)> {};
+  struct Root : rule<create<ast::Won>(kw<"ev">.doc<"An early event.">() +
+                                      assign<&ast::Won::token>(ref<Path>) +
+                                      kw<"early">) |
+                     create<ast::Won>(kw<"ev">.doc<"A late event.">() +
+                                      assign<&ast::Won::name>(ref<Path>) +
+                                      kw<"late">)> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -994,11 +1031,11 @@ struct SharedTags : cursiv::GrammarSpec {
   struct Path : rule<some(ref<ID>, lit<".">)> {};
   struct Root
       : rule<create<ast::Won>(kw<"ev">.doc<"An early event.">() +
-                              assign<&ast::Won::token>(ref<Path>) + many(ref<ID>) +
-                              kw<"early">) |
+                              assign<&ast::Won::token>(ref<Path>) +
+                              many(ref<ID>) + kw<"early">) |
              create<ast::Won>(kw<"ev">.doc<"A late event.">() +
-                              assign<&ast::Won::name>(ref<Path>) + many(ref<ID>) +
-                              kw<"late">) |
+                              assign<&ast::Won::name>(ref<Path>) +
+                              many(ref<ID>) + kw<"late">) |
              create<ast::First>(kw<"ev">.doc<"No event.">() + kw<"never">)> {};
   using entry = Root;
   using ignored = WS;
@@ -1011,12 +1048,14 @@ struct ConvergedArms : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Root
-      : rule<create<ast::Won>(kw<"ev"> + assign<&ast::Won::token>(ref<ID>) + many(ref<ID>) +
-                              lit<";">) |
-             create<ast::Won>(kw<"ev"> + assign<&ast::Won::name>(ref<ID>) + many(ref<ID>) +
-                              option(kw<"upto"> + many(ref<ID> | lit<";">) + kw<"end">) +
-                              lit<";">) |
-             create<ast::First>(kw<"ev"> + some(ref<ID>) + lit<";"> + kw<"done">)> {};
+      : rule<create<ast::Won>(kw<"ev"> + assign<&ast::Won::token>(ref<ID>) +
+                              many(ref<ID>) + lit<";">) |
+             create<ast::Won>(
+                 kw<"ev"> + assign<&ast::Won::name>(ref<ID>) + many(ref<ID>) +
+                 option(kw<"upto"> + many(ref<ID> | lit<";">) + kw<"end">) +
+                 lit<";">) |
+             create<ast::First>(kw<"ev"> + some(ref<ID>) + lit<";"> +
+                                kw<"done">)> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -1030,7 +1069,8 @@ struct ForkedChain : cursiv::GrammarSpec {
   struct Long : rule<create<ast::Second>(lit<"s">)> {};
   struct Plain : rule<lit<"a">> {};
   struct Marked : rule<lit<"a"> + option(lit<"b">)> {};
-  struct Links : rule<(ref<Plain> + ref<Links>) | (ref<Marked> + ref<Links>) | lit<"!">> {};
+  struct Links : rule<(ref<Plain> + ref<Links>) | (ref<Marked> + ref<Links>) |
+                      lit<"!">> {};
   struct Root : rule<(ref<Short> + repeat<40>(lit<"a">) + lit<"z">) |
                      (ref<Long> + ref<Links>)> {};
   using entry = Root;
@@ -1043,14 +1083,17 @@ struct AmbiguousList : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Item : rule<create<ast::Won>(assign<&ast::Won::token>(ref<ID>)) |
-                     create<ast::Won>(assign<&ast::Won::name>(ref<ID>) + option(lit<"!">))> {};
+                     create<ast::Won>(assign<&ast::Won::name>(ref<ID>) +
+                                      option(lit<"!">))> {};
   struct Early : rule<create<ast::Won>(assign<&ast::Won::token>(ref<ID>))> {};
   struct Late : rule<create<ast::Won>(assign<&ast::Won::name>(ref<ID>))> {};
   struct Root
       : rule<create<ast::Wons>(append<&ast::Wons::all>(ref<Early>) +
-                               many(append<&ast::Wons::all>(ref<Item>)) + kw<"early">) |
+                               many(append<&ast::Wons::all>(ref<Item>)) +
+                               kw<"early">) |
              create<ast::Wons>(append<&ast::Wons::all>(ref<Late>) +
-                               many(append<&ast::Wons::all>(ref<Item>)) + kw<"late">)> {};
+                               many(append<&ast::Wons::all>(ref<Item>)) +
+                               kw<"late">)> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -1061,13 +1104,12 @@ struct Levels : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct First : rule<create<ast::First>(lit<"{"> + lit<"}">)> {};
   struct Second : rule<create<ast::Second>(lit<"{"> + lit<"}">)> {};
-  struct Root
-      : rule<create<ast::Level>(
-            kw<"r"> + ((assign<&ast::Level::first>(ref<First>) +
-                        assign<&ast::Level::next>(ref<Root>)) |
-                       (assign<&ast::Level::second>(ref<Second>) +
-                        assign<&ast::Level::next>(ref<Root>)) |
-                       kw<"e">))> {};
+  struct Root : rule<create<ast::Level>(
+                    kw<"r"> + ((assign<&ast::Level::first>(ref<First>) +
+                                assign<&ast::Level::next>(ref<Root>)) |
+                               (assign<&ast::Level::second>(ref<Second>) +
+                                assign<&ast::Level::next>(ref<Root>)) |
+                               kw<"e">))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -1076,17 +1118,20 @@ struct Levels : cursiv::GrammarSpec {
 // levels as the `d` that close them.
 struct Behind : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
-  struct Leaf : rule<create<ast::Stated>(assign<&ast::Stated::name>(lit<"c">))> {};
+  struct Leaf
+      : rule<create<ast::Stated>(assign<&ast::Stated::name>(lit<"c">))> {};
   struct Root : rule<create<ast::Stated>(
                     (many(append<&ast::Stated::body>(ref<Leaf>)) +
                      append<&ast::Stated::body>(ref<Root>) + lit<"d">) |
                     assign<&ast::Stated::name>(lit<"a">))> {};
-  struct Prefix : rule<create<ast::Stated>((&lit<"a">) | assign<&ast::Stated::name>(lit<"c">))> {};
+  struct Prefix : rule<create<ast::Stated>(
+                      (&lit<"a">) | assign<&ast::Stated::name>(lit<"c">))> {};
   struct Next : rule<create<ast::SecondPrefix>(&lit<"a">)> {};
   struct Guarded : rule<create<ast::Stated>(
-      (append<&ast::Stated::body>(ref<Prefix>) + append<&ast::Stated::body>(ref<Next>) +
-       append<&ast::Stated::body>(ref<Guarded>) + lit<"d">) |
-      assign<&ast::Stated::name>(lit<"a"> | lit<"b">))> {};
+                       (append<&ast::Stated::body>(ref<Prefix>) +
+                        append<&ast::Stated::body>(ref<Next>) +
+                        append<&ast::Stated::body>(ref<Guarded>) + lit<"d">) |
+                       assign<&ast::Stated::name>(lit<"a"> | lit<"b">))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -1136,7 +1181,8 @@ struct Chain : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Basic : rule<ref<ID> | (ref<Basic> + lit<"."> + ref<ID>)> {};
-  struct Root : rule<create<ast::Doc>(ref<Basic> + many(lit<"."> + ref<ID>))> {};
+  struct Root : rule<create<ast::Doc>(ref<Basic> + many(lit<"."> + ref<ID>))> {
+  };
   using entry = Root;
   using ignored = WS;
 };
@@ -1146,9 +1192,11 @@ struct Chain : cursiv::GrammarSpec {
 struct UnboundedName : cursiv::GrammarSpec {
   static constexpr auto NameChar = cr<"^ ,">;
   struct WS : terminal<some(s)> {};
-  struct Name : terminal<!((some(d) | (cr<"A-Z"> + many(cr<"a-z">))) + !NameChar) +
-                         some(NameChar)> {};
-  struct Root : rule<create<ast::List>(some(append<&ast::List::items>(ref<Name>)))> {};
+  struct Name
+      : terminal<!((some(d) | (cr<"A-Z"> + many(cr<"a-z">))) + !NameChar) +
+                 some(NameChar)> {};
+  struct Root
+      : rule<create<ast::List>(some(append<&ast::List::items>(ref<Name>)))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -1157,8 +1205,9 @@ struct UnboundedName : cursiv::GrammarSpec {
 // the text reads on from none.
 struct FaultEdges : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
-  struct Root : rule<create<ast::First>(kw<"i8"> | kw<"i16"> | kw<"i32"> | kw<"i64">) |
-                    create<ast::Second>(kw<"include">)> {};
+  struct Root
+      : rule<create<ast::First>(kw<"i8"> | kw<"i16"> | kw<"i32"> | kw<"i64">) |
+             create<ast::Second>(kw<"include">)> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -1170,7 +1219,8 @@ struct NamedAhead : cursiv::GrammarSpec {
   struct ID : terminal<some(cr<"a-z">)> {};
   struct NUM : terminal<some(d)> {};
   struct Qualifier : rule<(ref<ID> + &kw<"then">) | ref<NUM>> {};
-  struct Root : rule<create<ast::Doc>(ref<Qualifier> + kw<"then"> + ref<ID>)> {};
+  struct Root : rule<create<ast::Doc>(ref<Qualifier> + kw<"then"> + ref<ID>)> {
+  };
   using entry = Root;
   using ignored = WS;
 };
@@ -1181,7 +1231,8 @@ struct InsertedAhead : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Head : rule<ref<ID> + &lit<".">> {};
-  struct Root : rule<create<ast::Doc>(ref<Head> + lit<"."> + ref<ID> + lit<";">)> {};
+  struct Root
+      : rule<create<ast::Doc>(ref<Head> + lit<"."> + ref<ID> + lit<";">)> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -1195,8 +1246,8 @@ struct Braced : cursiv::GrammarSpec {
   static constexpr auto semi = implied(lit<";">, gap::line | &lit<"}"> | eof);
   struct Statement;
   struct Block : rule<lit<"{"> + many(ref<Statement>) + lit<"}">> {};
-  struct Statement
-      : rule<ref<Block> | (ref<ID> + semi) | (kw<"go"> + option(!gap::line + ref<ID>) + semi)> {};
+  struct Statement : rule<ref<Block> | (ref<ID> + semi) |
+                          (kw<"go"> + option(!gap::line + ref<ID>) + semi)> {};
   struct Root : rule<create<ast::Doc>(many(ref<Statement>))> {};
   using entry = Root;
   using ignored = WS;
@@ -1210,7 +1261,8 @@ struct Postfixed : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Expr : rule<ref<ID> + option(ref<ID> + &(lit<")"> + !lit<"x">))> {};
-  struct Root : rule<create<ast::Doc>(lit<"("> + ref<Expr> + lit<")"> + lit<";">)> {};
+  struct Root
+      : rule<create<ast::Doc>(lit<"("> + ref<Expr> + lit<")"> + lit<";">)> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -1220,7 +1272,8 @@ struct LongRun : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct Root : rule<create<ast::Doc>(
                     (repeat<300>(lit<"x">) + lit<";"> + repeat<600>(lit<"n">)) |
-                    (repeat<270>(lit<"x">) + lit<"k"> + lit<";"> + lit<"m"> + repeat<630>(lit<"n">)))> {};
+                    (repeat<270>(lit<"x">) + lit<"k"> + lit<";"> + lit<"m"> +
+                     repeat<630>(lit<"n">)))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -1231,13 +1284,15 @@ struct LongRun : cursiv::GrammarSpec {
 struct Stars : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct Expr;
-  struct Glob : rule<(lit<"*"> + option(ref<Expr>) + option(lit<"*">)) | (lit<"a"> + lit<"*">)> {};
+  struct Glob : rule<(lit<"*"> + option(ref<Expr>) + option(lit<"*">)) |
+                     (lit<"a"> + lit<"*">)> {};
   struct Primary : rule<lit<"a"> | ref<Glob>> {};
   struct Expr : rule<(ref<Expr> + lit<"*"> + ref<Primary>) | ref<Primary>> {};
   struct Root : rule<create<ast::Doc>(ref<Expr> + lit<";">)> {};
   struct End : rule<lit<";"> | eof> {};
   struct Line : rule<ref<Expr> + ref<End>> {};
-  struct Lines : rule<create<ast::Doc>(ref<Line> + lit<"!"> + ref<Expr> + lit<";">)> {};
+  struct Lines
+      : rule<create<ast::Doc>(ref<Line> + lit<"!"> + ref<Expr> + lit<";">)> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -1247,7 +1302,8 @@ struct MisspeltStars : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Expr;
-  struct Glob : rule<(lit<"*"> + option(ref<Expr>) + option(lit<"*">)) | (ref<ID> + lit<"*">)> {};
+  struct Glob : rule<(lit<"*"> + option(ref<Expr>) + option(lit<"*">)) |
+                     (ref<ID> + lit<"*">)> {};
   struct Primary : rule<ref<ID> | ref<Glob>> {};
   struct Expr : rule<(ref<Expr> + lit<"*"> + ref<Primary>) | ref<Primary>> {};
   struct Root : rule<create<ast::Doc>(ref<Expr> + kw<"done">)> {};
@@ -1260,8 +1316,8 @@ struct MisspeltStars : cursiv::GrammarSpec {
 struct Apart : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct NAME : terminal<some(cr<"a-z">)> {};
-  struct Root : rule<create<ast::Doc>(kw<"go"> + gap::has(cr<" \t">) + ref<NAME> + !gap::none +
-                                      ref<NAME>)> {};
+  struct Root : rule<create<ast::Doc>(kw<"go"> + gap::has(cr<" \t">) +
+                                      ref<NAME> + !gap::none + ref<NAME>)> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -1275,28 +1331,19 @@ struct Divided : cursiv::GrammarSpec {
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Term : rule<ref<ID> | (lit<"*"> + ref<Term>)> {};
   struct Expr : rule<ref<Term> + many(lit<"/"> + ref<Term>)> {};
-  struct Item : rule<(ref<Expr> + lit<";">) |
-                     (kw<"ka"> + lit<"%a">) |
-                     (kw<"kb"> + lit<"%b">) |
-                     (kw<"kc"> + lit<"%c">) |
-                     (kw<"kd"> + lit<"%d">) |
-                     (kw<"ke"> + lit<"%e">) |
-                     (kw<"kf"> + lit<"%f">) |
-                     (kw<"kg"> + lit<"%g">) |
-                     (kw<"kh"> + lit<"%h">) |
-                     (kw<"ki"> + lit<"%i">) |
-                     (kw<"kj"> + lit<"%j">) |
-                     (kw<"kk"> + lit<"%k">) |
-                     (kw<"kl"> + lit<"%l">) |
-                     (kw<"km"> + lit<"%m">) |
-                     (kw<"kn"> + lit<"%n">) |
-                     (kw<"ko"> + lit<"%o">) |
-                     (kw<"kp"> + lit<"%p">) |
-                     (kw<"kq"> + lit<"%q">) |
-                     (kw<"kr"> + lit<"%r">) |
-                     (kw<"ks"> + lit<"%s">) |
+  struct Item : rule<(ref<Expr> + lit<";">) | (kw<"ka"> + lit<"%a">) |
+                     (kw<"kb"> + lit<"%b">) | (kw<"kc"> + lit<"%c">) |
+                     (kw<"kd"> + lit<"%d">) | (kw<"ke"> + lit<"%e">) |
+                     (kw<"kf"> + lit<"%f">) | (kw<"kg"> + lit<"%g">) |
+                     (kw<"kh"> + lit<"%h">) | (kw<"ki"> + lit<"%i">) |
+                     (kw<"kj"> + lit<"%j">) | (kw<"kk"> + lit<"%k">) |
+                     (kw<"kl"> + lit<"%l">) | (kw<"km"> + lit<"%m">) |
+                     (kw<"kn"> + lit<"%n">) | (kw<"ko"> + lit<"%o">) |
+                     (kw<"kp"> + lit<"%p">) | (kw<"kq"> + lit<"%q">) |
+                     (kw<"kr"> + lit<"%r">) | (kw<"ks"> + lit<"%s">) |
                      (kw<"kt"> + lit<"%t">)> {};
-  struct Root : rule<create<ast::Doc>(lit<"{"> + many(ref<Item>) + lit<"}">)> {};
+  struct Root : rule<create<ast::Doc>(lit<"{"> + many(ref<Item>) + lit<"}">)> {
+  };
   using entry = Root;
   using ignored = WS;
   using hidden = COMMENT;
@@ -1308,25 +1355,35 @@ struct Slots : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct STRING : terminal<lit<"\""> + many(cr<"a-z0-9">) + lit<"\"">> {};
-  struct Kind : rule<kw<"ka"> | kw<"kb"> | kw<"kc"> | kw<"kd"> | kw<"ke"> | kw<"kf"> | kw<"kg"> | kw<"kh"> |
-                     kw<"ki"> | kw<"kj"> | kw<"kk"> | kw<"kl"> | kw<"km"> | kw<"kn"> | kw<"ko"> | kw<"kp">> {};
-  struct Field : rule<many(lit<"@"> + ref<ID>) + kw<"o"> + ref<Kind> + ref<Kind> + ref<Kind> +
-                      ref<Kind> + ref<ID> + option(kw<"default"> + lit<"="> + ref<STRING>) +
+  struct Kind
+      : rule<kw<"ka"> | kw<"kb"> | kw<"kc"> | kw<"kd"> | kw<"ke"> | kw<"kf"> |
+             kw<"kg"> | kw<"kh"> | kw<"ki"> | kw<"kj"> | kw<"kk"> | kw<"kl"> |
+             kw<"km"> | kw<"kn"> | kw<"ko"> | kw<"kp">> {};
+  struct Field : rule<many(lit<"@"> + ref<ID>) + kw<"o"> + ref<Kind> +
+                      ref<Kind> + ref<Kind> + ref<Kind> + ref<ID> +
+                      option(kw<"default"> + lit<"="> + ref<STRING>) +
                       option(kw<"optional">)> {};
-  struct Root : rule<create<ast::Doc>(lit<"{"> + many(ref<Field>) + lit<"}">)> {};
+  struct Root : rule<create<ast::Doc>(lit<"{"> + many(ref<Field>) + lit<"}">)> {
+  };
   using entry = Root;
   using ignored = WS;
 };
 
 struct Declarations : cursiv::GrammarSpec {
   struct Name : terminal<some(cr<"a-z">)> {};
-  struct Decl : rule<kw<"data"> + ref<Name> + option(lit<":"> + ref<Name>) + lit<";">> {};
+  struct Decl
+      : rule<kw<"data"> + ref<Name> + option(lit<":"> + ref<Name>) + lit<";">> {
+  };
   struct Root : rule<create<ast::Doc>(some(ref<Decl>))> {};
-  // Cayenne constructors take names or nested data expressions and end with a bar.
+  // Cayenne constructors take names or nested data expressions and end with a
+  // bar.
   struct Data;
   struct Ctor : rule<assign<&ast::Stated::name>(ref<Name>) +
-                     many(ref<Name> | append<&ast::Stated::body>(ref<Data>)) + lit<"|">> {};
-  struct Data : rule<create<ast::Stated>(kw<"data"> + many(append<&ast::Stated::body>(ref<Ctor>)))> {};
+                     many(ref<Name> | append<&ast::Stated::body>(ref<Data>)) +
+                     lit<"|">> {};
+  struct Data : rule<create<ast::Stated>(
+                    kw<"data"> + many(append<&ast::Stated::body>(ref<Ctor>)))> {
+  };
 };
 
 // Three constructs begin with `alpha`: the one with the least left to read
@@ -1334,27 +1391,32 @@ struct Declarations : cursiv::GrammarSpec {
 struct Deferred : cursiv::GrammarSpec {
   struct A : rule<kw<"alpha"> + kw<"beta">> {};
   struct B : rule<kw<"alpha"> + kw<"gamma"> + kw<"tango"> + some(kw<"x">)> {};
-  struct D : rule<kw<"alpha"> + kw<"tangy"> + kw<"x"> + kw<"x"> + kw<"x"> + many(kw<"x">)> {};
-  struct Root : rule<create<ast::Doc>((ref<A> + kw<"x"> + kw<"x"> + kw<"x">) | ref<B> | ref<D>)> {};
+  struct D : rule<kw<"alpha"> + kw<"tangy"> + kw<"x"> + kw<"x"> + kw<"x"> +
+                  many(kw<"x">)> {};
+  struct Root : rule<create<ast::Doc>((ref<A> + kw<"x"> + kw<"x"> + kw<"x">) |
+                                      ref<B> | ref<D>)> {};
 };
 
 // Before `victor`, `papa quebec romeo` and `papa sierra` are runs of
 // insertions that cost alike.
 struct TiedRun : cursiv::GrammarSpec {
   struct A : rule<kw<"papa"> + kw<"quebec"> + kw<"romeo">> {};
-  struct B : rule<kw<"papa"> + kw<"sierra"> + kw<"victor"> + kw<"x"> + kw<"x"> + kw<"x">> {};
-  struct Root : rule<create<ast::Doc>((ref<A> + kw<"victor"> + kw<"x"> + kw<"x"> + many(kw<"x">)) |
+  struct B : rule<kw<"papa"> + kw<"sierra"> + kw<"victor"> + kw<"x"> + kw<"x"> +
+                  kw<"x">> {};
+  struct Root : rule<create<ast::Doc>((ref<A> + kw<"victor"> + kw<"x"> +
+                                       kw<"x"> + many(kw<"x">)) |
                                       ref<B>)> {};
 };
 
-// A string ends with its line, whose break may be `\r\n`; a comment spans lines.
+// A string ends with its line, whose break may be `\r\n`; a comment spans
+// lines.
 struct LineBreaks : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct NOTE : terminal<lit<"/*"> + many(cr<"^*">) + lit<"*/">> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct STRING : terminal<lit<"\""> + many(cr<R"(^"\\\n)">) + lit<"\"">> {};
-  struct Root
-      : rule<create<ast::Doc>(many(ref<ID> + lit<"="> + (ref<ID> | ref<STRING>) + lit<";">))> {};
+  struct Root : rule<create<ast::Doc>(many(
+                    ref<ID> + lit<"="> + (ref<ID> | ref<STRING>)+lit<";">))> {};
 };
 
 // One document selects a conformance scenario before its original rule.
@@ -1366,11 +1428,13 @@ struct Suite : cursiv::GrammarSpec {
   struct Reopened
       : rule<ref<Nested::Name> + lit<":"> +
              tight(lit<"$"> + skip(ignore<WS>, hide<>,
-                                   option(nest<ast::Call, &ast::Call::callee>(lit<"?">)))) +
+                                   option(nest<ast::Call, &ast::Call::callee>(
+                                       lit<"?">)))) +
              lit<"!">> {};
-  struct ReopenedTwin : rule<ref<Nested::Name> + lit<":"> +
-                             tight(lit<"$"> + skip(ignore<WS>, hide<>, option(lit<"?">))) +
-                             lit<"!">> {};
+  struct ReopenedTwin
+      : rule<ref<Nested::Name> + lit<":"> +
+             tight(lit<"$"> + skip(ignore<WS>, hide<>, option(lit<"?">))) +
+             lit<"!">> {};
   struct TILDE : terminal<lit<"~">> {};
   // Two scopes alike that may read nothing: the trivia that may end the
   // second stay out of the gap after the first.
@@ -1378,8 +1442,10 @@ struct Suite : cursiv::GrammarSpec {
       : rule<ref<Nested::Name> + lit<":"> +
              (skip(ignore<WS, TILDE>, hide<>,
                    option(nest<ast::Call, &ast::Call::callee>(lit<"?">))) |
-              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>,
-                               option(nest<ast::Call, &ast::Call::callee>(lit<"#">)) + eof)))> {};
+              (lit<"!"> +
+               skip(ignore<WS, TILDE>, hide<>,
+                    option(nest<ast::Call, &ast::Call::callee>(lit<"#">)) +
+                        eof)))> {};
   // A rule that may read nothing, called in two scopes alike: the trivia that
   // may end the second call stay out of the gap after the first, where the
   // tilde may also be read as a token.
@@ -1387,11 +1453,13 @@ struct Suite : cursiv::GrammarSpec {
   struct SharedRule
       : rule<ref<Nested::Name> + lit<":"> +
              (skip(ignore<WS, TILDE>, hide<>, ref<OptionalHash>) |
-              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>, lit<"$"> + ref<OptionalHash> + eof)))> {};
+              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>,
+                               lit<"$"> + ref<OptionalHash> + eof)))> {};
   struct SharedToken
       : rule<ref<Nested::Name> + lit<":"> +
              (skip(ignore<WS, TILDE>, hide<>, ref<OptionalHash>) | ref<TILDE> |
-              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>, lit<"$"> + ref<OptionalHash> + eof)))> {};
+              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>,
+                               lit<"$"> + ref<OptionalHash> + eof)))> {};
   // A rule whose scope has the caller's trivia and may read nothing, called in
   // a scope without them: what follows that scope reads the caller's.
   struct SpacedHash : rule<skip(ignore<WS>, hide<>, option(lit<"#">))> {};
@@ -1399,18 +1467,18 @@ struct Suite : cursiv::GrammarSpec {
                              ((tight(lit<"$"> + ref<SpacedHash>) + lit<".">) |
                               (lit<"!"> + ref<SpacedHash>))> {};
   // The same where tests stand before what that scope may read.
-  struct GuardedHash
-      : rule<skip(ignore<WS>, hide<>, !lit<"x"> + !lit<"y"> + option(lit<"#">))> {};
-  struct GuardedRule
-      : rule<ref<Nested::Name> + lit<":"> + tight(lit<"$"> + ref<GuardedHash>) + lit<".">> {};
+  struct GuardedHash : rule<skip(ignore<WS>, hide<>,
+                                 !lit<"x"> + !lit<"y"> + option(lit<"#">))> {};
+  struct GuardedRule : rule<ref<Nested::Name> + lit<":"> +
+                            tight(lit<"$"> + ref<GuardedHash>) + lit<".">> {};
   // A rule that may end on what reads nothing, past a token, called where a
   // scope closes and where one with more trivia does: what follows reads the
   // trivia of the scope it is called in.
   struct HashTail : rule<lit<"$"> + ref<SpacedHash>> {};
-  struct SharedTail
-      : rule<ref<Nested::Name> + lit<":"> +
-             (tight(ref<HashTail>) |
-              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>, tight(ref<HashTail>) + eof)))> {};
+  struct SharedTail : rule<ref<Nested::Name> + lit<":"> +
+                           (tight(ref<HashTail>) |
+                            (lit<"!"> + skip(ignore<WS, TILDE>, hide<>,
+                                             tight(ref<HashTail>) + eof)))> {};
   // The same where the scope the rule may end on passes the tilde too: what
   // follows the tight scope still reads the trivia of the scope that calls it.
   struct TildeHash : rule<skip(ignore<WS, TILDE>, hide<>, option(lit<"#">))> {};
@@ -1418,41 +1486,48 @@ struct Suite : cursiv::GrammarSpec {
   struct SharedClose
       : rule<ref<Nested::Name> + lit<":"> +
              (tight(ref<TildeTail>) |
-              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>, tight(ref<TildeTail>) + lit<".">)))> {};
+              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>,
+                               tight(ref<TildeTail>) + lit<".">)))> {};
   struct DollarHash : rule<lit<"$"> + option(lit<"#">)> {};
   struct SharedEnd
       : rule<ref<Nested::Name> + lit<":"> +
              (ref<DollarHash> |
-              (lit<"!"> + skip(ignore<WS, TILDE>, hide<>,
-                               skip(ignore<WS>, hide<>, ref<DollarHash>) + eof)))> {};
+              (lit<"!"> +
+               skip(ignore<WS, TILDE>, hide<>,
+                    skip(ignore<WS>, hide<>, ref<DollarHash>) + eof)))> {};
   // A scope that ends on one that reads nothing: the text after it, the gap
   // before the end, is the caller's.
-  struct ClosedEnd : rule<ref<Nested::Name> + lit<":"> +
-                          skip(ignore<WS, TILDE>, hide<>, lit<"#"> + tight(!lit<"!">))> {};
+  struct ClosedEnd
+      : rule<ref<Nested::Name> + lit<":"> +
+             skip(ignore<WS, TILDE>, hide<>, lit<"#"> + tight(!lit<"!">))> {};
   // A scope that reads nothing, last in another: the token after them reads
   // the trivia of the scope it comes in, kept or dropped.
   struct KeptTest
       : rule<ref<Nested::Name> + lit<":"> +
-             skip(ignore<>, hide<WS>, lit<"#"> + tight(!lit<"!">)) + lit<".">> {};
+             skip(ignore<>, hide<WS>, lit<"#"> + tight(!lit<"!">)) + lit<".">> {
+  };
   struct KeptInner
       : rule<ref<Nested::Name> + lit<":"> +
              skip(ignore<>, hide<WS>,
-                  lit<"#"> + skip(ignore<WS>, hide<>, lit<"!"> + tight(!lit<".">)) +
-                  lit<"$">)> {};
+                  lit<"#"> +
+                      skip(ignore<WS>, hide<>, lit<"!"> + tight(!lit<".">)) +
+                      lit<"$">)> {};
   // A rule called where a scope with more trivia goes on past it, and where
   // the end of the text is tested past it in a scope with less.
   struct EndHash : rule<skip(ignore<WS>, hide<>,
-                             option(lit<".">) + skip(ignore<WS, TILDE>, hide<>, option(lit<"#">)))> {};
+                             option(lit<".">) + skip(ignore<WS, TILDE>, hide<>,
+                                                     option(lit<"#">)))> {};
   struct EndBody : rule<skip(ignore<WS, TILDE>, hide<>, ref<EndHash>)> {};
-  struct EndTest
-      : rule<ref<Nested::Name> + lit<":"> +
-             (skip(ignore<WS, TILDE>, hide<>, lit<"#"> + ref<EndBody> + lit<"?">) |
-              skip(ignore<WS>, hide<>, ref<EndBody> + eof))> {};
+  struct EndTest : rule<ref<Nested::Name> + lit<":"> +
+                        (skip(ignore<WS, TILDE>, hide<>,
+                              lit<"#"> + ref<EndBody> + lit<"?">) |
+                         skip(ignore<WS>, hide<>, ref<EndBody> + eof))> {};
   // A scope that reads nothing, then a choice whose empty way tests the end:
   // the end is read in the scope that holds them, kept or dropped.
-  struct KeptEnd
-      : rule<ref<Nested::Name> + lit<":"> +
-             skip(ignore<>, hide<WS>, lit<"#"> + tight(!lit<"!">) + (eof | lit<".">))> {};
+  struct KeptEnd : rule<ref<Nested::Name> + lit<":"> +
+                        skip(ignore<>, hide<WS>,
+                             lit<"#"> + tight(!lit<"!">) + (eof | lit<".">))> {
+  };
   struct Root
       : rule<(lit<"keyword:"> + ref<Keyword::Root>) |
              (lit<"decls:"> + ref<Declarations::Root>) |
@@ -1554,12 +1629,14 @@ struct Suite : cursiv::GrammarSpec {
              (lit<"slots:"> + ref<Slots::Root>) |
              (lit<"postfixed:"> + ref<Postfixed::Root>) |
              (lit<"longrun:"> + ref<LongRun::Root>) |
-             (lit<"divided:"> + skip(ignore<Divided::WS>, hide<Divided::COMMENT>,
+             (lit<"divided:"> + skip(ignore<Divided::WS>,
+                                     hide<Divided::COMMENT>,
                                      ref<Divided::Root> + eof)) |
              (lit<"stars:"> + ref<Stars::Root>) |
              (lit<"deferred:"> + ref<Deferred::Root>) |
              (lit<"tiedrun:"> + ref<TiedRun::Root>) |
-             (lit<"linebreaks:"> + skip(ignore<LineBreaks::WS>, hide<LineBreaks::NOTE>,
+             (lit<"linebreaks:"> + skip(ignore<LineBreaks::WS>,
+                                        hide<LineBreaks::NOTE>,
                                         ref<LineBreaks::Root> + eof)) |
              (lit<"starlines:"> + ref<Stars::Lines>) |
              (lit<"misspeltstars:"> + ref<MisspeltStars::Root>) |
@@ -1590,8 +1667,8 @@ struct Suite : cursiv::GrammarSpec {
               skip(ignore<ConditionedTrivia::WS>, hide<ConditionedTrivia::NOTE>,
                    ref<ConditionedTrivia::Root> + eof)) |
              (lit<"fallbackkeyword:"> +
-              skip(ignore<FallbackKeyword::WS, FallbackKeyword::COMMENT>, hide<>,
-                   ref<FallbackKeyword::Root> + eof)) |
+              skip(ignore<FallbackKeyword::WS, FallbackKeyword::COMMENT>,
+                   hide<>, ref<FallbackKeyword::Root> + eof)) |
              (lit<"guardedliteral:"> + skip(ignore<GuardedLiteral::WS>,
                                             hide<GuardedLiteral::NOTE>,
                                             ref<GuardedLiteral::Root> + eof)) |

@@ -10,6 +10,7 @@
 #include "cursiv/ExpectationError.hpp"
 #include "cursiv/engine/grammar/Facts.hpp"
 #include "cursiv/services/CoreServices.hpp"
+#include "cursiv/syntax-tree/SourceTranslation.hpp"
 #include "cursiv/workspace/AstNodeLocator.hpp"
 #include "cursiv/workspace/Document.hpp"
 
@@ -20,8 +21,7 @@ namespace detail {
 template <class Grammar, class Visit>
 void grammar_properties(const AstNode& node, Visit&& visit) {
   []<class... Rows>(TypeList<Rows...>, const AstNode& n, auto&& visitor) {
-    using Fields = cursiv::detail::dedupe_t<
-        TypeList<typename Rows::field...>>;
+    using Fields = cursiv::detail::dedupe_t<TypeList<typename Rows::field...>>;
     [&]<class... FieldsT>(TypeList<FieldsT...>) {
       auto one = [&]<class F>() {
         if constexpr (!std::is_void_v<F>)
@@ -48,8 +48,8 @@ struct AstComparison {
       else {
         if (a.size() != b.size()) return false;
         for (std::size_t i = 0; i < a.size(); ++i)
-          targets.emplace_back(core::RefAccess::items(a)[i].target,
-                               core::RefAccess::items(b)[i].target);
+          targets.emplace_back(core::RefAccess::of(a).items()[i].target,
+                               core::RefAccess::of(b).items()[i].target);
       }
     } else if constexpr (core::strip_storage<T>::storage ==
                          core::FieldStorage::vector) {
@@ -95,7 +95,7 @@ inline bool same_external_target(const AstNode* a, const AstNode* b,
 
 template <class T>
 [[nodiscard]] const T& requireFound(const T* value,
-                                     std::string_view description) {
+                                    std::string_view description) {
   if (!value) throw ExpectationError("not found: " + std::string(description));
   return *value;
 }
@@ -146,19 +146,18 @@ void expectEqualAst(
 // source range.
 template <class Grammar, class Ref>
 [[nodiscard]] const Ref* findReference(const Document& doc,
-                                        std::optional<std::string_view> text,
-                                        std::optional<TextRange> range = {}) {
+                                       std::optional<std::string_view> text,
+                                       std::optional<TextRange> range = {}) {
   static_assert(cursiv::detail::is_reference_v<Ref> ||
                 cursiv::detail::is_multi_reference_v<Ref>);
   const Ref* result = nullptr;
   auto check = [&](const Ref& ref) {
     if (result || (text && ref.refText != *text)) return;
     if (range) {
-      const auto& cst = doc.parseResult.cst();
-      const auto id = cursiv::detail::RefAccess::node_id(ref);
-      if (id >= cst.size() || cst[id].begin != range->begin ||
-          cst[id].end != range->end)
-        return;
+      auto span = cursiv::detail::RefAccess::of(ref).span;
+      if (const auto* translation = doc.parseResult.cst().translation())
+        span = translation->original(span);
+      if (span.begin != range->begin || span.end != range->end) return;
     }
     result = &ref;
   };

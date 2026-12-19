@@ -26,7 +26,8 @@ const auto language = cursiv::createLanguage<
     recipe::RecipeCoreServices, recipe::RecipeSharedCoreServices,
     recipe::install_core_module>();
 
-const cursiv::ParseResult result = language.language.parser->parse(text);
+const cursiv::ParseResult result =
+    language.language.parser->parse(text, cursiv::kNoCancel);
 if (!result || !result.diagnostics.empty())
   return fail("the sample does not parse cleanly");
 

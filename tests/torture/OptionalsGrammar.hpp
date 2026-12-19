@@ -67,9 +67,9 @@ struct OptionalsG : cursiv::GrammarSpec {
   // a closing brace keep their reductions separate from shifts.
   struct ItemRule : rule<create<ast::Item>(assign<&ast::Item::v>(ref<ID>))> {};
 
-  struct Block : rule<create<ast::Opts>(
-      lit<"{"> +
-            option(kw<"k01"> + assign<&ast::Opts::a01>(ref<ID>)) +
+  struct Block
+      : rule<create<ast::Opts>(
+            lit<"{"> + option(kw<"k01"> + assign<&ast::Opts::a01>(ref<ID>)) +
             option(kw<"k02"> + assign<&ast::Opts::a02>(ref<ID>)) +
             option(kw<"k03"> + assign<&ast::Opts::a03>(ref<ID>)) +
             option(kw<"k04"> + assign<&ast::Opts::a04>(ref<ID>)) +
@@ -112,8 +112,9 @@ struct OptionalsG : cursiv::GrammarSpec {
 
   // An optional run ending its alternative, with a clause opening on the same
   // keyword as the next rule: the ambiguous suffix stays in the body.
-  struct RecRule : rule<create<ast::Rec>(
-      kw<"rec"> + assign<&ast::Rec::name>(ref<ID>) +
+  struct RecRule
+      : rule<create<ast::Rec>(
+            kw<"rec"> + assign<&ast::Rec::name>(ref<ID>) +
             option(kw<"k1"> + assign<&ast::Rec::a1>(ref<ID>)) +
             option(kw<"k2"> + assign<&ast::Rec::a2>(ref<ID>)) +
             option(kw<"k3"> + assign<&ast::Rec::a3>(ref<ID>)) +
@@ -124,8 +125,9 @@ struct OptionalsG : cursiv::GrammarSpec {
             option(kw<"k8"> + assign<&ast::Rec::a8>(ref<ID>)) +
             option(kw<"rec"> + assign<&ast::Rec::nested>(ref<ID>)))> {};
 
-  struct RecsRule : rule<create<ast::Recs>(
-      some(append<&ast::Recs::items>(ref<RecRule>)))> {};
+  struct RecsRule
+      : rule<create<ast::Recs>(some(append<&ast::Recs::items>(ref<RecRule>)))> {
+  };
 
   // The recycling shape: an optional initialiser whose value is also an ID,
   // so a repair of one declaration can steal the keyword of the next.
@@ -136,8 +138,9 @@ struct OptionalsG : cursiv::GrammarSpec {
                                assign<&ast::VarDecl::number>(ref<NUM>))) +
             lit<";">)> {};
 
-  struct VarsRule : rule<create<ast::Vars>(
-                        some(append<&ast::Vars::items>(ref<VarRule>)))> {};
+  struct VarsRule
+      : rule<create<ast::Vars>(some(append<&ast::Vars::items>(ref<VarRule>)))> {
+  };
 
   struct Entry
       : rule<(kw<"optionals"> + ref<Block>) |

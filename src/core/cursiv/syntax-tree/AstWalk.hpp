@@ -19,7 +19,7 @@ enum class AstWalk : std::uint8_t { Enter, Prune };
 // Each node `node` directly contains, in member order.
 template <class Visit>
 void visitContents(const AstReflection& reflection, const AstNode& node,
-                    Visit&& visit) {
+                   Visit&& visit) {
   reflection.visitProperties(node, [&](std::string_view, std::uint32_t,
                                        AstNode& child) { visit(child); });
 }
@@ -29,12 +29,12 @@ void visitContents(const AstReflection& reflection, const AstNode& node,
 // keeps its own stack: a deep tree costs no native stack.
 template <class Visit>
 void visitAllContents(const AstReflection& reflection, const AstNode& root,
-                        Visit&& visit) {
+                      Visit&& visit) {
   std::vector<AstNode*> pending;
   const auto enter = [&](const AstNode& node) {
     const std::size_t from = pending.size();
     visitContents(reflection, node,
-                   [&](AstNode& child) { pending.push_back(&child); });
+                  [&](AstNode& child) { pending.push_back(&child); });
     std::reverse(pending.begin() + static_cast<std::ptrdiff_t>(from),
                  pending.end());
   };

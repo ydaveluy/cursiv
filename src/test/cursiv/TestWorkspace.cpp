@@ -18,6 +18,7 @@
 #include "cursiv/semantic/SignatureHelpProvider.hpp"
 #include "cursiv/services/LspServices.hpp"
 #include "cursiv/symbols/DocumentSymbolProvider.hpp"
+#include "cursiv/text/FiledEdits.hpp"
 #include "cursiv/text/LspPosition.hpp"
 #include "cursiv/utils/UriUtils.hpp"
 #include "cursiv/workspace/DocumentBuilder.hpp"
@@ -81,8 +82,8 @@ std::optional<lsp::Hover> MarkedDocument::hover(
   return provider->getHoverContent(*document, lspRange(label).start, cancel);
 }
 std::optional<lsp::SignatureHelp> MarkedDocument::signatureHelp(
-    std::string_view label, std::optional<lsp::SignatureHelpContext> context,
-    const CancellationToken& cancel) const {
+    std::string_view label, const CancellationToken& cancel,
+    std::optional<lsp::SignatureHelpContext> context) const {
   const auto& provider = editor(*document).signatureHelpProvider;
   if (!provider) throw ExpectationError("missing signature help provider");
   lsp::SignatureHelpParams params{
@@ -125,9 +126,9 @@ void MarkedDocument::expectHighlights(std::string_view label,
                            cancel);
 }
 
-void MarkedDocument::expectFolding(std::string_view label,
-                                   std::optional<lsp::FoldingRangeKind> kind,
-                                   const CancellationToken& cancel) const {
+void MarkedDocument::expectFolding(
+    std::string_view label, const CancellationToken& cancel,
+    std::optional<lsp::FoldingRangeKind> kind) const {
   const auto& provider = editor(*document).foldingRangeProvider;
   if (!provider) throw ExpectationError("missing folding provider");
   const auto r = lspRange(label);
@@ -151,8 +152,8 @@ DecodedSemanticTokensWithRanges MarkedDocument::semanticTokens(
 }
 
 std::vector<std::shared_ptr<Document>> TestWorkspace::parse(
-    std::span<const TestFile> files, const BuildOptions& options,
-    const MarkerSyntax& syntax, const CancellationToken& cancel) {
+    std::span<const TestFile> files, const CancellationToken& cancel,
+    const BuildOptions& options, const MarkerSyntax& syntax) {
   decltype(_documents) staged;
   std::vector<std::shared_ptr<Document>> batch;
   batch.reserve(files.size());
@@ -230,33 +231,37 @@ void TestWorkspace::expectTargets(std::string_view uri, std::string_view label,
 }
 
 void TestWorkspace::expectDefinition(std::string_view uri,
-                                     std::string_view label, bool fullRange,
-                                     const CancellationToken& cancel) const {
+                                     std::string_view label,
+                                     const CancellationToken& cancel,
+                                     bool fullRange) const {
   expectTargets(uri, label, detail::NavigationQuery::Definition, fullRange,
                 cancel);
 }
 void TestWorkspace::expectDeclaration(std::string_view uri,
-                                      std::string_view label, bool fullRange,
-                                      const CancellationToken& cancel) const {
+                                      std::string_view label,
+                                      const CancellationToken& cancel,
+                                      bool fullRange) const {
   expectTargets(uri, label, detail::NavigationQuery::Declaration, fullRange,
                 cancel);
 }
-void TestWorkspace::expectImplementation(
-    std::string_view uri, std::string_view label, bool fullRange,
-    const CancellationToken& cancel) const {
+void TestWorkspace::expectImplementation(std::string_view uri,
+                                         std::string_view label,
+                                         const CancellationToken& cancel,
+                                         bool fullRange) const {
   expectTargets(uri, label, detail::NavigationQuery::Implementation, fullRange,
                 cancel);
 }
-void TestWorkspace::expectTypeDefinition(
-    std::string_view uri, std::string_view label, bool fullRange,
-    const CancellationToken& cancel) const {
+void TestWorkspace::expectTypeDefinition(std::string_view uri,
+                                         std::string_view label,
+                                         const CancellationToken& cancel,
+                                         bool fullRange) const {
   expectTargets(uri, label, detail::NavigationQuery::TypeDefinition, fullRange,
                 cancel);
 }
 void TestWorkspace::expectReferences(std::string_view uri,
                                      std::string_view label,
-                                     bool includeDeclaration,
-                                     const CancellationToken& cancel) const {
+                                     const CancellationToken& cancel,
+                                     bool includeDeclaration) const {
   expectTargets(uri, label,
                 includeDeclaration
                     ? detail::NavigationQuery::ReferencesWithDeclaration
@@ -304,7 +309,7 @@ void TestWorkspace::rename(std::string_view uri, std::string_view label,
     };
     std::vector<Span> spans;
     for (const auto& item : edits) {
-      const auto* plain = detail::plain_edit(item);
+      const auto* plain = cursiv::detail::plain_edit(item);
       if (!plain)
         throw ExpectationError("expected a plain text edit in rename");
       const auto range = fromLsp(plain->range);

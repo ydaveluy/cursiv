@@ -24,26 +24,25 @@ struct Base : cursiv::GrammarSpec {
   struct Open : terminal<as<[](std::string_view s) {
     return s.substr(0, s.size() - 1);
   }>(ref<ID> + lit<"\"">)> {};
-  struct Ref : terminal<as<[](std::string_view s) {
-    return s.substr(1);
-  }>(lit<"$"> + some(cr<"a-z">))> {};
+  struct Ref : terminal<as<[](std::string_view s) { return s.substr(1); }>(
+                   lit<"$"> + some(cr<"a-z">))> {};
   struct Text : terminal<some(cr<R"(^"$)">)> {};
   struct ShortPart : rule<assign<&Part::name>(ref<Ref>)> {};
-  struct LongPart : rule<lit<"${"> + assign<&Part::name>(ref<ID>) + lit<"}">> {};
-  struct PatternRule
-      : rule<create<Pattern>(tight(
-            assign<&Pattern::prefix>(ref<Open>) +
-            many(append<&Pattern::parts>(
-                create<Part>(assign<&Part::text>(ref<Text>)) |
-                ref<ShortPart> | ref<LongPart>)) + lit<"\"">))> {};
+  struct LongPart : rule<lit<"${"> + assign<&Part::name>(ref<ID>) + lit<"}">> {
+  };
+  struct PatternRule : rule<create<Pattern>(tight(
+                           assign<&Pattern::prefix>(ref<Open>) +
+                           many(append<&Pattern::parts>(
+                               create<Part>(assign<&Part::text>(ref<Text>)) |
+                               ref<ShortPart> | ref<LongPart>)) +
+                           lit<"\"">))> {};
   struct PatternExpression
       : rule<ref<PatternRule> | create<Bind>(assign<&Bind::name>(ref<ID>))> {};
 
   struct Expression;
-  struct Atom
-      : rule<create<Ident>(assign<&Ident::name>(ref<ID>)) |
-             create<Number>(assign<&Number::text>(ref<NUMBER>)) |
-             (lit<"("> + ref<Expression> + lit<")"> + !Arrow)> {};
+  struct Atom : rule<create<Ident>(assign<&Ident::name>(ref<ID>)) |
+                     create<Number>(assign<&Number::text>(ref<NUMBER>)) |
+                     (lit<"("> + ref<Expression> + lit<")"> + !Arrow)> {};
   struct Calls
       : rule<ref<Atom> +
              many(nest<Call, &Call::callee>(

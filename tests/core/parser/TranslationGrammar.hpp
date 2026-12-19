@@ -21,12 +21,10 @@ struct Base : cursiv::GrammarSpec {
   struct LINE : terminal<lit<"//"> + many(cr<R"(^\n)">)> {};
   struct DeclR : rule<create<Decl>(kw<"class"> + assign<&Decl::name>(ref<ID>) +
                                    lit<";">)> {};
-  struct Root
-      : rule<create<Unit>(many(append<&Unit::decls>(ref<DeclR>)))> {};
+  struct Root : rule<create<Unit>(many(append<&Unit::decls>(ref<DeclR>)))> {};
   using entry = Root;
   using ignored = WS;
   using hidden = list<LINE>;
 };
-
 
 }  // namespace ttrans

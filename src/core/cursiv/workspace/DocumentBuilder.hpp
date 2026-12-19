@@ -11,10 +11,6 @@
 #include "cursiv/workspace/DocumentState.hpp"
 
 namespace cursiv {
-struct ValidationCategory;  // identity by address
-}  // namespace cursiv
-
-namespace cursiv {
 
 // A `bool` would confuse "cancelled" with "will never get there".
 enum class WaitOutcome : std::uint8_t {
@@ -78,22 +74,21 @@ class DocumentBuilder {
   virtual void addDocumentUpdateListener(DocumentUpdateListener&) = 0;
   virtual void removeDocumentUpdateListener(DocumentUpdateListener&) = 0;
 
-  // Options are remembered per document, and replace what an earlier build
-  // asked of it. `Validated` means validated for the categories asked so far:
-  // a wider request runs only the missing ones.
-  virtual void build(std::span<Document* const>, const BuildOptions& = {},
-                     const CancellationToken& = {}) = 0;
+  // The named documents take the supplied options and run missing categories.
+  // Automatic relinking waits while a document outside the build still needs
+  // to publish its exports. Failed documents do not block it.
+  virtual void build(std::span<Document* const>, const CancellationToken&,
+                     const BuildOptions& = {}) = 0;
 
   // Applies the changes, then builds: the token cuts the build, never the
   // changes. A changed target or export resets its dependants and unresolved
-  // references are retried (`isAffected`), all before readers are let in.
+  // references are retried before readers are let in.
   virtual void update(std::span<const std::string_view> changed,
                       std::span<const std::string_view> deleted,
-                      const CancellationToken& = {}) = 0;
+                      const CancellationToken&) = 0;
 
-  // What an update asks of every document it builds: `kBuiltIn` and `kFast`
-  // unless set otherwise here. A request a cancelled build left unfinished is
-  // finished first.
+  // Updates ask for `kBuiltIn` and `kFast` by default. An interrupted request
+  // survives automatic relinking until an explicit build or reset replaces it.
   [[nodiscard]] virtual BuildOptions& updateBuildOptions() noexcept = 0;
   [[nodiscard]] virtual const BuildOptions& updateBuildOptions()
       const noexcept = 0;
@@ -107,9 +102,9 @@ class DocumentBuilder {
   // requested state, or `Unreachable` if the build skipped it. A cancelled
   // build leaves the wait pending until another build or the caller's token.
   [[nodiscard]] virtual WaitOutcome waitUntil(
-      DocumentState, const CancellationToken& = {}) const = 0;
+      DocumentState, const CancellationToken&) const = 0;
   [[nodiscard]] virtual WaitOutcome waitUntil(
-      DocumentState, DocumentId, const CancellationToken& = {}) const = 0;
+      DocumentState, DocumentId, const CancellationToken&) const = 0;
   [[nodiscard]] virtual DocumentState currentState() const noexcept = 0;
 };
 

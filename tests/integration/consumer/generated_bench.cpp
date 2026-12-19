@@ -12,6 +12,6 @@ std::string file(std::size_t index, std::size_t bytes) {
 
 int main(int argc, char** argv) {
   return cursiv::bench::runLanguage<cursiv::SharedLspServices,
-                                     tiny::register_benchmark_services>(
+                                    tiny::register_benchmark_services>(
       argc, argv, corpus, file);
 }

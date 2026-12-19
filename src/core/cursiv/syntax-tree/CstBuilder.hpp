@@ -1,6 +1,6 @@
 // How a tree is written, and the only writer of a `Cst`: the run an engine
 // appends its records to, the repairs it notes, and the calls that end a
-// pass. Leaf and walk reads index the tree once, so they come after it.
+// pass.
 #pragma once
 
 #include <cstddef>
@@ -42,8 +42,8 @@ class CstBuilder {
   // A repair, appended by the attempt that survived. `Cst::recovered()` reads
   // this list.
   void noteRepair(DiagnosticKind kind, ElementId element, TextOffset begin,
-                   TextOffset end, std::vector<ElementId> also = {},
-                   bool mixedIndent = false) {
+                  TextOffset end, std::vector<ElementId> also = {},
+                  bool mixedIndent = false) {
     // Two identical repairs in a row are one fault: nested constructs closing
     // at one point expect the same closer.
     if (!_cst._diagnostics.empty()) {
@@ -78,7 +78,7 @@ class CstBuilder {
     _cst.bindModel(grammar, owned);
   }
   void bindTranslation(std::string_view document,
-                        std::unique_ptr<SourceTranslation> translation) {
+                       std::unique_ptr<SourceTranslation> translation) {
     _cst.bindTranslation(document, std::move(translation));
   }
 

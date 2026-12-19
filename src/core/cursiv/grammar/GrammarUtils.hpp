@@ -32,14 +32,17 @@ template <class... Rs>
 struct replacements<TypeList<Rs...>> {
   using targets = TypeList<typename Rs::target...>;
   using index = idx_tree<std::index_sequence_for<Rs...>, targets>;
-  static_assert((requires { index::at(std::type_identity<typename Rs::target>{}); } && ...),
-                "a grammar replaces the same target twice in its overrides list");
+  static_assert(
+      (requires { index::at(std::type_identity<typename Rs::target>{}); } &&
+       ...),
+      "a grammar replaces the same target twice in its overrides list");
   template <class R>
   using find = tl_at_t<index_of<R, targets>::value,
                        TypeList<typename Rs::definition..., void>>;
 };
 template <class G, class R>
-using local_override = typename replacements<typename G::overrides>::template find<R>;
+using local_override =
+    typename replacements<typename G::overrides>::template find<R>;
 template <class G, class R>
 concept HasOverride = !std::is_void_v<local_override<G, R>>;
 
@@ -175,8 +178,8 @@ struct super_body {
   static_assert(tl_size<winners_t<R, G>>::value <= 1,
                 "two parent grammars override this rule, so `super` in the "
                 "override here names neither: write the body without it");
-  using type = std::remove_cv_t<
-      decltype(parent_rule<R, winners_t<R, G>>::type::body)>;
+  using type =
+      std::remove_cv_t<decltype(parent_rule<R, winners_t<R, G>>::type::body)>;
 };
 template <class R, class Ws>
 struct slots_agree;
@@ -203,28 +206,14 @@ struct eff_rule<G, R, true> {
                           typename parent_rule<R, W>::type>;
 };
 
-// The declaration whose slot a rule's converter comes from: the nearest
-// override that fills its slot, void where none does.
+// The nearest override with a converter, or the original declaration.
 template <class R>
-struct slot_decl_of {
-  using type = void;
-};
-template <class R, class O, auto B, class I>
-struct slot_decl_of<Overridden<R, O, B, I>>
-    : cond_t<slot_empty<O>, slot_decl_of<I>, std::type_identity<O>> {};
-template <class R>
-using slot_decl_t = typename slot_decl_of<R>::type;
-
-// The declaration a converter comes from: the nearest override that states
-// one, else the rule as declared.
-template <class R, class D = slot_decl_t<R>>
 struct slot_holder {
-  using type = D;
-};
-template <class R>
-struct slot_holder<R, void> {
   using type = declared_of_t<R>;
 };
+template <class R, class O, auto B, class I>
+struct slot_holder<Overridden<R, O, B, I>>
+    : cond_t<slot_empty<O>, slot_holder<I>, std::type_identity<O>> {};
 
 // Two parents agree when their rules carry one converter, wherever stated.
 template <class R, class Ws>
@@ -365,9 +354,10 @@ struct ResolveOverride {
   template <class R>
   using body = typename ov::stage_body<rule<R>>::type;
 
-  static_assert(requires { typename G::entry; },
-                "this grammar names no entry rule: declare `using entry = "
-                "...;` with the rule a document is read as");
+  static_assert(
+      requires { typename G::entry; },
+      "this grammar names no entry rule: declare `using entry = "
+      "...;` with the rule a document is read as");
   static_assert(
       !requires { typename G::ignore; } && !requires { typename G::hide; },
       "this grammar declares `ignore` or `hide` as a setting: the "
@@ -379,7 +369,8 @@ struct ResolveOverride {
   using entry = rule<typename G::entry>;
   using ignored =
       typename ov::as_rules<G, typename ov::ignored_of<G>::type>::type;
-  using hidden = typename ov::as_rules<G, typename ov::hidden_of<G>::type>::type;
+  using hidden =
+      typename ov::as_rules<G, typename ov::hidden_of<G>::type>::type;
   static constexpr auto word_boundary = ov::bound_of<G>();
   static constexpr bool case_insensitive = ov::case_of<G>();
 };
@@ -542,7 +533,7 @@ struct cut {
   using rest = TypeList<>;
 };
 template <class... Es>
-  requires (look<Es>::wraps || ...)
+  requires(look<Es>::wraps || ...)
 struct cut<TypeList<Es...>> {
   static constexpr std::size_t first = [] {
     constexpr bool wraps[] = {look<Es>::wraps...};
@@ -552,9 +543,11 @@ struct cut<TypeList<Es...>> {
   }();
 
   template <std::size_t Start, std::size_t... Is>
-  static auto slice(std::index_sequence<Is...>) -> TypeList<pack_at_t<Start + Is, Es...>...>;
+  static auto slice(std::index_sequence<Is...>)
+      -> TypeList<pack_at_t<Start + Is, Es...>...>;
   using head = decltype(slice<0>(std::make_index_sequence<first>{}));
-  using rest = decltype(slice<first>(std::make_index_sequence<sizeof...(Es) - first>{}));
+  using rest =
+      decltype(slice<first>(std::make_index_sequence<sizeof...(Es) - first>{}));
 };
 template <class A>
 using parts = cut<typename alt_parts<A>::type>;

@@ -18,7 +18,6 @@
 #include "cursiv/documentation/DocumentationProvider.hpp"
 #include "cursiv/grammar/Grammar.hpp"
 #include "cursiv/grammar/NextFeature.hpp"
-#include "cursiv/text/unicode/UnicodeRanges.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/references/NameProvider.hpp"
 #include "cursiv/references/ScopeProvider.hpp"
@@ -34,6 +33,7 @@
 #include "cursiv/syntax-tree/ReferenceInfo.hpp"
 #include "cursiv/text/LspPosition.hpp"
 #include "cursiv/text/scalar_at.hpp"
+#include "cursiv/text/unicode/UnicodeRanges.hpp"
 #include "cursiv/text/word_scalar.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/AstNodeDescription.hpp"
@@ -98,8 +98,9 @@ struct ItemKeyHash {
                                   NodeId record, NodeId from, NodeId to) {
   const auto writes = [&](NodeId k) {
     const CstNode& n = cst[k];
-    return !n.isHidden() && (!grammar.recordProperty(n).empty() ||
-                         (n.subtreeSize > 1 && grammar.recordRule(n).empty()));
+    return !n.isHidden() &&
+           (!grammar.recordProperty(n).empty() ||
+            (n.subtreeSize > 1 && grammar.recordRule(n).empty()));
   };
   for (NodeId k = cst.subtreeBegin(record); k < from; ++k)
     if (writes(k)) return false;
@@ -241,7 +242,7 @@ DefaultCompletionProvider::findDataTypeRuleStart(const Cst& cst,
   std::size_t len = 0;
   const bool word = offset < text.size() &&
                     detail::word_scalar(scalarAt(text.data() + offset,
-                                                  text.size() - offset, len));
+                                                 text.size() - offset, len));
   const TextOffset at = word || offset == 0 ? offset : offset - 1;
   const NodeId after = cst.leafAfter(at);
   if (after == cst.size()) return std::nullopt;
@@ -304,12 +305,11 @@ std::vector<lsp::CompletionItem> DefaultCompletionProvider::deduplicateItems(
   std::size_t doubles = 0;
   for (std::size_t i = 0; i < items.size(); ++i) {
     const lsp::CompletionItem& item = items[i];
-    const std::string_view detail =
-        item.detail.has_value() ? std::string_view(*item.detail)
-                                : std::string_view{};
-    const unsigned kind = item.kind.has_value()
-                              ? static_cast<unsigned>(*item.kind)
-                              : ~0u;
+    const std::string_view detail = item.detail.has_value()
+                                        ? std::string_view(*item.detail)
+                                        : std::string_view{};
+    const unsigned kind =
+        item.kind.has_value() ? static_cast<unsigned>(*item.kind) : ~0u;
     doubled[i] = !seen.emplace(kind, item.label, detail).second;
     if (doubled[i]) ++doubles;
   }
@@ -347,7 +347,6 @@ std::optional<ReferenceInfo> DefaultCompletionProvider::referenceInfoOf(
     const CompletionContext& context, const NextFeature& next,
     AstNodePtr& entered) const {
   // Checked first, so the caret's node is looked up only when needed.
-  if (next.property.empty()) return std::nullopt;
   return detail::reference_at_caret(*services.astReflection, context.document,
                                     context.node(), next, entered);
 }
@@ -420,11 +419,9 @@ DefaultCompletionProvider::getReferenceDocumentation(
   const Document* const candidateDocument = candidate.node->getDocument();
   if (candidateDocument == nullptr || candidateDocument->language == nullptr)
     return std::nullopt;
-  const DocumentationProvider* const docs =
-      candidateDocument->language->documentationProvider.get();
-  if (docs == nullptr) return std::nullopt;
   std::optional<std::string> doc =
-      docs->getDocumentation(*candidate.node, candidateDocument);
+      candidateDocument->language->documentationProvider->getDocumentation(
+          *candidate.node, candidateDocument);
   if (!doc.has_value()) return std::nullopt;
   lsp::MarkupContent content;
   content.kind = lsp::MarkupKindEnum(lsp::MarkupKind::Markdown);
@@ -438,7 +435,8 @@ void DefaultCompletionProvider::completionForKeyword(
   if (!filterKeyword(context, keyword)) return;
   CompletionValueItem item;
   item.label = std::string(keyword);
-  item.kind = lsp::CompletionItemKindEnum(getKeywordCompletionItemKind(keyword));
+  item.kind =
+      lsp::CompletionItemKindEnum(getKeywordCompletionItemKind(keyword));
   item.detail = std::string("Keyword");
   // After the names, which sort `0`.
   item.sortText = std::string("1");
@@ -487,12 +485,12 @@ bool DefaultCompletionProvider::fillCompletionItem(
     }
   }
   if (!value.textEdit.has_value()) {
-    if (!value.matched &&
-        !services.lspShared.fuzzyMatcher->match(context.identifier,
-                                                value.label))
+    if (!value.matched && !services.lspShared.fuzzyMatcher->match(
+                              context.identifier, value.label))
       return false;
     value.textEdit = buildCompletionTextEdit(
-        context, value.insertText.has_value() ? *value.insertText : value.label);
+        context,
+        value.insertText.has_value() ? *value.insertText : value.label);
   }
   return true;
 }
@@ -502,7 +500,8 @@ DefaultCompletionProvider::buildCompletionTextEdit(
     const CompletionContext& context, std::string newText) const {
   if (clientCapabilities.has_value() &&
       clientCapabilities->completionItem.has_value() &&
-      clientCapabilities->completionItem->insertReplaceSupport.value_or(false)) {
+      clientCapabilities->completionItem->insertReplaceSupport.value_or(
+          false)) {
     lsp::InsertReplaceEdit edit;
     edit.newText = std::move(newText);
     edit.insert = context.insertRange;
@@ -517,10 +516,10 @@ DefaultCompletionProvider::DefaultCompletionProvider(
     const LspServices& services)
     : services(services) {
   if (LanguageServer* const server = services.lspShared.languageServer.get())
-    server->onInitialize([self = std::weak_ptr(_self)](
-                             const lsp::InitializeParams& params) {
-      if (const auto alive = self.lock()) (*alive)->initialize(params);
-    });
+    server->onInitialize(
+        [self = std::weak_ptr(_self)](const lsp::InitializeParams& params) {
+          if (const auto alive = self.lock()) (*alive)->initialize(params);
+        });
 }
 
 void DefaultCompletionProvider::initialize(

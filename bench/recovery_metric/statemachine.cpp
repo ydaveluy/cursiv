@@ -25,9 +25,12 @@ const metric::Registered kLanguage{{
     .documents =
         [] {
           return std::vector<std::string>{
-              metric::source_file("examples/statemachine/tests/recovery/valid.statemachine"),
-              metric::source_file("examples/statemachine/example/doors.statemachine"),
-              metric::source_file("examples/statemachine/example/trafficlight.statemachine"),
+              metric::source_file(
+                  "examples/statemachine/tests/recovery/valid.statemachine"),
+              metric::source_file(
+                  "examples/statemachine/example/doors.statemachine"),
+              metric::source_file(
+                  "examples/statemachine/example/trafficlight.statemachine"),
               bench::generateStatemachineSource(3072)};
         },
 }};

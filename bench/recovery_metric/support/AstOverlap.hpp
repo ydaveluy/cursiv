@@ -12,10 +12,10 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/GrammarActions.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/AstReflection.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
-#include "cursiv/GrammarActions.hpp"
 
 namespace cursiv::recovery_metric {
 
@@ -87,8 +87,10 @@ struct AstOverlap {
 
   // Pairs of indices a longest common subsequence of `eq` takes, in order.
   template <class Eq>
-  static std::vector<std::pair<std::size_t, std::size_t>> lcs(
-      std::size_t n, std::size_t m, Eq&& eq, Result& r) {
+  static std::vector<std::pair<std::size_t, std::size_t>> lcs(std::size_t n,
+                                                              std::size_t m,
+                                                              Eq&& eq,
+                                                              Result& r) {
     std::vector<std::pair<std::size_t, std::size_t>> out;
     if (n == 0 || m == 0) return out;
     if (n * m > kCells) {
@@ -179,8 +181,8 @@ struct AstOverlap {
       s.unread = !s.touched && o.blind ? 1 : 0;
       for (const Child& k : children(n)) {
         const Digest c = digest(*k.node, twinSide);
-        s.whole = mix(mix(mix(s.whole, k.property), std::uint64_t{k.index}),
-                      c.whole);
+        s.whole =
+            mix(mix(mix(s.whole, k.property), std::uint64_t{k.index}), c.whole);
         s.spared += c.spared;
         s.unread += c.unread;
         s.blind = s.blind || c.blind;
@@ -228,7 +230,9 @@ struct AstOverlap {
                         nb = lb.size() - head - tail;
       const auto anchors = lcs(
           na, nb,
-          [&](std::size_t i, std::size_t j) { return whole(head + i, head + j); },
+          [&](std::size_t i, std::size_t j) {
+            return whole(head + i, head + j);
+          },
           r);
       std::size_t pa = head, pb = head;
       const auto stretch = [&](std::size_t ea, std::size_t eb) {
@@ -243,7 +247,8 @@ struct AstOverlap {
         // element changed in place: its class is enough to descend.
         std::size_t ga = 0, gb = 0;
         const auto lone = [&](std::size_t i, std::size_t j) {
-          if (i - ga == 1 && j - gb == 1 && la[pa + ga]->type == lb[pb + gb]->type)
+          if (i - ga == 1 && j - gb == 1 &&
+              la[pa + ga]->type == lb[pb + gb]->type)
             match(*la[pa + ga], *lb[pb + gb], r);
         };
         for (const auto& [i, j] : lcs(ea - pa, eb - pb, like, r)) {

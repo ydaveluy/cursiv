@@ -17,7 +17,7 @@ class DocumentSymbolProvider {
 
   // The outline of `document`, under the workspace read lock.
   [[nodiscard]] virtual std::vector<lsp::DocumentSymbol> getSymbols(
-      const Document& document, const CancellationToken& = {}) const = 0;
+      const Document& document, const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

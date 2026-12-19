@@ -1,16 +1,3 @@
-#include "backwardlr/generated/Backward/Module.hpp"
-#include "asttreelr/generated/Combined/Module.hpp"
-#include "asttreeaux/generated/Aux/Module.hpp"
-#include "cursiv/grammar/GrammarUtils.hpp"
-#include "cursiv/parser/Parser.hpp"
-#include "cursiv/syntax-tree/AstBuildError.hpp"
-#include "cursiv/syntax-tree/AstNode.hpp"
-#include "cursiv/syntax-tree/AstReflection.hpp"
-#include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
-#include "engines/shared/AstTreeGrammars.hpp"
-#include "engines/shared/Checks.hpp"
-#include "support/AstText.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -21,6 +8,20 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include "asttreeaux/generated/Aux/Module.hpp"
+#include "asttreelr/generated/Combined/Module.hpp"
+#include "backwardlr/generated/Backward/Module.hpp"
+#include "cursiv/Check.hpp"
+#include "cursiv/grammar/GrammarUtils.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/syntax-tree/AstBuildError.hpp"
+#include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/syntax-tree/AstReflection.hpp"
+#include "cursiv/syntax-tree/ParseResult.hpp"
+#include "engines/shared/AstTreeGrammars.hpp"
+#include "engines/shared/Checks.hpp"
+#include "support/AstText.hpp"
 
 namespace ast_tree_cases {
 
@@ -41,7 +42,7 @@ void run() {
   const auto parser = g::Combined::createParser();
 
   for (const auto source : {"postfix:x!?", "postfix:x ?!", "postfix:x!"}) {
-    const auto result = parser->parse(source);
+    const auto result = parser->parse(source, cursiv::kNoCancel);
     const auto* node = exactly<ast::Postfix>(result);
     CHECK(read(result) && node && node->child && node->child->parent == node);
     if (node && node->child) {
@@ -49,20 +50,22 @@ void run() {
       CHECK(node->child->marked == std::string_view(source).ends_with("?!"));
     }
   }
-  CHECK(parser->getGrammar().spellingDoc("!") == "Wraps the preceding expression.");
-  CHECK(!read(parser->parse("postfix:x! ?")));
-  const auto tied = parser->parse("tied:x!!");
+  CHECK(parser->getGrammar().spellingDoc("!") ==
+        "Wraps the preceding expression.");
+  CHECK(!read(parser->parse("postfix:x! ?", cursiv::kNoCancel)));
+  const auto tied = parser->parse("tied:x!!", cursiv::kNoCancel);
   const auto* outer = exactly<ast::Postfix>(tied);
   CHECK(read(tied) && outer && !outer->marked && outer->child &&
         outer->child->marked && outer->child->child);
-  const auto shorter = parser->parse("short:x!!");
+  const auto shorter = parser->parse("short:x!!", cursiv::kNoCancel);
   outer = exactly<ast::Postfix>(shorter);
   CHECK(read(shorter) && outer && outer->marked && outer->child);
 
-  const auto empty = parser->parse("quick:@END@");
+  const auto empty = parser->parse("quick:@END@", cursiv::kNoCancel);
   const auto* module = exactly<ast::Module>(empty);
   CHECK(read(empty) && module != nullptr && module->variables.empty());
-  const auto some = parser->parse("quick:let count = 12; // note\nlet b = 3;@END@");
+  const auto some = parser->parse(
+      "quick:let count = 12; // note\nlet b = 3;@END@", cursiv::kNoCancel);
   module = exactly<ast::Module>(some);
   CHECK(read(some) && module != nullptr && module->variables.size() == 2);
   if (module != nullptr && module->variables.size() == 2) {
@@ -72,27 +75,29 @@ void run() {
           module->variables[1]->value == 3);
   }
 
-  const auto declared = parser->parse("declared:f ()");
+  const auto declared = parser->parse("declared:f ()", cursiv::kNoCancel);
   const auto* function = exactly<ast::Function>(declared);
   CHECK(read(declared) && function != nullptr && function->name == "f");
 
-  const auto exported = parser->parse("exported:export fn f");
+  const auto exported =
+      parser->parse("exported:export fn f", cursiv::kNoCancel);
   const auto* fn = exactly<ast::Fn>(exported);
   CHECK(read(exported) && fn != nullptr && fn->name == "f" && fn->exported);
-  const auto plain = parser->parse("exported:fn f");
+  const auto plain = parser->parse("exported:fn f", cursiv::kNoCancel);
   fn = exactly<ast::Fn>(plain);
   CHECK(read(plain) && fn != nullptr && fn->name == "f" && !fn->exported);
-  const auto variable = parser->parse("exported:export var v = 7");
+  const auto variable =
+      parser->parse("exported:export var v = 7", cursiv::kNoCancel);
   const auto* var = exactly<ast::Var>(variable);
   CHECK(read(variable) && var != nullptr && var->name == "v" &&
         var->value == 7 && var->exported &&
         exactly<ast::Fn>(variable) == nullptr);
 
-  const auto name = parser->parse("indexed:a");
+  const auto name = parser->parse("indexed:a", cursiv::kNoCancel);
   const auto* leaf = exactly<ast::Name>(name);
   CHECK(read(name) && leaf != nullptr && leaf->name == "a" &&
         exactly<ast::Index>(name) == nullptr);
-  const auto one = parser->parse("indexed:a[0]");
+  const auto one = parser->parse("indexed:a[0]", cursiv::kNoCancel);
   const auto* index = exactly<ast::Index>(one);
   CHECK(read(one) && index != nullptr);
   if (index != nullptr) {
@@ -101,7 +106,7 @@ void run() {
     CHECK(array != nullptr && array->name == "a" && at != nullptr &&
           at->value == 0);
   }
-  const auto two = parser->parse("indexed:a[b][1]");
+  const auto two = parser->parse("indexed:a[b][1]", cursiv::kNoCancel);
   index = exactly<ast::Index>(two);
   CHECK(read(two) && index != nullptr);
   if (index != nullptr) {
@@ -111,60 +116,60 @@ void run() {
     CHECK(static_cast<const ast::Number*>(index->index)->value == 1);
   }
 
-  const auto apart = parser->parse("apart:e");
+  const auto apart = parser->parse("apart:e", cursiv::kNoCancel);
   const auto* a = exactly<ast::A>(apart);
   CHECK(read(apart) && a != nullptr && a->m != nullptr && a->m->n == "e" &&
         a->items.empty());
 
-  const auto perturn = parser->parse("perturn:x y");
+  const auto perturn = parser->parse("perturn:x y", cursiv::kNoCancel);
   a = exactly<ast::A>(perturn);
   CHECK(read(perturn) && a != nullptr && a->m == nullptr &&
         a->items.size() == 2);
   if (a != nullptr && a->items.size() == 2)
     CHECK(a->items[0]->n == "x" && a->items[1]->n == "y");
 
-  const auto presentEmpty = parser->parse("present:");
+  const auto presentEmpty = parser->parse("present:", cursiv::kNoCancel);
   a = exactly<ast::A>(presentEmpty);
   CHECK(read(presentEmpty) && a != nullptr && a->m != nullptr &&
         a->m->n.empty());
-  const auto presentFull = parser->parse("present:x");
+  const auto presentFull = parser->parse("present:x", cursiv::kNoCancel);
   a = exactly<ast::A>(presentFull);
-  CHECK(read(presentFull) && a != nullptr && a->m != nullptr &&
-        a->m->n == "x");
+  CHECK(read(presentFull) && a != nullptr && a->m != nullptr && a->m->n == "x");
 
-  const auto absentEmpty = parser->parse("absent:");
+  const auto absentEmpty = parser->parse("absent:", cursiv::kNoCancel);
   a = exactly<ast::A>(absentEmpty);
   CHECK(read(absentEmpty) && a != nullptr && a->m == nullptr);
-  const auto absentFull = parser->parse("absent:x");
+  const auto absentFull = parser->parse("absent:x", cursiv::kNoCancel);
   a = exactly<ast::A>(absentFull);
-  CHECK(read(absentFull) && a != nullptr && a->m != nullptr &&
-        a->m->n == "x");
+  CHECK(read(absentFull) && a != nullptr && a->m != nullptr && a->m->n == "x");
 
-  const auto nested = parser->parse("nested:x");
+  const auto nested = parser->parse("nested:x", cursiv::kNoCancel);
   const auto* e = exactly<ast::E>(nested);
-  CHECK(read(nested) && e != nullptr && e->d != nullptr &&
-        e->d->c != nullptr && e->d->c->n == "x");
+  CHECK(read(nested) && e != nullptr && e->d != nullptr && e->d->c != nullptr &&
+        e->d->c->n == "x");
   CHECK(read(nested) && nested.nodes().size() == 3);
 
-  const auto adopted = parser->parse("adopted:$ x");
+  const auto adopted = parser->parse("adopted:$ x", cursiv::kNoCancel);
   const auto* pair = exactly<ast::Pair>(adopted);
   CHECK(read(adopted) && pair != nullptr && pair->leaf != nullptr &&
         pair->leaf->name == "x");
   CHECK(read(adopted) && adopted.nodes().size() == 2);
 
-  const auto subclassed = parser->parse("subclassed:var v = 7");
+  const auto subclassed =
+      parser->parse("subclassed:var v = 7", cursiv::kNoCancel);
   var = exactly<ast::Var>(subclassed);
-  CHECK(read(subclassed) && var != nullptr && var->name == "v" && var->value == 7);
-  const auto sibling = parser->parse("subclassed:fn f");
+  CHECK(read(subclassed) && var != nullptr && var->name == "v" &&
+        var->value == 7);
+  const auto sibling = parser->parse("subclassed:fn f", cursiv::kNoCancel);
   fn = exactly<ast::Fn>(sibling);
   CHECK(read(sibling) && fn != nullptr && fn->name == "f");
 
-  const auto wrapped = parser->parse("wrapped:let a = 5;");
+  const auto wrapped = parser->parse("wrapped:let a = 5;", cursiv::kNoCancel);
   module = exactly<ast::Module>(wrapped);
   CHECK(read(wrapped) && module != nullptr && module->variables.size() == 1 &&
         module->variables[0]->name == "a" && module->variables[0]->value == 5);
 
-  const auto chained = parser->parse("chained:a.b c");
+  const auto chained = parser->parse("chained:a.b c", cursiv::kNoCancel);
   const auto* block = exactly<ast::Block>(chained);
   CHECK(read(chained) && block != nullptr && block->atoms.size() == 2);
   if (block != nullptr && block->atoms.size() == 2) {
@@ -196,7 +201,7 @@ struct Engine {
 
 std::string tree(const Engine& e, std::string_view text) {
   const std::string source = std::string(e.prefix) + std::string(text);
-  const cursiv::ParseResult r = e.parser->parse(source);
+  const cursiv::ParseResult r = e.parser->parse(source, cursiv::kNoCancel);
   std::string out;
   if (!r.accepted || !r.diagnostics.empty() || r.value == nullptr)
     return "<refused>";
@@ -206,8 +211,8 @@ std::string tree(const Engine& e, std::string_view text) {
 
 std::string properties(const Engine& e, const cursiv::AstTypeTag* type) {
   std::string out;
-  for (const auto& p : e.reflection->getTypeMetaData(type).properties)
-    out += std::string(p.name) + ' ';
+  for (const auto* p : e.reflection->getTypeMetaData(type).properties)
+    out += std::string(p->name) + ' ';
   return out;
 }
 
@@ -318,7 +323,7 @@ void verify(const cursiv::Parser& parser) {
                                          {"a+(a|a)", "G[a+(A[aa])]"},
                                          {"a|((aa))+|a", "A[a(G[aa])+a]"}}) {
     const std::string input = "cyclic:" + std::string(source);
-    const auto result = parser.parse(input);
+    const auto result = parser.parse(input, cursiv::kNoCancel);
     CHECK(result.accepted && !result.cst().recovered() &&
           result.diagnostics.empty());
     const auto* root = cursiv::ast_cast<Base>(result.value);
@@ -333,7 +338,7 @@ void verify(const cursiv::Parser& parser) {
   }
   for (std::string_view source : {"", "+", "()", "a|", "(a", "a++"}) {
     const std::string input = "cyclic:" + std::string(source);
-    const auto result = parser.parse(input);
+    const auto result = parser.parse(input, cursiv::kNoCancel);
     CHECK(!result.accepted || result.cst().recovered() ||
           !result.diagnostics.empty());
   }
@@ -378,19 +383,19 @@ void groups(const cursiv::Parser& parser, std::string_view prefix) {
   const std::string cutSource = std::string(prefix) + "x x ; x";
   const std::string eachSource = std::string(prefix) + "x ; x ; x x";
 
-  const auto empty = parser.parse(emptySource);
+  const auto empty = parser.parse(emptySource, cursiv::kNoCancel);
   const auto* none = read(empty);
   CHECK(none != nullptr && none->groups.empty());
 
-  const auto run = parser.parse(runSource);
+  const auto run = parser.parse(runSource, cursiv::kNoCancel);
   const auto* one = read(run);
   CHECK(one != nullptr && sizes(*one) == Sizes{3});
 
-  const auto cut = parser.parse(cutSource);
+  const auto cut = parser.parse(cutSource, cursiv::kNoCancel);
   const auto* two = read(cut);
   CHECK(two != nullptr && sizes(*two) == Sizes{2, 1});
 
-  const auto each = parser.parse(eachSource);
+  const auto each = parser.parse(eachSource, cursiv::kNoCancel);
   const auto* three = read(each);
   CHECK(three != nullptr && sizes(*three) == Sizes{1, 1, 2});
 }
@@ -402,14 +407,14 @@ void run() {
   cursiv::test::countExpectations();
 
   const auto parser = g::Combined::createParser();
-  const auto empty = parser->parse("run:");
+  const auto empty = parser->parse("run:", cursiv::kNoCancel);
   const auto* none = read(empty);
   CHECK(none != nullptr && none->items.empty());
-  const auto run = parser->parse("run:x x x x");
+  const auto run = parser->parse("run:x x x x", cursiv::kNoCancel);
   const auto* items = read(run);
   CHECK(items != nullptr && items->items.size() == 4);
 
-  const auto wrapped = parser->parse("run:wrap:x x x");
+  const auto wrapped = parser->parse("run:wrap:x x x", cursiv::kNoCancel);
   const auto* group = read(wrapped);
   CHECK(group && group->items.size() == 3);
   if (group && group->items.size() == 3) {
@@ -423,15 +428,25 @@ void run() {
 
 }  // namespace nested_run_cases
 
-namespace ast_materialise_cases { void run(); }
+namespace ast_materialise_cases {
+void run();
+}
 
-namespace nest_adopt_cases { void run(); }
+namespace nest_adopt_cases {
+void run();
+}
 
-namespace directive_sequence_cases { void run(); }
+namespace directive_sequence_cases {
+void run();
+}
 
-namespace data_parts_cases { void run(); }
+namespace data_parts_cases {
+void run();
+}
 
-namespace flag_operand_cases { void run(); }
+namespace flag_operand_cases {
+void run();
+}
 
 int main() {
   cursiv::test::countExpectations();

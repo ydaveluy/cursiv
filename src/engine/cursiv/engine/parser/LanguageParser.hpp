@@ -18,10 +18,12 @@ class LanguageParser final : public Parser {
   using Parser::parse;
   [[nodiscard]] ParseResult parse(
       std::string_view text,
-      const CancellationToken& cancelToken = kNoCancel) const override;
-  void nextFeaturesAt(const Cst& cst, TextOffset at, TextOffset resume,
-                      std::vector<NextFeature>& out,
-                      const CancellationToken& cancelToken = kNoCancel) const override;
+      const CancellationToken& cancelToken) const override;
+
+ protected:
+  void nextFeaturesInText(const Cst& cst, TextOffset at, TextOffset resume,
+                          std::vector<NextFeature>& out,
+                          const CancellationToken& cancelToken) const override;
 
  private:
   const Language& _language;

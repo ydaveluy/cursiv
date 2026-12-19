@@ -8,8 +8,8 @@
 #include <string_view>
 #include <vector>
 
-#include "cursiv/text/unicode/UnicodeRange.hpp"
 #include "cursiv/text/ClassItem.hpp"
+#include "cursiv/text/unicode/UnicodeRange.hpp"
 
 namespace cursiv::detail {
 

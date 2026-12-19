@@ -49,9 +49,9 @@ std::shared_ptr<Document> parseHelper(const CoreServices& services,
   }
 
   // Named by its language, which no other one claiming the URI can take.
-  std::shared_ptr<Document> document =
-      shared.documentFactory->fromTextDocument(TextDocument::create(
-          std::move(uri), meta.languageId, 0, std::move(text)));
+  std::shared_ptr<Document> document = shared.documentFactory->fromTextDocument(
+      TextDocument::create(std::move(uri), meta.languageId, 0, std::move(text)),
+      kNoCancel);
   detail::build_documents(shared, {&document, 1}, options, kNoCancel);
   return document;
 }
@@ -70,7 +70,7 @@ void detail::build_documents(
     shared.documents->addDocument(document);
     batch.push_back(document.get());
   }
-  shared.documentBuilder->build(batch, options, cancel);
+  shared.documentBuilder->build(batch, cancel, options);
 }
 
 std::shared_ptr<Document> parseDocument(const CoreServices& services,
@@ -87,7 +87,7 @@ std::shared_ptr<Document> parseDocument(const CoreServices& services,
 
 void expectValidTree(const Parser& parser, std::string_view text,
                      std::string_view message) {
-  const ParseResult result = parser.parse(text);
+  const ParseResult result = parser.parse(text, cursiv::kNoCancel);
   const auto tree = fuzzer::detail::CstInvariants{}.run(result.cst(), text);
   constexpr std::string_view valid = "a tree over the text";
   std::string found(valid);
@@ -114,7 +114,8 @@ void clearDocuments(const SharedCoreServices& shared,
   for (const auto& document : documents)
     if (document && shared.documents->getDocument(document->id) == document)
       deleted.emplace_back(document->uri);
-  if (!deleted.empty()) shared.documentBuilder->update({}, deleted);
+  if (!deleted.empty())
+    shared.documentBuilder->update({}, deleted, cursiv::kNoCancel);
 }
 
 void clearDocuments(const CoreServices& services,

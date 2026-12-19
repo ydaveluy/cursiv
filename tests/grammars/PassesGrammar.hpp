@@ -266,10 +266,10 @@ namespace named {
 struct G : Words {
   struct TYPE : terminal<kw<"type">> {};
   static constexpr auto Name = append<&ast::Doc::names>(ref<ID> | ref<TYPE>);
-  struct Root : rule<create<ast::Doc>(
-                    some((kw<"type"> + Name + lit<"="> + Name) |
-                             (Name + lit<"="> + ref<NUM>),
-                         lit<";">))> {};
+  struct Root
+      : rule<create<ast::Doc>(some((kw<"type"> + Name + lit<"="> + Name) |
+                                       (Name + lit<"="> + ref<NUM>),
+                                   lit<";">))> {};
 };
 }  // namespace named
 
@@ -282,11 +282,11 @@ struct G : Words {
   static constexpr auto Prop =
       (kw<"get"> + append<&ast::Doc::names>(ref<ID>) + lit<"{"> + lit<"}">) |
       (append<&ast::Doc::names>(ref<ID>) + lit<":"> + ref<NUM>);
-  struct Root : rule<create<ast::Doc>(
-                    some((kw<"type"> + Name + lit<"="> + Name) |
-                             (Name + lit<"="> + ref<NUM>),
-                         lit<";">) |
-                    (lit<"{"> + some(Prop, lit<",">) + lit<"}">))> {};
+  struct Root
+      : rule<create<ast::Doc>(some((kw<"type"> + Name + lit<"="> + Name) |
+                                       (Name + lit<"="> + ref<NUM>),
+                                   lit<";">) |
+                              (lit<"{"> + some(Prop, lit<",">) + lit<"}">))> {};
 };
 }  // namespace spelled
 

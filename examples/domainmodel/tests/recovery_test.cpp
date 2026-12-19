@@ -2,9 +2,9 @@
 #include <string>
 #include <string_view>
 
-#include "cursiv/syntax-tree/AstReflection.hpp"
 #include "cursiv/MutationOracle.hpp"
 #include "cursiv/RecoveryLane.hpp"
+#include "cursiv/syntax-tree/AstReflection.hpp"
 #include "domainmodel/ast.hpp"
 #include "domainmodel/generated/DomainModel/Module.hpp"
 
@@ -25,7 +25,7 @@ void split_keywords_preserve_the_package(const cursiv::Parser& engine) {
           text[start + offset] = blank;
         else
           text.insert(start + offset, 1, blank);
-        const auto result = engine.parse(text);
+        const auto result = engine.parse(text, cursiv::kNoCancel);
         const auto* model = result.valueAs<dm::ast::DomainModel>();
         CHECK(result.accepted && model && model->elements.size() == 6);
         CHECK(result.diagnostics.size() == 1);
@@ -78,10 +78,24 @@ void run(Lane& lane) {
       dm::generated::DomainModel::createParser();
   split_keywords_preserve_the_package(*engine);
   {
+    const auto result = engine->parse(
+        "entity Person { name: String\nentity Book { title: String }",
+        cursiv::kNoCancel);
+    const auto* model = result.valueAs<dm::ast::DomainModel>();
+    CHECK(result.accepted && result.diagnostics.size() == 1 && model
+          && model->elements.size() == 2);
+    if (model && model->elements.size() == 2) {
+      const auto* book =
+          cursiv::ast_cast<dm::ast::Entity>(model->elements.back());
+      CHECK(book && book->name == "Book" && book->features.size() == 1
+            && book->features.front()->name == "title");
+    }
+  }
+  {
     // EOF repair must retain the already read package, including its complete
     // entity and the empty entity whose closing brace is missing.
     const auto text = document("06_truncated.dmodel");
-    const auto result = engine->parse(text);
+    const auto result = engine->parse(text, cursiv::kNoCancel);
     const auto* model = result.valueAs<dm::ast::DomainModel>();
     const auto reflection = dm::generated::DomainModel::createAstReflection();
     CHECK(result.accepted && model);

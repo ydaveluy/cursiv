@@ -16,12 +16,15 @@ enum : unsigned { kPlacedCommit = 1, kMisplacedCommit = 2 };
 template <class E, class Children = typename ExprShape<E>::children>
 inline constexpr unsigned commits = 0;
 template <class E, class... Ks>
-inline constexpr unsigned commits<E, TypeList<Ks...>> = (0u | ... | commits<Ks>);
+inline constexpr unsigned commits<E, TypeList<Ks...>> =
+    (0u | ... | commits<Ks>);
 template <class P, class B>
-inline constexpr unsigned commits<Commit<P, B>, TypeList<P, B>> = kMisplacedCommit;
+inline constexpr unsigned commits<Commit<P, B>, TypeList<P, B>> =
+    kMisplacedCommit;
 template <std::size_t Mn, std::size_t Mx, class P, class B>
-inline constexpr unsigned commits<Repeat<Mn, Mx, Commit<P, B>>, TypeList<Commit<P, B>>> =
-    (Mn == Mx ? kMisplacedCommit : kPlacedCommit) | commits<P> | commits<B>;
+inline constexpr unsigned
+    commits<Repeat<Mn, Mx, Commit<P, B>>, TypeList<Commit<P, B>>> =
+        (Mn == Mx ? kMisplacedCommit : kPlacedCommit) | commits<P> | commits<B>;
 template <class T, class C>
 inline constexpr unsigned commits<Implied<T, C>, TypeList<>> = commits<C>;
 template <class E>

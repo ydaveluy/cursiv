@@ -18,7 +18,7 @@ class DocumentHighlightProvider {
   // answers, with the references in this document.
   [[nodiscard]] virtual std::vector<lsp::DocumentHighlight>
   getDocumentHighlight(const Document& document, lsp::Position position,
-                       const CancellationToken& = {}) const = 0;
+                       const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

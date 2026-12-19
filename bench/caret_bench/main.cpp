@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
   const std::unique_ptr<cursiv::Parser> parser =
       tcaretphrase::generated::G::createParser();
   const std::string text = document(statements, block);
-  const cursiv::ParseResult parsed = parser->parse(text);
+  const cursiv::ParseResult parsed = parser->parse(text, cursiv::kNoCancel);
   if (!parsed.accepted || !parsed.diagnostics.empty()) {
     std::fprintf(stderr, "caret_bench: the document is refused\n");
     return 1;
@@ -79,7 +79,7 @@ int main(int argc, char** argv) {
   if (print)
     for (const cursiv::TextOffset at : carets) {
       next.clear();
-      parser->nextFeaturesAt(parsed.cst(), at, at, next);
+      parser->nextFeaturesAt(parsed.cst(), at, at, next, cursiv::kNoCancel);
       std::printf("at %u:", static_cast<unsigned>(at));
       for (const cursiv::NextFeature& f : next) {
         const auto spellings =
@@ -88,8 +88,9 @@ int main(int argc, char** argv) {
             spellings.size() == 1
                 ? spellings.front()
                 : parser->getGrammar().terminalName(f.feature);
+        const std::string_view property = f.propertyName();
         std::printf(" %.*s:%.*s", static_cast<int>(shown.size()), shown.data(),
-                    static_cast<int>(f.property.size()), f.property.data());
+                    static_cast<int>(property.size()), property.data());
       }
       std::printf("\n");
     }
@@ -97,14 +98,14 @@ int main(int argc, char** argv) {
   std::size_t sink = 0;
   for (const cursiv::TextOffset at : carets) {
     next.clear();
-    parser->nextFeaturesAt(parsed.cst(), at, at, next);
+    parser->nextFeaturesAt(parsed.cst(), at, at, next, cursiv::kNoCancel);
     sink += next.size();
   }
   const auto t0 = std::chrono::steady_clock::now();
   for (int r = 0; r < reps; ++r)
     for (const cursiv::TextOffset at : carets) {
       next.clear();
-      parser->nextFeaturesAt(parsed.cst(), at, at, next);
+      parser->nextFeaturesAt(parsed.cst(), at, at, next, cursiv::kNoCancel);
       sink += next.size();
     }
   const double seconds =

@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "cursiv/utils/JsonString.hpp"
 #include "recovery_metric/support/FaultClass.hpp"
 #include "recovery_metric/support/RepairTally.hpp"
 
@@ -58,8 +59,8 @@ struct RepairReport {
                    "%-11s %5s %6s %6s %6s %5s %4s %4s | %5s %5s %5s %5s %5s "
                    "%5s | %6s %5s | %6s %4s %4s %4s %4s %4s %4s | %6s %7s "
                    "%7s\n",
-                   "class", "docs", "faults", "found", "miss", "para",
-                   "sil", "noop", "kept", "del", "aband", "other", "rest", "inv",
+                   "class", "docs", "faults", "found", "miss", "para", "sil",
+                   "noop", "kept", "del", "aband", "other", "rest", "inv",
                    "ast", "whole", "diag/f", "0", "<1", "=1", "<=2", "<=4",
                    ">4", "p50", "p99", "max");
       for (const Row& r : s.rows) {
@@ -111,8 +112,8 @@ struct RepairReport {
       if (g != 0) std::fputc(',', out);
       std::fprintf(out, "\n{\"name\":");
       quoted(out, s.name);
-      std::fprintf(out, ",\"twins\":%u,\"deepened\":%u,\"classes\":[",
-                   s.twins, s.deepened);
+      std::fprintf(out, ",\"twins\":%u,\"deepened\":%u,\"classes\":[", s.twins,
+                   s.deepened);
       for (std::size_t c = 0; c < s.rows.size(); ++c) {
         const RepairTally& t = s.rows[c].tally;
         if (c != 0) std::fputc(',', out);
@@ -158,7 +159,8 @@ struct RepairReport {
 
  private:
   [[nodiscard]] static double pct(std::uint64_t a, std::uint64_t b) {
-    return b == 0 ? 0.0 : 100.0 * static_cast<double>(a) / static_cast<double>(b);
+    return b == 0 ? 0.0
+                  : 100.0 * static_cast<double>(a) / static_cast<double>(b);
   }
   [[nodiscard]] static double ratio(std::uint64_t a, std::uint64_t b) {
     return b == 0 ? 0.0 : static_cast<double>(a) / static_cast<double>(b);
@@ -171,14 +173,9 @@ struct RepairReport {
   }
   static void quoted(std::FILE* out, std::string_view s) {
     std::fputc('"', out);
-    for (const char ch : s) {
-      if (ch == '"' || ch == '\\')
-        std::fprintf(out, "\\%c", ch);
-      else if (static_cast<unsigned char>(ch) < 0x20)
-        std::fprintf(out, "\\u%04x", static_cast<unsigned char>(ch));
-      else
-        std::fputc(ch, out);
-    }
+    detail::escape_json_string(s, [&](std::string_view part) {
+      std::fwrite(part.data(), 1, part.size(), out);
+    });
     std::fputc('"', out);
   }
 };

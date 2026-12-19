@@ -13,8 +13,9 @@ namespace cursiv::engine::gen {
 
 // Refine the initial blocks by their transitions. Each edge gives its source,
 // destination and class. Returns the number of blocks after refinement.
-std::uint32_t refine_partition(std::vector<std::uint32_t>& blockOf, std::uint32_t blocks,
-                               unsigned classes, const auto& edges) {
+std::uint32_t refine_partition(std::vector<std::uint32_t>& blockOf,
+                               std::uint32_t blocks, unsigned classes,
+                               const auto& edges) {
   const auto n = blockOf.size();
   std::vector<std::uint32_t> first(n * classes + 1);
   std::size_t count = 0;
@@ -22,7 +23,8 @@ std::uint32_t refine_partition(std::vector<std::uint32_t>& blockOf, std::uint32_
     ++first[std::size_t{to} * classes + c];
     ++count;
   });
-  if (count > std::numeric_limits<std::uint32_t>::max()) throw Refused("the automaton has too many transitions");
+  if (count > std::numeric_limits<std::uint32_t>::max())
+    throw Refused("the automaton has too many transitions");
   std::partial_sum(first.begin(), first.end(), first.begin());
   std::vector<std::uint32_t> from(first.back());
   edges([&](std::uint32_t s, std::uint32_t to, unsigned c) {
@@ -43,7 +45,8 @@ std::uint32_t refine_partition(std::vector<std::uint32_t>& blockOf, std::uint32_
   while (!work.empty()) {
     const auto splitter = work.back();
     work.pop_back();
-    targets.assign(members.begin() + begin[splitter], members.begin() + end[splitter]);
+    targets.assign(members.begin() + begin[splitter],
+                   members.begin() + end[splitter]);
     for (unsigned c = 0; c < classes; ++c) {
       for (const auto t : targets) {
         const auto row = std::size_t{t} * classes + c;
@@ -62,7 +65,8 @@ std::uint32_t refine_partition(std::vector<std::uint32_t>& blockOf, std::uint32_
         const auto middle = begin[b] + marked[b];
         marked[b] = 0;
         if (middle == end[b]) continue;
-        // Only the smaller half is a new splitter. The larger retains the old block's pending work.
+        // Only the smaller half is a new splitter. The larger retains the old
+        // block's pending work.
         const auto fresh = blocks++;
         if (middle - begin[b] <= end[b] - middle) {
           begin.push_back(begin[b]);
@@ -73,7 +77,8 @@ std::uint32_t refine_partition(std::vector<std::uint32_t>& blockOf, std::uint32_
           end.push_back(end[b]);
           end[b] = middle;
         }
-        for (auto i = begin[fresh]; i < end[fresh]; ++i) blockOf[members[i]] = fresh;
+        for (auto i = begin[fresh]; i < end[fresh]; ++i)
+          blockOf[members[i]] = fresh;
         marked.push_back(0);
         work.push_back(fresh);
       }

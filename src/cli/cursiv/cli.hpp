@@ -47,7 +47,7 @@ void initializeRoot(std::string_view root, cursiv::SharedCoreServices& shared);
 // Prints one `path:line:column: severity: message [source:code]` line per
 // diagnostic, sorted by range; line and column are 1-based bytes.
 void printDiagnostics(const cursiv::Document& document,
-                       std::string_view displayPath, std::ostream& out);
+                      std::string_view displayPath, std::ostream& out);
 
 // Runs a language's own command, such as `generate`, with `runCli`'s exit
 // codes: `command`'s answer, `kUsage` for a `UsageError`, `kFatal` for any

@@ -5,9 +5,9 @@
 #include "cursiv/validation/ValidationRegistry.hpp"
 #include "support/WorkspaceModule.hpp"
 #include "workspace/core/CoreServices.hpp"
+#include "workspace/core/references/QualifiedNameProvider.hpp"
 #include "workspace/core/references/WorkspaceScopeComputation.hpp"
 #include "workspace/core/references/WorkspaceScopeProvider.hpp"
-#include "workspace/core/references/QualifiedNameProvider.hpp"
 #include "workspace/core/validation/WorkspaceValidator.hpp"
 #include "workspace/generated/Workspace/Module.hpp"
 
@@ -25,12 +25,10 @@ void install_core_module(WorkspaceCoreServices& services) {
 
   using V = WorkspaceValidator;
   services.validator = std::make_unique<const V>(services);
-  using R = cursiv::ValidationRegistry;
-  const V& v = *services.validator;
-  services.validationRegistry->registerChecks(
-      {R::makeValidationCheck<&V::checkEntityNameStartsWithCapital>(v),
-       R::makeValidationCheck<&V::checkDataTypeNameStartsWithCapital>(v),
-       R::makeValidationCheck<&V::checkEntityDoesNotExtendItself>(v)});
+  services.validationRegistry
+      ->registerChecks<&V::checkEntityNameStartsWithCapital,
+                       &V::checkDataTypeNameStartsWithCapital,
+                       &V::checkEntityDoesNotExtendItself>(*services.validator);
 }
 
 }  // namespace ws

@@ -20,11 +20,13 @@ namespace cursiv::engine::gen {
 
 class InsertOrder {
  public:
-  InsertOrder(const Cfg& cfg, const LrAutomaton& automaton, const Closers& needs);
+  InsertOrder(const Cfg& cfg, const LrAutomaton& automaton,
+              const Closers& needs);
 
   // The terminals of `row` that `state` reaches, in the order it reaches
   // them: the walk stops once it met all of those that a rule reads.
-  void of(std::uint32_t state, const Bits& row, std::vector<std::uint16_t>& out);
+  void of(std::uint32_t state, const Bits& row,
+          std::vector<std::uint16_t>& out);
 
  private:
   using Item = std::pair<std::uint32_t, std::uint32_t>;

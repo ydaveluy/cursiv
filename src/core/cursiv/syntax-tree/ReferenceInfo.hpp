@@ -2,8 +2,10 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string_view>
 
+#include "cursiv/syntax-tree/AstField.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 
 // One reference site, as plain data a content assist can fill by hand: a
@@ -11,8 +13,41 @@
 
 namespace cursiv {
 
-// No reference member: a site that filters nothing.
-inline constexpr std::uint16_t kNoReference = 0xFFFFu;
+// The accepted types in declaration order. A narrowing keeps its original
+// branch number. An empty filter places no restriction on a scope query.
+struct ReferenceFilter {
+  std::span<const AstTypeTag* const> types{};
+  std::uint8_t first = 0;
+
+  [[nodiscard]] constexpr std::uint8_t branch(
+      const AstTypeTag* type) const noexcept {
+    if (type != nullptr) {
+      auto index = first;
+      for (const auto* target : types) {
+        if (type->derivesFrom(target)) return index;
+        ++index;
+      }
+    }
+    return detail::kNoBranch;
+  }
+
+  [[nodiscard]] bool accepts(const AstTypeTag* type) const noexcept {
+    return types.empty() || branch(type) != detail::kNoBranch;
+  }
+};
+
+// One description per declaration, shared by every class that inherits it.
+struct PropertyMetaData {
+  std::string_view name;
+  detail::FieldContent content = detail::FieldContent::value;
+  detail::FieldStorage storage = detail::FieldStorage::direct;
+  const AstTypeTag* owner = nullptr;
+  std::span<const AstTypeTag* const> targets{};
+
+  [[nodiscard]] bool isReference() const noexcept {
+    return detail::is_ref_content(content);
+  }
+};
 
 struct AstReflection;
 struct Document;
@@ -20,23 +55,31 @@ struct NextFeature;
 
 struct ReferenceInfo {
   const AstNode* container = nullptr;
-  // The document the site is in, carried rather than walked up to. Null only
-  // for a site read outside a linked document.
+  // Set for a linked site. At the caret, getDocument() also checks the
+  // container.
   const Document* document = nullptr;
   // What the site spells -- what the linker resolves. Distinct from the name
   // a scope query looks up, which a completion varies over one site.
   std::string_view referenceText;
-  std::string_view property;
+  const PropertyMetaData* property = nullptr;
+  // A site may restrict its property's targets to one class.
+  const ReferenceFilter* narrow = nullptr;
   std::optional<std::uint32_t> index;
 
-  // The row of the reference member, which keys its accept table.
-  // `kNoReference` accepts everything. From a type, ask
-  // `AstReflection::referenceIndexOf`.
-  std::uint16_t reference = kNoReference;
+  [[nodiscard]] const Document* getDocument() const noexcept {
+    if (document) return document;
+    return container ? container->getDocument() : nullptr;
+  }
 
-  // The site's narrowing: an index into the member's `RefOps::narrows`, or
-  // `kNoNarrow`.
-  std::uint8_t narrow = kNoNarrow;
+  [[nodiscard]] std::string_view propertyName() const noexcept {
+    return property != nullptr ? property->name : std::string_view{};
+  }
+
+  [[nodiscard]] ReferenceFilter filter() const noexcept {
+    if (narrow != nullptr) return *narrow;
+    return property != nullptr ? ReferenceFilter{property->targets}
+                               : ReferenceFilter{};
+  }
 
   // What the lookup of a failed site threw, for its diagnostic. Empty
   // otherwise.
@@ -44,15 +87,6 @@ struct ReferenceInfo {
 };
 
 namespace detail {
-
-// The site's document, carried by the reference table rather than walked up
-// to, or found from the container for a site outside a linked document.
-[[nodiscard]] inline const Document* document_of(
-    const ReferenceInfo& reference) noexcept {
-  if (reference.document != nullptr) return reference.document;
-  return reference.container == nullptr ? nullptr
-                                        : reference.container->getDocument();
-}
 
 // The cross-reference `next` fills with `container` at the caret, the root
 // where no node stands there, as a completion asks the scope. A node made for

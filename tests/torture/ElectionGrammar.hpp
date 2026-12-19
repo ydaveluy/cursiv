@@ -120,9 +120,11 @@ struct Election : cursiv::GrammarSpec {
   struct Overlap : rule<create<ast::List>(
                        some(append<&ast::List::groups>(ref<OverlapGroup>)))> {};
 
-  struct Tag : rule<lit<"<"> + assign<&ast::Tag::name>(ref<ID>) + lit<">"> +
-                    option(many(append<&ast::Tag::children>(ref<Tag>) | lit<"#">) +
-                           lit<"<"> + lit<"/"> + assign<&ast::Tag::close>(ref<ID>) + lit<">">)> {};
+  struct Tag
+      : rule<lit<"<"> + assign<&ast::Tag::name>(ref<ID>) + lit<">"> +
+             option(many(append<&ast::Tag::children>(ref<Tag>) | lit<"#">) +
+                    lit<"<"> + lit<"/"> + assign<&ast::Tag::close>(ref<ID>) +
+                    lit<">">)> {};
 
   struct Entry
       : rule<create<ast::Case>(kw<"rankxy"> +

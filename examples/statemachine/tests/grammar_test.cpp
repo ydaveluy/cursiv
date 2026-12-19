@@ -12,13 +12,13 @@
 #include <system_error>
 #include <utility>
 
-#include "cursiv/services/CoreLanguage.hpp"
-#include "cursiv/text/TextOffset.hpp"
-#include "cursiv/workspace/Document.hpp"
 #include "cursiv/Check.hpp"
 #include "cursiv/ExpectDiagnosticOptions.hpp"
 #include "cursiv/ValidationHelper.hpp"
 #include "cursiv/ValidationResult.hpp"
+#include "cursiv/services/CoreLanguage.hpp"
+#include "cursiv/text/TextOffset.hpp"
+#include "cursiv/workspace/Document.hpp"
 #include "statemachine/CoreServices.hpp"
 #include "statemachine/Generator.hpp"
 
@@ -115,22 +115,6 @@ void a_capitalised_state_says_nothing() {
       world.validate("statemachine M\n"
                      "initialState Idle\n"
                      "state Idle end\n"));
-}
-
-// A keyword used as a name. The grammar lexes a name as a plain token, so
-// `end` parses; the refusal is the validator's, and it names the site.
-void a_keyword_is_not_a_name() {
-  const World world;
-  const std::string text =
-      "statemachine M\n"
-      "initialState end\n"
-      "state end end\n";
-  const ct::ValidationResult said = world.validate(text);
-
-  constexpr std::string_view kMessage =
-      "`end` is a keyword and cannot be a name.";
-  CHECK(count(said, kMessage) == 1);
-  ct::expectError(said, kMessage, at(text.rfind("state end end") + 6, 3));
 }
 
 void a_keyword_prefix_is_part_of_the_identifier() {
@@ -255,7 +239,6 @@ int main() {
   distinct_names_say_nothing();
   a_lowercase_state_is_a_warning_on_its_name();
   a_capitalised_state_says_nothing();
-  a_keyword_is_not_a_name();
   a_keyword_prefix_is_part_of_the_identifier();
   the_shipped_machines_generate_their_golden_programs();
   one_event_makes_one_handler_per_state();

@@ -11,37 +11,39 @@
 #include <variant>
 #include <vector>
 
-#include "cursiv/parser/Parser.hpp"
-#include "cursiv/references/DefaultNameProvider.hpp"
-#include "cursiv/references/NameProvider.hpp"
-#include "cursiv/references/References.hpp"
-#include "cursiv/syntax-tree/AstReflection.hpp"
-#include "cursiv/utils/Cancellation.hpp"
-#include "cursiv/workspace/AstNodeDescription.hpp"
-#include "cursiv/workspace/Document.hpp"
+#include "cursiv/Check.hpp"
+#include "cursiv/ExpectedHover.hpp"
+#include "cursiv/ExpectedRename.hpp"
+#include "cursiv/ExpectedSymbols.hpp"
+#include "cursiv/RangeUtils.hpp"
+#include "cursiv/TestWorkspace.hpp"
 #include "cursiv/hierarchy/HierarchyProviderSupport.hpp"
 #include "cursiv/hover/HoverProvider.hpp"
+#include "cursiv/navigation/DefaultRenameProvider.hpp"
 #include "cursiv/navigation/DefinitionProvider.hpp"
 #include "cursiv/navigation/DocumentHighlightProvider.hpp"
 #include "cursiv/navigation/ReferencesProvider.hpp"
 #include "cursiv/navigation/RenameProvider.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/references/DefaultNameProvider.hpp"
+#include "cursiv/references/NameProvider.hpp"
+#include "cursiv/references/References.hpp"
 #include "cursiv/runtime/LanguageServer.hpp"
 #include "cursiv/services/LspServices.hpp"
 #include "cursiv/symbols/DefaultWorkspaceSymbolProvider.hpp"
 #include "cursiv/symbols/DocumentSymbolProvider.hpp"
 #include "cursiv/symbols/WorkspaceSymbolProvider.hpp"
-#include "cursiv/Check.hpp"
-#include "cursiv/ExpectedHover.hpp"
-#include "cursiv/ExpectedRename.hpp"
-#include "cursiv/ExpectedSymbols.hpp"
-#include "cursiv/TestWorkspace.hpp"
+#include "cursiv/syntax-tree/AstReflection.hpp"
+#include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/workspace/AstNodeDescription.hpp"
+#include "cursiv/workspace/Document.hpp"
 #include "duallr/generated/D2/Module.hpp"
 #include "multiref/generated/MultiG/Module.hpp"
 #include "support/Throws.hpp"
 #include "support/WorkspaceWorld.hpp"
+#include "workspace/generated/Workspace/Module.hpp"
 #include "workspace/lsp/LspModule.hpp"
 #include "workspace/lsp/LspServices.hpp"
-#include "workspace/generated/Workspace/Module.hpp"
 
 namespace {
 
@@ -139,8 +141,9 @@ void a_multi_reference_links_every_member() {
   cursiv::test::TestWorkspace fixture(world.shared);
   constexpr auto uri = "file:///w/q.mref";
   const auto docs = fixture.parse(
-      {{uri, "SELECT <|target>t FROM <|target:t|>, <|target:t|>"}});
-  fixture.expectDefinition(uri, "target");
+      {{uri, "SELECT <|target>t FROM <|target:t|>, <|target:t|>"}},
+      cursiv::kNoCancel);
+  fixture.expectDefinition(uri, "target", cursiv::kNoCancel);
   const auto links = world.at(*docs.front(), 0, 7);
   if (!links) return;
   for (const lsp::LocationLink& link : *links)
@@ -418,8 +421,8 @@ struct World : support::LspWorkspace {
   [[nodiscard]] std::optional<lsp::WorkspaceEdit> rename(
       const cursiv::Document& document, lsp::Uint line, lsp::Uint character,
       std::string_view newName) const {
-    return ws->renameProvider->rename(
-        document, lsp::Position{line, character}, newName, cursiv::kNoCancel);
+    return ws->renameProvider->rename(document, lsp::Position{line, character},
+                                      newName, cursiv::kNoCancel);
   }
 };
 
@@ -434,14 +437,7 @@ struct Module : ModuleWorld {
   }
 };
 
-// The edits filed under one URI, or nothing.
-[[nodiscard]] std::vector<lsp::TextEdit> editsFor(const lsp::WorkspaceEdit& all,
-                                                  std::string_view uri) {
-  if (!all.changes.has_value()) return {};
-  for (const auto& [key, edits] : *all.changes)
-    if (key.toString() == uri) return edits;
-  return {};
-}
+using ct::detail::editsFor;
 
 //  0         1         2
 //  0123456789012345678901
@@ -453,13 +449,29 @@ constexpr std::string_view kUse = "entity E { f : String }\n";
 void a_keyword_is_not_renamable() {
   const World world;
   (void)ct::expectRename(*world.ws, {.text = "dat<|>atype String\n",
-                                           .newName = "Text",
-                                           .nothingUnderCaret = true,
-                                           .disposeAfterCheck = true});
+                                     .newName = "Text",
+                                     .nothingUnderCaret = true,
+                                     .disposeAfterCheck = true});
   // The name beside it is renamable.
   (void)ct::expectRename(*world.ws, {.text = "datatype <|S<|>tring|>\n",
-                                           .newName = "Text",
-                                           .disposeAfterCheck = true});
+                                     .newName = "Text",
+                                     .disposeAfterCheck = true});
+}
+
+// A rename's edits are read under the document's own URI, `~` included.
+void a_rename_is_read_under_the_workspace_uri() {
+  const World world;
+  const std::vector<cursiv::Document*> documents =
+      world.built({{"file:///w/a~b.ws", std::string(kLib)},
+                   {"file:///w/b.ws", std::string(kUse)}});
+  CHECK(documents.size() == 2);
+  if (documents.size() != 2) return;
+  const std::optional<lsp::WorkspaceEdit> edit =
+      world.rename(*documents[1], 0, 15, "Text");
+  CHECK(edit.has_value());
+  if (!edit.has_value()) return;
+  CHECK(documents[0]->uri == "file:///w/a~b.ws");
+  CHECK(editsFor(*edit, documents[0]->uri).size() == 1);
 }
 
 void a_rename_crosses_the_documents_that_name_it() {
@@ -510,12 +522,11 @@ void an_unresolved_reference_renames_its_own_site() {
 void a_new_name_the_language_would_not_read_back_is_refused() {
   const World world;
   for (const std::string_view refused : {"Two Words", ""})
-    (void)ct::expectRename(*world.ws,
-                           {.text = "datatype <|>String\n"
-                                    "entity E { f : String }\n",
-                            .newName = std::string(refused),
-                            .nameRefused = true,
-                            .disposeAfterCheck = true});
+    (void)ct::expectRename(*world.ws, {.text = "datatype <|>String\n"
+                                               "entity E { f : String }\n",
+                                       .newName = std::string(refused),
+                                       .nameRefused = true,
+                                       .disposeAfterCheck = true});
 }
 
 // In a repaired document, a new name that is not read back as the name is
@@ -523,25 +534,22 @@ void a_new_name_the_language_would_not_read_back_is_refused() {
 void a_repaired_document_refuses_what_is_not_read_as_the_name() {
   const World world;
   for (const std::string_view refused : {"1", "{", ":", "/* c */"})
-    (void)ct::expectRename(*world.ws,
-                           {.text = "datatype <|>String :\n"
-                                    "entity E { f : String }\n",
-                            .newName = std::string(refused),
-                            .nameRefused = true,
-                            .disposeAfterCheck = true});
-  (void)ct::expectRename(*world.ws,
-                         {.text = "datatype <|<|>String|> :\n"
-                                  "entity E { f : <|String|> }\n",
-                          .newName = "Text",
-                          .disposeAfterCheck = true});
+    (void)ct::expectRename(*world.ws, {.text = "datatype <|>String :\n"
+                                               "entity E { f : String }\n",
+                                       .newName = std::string(refused),
+                                       .nameRefused = true,
+                                       .disposeAfterCheck = true});
+  (void)ct::expectRename(*world.ws, {.text = "datatype <|<|>String|> :\n"
+                                             "entity E { f : <|String|> }\n",
+                                     .newName = "Text",
+                                     .disposeAfterCheck = true});
   // At a reference: `a.` reads as a qualified name only once the repair
   // inserts its last segment.
   for (const std::string_view refused : {"1", "{", "a."})
-    (void)ct::expectRename(*world.ws,
-                           {.text = "entity E { f : <|>Missing :\n",
-                            .newName = std::string(refused),
-                            .nameRefused = true,
-                            .disposeAfterCheck = true});
+    (void)ct::expectRename(*world.ws, {.text = "entity E { f : <|>Missing :\n",
+                                       .newName = std::string(refused),
+                                       .nameRefused = true,
+                                       .disposeAfterCheck = true});
   (void)ct::expectRename(*world.ws,
                          {.text = "entity E { f : <|<|>Missing|> :\n",
                           .newName = "a.b",
@@ -549,8 +557,8 @@ void a_repaired_document_refuses_what_is_not_read_as_the_name() {
   // The old name may be one the repair completed; renaming it to a whole name
   // is how the author fixes it.
   (void)ct::expectRename(*world.ws, {.text = "package <|<|>a.|> { }\n",
-                                           .newName = "a.b",
-                                           .disposeAfterCheck = true});
+                                     .newName = "a.b",
+                                     .disposeAfterCheck = true});
 }
 
 // Every document the edits touch is read back with its own changes, a
@@ -585,21 +593,22 @@ void name_validation_observes_the_requests_cancellation() {
       return inner->getGrammar();
     }
     cursiv::ParseResult parse(
-        std::string_view text, const cursiv::CancellationToken& token) const override {
+        std::string_view text,
+        const cursiv::CancellationToken& token) const override {
       called = true;
       CHECK(token == cancel.get_token());
       cancel.request_stop();
       return inner->parse(text, token);
     }
   };
-  auto parser = std::make_unique<CancellingParser>(
-      std::move(world.ws->parser), cancel);
+  auto parser =
+      std::make_unique<CancellingParser>(std::move(world.ws->parser), cancel);
   const auto* observer = parser.get();
   world.ws->parser = std::move(parser);
   bool cancelled = false;
   try {
-    (void)world.ws->renameProvider->rename(
-        *documents[0], {0, 9}, "Text", cancel.get_token());
+    (void)world.ws->renameProvider->rename(*documents[0], {0, 9}, "Text",
+                                           cancel.get_token());
   } catch (const cursiv::OperationCancelled&) {
     cancelled = true;
   }
@@ -609,11 +618,10 @@ void name_validation_observes_the_requests_cancellation() {
 
 void an_accepted_rename_rewrites_every_site() {
   const World world;
-  (void)ct::expectRename(*world.ws,
-                         {.text = "datatype <|<|>String|>\n"
-                                  "entity E { f : <|String|> }\n",
-                          .newName = "Text",
-                          .disposeAfterCheck = true});
+  (void)ct::expectRename(*world.ws, {.text = "datatype <|<|>String|>\n"
+                                             "entity E { f : <|String|> }\n",
+                                     .newName = "Text",
+                                     .disposeAfterCheck = true});
 }
 
 //  0         1         2
@@ -630,10 +638,16 @@ void a_package_rename_requalifies_its_members_sites() {
                    {"file:///w/b.ws", std::string(kQualified)}});
   CHECK(documents.size() == 2);
   if (documents.size() != 2) return;
+  auto counting = std::make_unique<support::CountingParser>(
+      std::move(world.services.language.parser));
+  const support::CountingParser& reads = *counting;
+  world.services.language.parser = std::move(counting);
 
   const std::optional<lsp::WorkspaceEdit> edit =
       world.rename(*documents[0], 0, 8, "q");
   CHECK(edit.has_value());
+  // b.ws, which only a member's site edits, is read back too.
+  CHECK(reads.calls == 2);
   if (!edit.has_value()) return;
 
   const std::vector<lsp::TextEdit> declaring =
@@ -703,11 +717,53 @@ void a_qualified_site_spelled_as_its_new_name_keeps_its_qualifier() {
     CHECK(naming.newText == "p.E");
 }
 
+// Each site is read back with the text written there: of two sites over one
+// span the later is written, and a text the grammar does not read as the name
+// refuses the whole rename.
+void a_site_is_read_back_with_its_own_text() {
+  struct Qualifying final : cursiv::DefaultRenameProvider {
+    using cursiv::DefaultRenameProvider::DefaultRenameProvider;
+    std::string qualifier;
+
+   protected:
+    [[nodiscard]] std::vector<RenameSite> renameSites(
+        std::span<const cursiv::AstNode* const> targets,
+        std::string_view newName,
+        const cursiv::CancellationToken& token) const override {
+      std::vector<RenameSite> sites =
+          DefaultRenameProvider::renameSites(targets, newName, token);
+      if (sites.empty()) return sites;
+      sites.push_back(sites.back());
+      sites.back().text = qualifier + sites.back().text;
+      return sites;
+    }
+  };
+  World world;
+  const std::vector<cursiv::Document*> documents =
+      world.built({{"file:///w/a.ws", std::string(kLib) + std::string(kUse)}});
+  CHECK(documents.size() == 1);
+  if (documents.size() != 1) return;
+  for (const auto& [qualifier, accepted] :
+       {std::pair{"a.", true}, std::pair{"a..", false}}) {
+    auto provider = std::make_unique<Qualifying>(*world.ws);
+    provider->qualifier = qualifier;
+    world.ws->renameProvider = std::move(provider);
+    const std::optional<lsp::WorkspaceEdit> edit =
+        world.rename(*documents[0], 0, 9, "Text");
+    CHECK(edit.has_value() == accepted);
+    if (!edit.has_value()) continue;
+    const std::vector<lsp::TextEdit> edits = editsFor(*edit, documents[0]->uri);
+    CHECK(edits.size() == 2);
+    if (edits.size() == 2) CHECK(edits[1].newText == "a.Text");
+  }
+}
+
 }  // namespace
 
 void run() {
   a_keyword_is_not_renamable();
   a_rename_crosses_the_documents_that_name_it();
+  a_rename_is_read_under_the_workspace_uri();
   a_qualified_site_spelled_as_its_new_name_keeps_its_qualifier();
   an_unresolved_reference_renames_its_own_site();
   a_new_name_the_language_would_not_read_back_is_refused();
@@ -717,6 +773,7 @@ void run() {
   an_accepted_rename_rewrites_every_site();
   a_package_rename_requalifies_its_members_sites();
   a_qualified_site_keeps_its_qualifier();
+  a_site_is_read_back_with_its_own_text();
 }
 
 }  // namespace rename_provider
@@ -815,12 +872,11 @@ constexpr std::string_view kModel =
 // The range is the name as written here, not the target's.
 void a_resolved_reference_answers_its_declarations_documentation() {
   const World world;
-  (void)ct::expectHover(*world.ws,
-                        {.text = "/** The string. */\n"
-                                 "datatype String\n"
-                                 "entity E { f : S<|>tring }\n",
-                         .hover = "The string.",
-                         .disposeAfterCheck = true});
+  (void)ct::expectHover(*world.ws, {.text = "/** The string. */\n"
+                                            "datatype String\n"
+                                            "entity E { f : S<|>tring }\n",
+                                    .hover = "The string.",
+                                    .disposeAfterCheck = true});
 
   const cursiv::Document* const document =
       world.built("file:///w/a.ws", std::string(kModel));
@@ -836,11 +892,11 @@ void a_resolved_reference_answers_its_declarations_documentation() {
 void a_caret_on_nothing_answers_nothing() {
   const World world;
   (void)ct::expectHover(*world.ws, {.text = "<|>\n\ndatatype String\n",
-                                          .disposeAfterCheck = true});
+                                    .disposeAfterCheck = true});
 
   // A name with no documentation.
-  (void)ct::expectHover(*world.ws, {.text = "datatype St<|>ring\n",
-                                          .disposeAfterCheck = true});
+  (void)ct::expectHover(
+      *world.ws, {.text = "datatype St<|>ring\n", .disposeAfterCheck = true});
 }
 
 }  // namespace
@@ -1040,7 +1096,9 @@ void a_resolving_provider_is_announced_and_reached() {
   }
   lsp::WorkspaceSymbolParams missing;
   missing.query = "Gone";
-  CHECK(resolving.shared.languageServer->workspaceSymbol(missing, {}).empty());
+  CHECK(resolving.shared.languageServer
+            ->workspaceSymbol(missing, cursiv::kNoCancel)
+            .empty());
   handshake.capabilities.workspace.emplace()
       .symbol.emplace()
       .resolveSupport.emplace()

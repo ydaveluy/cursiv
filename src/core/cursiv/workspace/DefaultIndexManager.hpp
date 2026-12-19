@@ -4,14 +4,14 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "cursiv/services/DefaultSharedCoreService.hpp"
@@ -19,9 +19,9 @@
 #include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/utils/Published.hpp"
 #include "cursiv/workspace/IndexManager.hpp"
+#include "cursiv/workspace/ReferenceDescriptions.hpp"
 
-// One row per document, so removing one is dropping its row: an index keyed the
-// other way would have to scan everything a document ever exported.
+// Each source owns its reference row and the list of targets it points into.
 
 namespace cursiv {
 
@@ -31,18 +31,21 @@ class DefaultIndexManager : public IndexManager,
   using DefaultSharedCoreService::DefaultSharedCoreService;
 
   void updateContent(const Document& document,
-                     const CancellationToken& cancelToken = kNoCancel) override;
-  void updateReferences(
-      const Document& document,
-      const CancellationToken& cancelToken = kNoCancel) override;
+                     const CancellationToken& cancelToken) override;
+  void updateReferences(const Document& document,
+                        const CancellationToken& cancelToken) override;
 
   bool removeContent(DocumentId document) override;
   bool removeReferences(DocumentId document) override;
   bool remove(DocumentId document) override;
 
-  [[nodiscard]] bool isAffected(
-      const Document& document,
+  [[nodiscard]] std::size_t indexedDocumentCount() const final;
+  [[nodiscard]] std::unordered_set<DocumentId> affectedDocuments(
       const std::unordered_set<DocumentId>& changed) const override;
+
+  void collectUnresolved(
+      const std::unordered_set<DocumentId>& changed,
+      std::unordered_set<DocumentId>& sources) const override;
 
   [[nodiscard]] bool visitElements(
       const AstTypeTag* type, std::span<const DocumentId> documents,
@@ -50,12 +53,10 @@ class DefaultIndexManager : public IndexManager,
       const override;
 
   [[nodiscard]] const AstNodeDescription* findByName(
-      std::string_view name, bool caseSensitive, AcceptSet accepts,
-      const AstReflection& reflection) const override;
+      const NameQuery& query) const override;
 
   [[nodiscard]] bool visitByName(
-      std::string_view name, bool caseSensitive, AcceptSet accepts,
-      const AstReflection& reflection,
+      const NameQuery& query,
       cursiv::FunctionRef<bool(const AstNodeDescription&)> visitor)
       const override;
 
@@ -67,87 +68,81 @@ class DefaultIndexManager : public IndexManager,
   ~DefaultIndexManager() noexcept override = default;
 
  private:
-
   static constexpr unsigned kShardBits = 6;
   static constexpr std::size_t kShards = std::size_t{1} << kShardBits;
-  // The high bits: a shard places its slots by the low ones.
+  static_assert(kShards <= 64);  // One bit per published shard.
   [[nodiscard]] static constexpr std::size_t shardOf(
       std::uint64_t hash) noexcept {
     return static_cast<std::size_t>(hash >> (64 - kShardBits));
   }
-  // Published, not locked: a visitor may reach back into the index. Apart from
-  // `Incoming`, so a reference write does not drop the exports the linker
-  // reads.
   struct Exported {
     std::string uri;
     std::vector<AstNodeDescription> elements;
-    // Hashes follow export order; each shard lists indices in that order.
     std::vector<std::uint64_t> hashes;
+    // Element indices grouped by shard, each group in declaration order. Shard
+    // `at` owns the entries from `start[at]` up to, not including, the next.
     std::vector<std::uint32_t> byShard;
-    std::array<std::uint32_t, kShards + 1> shardBegin{};
+    std::array<std::uint32_t, kShards + 1> start{};
   };
   using ExportRows = std::vector<std::shared_ptr<const Exported>>;
-  struct Exports {
-    // A reader keeps its rows when another write replaces them.
-    ExportRows rows;
-    // Built from the rows so a lookup does not scan every export. Keyed by the
-    // folded name's hash: a run may hold a colliding name, which a reader
-    // filters.
+  // A shard's table, filled on its first lookup from every document's group.
+  // Filled, it keeps only the documents it names: a change elsewhere keeps it.
+  struct Names {
+    mutable std::shared_ptr<const ExportRows> all;
+    mutable ExportRows rows;
+    // Each slot holds a bucket head and one entry in a one-based chain.
     struct Slot {
-      std::uint64_t hash = 0;
-      std::uint32_t begin = 0;
-      std::uint32_t count = 0;  // zero: free
+      const AstNodeDescription* entry = nullptr;
+      std::uint32_t first = 0;
+      std::uint32_t next = 0;
     };
-    // Filled by the first reader that needs it, so the readers of one link
-    // build shards side by side instead of queueing behind a single build.
-    struct Shard {
-      std::atomic<bool> built{false};
-      std::mutex building;
-      // Open-addressed, power of two, linear probing; each run follows URI
-      // order, then the document's export order.
-      std::vector<Slot> slots;
-      std::vector<const AstNodeDescription*> byName;
-
-      [[nodiscard]] std::size_t slotOf(std::uint64_t hash) const noexcept;
-    };
-    mutable std::array<Shard, kShards> shards;
-
-    [[nodiscard]] std::span<const AstNodeDescription* const> named(
-        std::string_view name) const;
-    void fill(Shard& shard, std::size_t at) const;
-  };
-  // What points at one symbol, sorted by source document, then position.
-  using IncomingRows = std::vector<ReferenceDescription>;
-  // What points into one document, by symbol.
-  using IncomingSymbols =
-      std::unordered_map<NodeId, std::shared_ptr<const IncomingRows>>;
-  // For rename and find-references. Shared per document and per symbol, so a
-  // view rebuilt after a write keeps everything the write did not touch.
-  struct Incoming {
-    std::unordered_map<DocumentId, std::shared_ptr<const IncomingSymbols>>
-        byDocument;
-  };
-  struct Referenced {
-    std::vector<ReferenceDescription> descriptions;
-    // The other documents it points into, each once, sorted.
-    std::vector<DocumentId> targets;
-  };
-  // What `visitReferences` walks: the published view, or a reader's own when a
-  // write changed the rows it was built from.
-  class IncomingView {
-   public:
-    explicit IncomingView(detail::Published<Incoming>::Read published) noexcept
-        : _published(std::move(published)) {}
-    explicit IncomingView(std::shared_ptr<const Incoming> own) noexcept
-        : _own(std::move(own)) {}
-    [[nodiscard]] const Incoming* operator->() const noexcept {
-      return _own != nullptr ? _own.get() : _published->get();
+    // Empty, then filling by the one thread that claimed it, then ready.
+    static constexpr std::uint32_t kEmpty = 0;
+    static constexpr std::uint32_t kFilling = 1;
+    static constexpr std::uint32_t kReady = 2;
+    mutable std::atomic<std::uint32_t> state{kEmpty};
+    mutable std::vector<Slot> slots;
+    [[nodiscard]] std::size_t bucket(std::uint64_t hash) const noexcept {
+      const auto low = static_cast<std::uint32_t>(hash);
+      return (low * std::uint64_t{slots.size()}) >> 32;
     }
-
-   private:
-    std::optional<detail::Published<Incoming>::Read> _published;
-    std::shared_ptr<const Incoming> _own;
+    [[nodiscard]] bool ready() const noexcept {
+      return state.load(std::memory_order_acquire) == kReady;
+    }
+    // Fills the table unless another thread claimed it. A failed fill leaves
+    // it empty.
+    bool tryFill(std::size_t at) const;
+    void fill(std::size_t at) const;
   };
+
+  struct Referenced {
+    std::vector<DocumentId> targets;
+    ReferenceDescriptions descriptions;
+  };
+  using Source = std::shared_ptr<const Referenced>;
+
+  // A visit pins the sources before grouping their references outside the lock.
+  struct Incoming {
+    std::vector<Source> sources;
+    mutable std::once_flag grouped;
+    using Symbols =
+        std::unordered_map<NodeId, std::vector<ReferenceDescription>>;
+    mutable Symbols symbols;
+
+    [[nodiscard]] std::span<const ReferenceDescription> references(
+        DocumentId document, NodeId symbol) const;
+  };
+  using IncomingView = std::vector<std::shared_ptr<const Incoming>>;
+
+  // A write invalidates only its block of sources in each target document.
+  struct SourceBlock {
+    std::map<DocumentId, Source> sources;
+    mutable std::shared_ptr<const Incoming> view;
+  };
+  static constexpr std::uint32_t blockOf(DocumentId id) noexcept {
+    constexpr std::uint32_t kBlockSize = 64;
+    return static_cast<std::uint32_t>(id) / kBlockSize;
+  }
 
   // The write side, guarding the tables only: two workers of a phase insert at
   // once. Exports and references are computed before it is taken.
@@ -156,53 +151,38 @@ class DefaultIndexManager : public IndexManager,
   // The two halves are separate because two phases fill them, and a change may
   // invalidate one without the other.
   std::unordered_map<DocumentId, std::shared_ptr<Exported>> _exported;
-  // Shared, so a reader groups and sorts them after releasing the lock.
-  std::unordered_map<DocumentId, std::shared_ptr<const Referenced>> _references;
-  // The last incoming view, and each document whose references changed since
-  // with its row in that view, null for none: a reader rebuilds only the
-  // symbols they point at. Before the first view, a reader builds it whole.
-  mutable std::shared_ptr<const Incoming> _lastIncoming;
-  mutable std::unordered_map<DocumentId, std::shared_ptr<const Referenced>>
-      _changedSources;
-  mutable std::atomic<bool> _incomingStale{false};
-  // Counts the reference writes, under `_mutex`: a view is published only if
-  // no write happened since its rows were read.
-  std::uint64_t _referenceWrites = 0;
-  struct Import {
-    std::uint64_t name;
-    std::uint32_t position;
-  };
-  struct Importer {
-    DocumentId document;
-    std::uint32_t nameIndex;
-  };
-  // Who looked up which name, cross-indexed so a document's imports leave in
-  // constant time each, however many documents share the name.
-  std::unordered_map<DocumentId, std::vector<Import>> _importedNames;
-  std::unordered_map<std::uint64_t, std::vector<Importer>> _importers;
+  std::unordered_map<DocumentId, Source> _references;
+  std::unordered_map<DocumentId, std::map<std::uint32_t, SourceBlock>>
+      _incoming;
+
+  // The sorted hashes each document looked up, and the exported hashes changed
+  // since they were last matched against them.
+  std::unordered_map<DocumentId, std::vector<std::uint64_t>> _importedNames;
+  mutable std::vector<std::uint64_t> _changedNames;
   // Documents a changed export may have retargeted. A mark survives
   // `dropReferences`: only a successful `updateReferences` or the document's
   // own content drop clears it, or a cancelled relink would be forgotten.
-  std::unordered_set<DocumentId> _affected;
+  mutable std::unordered_set<DocumentId> _affected;
+  std::unordered_set<DocumentId> _unresolved;
 
-  // Rebuilt by the next reader after a write, and published unless another
-  // write came in since. Published rather than atomic: the scope path reads
-  // the export view once per reference.
-  mutable detail::Published<Exports> _exports;
-  mutable detail::Published<Incoming> _incoming;
+  mutable std::shared_ptr<const ExportRows> _all;
+  using Shards = detail::Published<Names, kShards>;
+  mutable Shards _shards;
+  mutable std::uint64_t _active = 0;
 
   // `_mutex` held by the caller.
   bool dropContent(DocumentId document);
   bool dropReferences(DocumentId document);
-  // Says the references of `source` are about to change.
-  void noteIncoming(DocumentId source);
-  void affectImporters(const Exported& exports);
-  // Each takes `_mutex` only when nothing is published. The handle keeps the
-  // snapshot alive for the whole read, as the answers point into it.
-  // Selected rows in normalized URI order, with the index locked.
-  [[nodiscard]] ExportRows exportRows(std::span<const DocumentId> documents) const;
-  [[nodiscard]] detail::Published<Exports>::Read exportsView() const;
-  [[nodiscard]] IncomingView incomingView() const;
+  void invalidate(const Exported& exports);
+  // Mark the importers of the changed names, before new imports are stored.
+  void markImporters() const;
+  [[nodiscard]] std::shared_ptr<const ExportRows> allExports() const;
+  [[nodiscard]] ExportRows exportRows(
+      std::span<const DocumentId> documents) const;
+  // These take `_mutex` themselves.
+  [[nodiscard]] Shards::Read namesView(std::size_t at) const;
+  void fillShard(std::size_t at, const Names& names) const;
+  [[nodiscard]] IncomingView incomingView(DocumentId target) const;
 };
 
 }  // namespace cursiv

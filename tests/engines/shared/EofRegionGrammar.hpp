@@ -1,7 +1,7 @@
 #pragma once
 
-#include "cursiv/grammar/GrammarSpec.hpp"
 #include "EofRegionAst.hpp"
+#include "cursiv/grammar/GrammarSpec.hpp"
 namespace teofregion {
 
 struct Base : cursiv::GrammarSpec {
@@ -29,14 +29,16 @@ struct ChainBase : cursiv::GrammarSpec {
             (lit<"outer"> + eof + skip(ignore<WS>, hide<>, eof)) |
             (lit<"ref-inner"> + ref<InnerEnd> + eof) |
             (lit<"ref-outer"> + eof + ref<InnerEnd>) |
-            (lit<"direct"> + skip(ignore<WS>, hide<>,
-                                  lit<"x"> + tight(eof))) |
+            (lit<"direct"> + skip(ignore<WS>, hide<>, lit<"x"> + tight(eof))) |
             (lit<"call"> +
              skip(ignore<WS>, hide<>, lit<"x"> + ref<StrictEnd>)) |
-            (lit<"choice"> + skip(ignore<WS, NOTE>, hide<>, lit<":"> +
-                (skip(ignore<NOTE>, hide<>, option(lit<"x">) + eof) |
-                 (option(lit<"y">) + gap::none + eof)))) |
-            (lit<"more"> + skip(ignore<WS>, hide<>, lit<":"> + tight(!eof) + eof)) |
+            (lit<"choice"> +
+             skip(ignore<WS, NOTE>, hide<>,
+                  lit<":"> +
+                      (skip(ignore<NOTE>, hide<>, option(lit<"x">) + eof) |
+                       (option(lit<"y">) + gap::none + eof)))) |
+            (lit<"more"> +
+             skip(ignore<WS>, hide<>, lit<":"> + tight(!eof) + eof)) |
             (lit<"node"> + skip(ignore<WS>, hide<>, eof) +
              assign<&ChainDocument::empty>(ref<EmptyRule>)))> {};
   using entry = Root;
@@ -61,9 +63,9 @@ struct Base : cursiv::GrammarSpec {
   struct StringRule
       : rule<create<String>(
             tight(lit<"\""> + ref<OPEN> +
-                      skip(ignore<WS>, hide<COMMENT>,
-                           assign<&String::hole>(ref<BlockRule>) + lit<"}">) +
-                      lit<"\"">))> {};
+                  skip(ignore<WS>, hide<COMMENT>,
+                       assign<&String::hole>(ref<BlockRule>) + lit<"}">) +
+                  lit<"\"">))> {};
   struct BlockRule : rule<create<Block>(option(assign<&Block::value>(
                          ref<NumberRule> | ref<StringRule>)))> {};
   using entry = BlockRule;
@@ -147,18 +149,53 @@ struct G : cursiv::GrammarSpec {
 namespace tbytecond {
 
 struct Inner : cursiv::GrammarSpec {
-  struct WORD : terminal<some(cr<"a-z">)> {};
-  struct Pick : rule<create<ast::Item> + assign<&ast::Item::text>(ref<WORD>)> {
+  static constexpr auto word_boundary = w | cr<":">;
+  struct Tail : terminal<cr<"0-;">> {};
+  static constexpr auto field = [](std::string_view text) -> std::size_t {
+    return text == "x" || text.starts_with("y>");
   };
+  struct Field : terminal<lit<"="> + scan<field>> {};
+  struct WORD : terminal<some(cr<"a-z">)> {};
+  struct AtEnd : terminal<lit<"$"> + eof> {};
+  struct BeforeClose : terminal<lit<"?"> + &lit<">">> {};
+  struct BeforeHost : terminal<lit<"#"> + &lit<"abcde>">> {};
+  struct SeesHost : terminal<lit<"@"> + &lit<"x>">> {};
+  struct UnlessHost : terminal<lit<"%"> + !lit<"x>">> {};
+  struct Peek : terminal<lit<"&"> + &lit<"(a>b)">> {};
+  // After `,@` a reduction precedes WORD. After `.@` the next token includes
+  // `>`.
+  struct Sees : rule<lit<","> + ref<SeesHost>> {};
+  static constexpr auto convert = [](std::string_view) { return 7; };
+  struct Number : terminal<as<convert>(lit<"ba", &lit<">">>)> {};
+  struct NotClose : terminal<lit<"!"> + !lit<">">> {};
+  struct Quoted : terminal<through(lit<"(">, lit<")">) + eof> {};
+  struct Pick
+      : rule<assign<&ast::Item::text>(
+                 ref<WORD> | ref<Field> | ref<AtEnd> | ref<BeforeClose> |
+                 ref<NotClose> | ref<Quoted> | (ref<Peek> + ref<Quoted>) |
+                 (lit<"/"> + kw<"if"> + ref<Tail>) |
+                 (ref<BeforeHost> + lit<"abcde">) |
+                 ((ref<SeesHost> | ref<UnlessHost>)+lit<"x">) |
+                 (ref<Sees> + ref<WORD>) |
+                 (lit<"."> + ref<SeesHost> + lit<"x>">) |
+                 (lit<"^"> + (lit<"x>"> | (ref<BeforeHost> + lit<"abcde>">) |
+                              ((ref<SeesHost> | ref<UnlessHost>)+lit<"x>">)))) |
+             (lit<":"> + assign<&ast::Item::number>(ref<Number>))> {};
   struct Root
       : rule<create<ast::Doc>(append<&ast::Doc::items>(ref<Pick>) + eof)> {};
   using entry = Root;
 };
 
 struct Host : cursiv::GrammarSpec {
-  struct Root : rule<create<ast::Section>(assign<&ast::Section::doc>(
-                    section<Inner>(lit<"<">, lit<">">)))> {};
-  using entry = Root;
+  struct Close : terminal<lit<"~"> + eof> {};
+  struct Pair : terminal<lit<"~}"> + eof> {};
+  struct Root
+      : rule<create<ast::Section>(assign<&ast::Section::doc>(
+            section<Inner>(lit<"<">, lit<">">) |
+            section<Inner>(lit<"(">, ref<Pair>) |
+            (section<Inner>(lit<"[">, ref<Close>) + option(lit<"~">))))> {};
+  struct Entry : rule<ref<Root> | section<Host>(lit<"{">, cr<"}">)> {};
+  using entry = Entry;
 };
 
 struct Base : cursiv::GrammarSpec {
@@ -177,7 +214,7 @@ struct Base : cursiv::GrammarSpec {
             (lit<"stop:"> + &eof) |
             (lit<"tbyte:"> + append<&ast::Doc::items>(ref<Take<LastByte>>)) |
             (lit<"teof:"> + append<&ast::Doc::items>(ref<Take<LastEof>>)))> {};
-  struct Entry : rule<ref<Root> | ref<Host::Root>> {};
+  struct Entry : rule<ref<Root> | ref<Host::Entry>> {};
   using entry = Entry;
 };
 

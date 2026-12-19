@@ -4,8 +4,8 @@
 
 #include <string_view>
 
-#include "cursiv/engine/grammar/LowerDesc.hpp"
 #include "cursiv/engine/grammar/GrammarImage.hpp"
+#include "cursiv/engine/grammar/LowerDesc.hpp"
 
 namespace cursiv::engine::gen {
 
@@ -27,7 +27,7 @@ struct LanguageNames {
 // Runs a generator's command line, `[--textmate=<file>] <directory>`: writes
 // the language's sources there and answers the process's exit status. A
 // grammar the engine does not read is said on the error stream.
-int generate(GrammarImage& image, const LowerDesc& desc, const LanguageNames& names,
-             int argc, char** argv);
+int generate(GrammarImage& image, const LowerDesc& desc,
+             const LanguageNames& names, int argc, char** argv);
 
 }  // namespace cursiv::engine::gen

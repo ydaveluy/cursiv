@@ -9,8 +9,8 @@
 #include <type_traits>
 
 #include "cursiv/grammar/GrammarSpec.hpp"
-#include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 
 namespace tbranch {
 
@@ -78,13 +78,12 @@ struct Suite : cursiv::GrammarSpec {
                                (assign<&ast::Item::flag>(ref<Bool>) |
                                 assign<&ast::Item::other>(ref<ID>)) +
                                lit<";">)> {};
-  struct InlineItem
-      : rule<create<ast::Item>(
-            assign<&ast::Item::name>(ref<ID>) + lit<"="> +
-            (assign<&ast::Item::flag>(as<true>(ikw<"TRUE">) |
-                                      as<false>(ikw<"FALSE">)) |
-             assign<&ast::Item::other>(ref<ID>)) +
-            lit<";">)> {};
+  struct InlineItem : rule<create<ast::Item>(
+                          assign<&ast::Item::name>(ref<ID>) + lit<"="> +
+                          (assign<&ast::Item::flag>(as<true>(ikw<"TRUE">) |
+                                                    as<false>(ikw<"FALSE">)) |
+                           assign<&ast::Item::other>(ref<ID>)) +
+                          lit<";">)> {};
   // A misspelled boolean is repaired when only its words are expected.
   struct FlagItem
       : rule<create<ast::Item>(
@@ -108,16 +107,16 @@ struct Suite : cursiv::GrammarSpec {
               assign<&ast::Item::count>(as<count_parts>(some(ref<ID>)) |
                                         as<std::int32_t>(ref<NUM>))) |
              (lit<"%"> + assign<&ast::Item::count>(ref<Measure>)) |
-             (lit<"@"> + assign<&ast::Item::reading>(as<read_parts>(some(ref<ID>))))) +
+             (lit<"@"> +
+              assign<&ast::Item::reading>(as<read_parts>(some(ref<ID>))))) +
             lit<";">)> {};
   // A choice of values behind a condition adds a record of its own where a
   // repair leaves a token beside the value, and passes on the value it read.
   struct Switch : rule<as<true>(ikw<"ON">) | as<false>(ikw<"OFF">)> {};
   struct Gated : rule<!lit<"%"> + (ref<DocumentedBool> | ref<Switch>)> {};
-  struct GatedItem
-      : rule<create<ast::Item>(assign<&ast::Item::name>(ref<ID>) + lit<"="> +
-                               assign<&ast::Item::flag>(ref<Gated>) +
-                               lit<";">)> {};
+  struct GatedItem : rule<create<ast::Item>(
+                         assign<&ast::Item::name>(ref<ID>) + lit<"="> +
+                         assign<&ast::Item::flag>(ref<Gated>) + lit<";">)> {};
   struct NEG : terminal<lit<"-"> + some(d)> {};
   struct GatedInlineItem
       : rule<create<ast::Item>(
@@ -125,35 +124,36 @@ struct Suite : cursiv::GrammarSpec {
             assign<&ast::Item::count>(!lit<"%"> + (ref<NUM> | ref<NEG>)) +
             lit<";">)> {};
   struct FACED : terminal<as<two_faced>(kw<"faced">)> {};
-  struct FacedItem : rule<create<ast::Item>(assign<&ast::Item::name>(ref<ID>) +
-                                            assign<&ast::Item::count>(ref<FACED>) +
-                                            lit<";">)> {};
+  struct FacedItem : rule<create<ast::Item>(
+                         assign<&ast::Item::name>(ref<ID>) +
+                         assign<&ast::Item::count>(ref<FACED>) + lit<";">)> {};
   struct SizeItem : rule<create<ast::Item>(
                         assign<&ast::Item::name>(ref<ID>) + lit<":"> +
                         assign<&ast::Item::size>(ref<Size>) + lit<";">)> {};
   // A left recursion of one record, handed to the item past a test that its
   // first token answers.
-  struct LinkName : rule<create<ast::Link>(assign<&ast::Link::name>(ref<ID>))> {};
+  struct LinkName : rule<create<ast::Link>(assign<&ast::Link::name>(ref<ID>))> {
+  };
   struct Chain : infix<LinkName, ast::Link, left(lit<".">)> {};
-  struct LinkItem
-      : rule<create<ast::Item>(kw<"do"> + !lit<";"> + assign<&ast::Item::link>(ref<Chain>) +
-                               lit<"!">)> {};
+  struct LinkItem : rule<create<ast::Item>(
+                        kw<"do"> + !lit<";"> +
+                        assign<&ast::Item::link>(ref<Chain>) + lit<"!">)> {};
   struct Root
       : rule<create<ast::Items>(
-            (lit<"doc:"> + many(append<&ast::Items::items>(ref<DocumentedItem>))) |
+            (lit<"doc:"> +
+             many(append<&ast::Items::items>(ref<DocumentedItem>))) |
             (lit<"rule:"> + many(append<&ast::Items::items>(ref<RuleItem>))) |
             (lit<"inline:"> +
              many(append<&ast::Items::items>(ref<InlineItem>))) |
             (lit<"size:"> + many(append<&ast::Items::items>(ref<SizeItem>))) |
             (lit<"faced:"> + many(append<&ast::Items::items>(ref<FacedItem>))) |
             (lit<"flag:"> + many(append<&ast::Items::items>(ref<FlagItem>))) |
-            (lit<"gated:"> +
-             many(append<&ast::Items::items>(ref<GatedItem>))) |
+            (lit<"gated:"> + many(append<&ast::Items::items>(ref<GatedItem>))) |
             (lit<"gatedinline:"> +
              many(append<&ast::Items::items>(ref<GatedInlineItem>))) |
-            (lit<"count:"> +
-             many(append<&ast::Items::items>(ref<CountItem>))) |
-            (lit<"link:"> + many(append<&ast::Items::items>(ref<LinkItem>))))> {};
+            (lit<"count:"> + many(append<&ast::Items::items>(ref<CountItem>))) |
+            (lit<"link:"> + many(append<&ast::Items::items>(ref<LinkItem>))))> {
+  };
   using entry = Root;
   using ignored = WS;
 };

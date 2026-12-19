@@ -33,18 +33,25 @@ namespace {
 
 std::uint64_t fingerprint(const cursiv::Cst& tree, bool accepted) {
   std::uint64_t h = 1469598103934665603ull;
-  const auto mix = [&](std::uint64_t v) { h ^= v; h *= 1099511628211ull; };
+  const auto mix = [&](std::uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ull;
+  };
   mix(accepted);
   mix(tree.size());
   for (cursiv::NodeId id = 0; id < tree.size(); ++id) {
     const auto& n = tree[id];
-    mix(n.begin); mix(n.end); mix(n.subtreeSize);
+    mix(n.begin);
+    mix(n.end);
+    mix(n.subtreeSize);
     mix(n.engine());
   }
   mix(tree.diagnostics().size());
   for (const auto& d : tree.diagnostics()) {
-    mix(static_cast<unsigned>(d.kind)); mix(d.element);
-    mix(d.begin); mix(d.end);
+    mix(static_cast<unsigned>(d.kind));
+    mix(d.element);
+    mix(d.begin);
+    mix(d.end);
     for (auto v : d.also) mix(v);
   }
   return h;
@@ -62,8 +69,8 @@ struct Language {
 
 #ifdef GROWTH_BENCH
 // About `bytes` of `unit` between `head` and `tail`.
-std::string repeated(std::string head, std::string_view unit,
-                     std::size_t bytes, std::string_view tail = {}) {
+std::string repeated(std::string head, std::string_view unit, std::size_t bytes,
+                     std::string_view tail = {}) {
   while (head.size() + tail.size() < bytes) head += unit;
   return head += tail;
 }
@@ -125,9 +132,9 @@ std::vector<std::string> altered(const std::string& text, std::size_t sites,
     for (const Alteration& a : alterations) {
       std::string d = text;
       for (std::size_t f = faults; f-- > 0;)
-        d.replace(text.size() * (f * (sites + 1) + i + 1) /
-                      (faults * (sites + 1)),
-                  a.dropped, a.wedged);
+        d.replace(
+            text.size() * (f * (sites + 1) + i + 1) / (faults * (sites + 1)),
+            a.dropped, a.wedged);
       out.push_back(std::move(d));
     }
   return out;
@@ -137,7 +144,8 @@ std::vector<std::string> altered(const std::string& text, std::size_t sites,
 
 int main(int argc, char** argv) {
   const std::string_view lang = argc > 1 ? argv[1] : kLanguages[0].name;
-  const std::size_t bytes = argc > 2 ? std::strtoul(argv[2], nullptr, 10) : 65536;
+  const std::size_t bytes =
+      argc > 2 ? std::strtoul(argv[2], nullptr, 10) : 65536;
   const std::size_t sites = argc > 3 ? std::strtoul(argv[3], nullptr, 10) : 64;
   const int reps = argc > 4 ? std::atoi(argv[4]) : 5;
   std::size_t faults = 1;
@@ -206,7 +214,7 @@ int main(int argc, char** argv) {
       for (std::size_t i = 0; i < docs.size(); ++i) {
         const cursiv::bench::PerfSample before = perf.read();
         spent[group(i)] += bench::seconds_of([&] {
-          cursiv::ParseResult res = parser->parse(docs[i]);
+          cursiv::ParseResult res = parser->parse(docs[i], cursiv::kNoCancel);
           h ^= fingerprint(res.cst(), res.cst().diagnostics().empty());
           if (r == 0) notes[group(i)] += res.cst().diagnostics().size();
         });
@@ -228,7 +236,7 @@ int main(int argc, char** argv) {
   perf.disable();
   if (print)
     for (const std::string& d : docs) {
-      cursiv::ParseResult res = parser->parse(d);
+      cursiv::ParseResult res = parser->parse(d, cursiv::kNoCancel);
       std::printf("%zu %016llx\n", d.size(),
                   static_cast<unsigned long long>(
                       fingerprint(res.cst(), res.cst().diagnostics().empty())));
@@ -238,8 +246,8 @@ int main(int argc, char** argv) {
     const double copies = g == 0 ? 1 : static_cast<double>(sites);
     const std::string_view name = g == 0 ? "clean" : alterations[g - 1].name;
     std::printf("%-8.*s %zu faults %.3f ms/doc %.2f us/fault %.1f notes/doc",
-                static_cast<int>(name.size()), name.data(),
-                g == 0 ? 0 : faults, bestOf[g] * 1e3 / copies,
+                static_cast<int>(name.size()), name.data(), g == 0 ? 0 : faults,
+                bestOf[g] * 1e3 / copies,
                 g == 0 ? 0.0
                        : (bestOf[g] / copies - bestOf[0]) * 1e6 /
                              static_cast<double>(faults),

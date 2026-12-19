@@ -21,45 +21,54 @@ void GrammarImage::open(const ImageGrammarDesc& g) {
   bound = g.bound;
   plain = g.plain;
   caseInsensitive = g.caseInsensitive;
-  if (g.indentOpen != nullptr) indentOpen = node(*g.indentOpen, caseInsensitive);
-  if (g.indentBlock != nullptr) indentBlock = node(*g.indentBlock, caseInsensitive);
-  if (g.indentClose != nullptr) indentClose = node(*g.indentClose, caseInsensitive);
+  if (g.indentOpen != nullptr)
+    indentOpen = node(*g.indentOpen, caseInsensitive);
+  if (g.indentBlock != nullptr)
+    indentBlock = node(*g.indentBlock, caseInsensitive);
+  if (g.indentClose != nullptr)
+    indentClose = node(*g.indentClose, caseInsensitive);
   if (g.indentNewline != nullptr) indentNewline = rule(*g.indentNewline);
-  if (g.indentNewlineIn != nullptr) indentNewlineIn = node(*g.indentNewlineIn, caseInsensitive);
+  if (g.indentNewlineIn != nullptr)
+    indentNewlineIn = node(*g.indentNewlineIn, caseInsensitive);
 }
 
 ImageId GrammarImage::node(const ImageDesc& desc, bool folded) {
   auto& known = folded ? _foldedNodes : _nodes;
-  const auto parts = [](const ImageDesc* d) { return std::span(d->children, d->count); };
-  return postorder(&desc, known, parts, [&](const ImageDesc* current, auto operands) {
-    const auto& d = *current;
-    const bool folds = folded && d.kind == ImageKind::lit &&
-                       detail::has_cased_letter(d.text);
-    ImageNode n{.kind = d.kind,
-                .flags = static_cast<std::uint8_t>(
-                    d.flags | (folds ? kLitFolded : 0)),
-                .first = static_cast<ImageId>(children.size()),
-                .count = d.count,
-                .m = d.m,
-                .n = d.n,
-                .text = d.text,
-                .text2 = d.text2,
-                .row = d.row};
-    if (d.kind == ImageKind::skip)
-      n.trivia = d.trivia;
-    else if (d.rule != nullptr)
-      n.a = rule(*d.rule);
-    if (d.kind == ImageKind::lit && (d.flags & kLitKeyword) && (d.flags & kLitGuardExpr)) {
-      const ImageNode& guard = nodes[known.at(operands.front())];
-      if (bound == nodes[children[guard.first]].characterClass()) {
-        n.flags = (n.flags & ~kLitGuardExpr) | kLitGuardWord;
-        n.count = 0;
-      }
-    }
-    for (std::uint32_t i = 0; i < n.count; ++i) children.push_back(known.at(operands[i]));
-    nodes.push_back(n);
-    return static_cast<ImageId>(nodes.size() - 1);
-  });
+  const auto parts = [](const ImageDesc* d) {
+    return std::span(d->children, d->count);
+  };
+  return postorder(
+      &desc, known, parts, [&](const ImageDesc* current, auto operands) {
+        const auto& d = *current;
+        const bool folds = folded && d.kind == ImageKind::lit &&
+                           detail::has_cased_letter(d.text);
+        ImageNode n{.kind = d.kind,
+                    .flags = static_cast<std::uint8_t>(
+                        d.flags | (folds ? kLitFolded : 0)),
+                    .first = static_cast<ImageId>(children.size()),
+                    .count = d.count,
+                    .m = d.m,
+                    .n = d.n,
+                    .text = d.text,
+                    .text2 = d.text2,
+                    .row = d.row};
+        if (d.kind == ImageKind::skip)
+          n.trivia = d.trivia;
+        else if (d.rule != nullptr)
+          n.a = rule(*d.rule);
+        if (d.kind == ImageKind::lit && (d.flags & kLitKeyword) &&
+            (d.flags & kLitGuardExpr)) {
+          const ImageNode& guard = nodes[known.at(operands.front())];
+          if (bound == nodes[children[guard.first]].characterClass()) {
+            n.flags = (n.flags & ~kLitGuardExpr) | kLitGuardWord;
+            n.count = 0;
+          }
+        }
+        for (std::uint32_t i = 0; i < n.count; ++i)
+          children.push_back(known.at(operands[i]));
+        nodes.push_back(n);
+        return static_cast<ImageId>(nodes.size() - 1);
+      });
 }
 
 ImageId GrammarImage::group(ImageKind kind, std::span<const ImageId> parts) {
@@ -88,7 +97,8 @@ ImageId GrammarImage::bare(ImageId id) {
       return node(*stage(n.a).body, folds(n.a));
     return at;
   };
-  // Only terminal calls can form a cycle. Leave a repeated call for the compiler.
+  // Only terminal calls can form a cycle. Leave a repeated call for the
+  // compiler.
   ImageId end = id;
   for (std::size_t calls = 0;;) {
     if (end < _bare.size() && _bare[end] != kNoImage) {
@@ -101,7 +111,8 @@ ImageId GrammarImage::bare(ImageId id) {
     end = to;
   }
   _bare.resize(nodes.size(), kNoImage);
-  for (ImageId at = id; at != end && _bare[at] == kNoImage; at = next(at)) _bare[at] = end;
+  for (ImageId at = id; at != end && _bare[at] == kNoImage; at = next(at))
+    _bare[at] = end;
   return end;
 }
 
@@ -109,7 +120,9 @@ std::uint32_t GrammarImage::reading_part(const ImageNode& seq) {
   std::uint32_t at = seq.count;
   for (std::uint32_t i = 0; i < seq.count; ++i) {
     const ImageKind kind = nodes[bare(children[seq.first + i])].kind;
-    if (kind == ImageKind::notOf || kind == ImageKind::andOf || kind == ImageKind::eof) continue;
+    if (kind == ImageKind::notOf || kind == ImageKind::andOf ||
+        kind == ImageKind::eof)
+      continue;
     if (at != seq.count) return seq.count;
     at = i;
   }
@@ -129,9 +142,11 @@ std::array<ImageId, 3> GrammarImage::paths(ImageId body) {
   for (std::uint32_t v = 0; v < found.size(); ++v) {
     starts.push_back(static_cast<std::uint32_t>(edges.size()));
     const ImageNode n = nodes[found[v]];
-    const std::uint32_t read = n.kind == ImageKind::seq ? reading_part(n) : n.count;
+    const std::uint32_t read =
+        n.kind == ImageKind::seq ? reading_part(n) : n.count;
     const auto lead = [&](ImageId child) {
-      const auto [it, fresh] = number.try_emplace(bare(child), static_cast<std::uint32_t>(found.size()));
+      const auto [it, fresh] = number.try_emplace(
+          bare(child), static_cast<std::uint32_t>(found.size()));
       if (fresh) found.push_back(it->first);
       edges.push_back(it->second);
     };
@@ -140,14 +155,18 @@ std::array<ImageId, 3> GrammarImage::paths(ImageId body) {
     else if (n.kind == ImageKind::seq && read != n.count)
       lead(children[n.first + read]);
     readAt.push_back(read);
-    sides.push_back(starts.back() != edges.size() || n.kind == ImageKind::choice ? 0
-                    : n.kind != ImageKind::lit ? 4
-                    : (n.flags & kLitKeyword) != 0 ? 1 : 2);
+    sides.push_back(starts.back() != edges.size() || n.kind == ImageKind::choice
+                        ? 0
+                    : n.kind != ImageKind::lit     ? 4
+                    : (n.flags & kLitKeyword) != 0 ? 1
+                                                   : 2);
     all |= sides.back();
   }
   const std::size_t count = found.size();
   starts.push_back(static_cast<std::uint32_t>(edges.size()));
-  const auto mixed = [&](std::uint32_t v) { return std::popcount(sides[v]) > 1; };
+  const auto mixed = [&](std::uint32_t v) {
+    return std::popcount(sides[v]) > 1;
+  };
   // A body whose paths go to one side or none is that side's node.
   if (std::popcount(all) <= 1) {
     std::array<ImageId, 3> whole{kNoImage, kNoImage, kNoImage};
@@ -162,13 +181,16 @@ std::array<ImageId, 3> GrammarImage::paths(ImageId body) {
     std::uint8_t joined = 0;
     for (const auto v : members) {
       joined |= sides[v];
-      for (auto e = starts[v]; e < starts[v + 1]; ++e) joined |= sides[edges[e]];
+      for (auto e = starts[v]; e < starts[v + 1]; ++e)
+        joined |= sides[edges[e]];
     }
     for (const auto v : members) sides[v] = joined;
     const auto first = members.front();
     if (!mixed(first)) return;
-    const auto targets = std::span(edges).subspan(starts[first], starts[first + 1] - starts[first]);
-    const bool cyclic = members.size() > 1 || std::ranges::find(targets, first) != targets.end();
+    const auto targets = std::span(edges).subspan(
+        starts[first], starts[first + 1] - starts[first]);
+    const bool cyclic = members.size() > 1 ||
+                        std::ranges::find(targets, first) != targets.end();
     for (std::uint8_t k = 0; k < 3; ++k) {
       const auto bit = 1u << k;
       if (!(joined & bit)) continue;
@@ -189,12 +211,14 @@ std::array<ImageId, 3> GrammarImage::paths(ImageId body) {
         for (auto e = starts[v]; e < starts[v + 1]; ++e) {
           const auto w = edges[e];
           if (!(sides[w] & bit)) continue;
-          const auto at = n.kind == ImageKind::choice ? e - starts[v] : readAt[v];
+          const auto at =
+              n.kind == ImageKind::choice ? e - starts[v] : readAt[v];
           parts.push_back(mixed(w) ? on[w][k] : children[n.first + at]);
         }
         if (n.kind == ImageKind::seq) {
           const auto child = parts.front();
-          parts.assign(children.begin() + n.first, children.begin() + n.first + n.count);
+          parts.assign(children.begin() + n.first,
+                       children.begin() + n.first + n.count);
           parts[readAt[v]] = child;
         }
         if (!cyclic && n.kind == ImageKind::choice && parts.size() == 1) {

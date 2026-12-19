@@ -10,16 +10,15 @@
 #include <type_traits>
 #include <variant>
 
-#include "cursiv/grammar/PayloadOf.hpp"
-#include "cursiv/grammar/expr.hpp"
-#include "cursiv/utils/TypeName.hpp"
-#include "cursiv/utils/typelist.hpp"
-
 #include "cursiv/engine/grammar/LowerDesc.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
+#include "cursiv/grammar/PayloadOf.hpp"
+#include "cursiv/grammar/expr.hpp"
 #include "cursiv/syntax-tree/AstField.hpp"
 #include "cursiv/syntax-tree/AstMemberAccess.hpp"
 #include "cursiv/syntax-tree/MemberTraits.hpp"
+#include "cursiv/utils/TypeName.hpp"
+#include "cursiv/utils/typelist.hpp"
 
 namespace cursiv::engine {
 
@@ -34,26 +33,29 @@ struct Row {
   using narrow = N;
   using source = Src;
   static constexpr bool node = [] {
-    if constexpr (std::is_void_v<M> || K == WriteKind::flag) return false;
+    if constexpr (std::is_void_v<M> || K == WriteKind::flag)
+      return false;
     else
       return M::content == detail::FieldContent::node ||
-             (M::content == detail::FieldContent::variant && std::is_void_v<Src>);
+             (M::content == detail::FieldContent::variant &&
+              std::is_void_v<Src>);
   }();
 };
 
 // A static member's `decltype` carries its `const`, which no pointer-to-member
 // trait matches.
 template <auto P, class Src = void>
-using owned_row =
-    Row<WriteKind::assign,
-        typename detail::member_traits<std::remove_cv_t<decltype(P)>>::class_type,
-        detail::field_tag<P>, void, Src>;
+using owned_row = Row<
+    WriteKind::assign,
+    typename detail::member_traits<std::remove_cv_t<decltype(P)>>::class_type,
+    detail::field_tag<P>, void, Src>;
 
 // The payload a write converts, already erased: a rule indistinguishable
 // from a bare matcher is the same action, `void` where nothing converts.
 template <class St, class R>
 struct src_rule {
-  using type = detail::erased_src_t<detail::text_payload<typename St::template rule<R>>>;
+  using type =
+      detail::erased_src_t<detail::text_payload<typename St::template rule<R>>>;
 };
 template <class St>
 struct src_rule<St, void> {
@@ -64,15 +66,18 @@ struct text_src {
   using type = void;
 };
 template <class St, class R, class... Rest>
-struct text_src<St, TypeList<detail::text_payload<R>, Rest...>> : src_rule<St, R> {};
+struct text_src<St, TypeList<detail::text_payload<R>, Rest...>>
+    : src_rule<St, R> {};
 template <class St, class S0, class... Rest>
 struct text_src<St, TypeList<S0, Rest...>> : text_src<St, TypeList<Rest...>> {};
 template <class St, class E>
-using payload_src_t = typename text_src<St, typename detail::payload_of<E>::type>::type;
+using payload_src_t =
+    typename text_src<St, typename detail::payload_of<E>::type>::type;
 
 template <class St, auto S, WriteKind K, class E>
-using spec_row_t = Row<K, detail::spec_class_t<S>, detail::field_tag<detail::spec_ptr<S>>, detail::spec_narrow_t<S>,
-                       payload_src_t<St, E>>;
+using spec_row_t =
+    Row<K, detail::spec_class_t<S>, detail::field_tag<detail::spec_ptr<S>>,
+        detail::spec_narrow_t<S>, payload_src_t<St, E>>;
 
 template <class St, class D>
 struct directive_row;
@@ -95,7 +100,8 @@ struct directive_row<St, detail::Append<Sp, E>> {
 template <class St, auto P, class E>
 struct directive_row<St, detail::Flag<P, E>> {
   using type = Row<WriteKind::flag,
-                   typename detail::member_traits<decltype(P)>::class_type, detail::field_tag<P>>;
+                   typename detail::member_traits<decltype(P)>::class_type,
+                   detail::field_tag<P>>;
 };
 
 template <class L>
@@ -103,7 +109,8 @@ struct TagsOf;
 template <class... Ts>
 struct TagsOf<TypeList<Ts...>> {
   // One more than the classes: no array holds nothing.
-  static constexpr const AstTypeTag* all[sizeof...(Ts) + 1] = {&kAstTypeTag<Ts>...};
+  static constexpr const AstTypeTag* all[sizeof...(Ts) + 1] = {
+      &kAstTypeTag<Ts>...};
   static constexpr std::size_t count = sizeof...(Ts);
 };
 
@@ -124,8 +131,10 @@ inline constexpr MemberDesc kMember{
     detail::field_tag<P>::content,
     detail::field_tag<P>::storage,
     &kAstTypeTag<typename detail::field_tag<P>::owner>,
-    {TagsOf<typename detail::held_targets<typename detail::field_tag<P>::held>::type>::all,
-     TagsOf<typename detail::held_targets<typename detail::field_tag<P>::held>::type>::count},
+    {TagsOf<typename detail::held_targets<
+         typename detail::field_tag<P>::held>::type>::all,
+     TagsOf<typename detail::held_targets<
+         typename detail::field_tag<P>::held>::type>::count},
     &member_offset<P>};
 
 // What the converter of `Rule` gives: nothing where the rule has none, text,
@@ -153,7 +162,8 @@ consteval Converts converts() {
 template <class Cv>
 consteval bool names_enumerator() {
   if constexpr (std::is_base_of_v<detail::BuiltInConverter, Cv>)
-    return std::is_enum_v<typename decltype(Cv::convert(std::string_view{}).value)::value_type>;
+    return std::is_enum_v<
+        typename decltype(Cv::convert(std::string_view{}).value)::value_type>;
   else
     return false;
 }
@@ -168,7 +178,8 @@ inline constexpr bool takes_enumerator = [] {
     return false;
 }();
 template <class... As>
-inline constexpr bool takes_enumerator<std::variant<As...>> = (takes_enumerator<As> || ...);
+inline constexpr bool takes_enumerator<std::variant<As...>> =
+    (takes_enumerator<As> || ...);
 
 // A row as data: what the generator reads of it.
 template <class R>
@@ -186,18 +197,19 @@ consteval RowDesc make_row() {
     d.terminal = cursiv::kIsTerminalRule<typename R::type>;
     d.dataRule = detail::is_data_rule<typename R::type>;
     d.converts = converts<typename R::source>();
-    d.namesEnumerator = names_enumerator<detail::converter_rule_t<typename R::source>>();
+    d.namesEnumerator =
+        names_enumerator<detail::converter_rule_t<typename R::source>>();
   }
   using F = typename R::field;
   if constexpr (!std::is_void_v<F>) {
     d.member = &kMember<F::ptr>;
     d.node = R::node;
-    // The member converts the text where the rule read gives no value of its own.
+    // The member converts the text where the rule read gives no value of its
+    // own.
     if constexpr (!std::is_void_v<typename R::source>)
-      d.namesEnumerator = takes_enumerator<typename F::held> &&
-                          converts<typename R::source::rule>() == Converts::nothing;
-    if constexpr (!std::is_void_v<typename R::narrow>)
-      d.narrow = &kAstTypeTag<typename R::narrow>;
+      d.namesEnumerator =
+          takes_enumerator<typename F::held> &&
+          converts<typename R::source::rule>() == Converts::nothing;
   }
   return d;
 }

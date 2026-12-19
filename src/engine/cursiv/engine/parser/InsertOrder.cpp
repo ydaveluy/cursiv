@@ -15,7 +15,8 @@ constexpr std::uint32_t kNoList = ~std::uint32_t{0};
 
 }  // namespace
 
-InsertOrder::InsertOrder(const Cfg& cfg, const LrAutomaton& automaton, const Closers& needs)
+InsertOrder::InsertOrder(const Cfg& cfg, const LrAutomaton& automaton,
+                         const Closers& needs)
     : _cfg(cfg),
       _lr(automaton),
       _needs(needs),
@@ -26,12 +27,15 @@ InsertOrder::InsertOrder(const Cfg& cfg, const LrAutomaton& automaton, const Clo
     for (const Symbol y : p.rhs)
       if (is_terminal(y)) _read.set(y);
     _nullFrom.push_back(p.nullableSuffix(_needs.nullable));
-    _base.push_back(_base.back() + static_cast<std::uint32_t>(p.rhs.size()) + 1);
+    _base.push_back(_base.back() + static_cast<std::uint32_t>(p.rhs.size()) +
+                    1);
   }
   _preds.resize(automaton.states.size());
   for (std::uint32_t s = 0; s < automaton.states.size(); ++s) {
-    for (const auto& [terminal, to] : automaton.states[s].shifts) _preds[to].push_back(s);
-    for (const auto& [nt, to] : automaton.states[s].gotos) _preds[to].push_back(s);
+    for (const auto& [terminal, to] : automaton.states[s].shifts)
+      _preds[to].push_back(s);
+    for (const auto& [nt, to] : automaton.states[s].gotos)
+      _preds[to].push_back(s);
   }
   rank_productions();
 }
@@ -55,7 +59,9 @@ void InsertOrder::rank_productions() {
       if (is_terminal(y) || opened[index_of(y)]) continue;
       opened[index_of(y)] = true;
       todo.emplace_back(p, i + 1);
-      for (const std::uint32_t arm : std::views::reverse(_cfg.productionsOf[index_of(y)])) todo.emplace_back(arm, 0);
+      for (const std::uint32_t arm :
+           std::views::reverse(_cfg.productionsOf[index_of(y)]))
+        todo.emplace_back(arm, 0);
       break;
     }
   }
@@ -67,8 +73,8 @@ void InsertOrder::rank_productions() {
 
 std::uint32_t InsertOrder::list_of(std::vector<std::uint32_t> states) {
   sort_unique(states);
-  const auto [at, fresh] =
-      _listIds.try_emplace(std::move(states), static_cast<std::uint32_t>(_lists.size()));
+  const auto [at, fresh] = _listIds.try_emplace(
+      std::move(states), static_cast<std::uint32_t>(_lists.size()));
   if (fresh) _lists.push_back({&at->first});
   return at->second;
 }
@@ -89,7 +95,8 @@ const InsertOrder::Listed& InsertOrder::filled(std::uint32_t id) {
 
 // Read the items depth first, opening each nonterminal once and continuing
 // past nullable symbols.
-void InsertOrder::read(const Bits& row, std::size_t want, std::vector<std::uint16_t>& out) {
+void InsertOrder::read(const Bits& row, std::size_t want,
+                       std::vector<std::uint16_t>& out) {
   while (!_todo.empty() && out.size() < want) {
     auto [p, j] = _todo.back();
     _todo.pop_back();
@@ -97,13 +104,16 @@ void InsertOrder::read(const Bits& row, std::size_t want, std::vector<std::uint1
     for (; j < q.rhs.size(); ++j) {
       const Symbol y = q.rhs[j];
       if (is_terminal(y)) {
-        if (_met.first(y) && row.test(y)) out.push_back(static_cast<std::uint16_t>(y));
+        if (_met.first(y) && row.test(y))
+          out.push_back(static_cast<std::uint16_t>(y));
         break;
       }
       const std::uint32_t b = index_of(y);
       if (_seen.first(b)) {
         if (_needs.nullable[b]) _todo.emplace_back(p, j + 1);
-        for (const std::uint32_t arm : std::views::reverse(_cfg.productionsOf[b])) _todo.emplace_back(arm, 0);
+        for (const std::uint32_t arm :
+             std::views::reverse(_cfg.productionsOf[b]))
+          _todo.emplace_back(arm, 0);
         break;
       }
       if (!_needs.nullable[b]) break;
@@ -118,7 +128,8 @@ std::uint32_t InsertOrder::returns(std::uint32_t state) {
   if (_returnsOf[state] != kNoList) return _returnsOf[state];
   std::vector<std::pair<std::uint32_t, std::uint32_t>> asked;
   for (const auto& [prod, dot] : _lr.states[state].kernel)
-    if (dot >= _nullFrom[prod]) asked.emplace_back(dot, _cfg.productions[prod].lhs);
+    if (dot >= _nullFrom[prod])
+      asked.emplace_back(dot, _cfg.productions[prod].lhs);
   sort_unique(asked);
   std::vector<std::uint32_t> out, here{state}, next;
   std::uint32_t depth = 0;
@@ -132,14 +143,16 @@ std::uint32_t InsertOrder::returns(std::uint32_t state) {
       here.swap(next);
     }
     for (const std::uint32_t below : here) {
-      if (const auto* to = find_key(_lr.states[below].gotos, lhs)) out.push_back(*to);
+      if (const auto* to = find_key(_lr.states[below].gotos, lhs))
+        out.push_back(*to);
     }
   }
   const std::uint32_t list = list_of(std::move(out));
   return _returnsOf[state] = list;
 }
 
-void InsertOrder::of(std::uint32_t state, const Bits& row, std::vector<std::uint16_t>& out) {
+void InsertOrder::of(std::uint32_t state, const Bits& row,
+                     std::vector<std::uint16_t>& out) {
   out.clear();
   std::size_t want = 0;
   for (std::size_t i = 0; i < row.words().size(); ++i)
@@ -156,7 +169,8 @@ void InsertOrder::of(std::uint32_t state, const Bits& row, std::vector<std::uint
     for (const std::uint32_t id : _level) {
       const Listed& list = filled(id);
       for (const auto& item : list.items)
-        if (_placed.first(_base[item.first] + item.second)) _todo.push_back(item);
+        if (_placed.first(_base[item.first] + item.second))
+          _todo.push_back(item);
       for (const std::uint32_t to : list.returns)
         if (_walked.first(to)) _next.push_back(to);
     }

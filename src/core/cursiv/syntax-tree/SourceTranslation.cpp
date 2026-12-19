@@ -109,7 +109,7 @@ void move_back(std::span<const Piece> pieces, std::span<const Kept> kept,
 
 }  // namespace
 
-// Offsets narrow here: the translating parser takes no document past 4 GiB.
+// Offsets narrow here: `parseDocumentText` takes no document past 4 GiB.
 void SourceTranslation::replace(std::size_t begin, std::size_t end,
                                 std::string_view spelling) {
   assert(_kept <= begin && begin <= end && end <= _source.size() &&
@@ -118,9 +118,9 @@ void SourceTranslation::replace(std::size_t begin, std::size_t end,
   _text.append(_source.substr(_kept, begin - _kept));
   const auto at = static_cast<TextOffset>(_text.size());
   _text.append(spelling);
-  _pieces.push_back({{static_cast<TextOffset>(begin),
-                      static_cast<TextOffset>(end)},
-                     {at, static_cast<TextOffset>(_text.size())}});
+  _pieces.push_back(
+      {{static_cast<TextOffset>(begin), static_cast<TextOffset>(end)},
+       {at, static_cast<TextOffset>(_text.size())}});
   _kept = static_cast<TextOffset>(end);
 }
 

@@ -16,7 +16,6 @@
 #include "cursiv/references/ScopeProvider.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
-#include "cursiv/syntax-tree/AstReflection.hpp"
 #include "cursiv/syntax-tree/DocumentReferences.hpp"
 #include "cursiv/syntax-tree/ReferenceInfo.hpp"
 #include "cursiv/utils/Cancellation.hpp"
@@ -27,9 +26,6 @@
 namespace cursiv {
 
 namespace {
-
-// Batch size for long reference lists.
-constexpr std::size_t kLinkRun = 1024;
 
 // What makes two candidates the same answer to a plural lookup.
 struct CandidateKey {
@@ -44,48 +40,25 @@ struct CandidateKeyHash {
   }
 };
 
-// The name of each type the member declares, in order and joined by ` or `, and
-// `?` for anything absent on the way.
-void append_target_names(std::string& message, const AstReflection& reflection,
-                         std::uint16_t reference) {
-  const std::span<const std::uint16_t> targets =
-      reflection.referenceTargets(reference);
-  if (targets.empty()) message.push_back('?');
-  bool first = true;
-  for (const std::uint16_t target : targets) {
-    if (!first) message.append(" or ");
-    first = false;
-    const AstTypeTag* const tag = reflection.typeTagOf(target);
-    message.append(tag != nullptr ? tag->name : std::string_view("?"));
-  }
-}
-
-// Names what the site expected, its narrowing or every type the member
-// declares, and the name read.
-std::string not_found_message(const AstReflection& reflection,
-                              std::uint16_t reference, std::uint8_t narrow,
-                              std::string_view text) {
-  constexpr std::string_view kHead = "Could not resolve reference to ";
-  constexpr std::string_view kNamed = " named '";
-  constexpr std::string_view kTail = "'.";
-  const AstTypeTag* const narrowed =
-      reflection.referenceNarrowTarget(reference, narrow);
+// A narrowed site names just its own type. An ordinary union keeps its order.
+std::string not_found_message(const ReferenceInfo& site) {
+  const auto types = site.filter().types;
   std::string message;
-  message.reserve(kHead.size() + 32 + kNamed.size() + text.size() +
-                  kTail.size());
-  message.append(kHead);
-  if (narrowed != nullptr)
-    message.append(narrowed->name);
-  else
-    append_target_names(message, reflection, reference);
-  message.append(kNamed).append(text).append(kTail);
+  message.reserve(72 + site.referenceText.size());
+  message.append("Could not resolve reference to ");
+  if (types.empty()) message.push_back('?');
+  for (std::size_t i = 0; i < types.size(); ++i) {
+    if (i) message.append(" or ");
+    message.append(types[i]->name);
+  }
+  message.append(" named '").append(site.referenceText).append("'.");
   return message;
 }
 
 // A lookup that failed before its document reached `ComputedScopes`, as a
 // direct `link` call can, is a warning to the sink.
 void say_if_early(const ReferenceInfo& reference, ObservabilitySink& sink) {
-  const Document* const document = detail::document_of(reference);
+  const Document* const document = reference.getDocument();
   if (document != nullptr && document->state.load(std::memory_order_relaxed) <
                                  DocumentState::ComputedScopes)
     sink.publish({.severity = ObservationSeverity::Warning,
@@ -98,15 +71,15 @@ void say_if_early(const ReferenceInfo& reference, ObservabilitySink& sink) {
 }  // namespace
 
 LinkingError DefaultLinker::createLinkingError(
-    const ReferenceInfo& reference, LinkingFailure why,
+    const ReferenceInfo& reference, LinkingErrorKind why,
     const AstNodeDescription* targetDescription) const {
   const auto message = [&]() -> std::string {
-    using enum LinkingFailure;
+    using enum LinkingErrorKind;
     switch (why) {
       case Cycle:
         return "Cyclic reference resolution detected for '" +
                std::string(reference.referenceText) + "'.";
-      case Threw:
+      case Thrown:
         if (reference.failure.empty())
           return "An error occurred while resolving reference to '" +
                  std::string(reference.referenceText) + "'.";
@@ -116,8 +89,7 @@ LinkingError DefaultLinker::createLinkingError(
       case NotFound:
         break;
     }
-    return not_found_message(*services.astReflection, reference.reference,
-                             reference.narrow, reference.referenceText);
+    return not_found_message(reference);
   };
   return {message(), reference, targetDescription};
 }
@@ -133,7 +105,8 @@ void DefaultLinker::link(Document& document,
   if (references.linker != this) references.linker = this;
   if (references.document != &document) references.document = &document;
   auto& scheduler = *shared.taskScheduler;
-  scheduler.parallelFor(cancelToken, std::span(references.handles), kLinkRun,
+  scheduler.parallelFor(cancelToken, std::span(references.handles),
+                        detail::kReferenceRun,
                         [&](std::span<const detail::RefHandle> run) {
                           references.force(run, cancelToken);
                         });

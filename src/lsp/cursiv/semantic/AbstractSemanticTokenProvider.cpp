@@ -18,13 +18,13 @@
 
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
+#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/text/Position.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
-#include "cursiv/text/LspPosition.hpp"
 
 namespace cursiv {
 

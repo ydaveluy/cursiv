@@ -1,8 +1,8 @@
 #include <algorithm>
 #include <memory>
 #include <string>
-#include <vector>
 #include <string_view>
+#include <vector>
 
 #include "arithmetics/ArithmeticsGrammar.hpp"
 #include "arithmetics/generated/Arith/Module.hpp"
@@ -16,14 +16,18 @@ using namespace cursiv::test;
 void division_at_the_caret(const cursiv::Parser& parser) {
   const std::string before = "module M 1 ";
   for (bool closed : {false, true}) {
-    const auto source = before + "*" + std::string(400, 'a') + (closed ? "*/2;" : "2;");
-    const auto result = parser.parse(source);
+    const auto source =
+        before + "*" + std::string(400, 'a') + (closed ? "*/2;" : "2;");
+    const auto result = parser.parse(source, cursiv::kNoCancel);
     std::vector<cursiv::NextFeature> next;
-    parser.nextFeaturesAt(result.cst(), before.size(), before.size(), next);
-    const bool division = std::ranges::any_of(next, [&](const cursiv::NextFeature& feature) {
-      const auto words = parser.getGrammar().terminalSpellings(feature.feature);
-      return std::ranges::find(words, "/") != words.end();
-    });
+    parser.nextFeaturesAt(result.cst(), before.size(), before.size(), next,
+                          cursiv::kNoCancel);
+    const bool division =
+        std::ranges::any_of(next, [&](const cursiv::NextFeature& feature) {
+          const auto words =
+              parser.getGrammar().terminalSpellings(feature.feature);
+          return std::ranges::find(words, "/") != words.end();
+        });
     CHECK(division == !closed);
   }
 }
@@ -36,9 +40,10 @@ void a_sum_read_again_before_a_misspelt_keyword(const cursiv::Parser& parser) {
     const std::string before = "module M def a: " + sum + " : ; def c: 4; ";
     const std::string spelt = before + "def b: 3;";
     const std::string misspelt = before + "de b: 3;";
-    const auto expected = parser.parse(spelt);
-    const auto actual = parser.parse(misspelt);
-    CHECK(actual.diagnostics.size() == 2 && expected.value != nullptr && actual.value != nullptr);
+    const auto expected = parser.parse(spelt, cursiv::kNoCancel);
+    const auto actual = parser.parse(misspelt, cursiv::kNoCancel);
+    CHECK(actual.diagnostics.size() == 2 && expected.value != nullptr
+          && actual.value != nullptr);
     if (expected.value != nullptr && actual.value != nullptr)
       expectEqualAst<arith::Arith>(*expected.value, *actual.value);
   }

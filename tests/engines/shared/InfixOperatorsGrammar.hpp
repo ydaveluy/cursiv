@@ -1,8 +1,9 @@
 #pragma once
 
+#include <cstdint>
+
 #include "cursiv/grammar/GrammarSpec.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
-#include <cstdint>
 // Operators of a precedence table written in place as sequences: each reads as
 // an unnamed data rule, and its value is what a data rule's would be.
 
@@ -12,8 +13,22 @@ enum class Op : std::uint8_t { equal, NOTEQUAL };
 enum class Vis : std::uint8_t { Public, Protected, Private };
 // No operator gives `unset`: a member left at it was never written.
 enum class Mark : std::uint8_t {
-  unset, power, slash, divide, plus, minus, le, ge,
-  less,  more,  MOD,   REM,    neg,  inv,   bang, query
+  unset,
+  power,
+  slash,
+  divide,
+  plus,
+  minus,
+  le,
+  ge,
+  less,
+  more,
+  MOD,
+  REM,
+  neg,
+  inv,
+  bang,
+  query
 };
 
 namespace ast {
@@ -71,8 +86,9 @@ struct Base : cursiv::GrammarSpec {
   using ignored = WS;
 
   template <class Expression>
-  using NameOrParen = rule<create<ast::Name>(assign<&ast::Name::name>(ref<ID>)) |
-                           (lit<"("> + ref<Expression> + lit<")">)>;
+  using NameOrParen =
+      rule<create<ast::Name>(assign<&ast::Name::name>(ref<ID>)) |
+           (lit<"("> + ref<Expression> + lit<")">)>;
   template <class Expression>
   using Document =
       rule<create<ast::Doc>(assign<&ast::Doc::value>(ref<Expression>)) + eof>;
@@ -81,15 +97,16 @@ struct Base : cursiv::GrammarSpec {
 struct Joined : Base {
   struct E;
   struct Primary : NameOrParen<E> {};
-  struct E : infix<Primary, ast::Text, (left(kw<"NOT">.doc<"Infix negation.">() + kw<"EQUAL">))> {};
+  struct E : infix<Primary, ast::Text,
+                   (left(kw<"NOT">.doc<"Infix negation.">() + kw<"EQUAL">))> {};
   struct Root : Document<E> {};
 };
 
 struct Collected : Base {
   struct E;
   struct Primary : NameOrParen<E> {};
-  struct E : infix<Primary, ast::Listed, left(lit<"+">),
-                   &ast::Listed::items, &ast::Listed::op, &ast::Listed::items> {};
+  struct E : infix<Primary, ast::Listed, left(lit<"+">), &ast::Listed::items,
+                   &ast::Listed::op, &ast::Listed::items> {};
   struct Root : Document<E> {};
 };
 
@@ -176,14 +193,15 @@ struct Rowed : Base {
   struct Primary : rule<(lit<"-"> + ref<Atom>) | ref<Atom>> {};
   struct E : infix<Primary, ast::Text,
                    (left((gap::none + lit<"-">) | (lit<"-"> + !gap::none)))> {};
-  struct Row : rule<create<ast::Listed>(some(append<&ast::Listed::items>(ref<E>)))> {};
+  struct Row
+      : rule<create<ast::Listed>(some(append<&ast::Listed::items>(ref<E>)))> {};
   struct Array
-      : rule<create<ast::Listed>(lit<"["> +
-                                 many(append<&ast::Listed::items>(ref<Row>) +
-                                      some(lit<";">)) +
-                                 option(append<&ast::Listed::items>(ref<Row>)) +
-                                 lit<"]">)> {};
-  struct Root : rule<create<ast::Doc>(assign<&ast::Doc::value>(ref<Array>)) + eof> {};
+      : rule<create<ast::Listed>(
+            lit<"["> +
+            many(append<&ast::Listed::items>(ref<Row>) + some(lit<";">)) +
+            option(append<&ast::Listed::items>(ref<Row>)) + lit<"]">)> {};
+  struct Root
+      : rule<create<ast::Doc>(assign<&ast::Doc::value>(ref<Array>)) + eof> {};
 };
 
 struct Lead : Base {
@@ -210,11 +228,13 @@ struct Valued : Base {
 // `as<V>` as the payload of an assignment: the member takes the constant,
 // whether one word or two spelled it.
 struct Stated : Base {
-  struct Root : rule<create<ast::Doc>(assign<&ast::Doc::value>(
-                         create<ast::Coded>(assign<&ast::Coded::op>(
-                             as<Op::equal>(kw<"SAME">) |
-                             as<Op::NOTEQUAL>(kw<"NOT">.doc<"Prefix negation.">() + kw<"SAME">))))) +
-                     eof> {};
+  struct Root
+      : rule<create<ast::Doc>(assign<&ast::Doc::value>(
+                 create<ast::Coded>(assign<&ast::Coded::op>(
+                     as<Op::equal>(kw<"SAME">) |
+                     as<Op::NOTEQUAL>(kw<"NOT">.doc<"Prefix negation.">() +
+                                      kw<"SAME">))))) +
+             eof> {};
 };
 
 // A data rule passes the value of the alternative it took, called directly,
@@ -231,8 +251,9 @@ struct Visible : Base {
                       as<Vis::Protected>(kw<"is"> + kw<"protected">)> {};
   struct Access : rule<ref<Visibility>> {};
   struct Tight : rule<tight(ref<Visibility> + &ref<ID>)> {};
-  struct Region : rule<skip(ignore<WS>, hide<>, ref<Visibility> + &ref<ID>) +
-                       &ref<ID>> {};
+  struct Region
+      : rule<skip(ignore<WS>, hide<>, ref<Visibility> + &ref<ID>) + &ref<ID>> {
+  };
   struct Root
       : rule<create<ast::Decl>(
                  (kw<"called"> + assign<&ast::Decl::vis>(ref<Visibility>)) |
@@ -263,11 +284,12 @@ struct Visible : Base {
                  (kw<"flaggedrepeated"> +
                   tight(assign<&ast::Decl::vis>(ref<Visibility>) +
                         flag<&ast::Decl::seen>(repeat<1>(&ref<ID>)))) |
-                 (kw<"scopedchoice"> + assign<&ast::Decl::vis>(
-                     tight(tight(ref<Pub> | ref<Priv>)))) |
-                 (kw<"guardedchoice"> + assign<&ast::Decl::vis>(
-                     (ref<Pub> | ref<Priv>) + &ref<ID>)) |
-                 (kw<"optionalvalue"> + assign<&ast::Decl::vis>(option(ref<Pub> | ref<Priv>))) |
+                 (kw<"scopedchoice"> +
+                  assign<&ast::Decl::vis>(tight(tight(ref<Pub> | ref<Priv>)))) |
+                 (kw<"guardedchoice"> +
+                  assign<&ast::Decl::vis>((ref<Pub> | ref<Priv>)+&ref<ID>)) |
+                 (kw<"optionalvalue"> +
+                  assign<&ast::Decl::vis>(option(ref<Pub> | ref<Priv>))) |
                  (kw<"inline"> +
                   assign<&ast::Decl::vis>(as<Vis::Public>(kw<"public">) |
                                           as<Vis::Protected>(kw<"protected">) |
@@ -299,10 +321,9 @@ struct Recursive : Base {
 // in front of the operator's token and behind it.
 struct Lengthened : Base {
   struct E;
-  struct Primary
-      : rule<create<ast::Name>(many(lit<">">) +
-                               assign<&ast::Name::name>(ref<ID>)) |
-             (lit<"("> + ref<E> + lit<")">)> {};
+  struct Primary : rule<create<ast::Name>(many(lit<">">) +
+                                          assign<&ast::Name::name>(ref<ID>)) |
+                        (lit<"("> + ref<E> + lit<")">)> {};
   struct E : infix<Primary, ast::Text,
                    levels(left(lit<"+">), left(!lit<"->"> + lit<"-">),
                           left(lit<"*"> + !lit<">>">))> {};
@@ -314,11 +335,10 @@ struct Lengthened : Base {
 // themselves.
 struct Marking : Base {
   struct E;
-  struct SLASH
-      : rule<as<Mark::slash>(lit<"/">) | as<Mark::divide>(lit<"÷">)> {};
+  struct SLASH : rule<as<Mark::slash>(lit<"/">) | as<Mark::divide>(lit<"÷">)> {
+  };
   struct NEG : rule<as<Mark::neg>(lit<"~">) | as<Mark::inv>(lit<"¬">)> {};
-  struct BANG
-      : rule<as<Mark::bang>(lit<"!">) | as<Mark::query>(lit<"?">)> {};
+  struct BANG : rule<as<Mark::bang>(lit<"!">) | as<Mark::query>(lit<"?">)> {};
   struct Plus : rule<as<Mark::plus>(lit<"+">)> {};
   struct Minus : rule<as<Mark::minus>(lit<"-">)> {};
   struct Sign : rule<ref<Plus> | ref<Minus>> {};
@@ -430,7 +450,8 @@ struct Base : cursiv::GrammarSpec {
 // A rule of one level that groups nothing: behind its operand comes only the
 // operator it refuses.
 struct Alone : Base {
-  struct Operand : rule<create<ast::Atom>(assign<&ast::Atom::name>(ref<ID>))> {};
+  struct Operand : rule<create<ast::Atom>(assign<&ast::Atom::name>(ref<ID>))> {
+  };
   struct E : infix<Operand, ast::Binary, nonassoc(lit<"<~">)> {};
   struct Root
       : rule<create<ast::Document>(assign<&ast::Document::value>(ref<E>)) +
@@ -440,7 +461,8 @@ struct Alone : Base {
 
 // An operator that begins with what may read nothing.
 struct Led : Base {
-  struct Operand : rule<create<ast::Atom>(assign<&ast::Atom::name>(ref<ID>))> {};
+  struct Operand : rule<create<ast::Atom>(assign<&ast::Atom::name>(ref<ID>))> {
+  };
   struct E : infix<Operand, ast::Binary, left(many(lit<"!~">) + lit<"-~">)> {};
   struct Root
       : rule<create<ast::Document>(assign<&ast::Document::value>(ref<E>)) +
@@ -452,30 +474,29 @@ struct Led : Base {
 // expression.
 struct Twin : Base {
   struct OVER : terminal<lit<"%~">> {};
-  struct Operand : rule<create<ast::Atom>(assign<&ast::Atom::name>(ref<ID>))> {};
+  struct Operand : rule<create<ast::Atom>(assign<&ast::Atom::name>(ref<ID>))> {
+  };
   struct E : infix<Operand, ast::Binary, nonassoc(ref<OVER>)> {};
-  struct Root
-      : rule<create<ast::Document>(
-                 (lit<"@~"> + assign<&ast::Document::value>(ref<E>) +
-                  lit<"%~"> + lit<"@~">) |
-                 assign<&ast::Document::value>(ref<E>)) +
-             eof> {};
+  struct Root : rule<create<ast::Document>(
+                         (lit<"@~"> + assign<&ast::Document::value>(ref<E>) +
+                          lit<"%~"> + lit<"@~">) |
+                         assign<&ast::Document::value>(ref<E>)) +
+                     eof> {};
   using entry = Root;
 };
 
 // The same with an operator the matcher reads.
 struct Matched : Base {
-  struct OVER
-      : terminal<!(lit<"Q"> + many(d) + !cr<"A-Z">) + some(cr<"A-Z">)> {};
+  struct OVER : terminal<!(lit<"Q"> + many(d) + !cr<"A-Z">)+some(cr<"A-Z">)> {};
   struct WORD : terminal<some(cr<"A-Z">)> {};
-  struct Operand : rule<create<ast::Atom>(assign<&ast::Atom::name>(ref<ID>))> {};
+  struct Operand : rule<create<ast::Atom>(assign<&ast::Atom::name>(ref<ID>))> {
+  };
   struct E : infix<Operand, ast::Binary, nonassoc(ref<OVER>)> {};
-  struct Root
-      : rule<create<ast::Document>(
-                 (lit<"@~"> + assign<&ast::Document::value>(ref<E>) +
-                  ref<WORD> + lit<"@~">) |
-                 assign<&ast::Document::value>(ref<E>)) +
-             eof> {};
+  struct Root : rule<create<ast::Document>(
+                         (lit<"@~"> + assign<&ast::Document::value>(ref<E>) +
+                          ref<WORD> + lit<"@~">) |
+                         assign<&ast::Document::value>(ref<E>)) +
+                     eof> {};
   using entry = Root;
 };
 
@@ -527,8 +548,8 @@ struct Common : cursiv::GrammarSpec {
 };
 
 struct Choice : Common {
-  struct RC : rule<create<Rc>((lit<"x"> + flag<&Rc::extra>(lit<"y">)) |
-                              lit<"x">)> {};
+  struct RC
+      : rule<create<Rc>((lit<"x"> + flag<&Rc::extra>(lit<"y">)) | lit<"x">)> {};
   struct RS
       : rule<create<Ns>(assign<&Ns::child>(ref<RC>) + lit<"y">) | ref<RC>> {};
   struct Root : rule<create<ExpressionDocument>(
@@ -587,11 +608,9 @@ struct Operand : Common {
              create<Function>(ref<CallName> + option(ref<Closure>) + lit<"("> +
                               assign<&Function::body>(ref<E>) + lit<")">)> {};
   struct Primary
-      : rule<ref<Base> +
-             many(nest<Include, &Include::body>(lit<"!">))> {};
-  struct Unary
-      : rule<create<Cast>(lit<"+"> + assign<&Cast::body>(ref<Unary>)) |
-             ref<Primary>> {};
+      : rule<ref<Base> + many(nest<Include, &Include::body>(lit<"!">))> {};
+  struct Unary : rule<create<Cast>(lit<"+"> + assign<&Cast::body>(ref<Unary>)) |
+                      ref<Primary>> {};
   struct E : infix<Unary, Binary, levels(left(lit<"*">), left(lit<"+">))> {};
   struct Root : rule<create<ExpressionDocument>(
                          assign<&ExpressionDocument::value>(ref<E>)) +
@@ -606,14 +625,14 @@ struct Fold : Common {
   struct Base
       : rule<create<Atom>(lit<"a">) |
              create<Function>(lit<"a"> + lit<","> + lit<"("> +
-                              assign<&Function::body>(ref<Item>) + lit<")">)> {};
+                              assign<&Function::body>(ref<Item>) + lit<")">)> {
+  };
   struct Item
       : rule<ref<Base> + many(nest<Include, &Include::body>(lit<"!">))> {};
   struct List
-      : rule<ref<Item> +
-             many(nest<Binary, &Binary::left>(
-                 assign<&Binary::op>(lit<",">) + lit<"("> +
-                 assign<&Binary::right>(ref<Item>) + lit<")">))> {};
+      : rule<ref<Item> + many(nest<Binary, &Binary::left>(
+                             assign<&Binary::op>(lit<",">) + lit<"("> +
+                             assign<&Binary::right>(ref<Item>) + lit<")">))> {};
   struct Root : rule<create<ExpressionDocument>(
                          assign<&ExpressionDocument::value>(ref<List>)) +
                      eof> {};
@@ -640,8 +659,7 @@ struct StatementLoop : Statements {
 };
 
 struct Suite : Common {
-  struct Root : rule<ref<Choice::Root> |
-                     (lit<"direct:"> + ref<Direct::Root>) |
+  struct Root : rule<ref<Choice::Root> | (lit<"direct:"> + ref<Direct::Root>) |
                      (lit<"multi:"> + ref<Multi::Root>) |
                      (lit<"operand:"> + ref<Operand::Root>) |
                      (lit<"fold:"> + ref<Fold::Root>) |

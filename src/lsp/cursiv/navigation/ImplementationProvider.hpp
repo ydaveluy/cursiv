@@ -20,7 +20,7 @@ class ImplementationProvider {
   // answer an empty list.
   [[nodiscard]] virtual std::optional<std::vector<lsp::LocationLink>>
   getImplementation(const Document& document, lsp::Position position,
-                    const CancellationToken& = {}) const = 0;
+                    const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

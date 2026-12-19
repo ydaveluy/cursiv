@@ -2,14 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
-#include <memory>
-#include <mutex>
 #include <string>
 #include <string_view>
 
-#include "cursiv/services/SharedCoreServices.hpp"
-#include "cursiv/workspace/Document.hpp"
-#include "cursiv/workspace/Documents.hpp"
+#include "requirements/CoreServices.hpp"
 
 namespace req {
 
@@ -32,30 +28,6 @@ std::string requirement_message(std::string_view prefix, std::string_view name,
 
 }  // namespace
 
-RequirementsValidator::RequirementsValidator(
-    const cursiv::CoreServices& services)
-    : cursiv::DefaultCoreService(services), _covered(shared) {
-  if (shared.documentBuilder != nullptr)
-    shared.documentBuilder->addDocumentUpdateListener(*this);
-}
-
-RequirementsValidator::~RequirementsValidator() noexcept {
-  if (shared.documentBuilder != nullptr)
-    shared.documentBuilder->removeDocumentUpdateListener(*this);
-}
-
-void RequirementsValidator::onUpdate(
-    std::span<const std::string_view> changed,
-    std::span<const std::string_view> deleted) {
-  if (changed.empty() && deleted.empty()) return;
-  for (const std::shared_ptr<cursiv::Document>& document :
-       shared.documents->all())
-    if (document->language == &services
-        && document->state.load() == cursiv::DocumentState::Validated)
-      shared.documentBuilder->resetToState(
-          *document, cursiv::DocumentState::IndexedReferences);
-}
-
 void RequirementsValidator::checkRequirementNameContainsANumber(
     const ast::Requirement& requirement,
     cursiv::ValidationAcceptor& accept) const {
@@ -67,40 +39,10 @@ void RequirementsValidator::checkRequirementNameContainsANumber(
         .property<&ast::Requirement::name>();
 }
 
-std::shared_ptr<const RequirementsValidator::Covered>
-RequirementsValidator::computeCoverage() const {
-  const auto& documents = *shared.documents;
-  auto referenced = std::make_shared<Covered>();
-  for (const std::shared_ptr<cursiv::Document>& document : documents.all()) {
-    const cursiv::AstNode* const root = document->parseResult.value;
-    if (root == nullptr || root->type != &cursiv::kAstTypeTag<ast::TestModel>)
-      continue;
-    for (const ast::Test* const test :
-         static_cast<const ast::TestModel*>(root)->tests) {
-      if (test == nullptr) continue;
-      for (const auto& reference : test->requirements)
-        if (const ast::Requirement* const target = reference.get())
-          referenced->insert(target);
-    }
-  }
-  return referenced;
-}
-
 void RequirementsValidator::checkRequirementIsCoveredByATest(
     const ast::Requirement& requirement,
     cursiv::ValidationAcceptor& accept) const {
-  bool uncovered = false;
-  _covered.withValue(
-      [this] {
-        // Concurrent misses share the scan. The nested get rechecks after
-        // taking the mutex; neither cache provider holds the cache's lock.
-        const std::lock_guard lock(_coverageMutex);
-        return _covered.get([this] { return computeCoverage(); });
-      },
-      [&](const std::shared_ptr<const Covered>& covered) {
-        uncovered = covered != nullptr && !covered->contains(&requirement);
-      });
-  if (uncovered)
+  if (!_services.coverage->covers(requirement))
     accept.warning(requirement,
                    requirement_message("Requirement ", requirement.name,
                                        " not covered by a test."));

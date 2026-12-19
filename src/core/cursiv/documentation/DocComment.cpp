@@ -11,8 +11,8 @@
 #include <utility>
 #include <vector>
 
-#include "cursiv/text/unicode/UnicodeRanges.hpp"
 #include "cursiv/text/scalar_at.hpp"
+#include "cursiv/text/unicode/UnicodeRanges.hpp"
 
 namespace cursiv {
 
@@ -43,39 +43,6 @@ std::size_t tag_name_end(std::string_view text, std::size_t at) noexcept {
   }
 }
 
-std::string_view trim(std::string_view text) {
-  std::size_t begin = 0;
-  std::size_t end = text.size();
-  while (begin < end && is_space(text[begin])) {
-    ++begin;
-  }
-  while (end > begin && is_space(text[end - 1])) {
-    --end;
-  }
-  return text.substr(begin, end - begin);
-}
-
-// Splits `content` into lines on \n, \r\n or a lone \r, as `TextDocument`
-// counts them.
-std::vector<std::string_view> get_lines(std::string_view content) {
-  std::vector<std::string_view> lines;
-  std::size_t begin = 0;
-  while (true) {
-    const auto newline = content.find_first_of("\r\n", begin);
-    if (newline == std::string_view::npos) {
-      lines.push_back(content.substr(begin));
-      break;
-    }
-    lines.push_back(content.substr(begin, newline - begin));
-    begin = newline + 1;
-    if (content[newline] == '\r' && begin < content.size() &&
-        content[begin] == '\n') {
-      ++begin;
-    }
-  }
-  return lines;
-}
-
 // Index of the first non-whitespace character at or after `index`, or the line
 // length when only whitespace remains.
 std::size_t skip_whitespace(std::string_view line, std::size_t index) {
@@ -92,6 +59,11 @@ std::size_t last_character(std::string_view line) {
     --end;
   }
   return end;
+}
+
+std::string_view trim(std::string_view text) {
+  text.remove_prefix(skip_whitespace(text, 0));
+  return text.substr(0, last_character(text));
 }
 
 // Returns the index after a leading `marker` (preceded by optional whitespace),
@@ -114,11 +86,7 @@ std::optional<std::size_t> match_suffix_marker(std::string_view line,
       line.compare(end - marker.size(), marker.size(), marker) != 0) {
     return std::nullopt;
   }
-  std::size_t begin = end - marker.size();
-  while (begin > 0 && is_space(line[begin - 1])) {
-    --begin;
-  }
-  return begin;
+  return last_character(line.substr(0, end - marker.size()));
 }
 
 struct Token {
@@ -130,38 +98,19 @@ struct Token {
   DocCommentRange range;
 };
 
-DocCommentPosition position(std::uint32_t line, std::size_t character) {
-  return {line, static_cast<std::uint32_t>(character), 0};
-}
-
-// Matches a block `@tag` starting at `index` (after optional whitespace).
-struct BlockTagMatch {
-  std::size_t fullLength = 0;  // consumed length from `index`
-  std::string_view value;      // "@name"
-};
-
-std::optional<BlockTagMatch> match_block_tag(std::string_view line,
-                                             std::size_t index) {
-  std::size_t cursor = skip_whitespace(line, index);
-  if (cursor >= line.size() || line[cursor] != '@') {
-    return std::nullopt;
-  }
-  const std::size_t nameStart = cursor;
-  cursor = tag_name_end(line, cursor + 1);
-  return BlockTagMatch{cursor - index,
-                       line.substr(nameStart, cursor - nameStart)};
+DocCommentPosition position(DocCommentPosition base, std::size_t delta) {
+  const auto step = static_cast<std::uint32_t>(delta);
+  return {base.line, base.character + step, base.offset + step};
 }
 
 // The tokens of a line fragment: its text, and for each `{@tag ...}` the
 // `@tag` then a Text of its content, empty at the name's end when it has none.
-void build_inline_tokens(std::string_view fragment, std::uint32_t lineIndex,
-                         std::size_t characterBase,
+void build_inline_tokens(std::string_view fragment, DocCommentPosition base,
                          std::vector<Token>& tokens) {
   const auto text = [&](std::size_t begin, std::size_t end) {
     tokens.push_back({Token::Type::Text,
                       fragment.substr(begin, end - begin),
-                      {position(lineIndex, characterBase + begin),
-                       position(lineIndex, characterBase + end)}});
+                      {position(base, begin), position(base, end)}});
   };
   std::size_t lastIndex = 0;
   std::size_t boundary = 0;
@@ -191,8 +140,7 @@ void build_inline_tokens(std::string_view fragment, std::uint32_t lineIndex,
     }
     tokens.push_back({Token::Type::InlineTag,
                       fragment.substr(nameStart, nameEnd - nameStart),
-                      {position(lineIndex, characterBase + nameStart),
-                       position(lineIndex, characterBase + nameEnd)}});
+                      {position(base, nameStart), position(base, nameEnd)}});
     if (boundary > contentStart) {
       text(contentStart, boundary);
     } else {
@@ -206,66 +154,44 @@ void build_inline_tokens(std::string_view fragment, std::uint32_t lineIndex,
   }
 }
 
-std::vector<Token> tokenize(const std::vector<std::string_view>& lines,
-                            DocCommentPosition start,
+std::vector<Token> tokenize(std::string_view comment, DocCommentPosition base,
                             const DocCommentParseOptions& options) {
   std::vector<Token> tokens;
-  std::uint32_t currentLine = start.line;
-  std::size_t currentCharacter = start.character;
-
-  for (std::size_t i = 0; i < lines.size(); ++i) {
-    const bool first = i == 0;
-    const bool last = i + 1 == lines.size();
-    std::string_view line = lines[i];
-    std::size_t index = 0;
-
-    if (first && !options.start.empty()) {
-      if (const auto match = match_prefix_marker(line, options.start);
-          match.has_value()) {
-        index = *match;
-      }
-    } else if (!options.line.empty()) {
-      if (const auto match = match_prefix_marker(line, options.line);
-          match.has_value()) {
-        index = *match;
-      }
-    }
-    if (last && !options.end.empty()) {
-      if (const auto truncate = match_suffix_marker(line, options.end);
-          truncate.has_value()) {
-        line = line.substr(0, *truncate);
-      }
+  for (bool first = true;; first = false) {
+    const auto newline = comment.find_first_of("\r\n");
+    auto line = comment.substr(0, newline);
+    const auto& marker =
+        first && !options.start.empty() ? options.start : options.line;
+    std::size_t index =
+        marker.empty() ? 0 : match_prefix_marker(line, marker).value_or(0);
+    if (newline == std::string_view::npos && !options.end.empty()) {
+      if (const auto end = match_suffix_marker(line, options.end))
+        line = line.substr(0, *end);
     }
 
     line = line.substr(0, last_character(line));
-    if (const auto whitespaceEnd = skip_whitespace(line, index);
-        whitespaceEnd >= line.size()) {
-      if (!tokens.empty()) {
-        const auto pos = position(currentLine, currentCharacter);
-        tokens.push_back({Token::Type::Break, "", {pos, pos}});
-      }
+    const auto at = skip_whitespace(line, index);
+    if (at >= line.size()) {
+      if (!tokens.empty())
+        tokens.push_back({Token::Type::Break, {}, {base, base}});
     } else {
-      if (const auto tag = match_block_tag(line, index)) {
-        // `fullLength` counts from `index`, which may sit on blanks before the
-        // '@': the range starts at the '@'.
-        const auto begin =
-            position(currentLine, currentCharacter + whitespaceEnd);
-        const auto end =
-            position(currentLine, currentCharacter + index + tag->fullLength);
-        tokens.push_back({Token::Type::Tag, tag->value, {begin, end}});
-        index += tag->fullLength;
-        index = skip_whitespace(line, index);
+      if (line[at] == '@') {
+        const auto end = tag_name_end(line, at + 1);
+        tokens.push_back({Token::Type::Tag,
+                          line.substr(at, end - at),
+                          {position(base, at), position(base, end)}});
+        index = skip_whitespace(line, end);
       }
-      if (index < line.size()) {
-        build_inline_tokens(line.substr(index), currentLine,
-                            currentCharacter + index, tokens);
-      }
+      if (index < line.size())
+        build_inline_tokens(line.substr(index), position(base, index), tokens);
     }
 
-    ++currentLine;
-    currentCharacter = 0;
+    if (newline == std::string_view::npos) break;
+    const auto next =
+        newline + (comment.substr(newline).starts_with("\r\n") ? 2 : 1);
+    comment.remove_prefix(next);
+    base = {base.line + 1, 0, base.offset + static_cast<std::uint32_t>(next)};
   }
-
   if (!tokens.empty() && tokens.back().type == Token::Type::Break) {
     tokens.pop_back();
   }
@@ -293,29 +219,19 @@ DocCommentNode parse_line(ParseContext& context) {
 
 DocCommentNode parse_tag(ParseContext& context, bool inlineTag);
 
-DocCommentNode parse_inline(ParseContext& context) {
-  if (context.tokens[context.index].type == Token::Type::InlineTag) {
-    return parse_tag(context, true);
-  }
-  return parse_line(context);
-}
-
 DocCommentNode parse_text(ParseContext& context) {
   const auto& firstToken = context.tokens[context.index];
   DocCommentNode paragraph;
   paragraph.kind = DocCommentNode::Kind::Paragraph;
   while (context.index < context.tokens.size()) {
-    if (const auto type = context.tokens[context.index].type;
-        type == Token::Type::Break || type == Token::Type::Tag) {
-      break;
-    }
-    paragraph.children.push_back(parse_inline(context));
+    const auto type = context.tokens[context.index].type;
+    if (type == Token::Type::Break || type == Token::Type::Tag) break;
+    paragraph.children.push_back(type == Token::Type::InlineTag
+                                     ? parse_tag(context, true)
+                                     : parse_line(context));
   }
-  // The range ends with the last child, not with the last token read.
   paragraph.range = {firstToken.range.start,
-                     paragraph.children.empty()
-                         ? firstToken.range.end
-                         : paragraph.children.back().range.end};
+                     paragraph.children.back().range.end};
   return paragraph;
 }
 
@@ -349,50 +265,26 @@ DocCommentNode parse_tag(ParseContext& context, bool inlineTag) {
   return tag;
 }
 
-void append_empty_line(const Token& token, DocCommentNode* element) {
-  if (element != nullptr) {
-    element->children.push_back(make_line("", token.range));
-    // The parent stays covering: the appended line is its content too.
-    element->range.end = token.range.end;
-  }
-}
-
-std::optional<DocCommentNode> parse_element(ParseContext& context,
-                                            DocCommentNode* last) {
-  using enum Token::Type;
-  const auto& next = context.tokens[context.index];
-  if (next.type == Tag) {
-    return parse_tag(context, false);
-  }
-  if (next.type == Text || next.type == InlineTag) {
-    return parse_text(context);
-  }
-  append_empty_line(next, last);
-  ++context.index;
-  return std::nullopt;
-}
-
 DocComment parse_comment(ParseContext& context) {
-  const DocCommentRange empty{context.start, context.start};
-  if (context.tokens.empty()) {
-    return DocComment{{}, empty};
-  }
+  if (context.tokens.empty()) return {{}, {context.start, context.start}};
   std::vector<DocCommentNode> elements;
   while (context.index < context.tokens.size()) {
-    if (auto element = parse_element(
-            context, elements.empty() ? nullptr : &elements.back());
-        element.has_value()) {
-      elements.push_back(std::move(*element));
+    const auto& next = context.tokens[context.index];
+    if (next.type == Token::Type::Break) {
+      // The tokenizer emits a break only after content.
+      auto& last = elements.back();
+      last.children.push_back(make_line("", next.range));
+      last.range.end = next.range.end;
+      ++context.index;
+    } else {
+      elements.push_back(next.type == Token::Type::Tag
+                             ? parse_tag(context, false)
+                             : parse_text(context));
     }
   }
-  const auto start =
-      elements.empty() ? context.start : elements.front().range.start;
-  const auto end = elements.empty() ? context.start : elements.back().range.end;
-  return DocComment{std::move(elements), {start, end}};
-}
-
-std::string fill_newlines(std::string_view text) {
-  return text.ends_with('\n') ? "\n" : "\n\n";
+  const DocCommentRange range{elements.front().range.start,
+                              elements.back().range.end};
+  return {std::move(elements), range};
 }
 
 // The top-level elements a blank line apart -- a single newline where the text
@@ -402,11 +294,8 @@ std::string render_elements(const std::vector<DocCommentNode>& elements,
                             Render&& render) {
   std::string value;
   for (const auto& element : elements) {
-    if (value.empty()) {
-      value = render(element);
-    } else {
-      value += fill_newlines(value) + render(element);
-    }
+    if (!value.empty()) value += value.ends_with('\n') ? "\n" : "\n\n";
+    value += render(element);
   }
   return std::string(trim(value));
 }
@@ -522,10 +411,6 @@ std::string tag_marker(DocCommentRenderOptions::TagStyle style) {
   return "";
 }
 
-}  // namespace
-
-namespace {
-
 [[nodiscard]] auto tags_named(const std::vector<DocCommentNode>& elements,
                               std::string_view name) {
   return elements | std::views::filter([name](const DocCommentNode& element) {
@@ -550,19 +435,10 @@ std::vector<const DocCommentNode*> DocComment::getTags(
 }
 
 std::string DocCommentNode::toString() const {
-  switch (kind) {
-    case Kind::Line:
-      return text;
-    case Kind::Paragraph:
-      return render_inlines(children, [](const DocCommentNode& child) {
-        return child.toString();
-      });
-    case Kind::Tag:
-      break;
-  }
-
+  if (kind == Kind::Line) return text;
   std::string content = render_inlines(
       children, [](const DocCommentNode& child) { return child.toString(); });
+  if (kind == Kind::Paragraph) return content;
   std::string result = "@" + name;
   if (children.size() == 1) {
     result += " " + content;
@@ -574,22 +450,13 @@ std::string DocCommentNode::toString() const {
 
 std::string DocCommentNode::toMarkdown(
     const DocCommentRenderOptions& options) const {
-  switch (kind) {
-    case Kind::Line:
-      return text;
-    case Kind::Paragraph:
-      return render_inlines(children, [&options](const DocCommentNode& child) {
-        return child.toMarkdown(options);
-      });
-    case Kind::Tag:
-      break;
-  }
-
+  if (kind == Kind::Line) return text;
   std::string content =
       render_inlines(children, [&options](const DocCommentNode& child) {
         return child.toMarkdown(options);
       });
 
+  if (kind == Kind::Paragraph) return content;
   if (options.renderTag) {
     if (auto rendered = options.renderTag(name, content, inlineTag)) {
       return *rendered;
@@ -625,43 +492,24 @@ std::string DocComment::toMarkdown(
 }
 
 bool isDocComment(std::string_view comment,
-                    const DocCommentParseOptions& options) {
+                  const DocCommentParseOptions& options) {
   const std::size_t lastBreak = comment.find_last_of("\r\n");
-  const std::string_view first = comment.substr(0, comment.find_first_of("\r\n"));
-  const std::string_view last =
-      lastBreak == std::string_view::npos ? comment : comment.substr(lastBreak + 1);
+  const std::string_view first =
+      comment.substr(0, comment.find_first_of("\r\n"));
+  const std::string_view last = lastBreak == std::string_view::npos
+                                    ? comment
+                                    : comment.substr(lastBreak + 1);
   return (options.start.empty() ||
           match_prefix_marker(first, options.start).has_value()) &&
-         (options.end.empty() || match_suffix_marker(last, options.end).has_value());
+         (options.end.empty() ||
+          match_suffix_marker(last, options.end).has_value());
 }
 
 DocComment parseDocComment(std::string_view comment, DocCommentPosition start,
-                             const DocCommentParseOptions& options) {
-  const auto lines = get_lines(comment);
-  const auto tokens = tokenize(lines, start, options);
+                           const DocCommentParseOptions& options) {
+  const auto tokens = tokenize(comment, start, options);
   ParseContext context{tokens, 0, start};
-  DocComment parsed = parse_comment(context);
-  // A position's offset, from where its line stands in the comment. The first
-  // line's columns count from where the comment starts.
-  const auto place = [&](DocCommentPosition& at) {
-    const std::size_t line = at.line - start.line;
-    const auto from = static_cast<std::size_t>(lines[line].data() - comment.data());
-    at.offset = static_cast<std::uint32_t>(
-        start.offset + from + at.character -
-        (line == 0 ? start.character : 0u));
-  };
-  place(parsed.range.start);
-  place(parsed.range.end);
-  std::vector<DocCommentNode*> pending;
-  for (DocCommentNode& node : parsed.elements) pending.push_back(&node);
-  while (!pending.empty()) {
-    DocCommentNode& node = *pending.back();
-    pending.pop_back();
-    place(node.range.start);
-    place(node.range.end);
-    for (DocCommentNode& child : node.children) pending.push_back(&child);
-  }
-  return parsed;
+  return parse_comment(context);
 }
 
 }  // namespace cursiv

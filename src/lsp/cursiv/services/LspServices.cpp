@@ -4,7 +4,6 @@
 
 #include <memory>
 
-#include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/actions/CodeLensProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/actions/DefaultCodeActionProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/actions/DocumentLinkProvider.hpp"  // NOLINT(misc-include-cleaner)
@@ -26,6 +25,7 @@
 #include "cursiv/semantic/SemanticTokenProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/semantic/SignatureHelpProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/symbols/DefaultDocumentSymbolProvider.hpp"  // NOLINT(misc-include-cleaner)
+#include "cursiv/utils/FunctionRef.hpp"
 
 namespace cursiv {
 

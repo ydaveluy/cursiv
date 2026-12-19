@@ -35,9 +35,11 @@
 #include "cursiv/services/SharedLspServices.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
+#include "cursiv/syntax-tree/CstLeaf.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/syntax-tree/CstUtils.hpp"
 #include "cursiv/syntax-tree/DocumentReferences.hpp"
+#include "cursiv/syntax-tree/ParseResult.hpp"
 #include "cursiv/syntax-tree/ReferenceInfo.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
 #include "cursiv/validation/ValidationRegistry.hpp"
@@ -94,20 +96,37 @@ struct ServiceMeasurement {
   }
 };
 
-struct Row {
+inline bool is_token(const CstLeaf& leaf) {
+  return !leaf.hidden && leaf.begin != leaf.end;
+}
+
+struct DocumentCounts {
+  std::size_t tokens = 0;
+  std::size_t nodes = 0;
+  std::size_t references = 0;
+  std::size_t resolved = 0;
+  std::size_t diagnostics = 0;
+
+  void add_tree(const ParseResult& result);
+  void count_documents(std::span<Document* const> documents);
+};
+
+// A text and the extension it is opened under.
+struct Source {
+  std::string text;
+  const char* extension;
+};
+
+struct Row : DocumentCounts {
   std::string language;
   std::string label;   // "16KiB", "128MiB"
   std::string source;  // "generated" | "disk:<path>"
   std::size_t bytes = 0;
   int iterations = 0;
+  bool recovery = false;
   // A pause before each timed build makes the stage times medians, not bests.
   std::chrono::milliseconds pause{};
   double ms[kStageCount] = {kAbsent, kAbsent, kAbsent, kAbsent, kAbsent};
-  // What the link stage actually did. A `link` figure with zero references is
-  // a figure for an empty loop, and it must be visible as one.
-  std::size_t references = 0;
-  std::size_t resolved = 0;
-  std::size_t diagnostics = 0;
   // What the stage cost in hardware, all of it read off one build -- see
   // `ws_stages`. Hardware columns are hidden when counters are unavailable.
   PerfSample perf[kStageCount] = {};
@@ -154,17 +173,16 @@ struct MultiPoint {
       0.0;  // everything after phase 1: IndexedContent -> Validated drain
 };
 
-struct MultiRow {
+struct MultiRow : DocumentCounts {
   std::string language;
   std::string shape;
   Refs refs = Refs::Intra;
   std::size_t files = 0;
   std::size_t bytes = 0;
   int iterations = 0;
+  // A pause before each timed build makes the points medians, not bests.
+  std::chrono::milliseconds pause{};
   std::vector<MultiPoint> points;
-  std::size_t references = 0;
-  std::size_t resolved = 0;
-  std::size_t diagnostics = 0;
 };
 
 struct Options {
@@ -178,6 +196,7 @@ struct Options {
   std::vector<std::string> files;
   bool help = false;
   bool lsp = true;
+  bool recovery = false;
   bool full = false;
   bool list = false;
   // The multi-document lane. It runs by default; `--no-multi` skips it and
@@ -192,8 +211,8 @@ struct Options {
   // One language, one cold build, read for resident bytes alone: a warm
   // allocator would hide what the build needs.
   bool rss = false;
-  // The idle time before each timed build of a document alone: the latency of
-  // one edit, once the cores have slowed down.
+  // The idle time before each timed build: the latency of one edit, once the
+  // cores have slowed down.
   std::chrono::milliseconds pause{};
   // The filter matches a whole name, not a prefix: `--rss` sets it once it
   // has chosen its language.
@@ -274,20 +293,27 @@ struct Language {
   const char* languageId;
   const char* extension;
   std::string (*corpus)(std::size_t bytes);
-  void (*parse)(const std::string& src);
-  // Workspace callbacks are null on threadless cross builds.
+  // A parse-only target reports the size of the tree here.
+  void (*parse)(const std::string& src, detail::DocumentCounts* counts);
+  // Workspace callbacks are null on threadless cross builds. The first source
+  // is the measured document, built with the ones after it.
   void (*workspace)(int iterations, bool resident,
                     std::chrono::milliseconds pause, std::size_t workers,
-                    const std::string& src, detail::Row&);
+                    std::span<const detail::Source> sources, detail::Row&);
 
   // Null on both when the language has no per-file generator: a workspace of N
   // copies of the same single-document corpus is N duplicate symbol sets, and
   // that is not a workspace.
   std::string (*multiFile)(std::size_t fileIndex, std::size_t bytes);
-  void (*multi)(int iterations, const std::vector<std::string>& files,
+  void (*multi)(int iterations, std::chrono::milliseconds pause,
+                std::span<const detail::Source> files,
                 const std::vector<std::size_t>& workers, detail::MultiRow&);
   Refs multiRefs;
   void (*lsp)(int iterations, const std::string& src, detail::Row&) = nullptr;
+  // A document built beside each generated one under its own extension, such
+  // as the tests that cover a requirements file. Null when there is none.
+  std::string (*companion)(std::string_view text) = nullptr;
+  const char* companionExtension = "";
 };
 
 // The same driver serves cursiv's examples and an embedded consumer. A null
@@ -298,21 +324,22 @@ namespace detail {
 
 // Check that the input parses without recovery before the timed build. The
 // instruction-count mode repeats the parser API without timing workspace work.
-void parse_probe(const char* name, const Parser& parser,
-                 const std::string& src);
+void parse_probe(const char* name, const Parser& parser, const std::string& src,
+                 DocumentCounts* counts);
 
-// One instant per phase, recorded on the build's thread once the phase has
-// drained. A cancelled phase records nothing, and the bench refuses that
-// build.
+// Sample only the phases that end a measured stage. Intermediate reads
+// would charge the cost of the probe to that stage.
 class PhaseClock final : public cursiv::BuildPhaseListener {
  public:
   using Clock = std::chrono::steady_clock;
 
-  // A read made at a phase falls in the next interval, several microseconds
-  // of syscalls: a build that reads counters or resident bytes is not timed.
   void onBuildPhase(cursiv::DocumentState reached,
                     std::span<cursiv::Document* const>,
                     const cursiv::CancellationToken&) override {
+    using enum cursiv::DocumentState;
+    if (reached != IndexedContent && reached != ComputedScopes &&
+        reached != IndexedReferences && reached != Validated)
+      return;
     const auto phase = static_cast<std::size_t>(reached);
     _at[phase] = Clock::now();
     if (_perf != nullptr) _sample[phase] = _perf->read();
@@ -351,7 +378,7 @@ class PhaseClock final : public cursiv::BuildPhaseListener {
   [[nodiscard]] PerfSample counts(cursiv::DocumentState from,
                                   cursiv::DocumentState to) const {
     return perfDelta(_sample[static_cast<std::size_t>(from)],
-                      _sample[static_cast<std::size_t>(to)]);
+                     _sample[static_cast<std::size_t>(to)]);
   }
   // ...and in resident bytes.
   [[nodiscard]] RssSample held(cursiv::DocumentState to) const {
@@ -404,8 +431,9 @@ inline void dump_document(std::FILE* out, const cursiv::Document& d) {
     std::string code = "-";
     if (g.code && g.code->isString()) code = g.code->string();
     if (g.code && g.code->isInteger()) code = std::to_string(g.code->integer());
+    const auto& payload = g.details.read().data;
     const std::string data =
-        g.data ? g.data->toJsonString({.pretty = false}) : "-";
+        payload ? payload->toJsonString({.pretty = false}) : "-";
     std::fprintf(out, "diag %u %u %d %s %.*s | %s | %s\n", g.range.begin,
                  g.range.end, static_cast<int>(g.severity), code.c_str(),
                  static_cast<int>(g.source.size()), g.source.data(),
@@ -414,7 +442,7 @@ inline void dump_document(std::FILE* out, const cursiv::Document& d) {
   const DocumentReferences* const references = d.parseResult.references.get();
   if (references == nullptr) return;
   references->visitResolved(
-      d.parseResult.cst(),
+      references->handles,
       [&](TextOffset begin, TextOffset end, const AstNode& target, bool multi) {
         const Document* const targetDocument = target.getDocument();
         const CstNode* const at =
@@ -428,13 +456,12 @@ inline void dump_document(std::FILE* out, const cursiv::Document& d) {
             target.type->name.data(), at != nullptr ? at->begin : 0,
             at != nullptr ? at->end : 0);
       });
-  references->visitUnresolved(
-      d.parseResult.cst(), [&](RefState why, TextOffset begin, TextOffset end,
-                               const ReferenceInfo& site) {
-        std::fprintf(out, "unresolved %d %u %u %.*s\n", static_cast<int>(why),
-                     begin, end, static_cast<int>(site.referenceText.size()),
-                     site.referenceText.data());
-      });
+  references->visitUnresolved([&](LinkingErrorKind why, TextOffset begin,
+                                  TextOffset end, const ReferenceInfo& site) {
+    std::fprintf(out, "unresolved %d %u %u %.*s\n", static_cast<int>(why),
+                 begin, end, static_cast<int>(site.referenceText.size()),
+                 site.referenceText.data());
+  });
 }
 
 inline void dump_build(const std::string& name,
@@ -450,6 +477,33 @@ inline void dump_build(const std::string& name,
     refused(name.c_str(), "not dumped: the file was not written whole");
 }
 
+// Returns once every worker has run a part: on a wasm host, a worker boots
+// tens of milliseconds after the pool returns.
+inline void warm_pool(cursiv::TaskScheduler& scheduler, std::size_t workers) {
+  if (workers == 0) return;
+  const cursiv::CancellationToken token;
+  // Two items per thread, the submitting one included, so that every round
+  // wakes the whole pool; a thread seen in any round has started.
+  const std::vector range(std::max<std::size_t>(64, 2 * (workers + 1)), 0);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  std::mutex lock;
+  std::set<std::thread::id> seen;
+  for (;;) {
+    scheduler.parallelFor(token, range, [&](int) {
+      const auto until =
+          std::chrono::steady_clock::now() + std::chrono::microseconds(500);
+      while (std::chrono::steady_clock::now() < until) {
+        // busy-wait: keep this worker occupied until `until`
+      }
+      const std::lock_guard guard(lock);
+      seen.insert(std::this_thread::get_id());
+    });
+    if (seen.size() > workers || std::chrono::steady_clock::now() > deadline)
+      return;
+  }
+}
+
 // `resident` is `--rss`: one build, read for resident bytes alone. Otherwise
 // untimed builds warm the pool for `kWarmup`, then each repetition is a
 // counted build, when the PMU answers, then a timed one, after `pause`. The
@@ -457,8 +511,8 @@ inline void dump_build(const std::string& name,
 template <class Shared>
 void ws_stages(
     int iterations, bool resident, std::chrono::milliseconds pause,
-    std::size_t workers, const char* languageId, const char* extension,
-    const std::string& src, Row& row,
+    std::size_t workers, const char* languageId,
+    std::span<const Source> sources, Row& row,
     const std::function<void(cursiv::SharedCoreServices&)>& register_) {
   using namespace cursiv;
   enum class Probe : std::uint8_t { Clock, Counters, Resident, Warm };
@@ -473,6 +527,7 @@ void ws_stages(
   // A document built alone uses the whole pool, as in a server, kept across
   // the row's builds. A counted build runs on this thread, which they read.
   auto pool = std::make_unique<TaskScheduler>(workers);
+  warm_pool(*pool, workers);
   auto alone = std::make_unique<TaskScheduler>(0);
 
   const auto warmUntil = std::chrono::steady_clock::now() + kWarmup;
@@ -488,17 +543,19 @@ void ws_stages(
     shared.taskScheduler = std::move(scheduler);
     installDefaultSharedLspServices(shared);
     register_(shared);
-    const CoreServices& core = shared.serviceRegistry->getServices(
-        std::string("file:///bench/main") + extension);
-
     Documents& docs = *shared.documents;
     DocumentBuilder& builder = *shared.documentBuilder;
-    const std::shared_ptr<Document> held = unparsed_input(
-        core, std::string("file:///bench/main") + extension, src);
-    docs.addDocument(held);
-    const Document& d = *held;
-    Document* one = held.get();
-    const std::span<Document* const> all(&one, 1);
+    std::vector<std::shared_ptr<Document>> held;
+    std::vector<Document*> all;
+    for (const Source& source : sources) {
+      std::string uri = std::string("file:///bench/main") + source.extension;
+      const CoreServices& services = shared.serviceRegistry->getServices(uri);
+      held.push_back(unparsed_input(services, std::move(uri), source.text));
+      docs.addDocument(held.back());
+      all.push_back(held.back().get());
+    }
+    const Document& d = *held.front();
+    const CoreServices& core = *d.language;
 
     PhaseClock clock;
     shared.documentBuilder->addBuildPhaseListener(clock);
@@ -511,14 +568,20 @@ void ws_stages(
     if (probe == Probe::Clock) std::this_thread::sleep_for(pause);
     clock.start(probe == Probe::Counters ? &perf : nullptr,
                 probe == Probe::Resident);
-    builder.build(all);
+    builder.build(all, cursiv::kNoCancel);
     if (probe == Probe::Counters) perf.disable();
     shared.documentBuilder->removeBuildPhaseListener(clock);
-    if (d.state.load() != DocumentState::Validated)
-      refused(languageId, "left below Validated by the builder");
+    for (const Document* document : all)
+      if (document->state.load() != DocumentState::Validated)
+        refused(languageId, "left below Validated by the builder");
     if (!clock.reached(DocumentState::Validated))
       refused(languageId, "the build drained no Validated phase");
-    if (!d.parseResult.diagnostics.empty())
+    if (row.recovery) {
+      if (!d.parseResult || !d.parseResult.cst().recovered())
+        refused(languageId, "not repaired into a tree");
+    } else if (std::ranges::any_of(all, [](const Document* document) {
+                 return !document->parseResult.diagnostics.empty();
+               }))
       refused(languageId, "refused by the parser inside the workspace");
 
     switch (probe) {
@@ -572,16 +635,9 @@ void ws_stages(
     }
 
     if (probe != Probe::Warm && n + 1 == builds) {
-      const DocumentReferences* references = d.parseResult.references.get();
-      std::size_t resolved = 0;
-      if (references != nullptr)
-        references->visitResolved(
-            d.parseResult.cst(),
-            [&](TextOffset, TextOffset, const AstNode&, bool) { ++resolved; });
-      row.references = references != nullptr ? references->handles.size() : 0;
-      row.resolved = resolved;
-      row.diagnostics = d.diagnostics.size();
-      dump_build(std::string(languageId) + "-" + std::to_string(src.size()),
+      row.count_documents(all);
+      dump_build(std::string(languageId) + "-" +
+                     std::to_string(sources.front().text.size()),
                  all);
     }
     // Taken back before `shared` goes, for the row's next build.
@@ -603,47 +659,20 @@ void ws_stages(
   row.ms[kValidate] = validated ? kept[kValidate] : kAbsent;
 }
 
-// Returns once every worker has run a part: on a wasm host, a worker boots
-// tens of milliseconds after the pool returns.
-inline void warm_pool(cursiv::TaskScheduler& scheduler, std::size_t workers) {
-  if (workers == 0) return;
-  const cursiv::CancellationToken token;
-  // Two items per thread, the submitting one included, so that every round
-  // wakes the whole pool; a thread seen in any round has started.
-  const std::vector range(std::max<std::size_t>(64, 2 * (workers + 1)), 0);
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  std::mutex lock;
-  std::set<std::thread::id> seen;
-  for (;;) {
-    scheduler.parallelFor(token, range, [&](int) {
-      const auto until =
-          std::chrono::steady_clock::now() + std::chrono::microseconds(500);
-      while (std::chrono::steady_clock::now() < until) {
-        // busy-wait: keep this worker occupied until `until`
-      }
-      const std::lock_guard guard(lock);
-      seen.insert(std::this_thread::get_id());
-    });
-    if (seen.size() > workers || std::chrono::steady_clock::now() > deadline)
-      return;
-  }
-}
-
 // N documents, one cold build per pool width, timed at the fastest of its
-// repetitions: `total` from `Changed` to `Validated`, `link` from
-// `IndexedContent` on. `register_` installs the checks the server runs.
+// repetitions, or the median one after `pause`: `total` from `Changed` to
+// `Validated`, `link` from `IndexedContent` on. `register_` installs the checks
+// the server runs.
 template <class Shared>
 void multi_stages(
-    int iterations, const char* languageId, const char* extension,
-    const std::vector<std::string>& files,
-    const std::vector<std::size_t>& workerPoints, MultiRow& row,
+    int iterations, std::chrono::milliseconds pause, const char* languageId,
+    std::span<const Source> files, const std::vector<std::size_t>& workerPoints,
+    MultiRow& row,
     const std::function<void(cursiv::SharedCoreServices&)>& register_) {
   using namespace cursiv;
 
   for (const std::size_t workers : workerPoints) {
-    double bestTotal = 1e30;
-    double bestLink = 1e30;
+    std::vector<MultiPoint> timings;
     for (int i = 0; i < iterations; ++i) {
       Shared shared;
       shared.taskScheduler = std::make_unique<TaskScheduler>(workers);
@@ -658,9 +687,10 @@ void multi_stages(
       held.reserve(files.size());
       all.reserve(files.size());
       for (std::size_t f = 0; f < files.size(); ++f) {
-        std::string uri = "file:///bench/ws/" + std::to_string(f) + extension;
+        std::string uri =
+            "file:///bench/ws/" + std::to_string(f) + files[f].extension;
         const CoreServices& core = shared.serviceRegistry->getServices(uri);
-        held.push_back(unparsed_input(core, std::move(uri), files[f]));
+        held.push_back(unparsed_input(core, std::move(uri), files[f].text));
         docs.addDocument(held.back());
         all.push_back(held.back().get());
       }
@@ -668,8 +698,9 @@ void multi_stages(
       {
         PhaseClock clock;
         shared.documentBuilder->addBuildPhaseListener(clock);
+        std::this_thread::sleep_for(pause);
         clock.start();
-        builder.build(all);
+        builder.build(all, cursiv::kNoCancel);
         shared.documentBuilder->removeBuildPhaseListener(clock);
         for (const Document* d : all) {
           if (d->state.load() != DocumentState::Validated)
@@ -679,45 +710,23 @@ void multi_stages(
         }
         if (!clock.reached(DocumentState::Validated))
           refused(languageId, "the build drained no Validated phase");
-        if (const double total = clock.span(DocumentState::Validated);
-            total < bestTotal) {
-          bestTotal = total;
-          bestLink = clock.span(DocumentState::IndexedContent,
-                                DocumentState::Validated);
-        }
+        timings.push_back(
+            MultiPoint{.workers = workers,
+                       .totalMs = clock.span(DocumentState::Validated),
+                       .linkMs = clock.span(DocumentState::IndexedContent,
+                                            DocumentState::Validated)});
       }
-      // One file per pool width: the widths must publish the same thing.
-      if (i + 1 == iterations)
+      if (i + 1 == iterations) {
         dump_build(std::string("multi-") + languageId + "-" +
                        std::to_string(files.size()) + "-w" +
                        std::to_string(workers),
                    all);
-
-      if (i + 1 == iterations && workers == workerPoints.front()) {
-        // Counted once, on the narrowest point: the graph does not depend on
-        // the pool.
-        std::size_t total = 0;
-        std::size_t resolved = 0;
-        std::size_t diagnostics = 0;
-        for (const Document* d : all) {
-          if (const DocumentReferences* references =
-                  d->parseResult.references.get()) {
-            total += references->handles.size();
-            references->visitResolved(
-                d->parseResult.cst(),
-                [&](TextOffset, TextOffset, const AstNode&, bool) {
-                  ++resolved;
-                });
-          }
-          diagnostics += d->diagnostics.size();
-        }
-        row.references = total;
-        row.resolved = resolved;
-        row.diagnostics = diagnostics;
+        if (workers == workerPoints.front()) row.count_documents(all);
       }
     }
-    row.points.push_back(MultiPoint{
-        .workers = workers, .totalMs = bestTotal, .linkMs = bestLink});
+    std::ranges::sort(timings, {}, &MultiPoint::totalMs);
+    row.points.push_back(pause.count() > 0 ? timings[timings.size() / 2]
+                                           : timings.front());
   }
 }
 
@@ -730,6 +739,8 @@ void lsp_stages(int iterations, SharedLspServices& shared,
 template <class Shared, auto register_>
 std::unique_ptr<Shared> language_host() {
   auto shared = std::make_unique<Shared>();
+  // Each measured build brings its own pool: the host starts no thread.
+  shared->taskScheduler = std::make_unique<TaskScheduler>(0);
   installDefaultSharedLspServices(*shared);
   register_(*shared);
   if (shared->serviceRegistry->all().empty())
@@ -750,12 +761,14 @@ void measure_lsp(int iterations, const std::string& src, Row& row) {
   auto held = unparsed_input(core, "file:///bench/main" + extension, src);
   shared->documents->addDocument(held);
   Document* document = held.get();
-  shared->documentBuilder->build(std::span<Document* const>(&document, 1));
+  shared->documentBuilder->build(std::span<Document* const>(&document, 1),
+                                 cursiv::kNoCancel);
   if (document->state.load() != DocumentState::Validated ||
       document->parseRecovered())
     refused(meta.languageId.c_str(), "not validated before the LSP probes");
   if (!shared->workspaceLock->read(
-          [&] { lsp_stages(iterations, *shared, *services, *document, row); }))
+          [&] { lsp_stages(iterations, *shared, *services, *document, row); },
+          cursiv::kNoCancel))
     refused(meta.languageId.c_str(), "cancelled during the LSP probes");
 }
 
@@ -765,52 +778,52 @@ void measure_lsp(int iterations, const std::string& src, Row& row) {
 // language server's hook, including its custom providers and validation checks.
 template <class Shared, auto register_>
 Language makeLanguage(const char* name, const char* languageId,
-                       const char* extension,
-                       std::string (*corpus)(std::size_t) = nullptr,
-                       std::string (*multiFile)(std::size_t,
-                                                std::size_t) = nullptr,
-                       Refs multiRefs = Refs::Intra) {
-  Language language{name,
-                    languageId,
-                    extension,
-                    corpus,
-                    +[](const std::string& src) {
-                      auto shared = detail::language_host<Shared, register_>();
-                      const CoreServices& core =
-                          *shared->serviceRegistry->all().front();
-                      detail::parse_probe(
-                          core.languageMetaData.languageId.c_str(),
-                          *core.parser, src);
-                    },
-                    nullptr,
-                    multiFile,
-                    nullptr,
-                    multiRefs};
+                      const char* extension,
+                      std::string (*corpus)(std::size_t) = nullptr,
+                      std::string (*multiFile)(std::size_t,
+                                               std::size_t) = nullptr,
+                      Refs multiRefs = Refs::Intra,
+                      std::string (*companion)(std::string_view) = nullptr,
+                      const char* companionExtension = "") {
+  Language language{
+      name,
+      languageId,
+      extension,
+      corpus,
+      +[](const std::string& src, detail::DocumentCounts* counts) {
+        auto shared = detail::language_host<Shared, register_>();
+        const CoreServices& core = *shared->serviceRegistry->all().front();
+        detail::parse_probe(core.languageMetaData.languageId.c_str(),
+                            *core.parser, src, counts);
+      },
+      nullptr,
+      multiFile,
+      nullptr,
+      multiRefs,
+      nullptr,
+      companion,
+      companionExtension};
 #ifndef CURSIV_BENCH_PARSE_ONLY
   language.workspace = +[](int iterations, bool resident,
                            std::chrono::milliseconds pause, std::size_t workers,
-                           const std::string& src, detail::Row& row) {
+                           std::span<const detail::Source> sources,
+                           detail::Row& row) {
     auto shared = detail::language_host<Shared, register_>();
     const auto& meta = shared->serviceRegistry->all().front()->languageMetaData;
-    const char* ext =
-        meta.fileExtensions.empty() ? "" : meta.fileExtensions.front().c_str();
     detail::ws_stages<Shared>(iterations, resident, pause, workers,
-                              meta.languageId.c_str(), ext, src, row,
-                              register_);
+                              meta.languageId.c_str(), sources, row, register_);
   };
   if (multiFile != nullptr)
-    language.multi =
-        +[](int iterations, const std::vector<std::string>& files,
-            const std::vector<std::size_t>& workers, detail::MultiRow& row) {
-          auto shared = detail::language_host<Shared, register_>();
-          const auto& meta =
-              shared->serviceRegistry->all().front()->languageMetaData;
-          const char* ext = meta.fileExtensions.empty()
-                                ? ""
-                                : meta.fileExtensions.front().c_str();
-          detail::multi_stages<Shared>(iterations, meta.languageId.c_str(), ext,
-                                       files, workers, row, register_);
-        };
+    language.multi = +[](int iterations, std::chrono::milliseconds pause,
+                         std::span<const detail::Source> files,
+                         const std::vector<std::size_t>& workers,
+                         detail::MultiRow& row) {
+      auto shared = detail::language_host<Shared, register_>();
+      const auto& meta =
+          shared->serviceRegistry->all().front()->languageMetaData;
+      detail::multi_stages<Shared>(iterations, pause, meta.languageId.c_str(),
+                                   files, workers, row, register_);
+    };
   language.lsp = &detail::measure_lsp<Shared, register_>;
 #endif
   return language;
@@ -820,9 +833,9 @@ Language makeLanguage(const char* name, const char* languageId,
 // Optional generators enable the sizes and the multi-document worker curve.
 template <class Shared, auto register_>
 int runLanguage(int argc, char** argv,
-                 std::string (*corpus)(std::size_t) = nullptr,
-                 std::string (*multiFile)(std::size_t, std::size_t) = nullptr,
-                 Refs multiRefs = Refs::Intra) try {
+                std::string (*corpus)(std::size_t) = nullptr,
+                std::string (*multiFile)(std::size_t, std::size_t) = nullptr,
+                Refs multiRefs = Refs::Intra) try {
   auto host = detail::language_host<Shared, register_>();
   const auto& metadata = host->serviceRegistry->all().front()->languageMetaData;
   const char* extension = metadata.fileExtensions.empty()

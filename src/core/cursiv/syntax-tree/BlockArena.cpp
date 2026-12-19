@@ -2,63 +2,50 @@
 
 #include <algorithm>
 #include <bit>
-#include <cstdint>
 #include <limits>
 #include <new>
+#include <span>
+#include <string>
+#include <string_view>
 
 namespace cursiv::detail {
 
 namespace {
-
-std::size_t padding(const char* at, std::size_t align) {
-  const auto bits = reinterpret_cast<std::uintptr_t>(at);
-  return (align - bits % align) % align;
-}
-
-char* aligned(char* at, std::size_t align) { return at + padding(at, align); }
 
 constexpr std::size_t kLargestPower =
     std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
 
 }  // namespace
 
-BlockArena::Block* BlockArena::take(std::size_t size, std::size_t align) {
-  const std::size_t blockAlign = std::max(align, alignof(Block));
+void* BlockArena::grow(std::size_t bytes, std::size_t align) {
+  const auto overhead = sizeof(Block) + align;
+  if (bytes > std::numeric_limits<std::size_t>::max() - overhead)
+    throw std::bad_alloc();
+
+  const auto room = bytes + overhead;
+  const bool dedicated = room > kCap / 2;
+  std::size_t size;
+  if (dedicated) {
+    // Round the payload separately so a power of two only pays for the header.
+    size = std::max(bytes, align) >= kLargestPower
+               ? room
+               : std::bit_ceil(bytes) + overhead;
+  } else {
+    size = std::max(std::bit_floor(_next), std::bit_ceil(room));
+  }
+  const auto blockAlign = std::max(align, alignof(Block));
   auto* const block =
       static_cast<Block*>(_upstream->allocate(size, blockAlign));
-  *block = Block{_blocks, size, blockAlign};
+  *block = Block{_blocks, size, blockAlign, dedicated};
   _blocks = block;
-  return block;
-}
 
-void* BlockArena::do_allocate(std::size_t bytes, std::size_t align) {
-  // Measured as distances, so no pointer past the block's end is formed.
-  if (_at != nullptr) {
-    const std::size_t pad = padding(_at, align);
-    if (const auto left = static_cast<std::size_t>(_end - _at);
-        pad <= left && bytes <= left - pad) {
-      char* const at = _at + pad;
-      _at = at + bytes;
-      return at;
-    }
+  // Target half the storage requested so far for the next shared block.
+  _next = std::min(_next + size / 2, kCap);
+  char* const at = block->data();
+  if (!dedicated) {
+    _at = at + roundUp(bytes, kAlignment);
+    _end = reinterpret_cast<char*>(block) + size;
   }
-  // A block holds its header and the alignment slack beside the bytes.
-  if (bytes > std::numeric_limits<std::size_t>::max() - sizeof(Block) - align)
-    throw std::bad_alloc();
-  const std::size_t room = sizeof(Block) + align + bytes;
-  if (room > kCap / 2) {
-    // Its own block, the bytes rounded up to a power of two and the header
-    // beside them: the current one keeps serving the small requests.
-    Block* const block =
-        take(bytes > kLargestPower ? room : std::bit_ceil(bytes) + (room - bytes), align);
-    return aligned(reinterpret_cast<char*>(block + 1), align);
-  }
-  const std::size_t size = std::max(_next, std::bit_ceil(room));
-  _next = std::min(size * 2, kCap);
-  Block* const block = take(size, align);
-  char* const at = aligned(reinterpret_cast<char*>(block + 1), align);
-  _at = at + bytes;
-  _end = reinterpret_cast<char*>(block) + size;
   return at;
 }
 
@@ -66,9 +53,7 @@ void BlockArena::do_deallocate(void* p, std::size_t bytes,
                                std::size_t align) noexcept {
   if (sizeof(Block) + align + bytes <= kCap / 2) return;
   for (Block** at = &_blocks; *at != nullptr; at = &(*at)->prev) {
-    // The block being filled is no request's own, even where one starts it.
-    if (reinterpret_cast<char*>(*at) + (*at)->size == _end) continue;
-    if (aligned(reinterpret_cast<char*>(*at + 1), align) == p) {
+    if ((*at)->dedicated && (*at)->data() == p) {
       Block* const gone = *at;
       *at = gone->prev;
       _upstream->deallocate(gone, gone->size, gone->align);
@@ -84,7 +69,54 @@ void BlockArena::release() noexcept {
     _blocks = prev;
   }
   _at = _end = nullptr;
-  _next = _first;
+  _next = 0;
+}
+
+std::string_view keepJoined(BlockArena& arena,
+                            std::span<const std::string_view> parts,
+                            JoinedText* last) {
+  std::size_t size = 0, prefix = 0;
+  auto middle = parts.size();
+  for (std::size_t i = 0; i < parts.size(); ++i) {
+    const auto part = parts[i];
+    if (part.size() > std::numeric_limits<std::size_t>::max() - size)
+      throw std::bad_alloc();
+    if (last && !part.empty() && part.data() == last->text.data() &&
+        part.size() == last->text.size()) {
+      middle = i;
+      prefix = size;
+    }
+    size += part.size();
+  }
+  const auto copy = [](char* dest, std::span<const std::string_view> from) {
+    for (const auto part : from) {
+      if (!part.empty())
+        std::char_traits<char>::copy(dest, part.data(), part.size());
+      dest += part.size();
+    }
+  };
+  std::size_t spare = 0;
+  if (last != nullptr && middle < parts.size()) {
+    const auto suffix = size - prefix - last->text.size();
+    const auto storage = last->storage;
+    const auto left =
+        static_cast<std::size_t>(last->text.data() - storage.data());
+    if (prefix <= left && suffix <= storage.size() - left - last->text.size()) {
+      char* const begin = storage.data() + left - prefix;
+      copy(begin, parts.first(middle));
+      copy(begin + prefix + last->text.size(), parts.subspan(middle + 1));
+      return last->text = {begin, size};
+    }
+    if (size <= std::numeric_limits<std::size_t>::max() / 2) spare = size;
+  }
+  const auto capacity = std::max<std::size_t>(1, size + spare);
+  char* const storage =
+      static_cast<char*>(arena.allocate(capacity, alignof(char)));
+  char* const begin = storage + spare / 2;
+  copy(begin, parts);
+  const std::string_view text(begin, size);
+  if (last) *last = {{storage, capacity}, text};
+  return text;
 }
 
 }  // namespace cursiv::detail

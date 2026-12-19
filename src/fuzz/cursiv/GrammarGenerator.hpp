@@ -12,8 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include "cursiv/grammar/ElementId.hpp"
-#include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/DecisionSource.hpp"
 #include "cursiv/ElementKind.hpp"
 #include "cursiv/GrammarActions.hpp"
@@ -22,6 +20,8 @@
 #include "cursiv/GrammarLexicon.hpp"
 #include "cursiv/GrammarModel.hpp"
 #include "cursiv/GrammarReading.hpp"
+#include "cursiv/grammar/ElementId.hpp"
+#include "cursiv/syntax-tree/AstNode.hpp"
 
 namespace cursiv::fuzzer::detail {
 
@@ -50,9 +50,9 @@ struct GrammarGenerator {
     return std::move(w.d);
   }
 
-  // The reading of `written`'s tokens the grammar prefers, and its tree in `ar`.
-  // Empty where the search finds none: past its limit, or on a left recursion,
-  // which the parser orders otherwise.
+  // The reading of `written`'s tokens the grammar prefers, and its tree in
+  // `ar`. Empty where the search finds none: past its limit, or on a left
+  // recursion, which the parser orders otherwise.
   [[nodiscard]] GrammarDerivation reread(const GrammarDerivation& written,
                                          WalkTree& ar) const {
     GrammarReading reading{g, lex, act, written.tokens};
@@ -93,7 +93,8 @@ struct GrammarGenerator {
     ElementId valueRule = kNoElement;
     std::vector<LineRole> brackets{};
     // Set to follow the tokens of a document instead of writing one: `src` is
-    // then the search, and `open` the rules entered with the tokens before each.
+    // then the search, and `open` the rules entered with the tokens before
+    // each.
     GrammarReading* reading = nullptr;
     std::vector<std::pair<ElementId, std::size_t>> open{};
     bool leftRecursion = false;
@@ -137,7 +138,8 @@ struct GrammarGenerator {
     // fuses a rule's label and its `create` into one element when no
     // alternative builds a head of its own.
     AstNode* current = act.make(rule, *w.ar);
-    for (const ElementId c : g.childrenOf(rule)) walk(c, kNoElement, current, w);
+    for (const ElementId c : g.childrenOf(rule))
+      walk(c, kNoElement, current, w);
     --w.depth;
     built = current != nullptr;
     return current;
@@ -185,8 +187,9 @@ struct GrammarGenerator {
         return;
       case ElementKind::flag:
         for (const ElementId c : children) walk(c, assign, current, w);
-        if (w.ok && (current == nullptr ||
-                     act.writeText(e, kNoElement, *w.ar, *current, {}) == Write::NotModelled))
+        if (w.ok &&
+            (current == nullptr || act.writeText(e, kNoElement, *w.ar, *current,
+                                                 {}) == Write::NotModelled))
           refuse(e, current, w);
         return;
       case ElementKind::create:
@@ -239,7 +242,8 @@ struct GrammarGenerator {
       default:
         break;
     }
-    // A layout token or an unenforced assertion leaves the derivation incomplete.
+    // A layout token or an unenforced assertion leaves the derivation
+    // incomplete.
     ++w.d.unrendered;
     w.ok = false;
   }
@@ -412,7 +416,7 @@ struct GrammarGenerator {
         if (w.reading->opens(children[i], w.d.tokens.size())) open.push_back(i);
       w.ok = !open.empty();
       return w.ok ? open[w.src->choose(DecisionKind::entry,
-                                      static_cast<unsigned>(open.size()))]
+                                       static_cast<unsigned>(open.size()))]
                   : 0u;
     }
     unsigned spelling = 0;
@@ -466,7 +470,8 @@ struct GrammarGenerator {
     unsigned n = lo;
     if (!cheap(w) && extra != 0)
       n = lo + w.src->choose(DecisionKind::byte, extra + 1);
-    for (unsigned i = 0; i < n && w.ok; ++i) round(children, i, assign, current, w);
+    for (unsigned i = 0; i < n && w.ok; ++i)
+      round(children, i, assign, current, w);
   }
 
   void round(std::span<const ElementId> children, unsigned i, ElementId assign,
@@ -477,8 +482,9 @@ struct GrammarGenerator {
 
   void emit(ElementId e, std::string text, const Veto& after, Walk& w) const {
     const LineRole role = lex.lineRole(e);
-    if (text.empty() || w.ended || (role == LineRole::newline &&
-        !w.brackets.empty() && w.brackets.back() == LineRole::open)) {
+    if (text.empty() || w.ended ||
+        (role == LineRole::newline && !w.brackets.empty() &&
+         w.brackets.back() == LineRole::open)) {
       ++w.d.unrendered;
       w.ok = false;
       return;
@@ -491,11 +497,15 @@ struct GrammarGenerator {
       };
       sep = separator(w.gap);
       // A separator before the region may also be its first visible token.
-      if (w.gap != w.region && !sep.empty() && separator(w.region) != sep) sep = {};
+      if (w.gap != w.region && !sep.empty() && separator(w.region) != sep)
+        sep = {};
     }
-    if (role == LineRole::open || role == LineRole::block) w.brackets.push_back(role);
-    else if (role == LineRole::close && !w.brackets.empty()) w.brackets.pop_back();
-    if (w.reading != nullptr && sep != w.reading->tokens[w.d.tokens.size()].sep) {
+    if (role == LineRole::open || role == LineRole::block)
+      w.brackets.push_back(role);
+    else if (role == LineRole::close && !w.brackets.empty())
+      w.brackets.pop_back();
+    if (w.reading != nullptr &&
+        sep != w.reading->tokens[w.d.tokens.size()].sep) {
       w.ok = false;
       return;
     }

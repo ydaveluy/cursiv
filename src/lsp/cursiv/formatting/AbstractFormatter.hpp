@@ -80,7 +80,8 @@ class NodeFormatter {
   [[nodiscard]] FormattingRegion property(std::size_t index) const {
     if (!searchable()) return FormattingRegion(_cst, {}, _collector);
     const CstNodeView at = findNodeForProperty(
-        *_node, cursiv::detail::member_identifier<Property>(), index, _document);
+        *_node, cursiv::detail::member_identifier<Property>(), index,
+        _document);
     if (!at) return FormattingRegion(_cst, {}, _collector);
     return FormattingRegion(at.id, _cst, _collector);
   }
@@ -161,8 +162,7 @@ class NodeFormatter {
   // content gets indented. Searched from the node: without one, nothing.
   [[nodiscard]] FormattingRegion interior(const FormattingRegion& open,
                                           const FormattingRegion& close) const {
-    if (!searchable() || open.nodes().size() != 1 ||
-        close.nodes().size() != 1)
+    if (!searchable() || open.nodes().size() != 1 || close.nodes().size() != 1)
       return FormattingRegion(_cst, {}, _collector);
     return FormattingRegion(
         _cst,
@@ -209,17 +209,17 @@ class AbstractFormatter : public Formatter, protected DefaultCoreService {
  public:
   [[nodiscard]] std::vector<lsp::TextEdit> formatDocument(
       const Document& document, const lsp::DocumentFormattingParams& params,
-      const CancellationToken& token = {}) const override;
+      const CancellationToken& token) const override;
 
   [[nodiscard]] std::vector<lsp::TextEdit> formatDocumentRange(
       const Document& document,
       const lsp::DocumentRangeFormattingParams& params,
-      const CancellationToken& token = {}) const override;
+      const CancellationToken& token) const override;
 
   [[nodiscard]] std::vector<lsp::TextEdit> formatDocumentOnType(
       const Document& document,
       const lsp::DocumentOnTypeFormattingParams& params,
-      const CancellationToken& token = {}) const override;
+      const CancellationToken& token) const override;
 
  protected:
   explicit AbstractFormatter(const CoreServices& core) noexcept
@@ -306,7 +306,6 @@ class AbstractFormatter : public Formatter, protected DefaultCoreService {
       options.newlineStyle = comment.newlineStyle();
     return formatMultilineComment(comment.text(), options);
   }
-
 
   // Registers a rule method of this formatter for exactly `NodeT`.
   template <class NodeT, class FormatterT>

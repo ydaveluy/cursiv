@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "cursiv/utils/Utf8Path.hpp"
 #include "cursiv/utils/ctstring.hpp"
 
 namespace cursiv {
@@ -45,8 +46,9 @@ inline constexpr bool kWindowsPaths =
     std::filesystem::path::preferred_separator == '\\';
 
 // RFC 3986 unreserved, all that stays bare in a component: a drive letter's `:`
-// travels as `%3A`. A fixed ASCII table, never `isalnum`: an active 8-bit locale
-// would otherwise call a UTF-8 path byte alphanumeric and leave it unescaped.
+// travels as `%3A`. A fixed ASCII table, never `isalnum`: an active 8-bit
+// locale would otherwise call a UTF-8 path byte alphanumeric and leave it
+// unescaped.
 inline constexpr detail::CharSet kUnreserved = [] {
   detail::CharSet s;
   for (int c = 'a'; c <= 'z'; ++c) s.set(static_cast<unsigned char>(c));
@@ -244,7 +246,8 @@ std::vector<std::string_view> path_segments(std::string_view path) {
 }
 
 std::string rooted_path_to_uri(const std::filesystem::path& path) {
-  auto normalized = path.lexically_normal().generic_string();
+  auto normalized =
+      detail::utf8_text(path.lexically_normal().generic_u8string());
   if (!normalized.starts_with('/')) normalized.insert(normalized.begin(), '/');
   lower_drive_letter(normalized);
   return "file://" + percent_encode(normalized, kPathBare);
@@ -280,6 +283,7 @@ bool is_normal_uri(const UriParts& parts) {
     return false;
   const bool file = parts.scheme == "file";
   if (parts.slashes != (file || !parts.authority.empty())) return false;
+  if (parts.authority.empty() && parts.path.starts_with("//")) return false;
   if ((file || parts.scheme == "http" || parts.scheme == "https") &&
       !parts.path.starts_with('/'))
     return false;
@@ -334,6 +338,9 @@ std::string normalizeUri(std::string_view uri) {
   if (!authority.empty() || scheme == "file") out += "//";
   out += authority;
   std::string path = percent_decode(parts.path);
+  if (authority.empty() && path.starts_with("//"))
+    throw std::invalid_argument(
+        "a URI path starting with '//' needs an authority");
   // These schemes have no relative form: their paths are rooted.
   if ((scheme == "file" || scheme == "http" || scheme == "https") &&
       !path.starts_with('/'))
@@ -401,15 +408,14 @@ std::string pathToFileUri(std::string_view path) {
     const std::string rest =
         end == std::string_view::npos
             ? "/"
-            : std::filesystem::path(path.substr(end))
-                  .lexically_normal()
-                  .generic_string();
+            : detail::utf8_text(detail::utf8_path(path.substr(end))
+                                    .lexically_normal()
+                                    .generic_u8string());
     const auto plain = [](std::string_view part) { return std::string(part); };
     return "file://" + format_authority(host, plain) +
            percent_encode(rest, kPathBare);
   }
-  return rooted_path_to_uri(
-      std::filesystem::absolute(std::filesystem::path(path)));
+  return rooted_path_to_uri(std::filesystem::absolute(detail::utf8_path(path)));
 }
 
 std::string normalizeExtension(std::string_view extension) {
@@ -438,8 +444,7 @@ std::string uriExtension(std::string_view uri) {
 }
 
 bool equalsUri(std::string_view left, std::string_view right) {
-  return left == right ||
-         NormalUri(left).view() == NormalUri(right).view();
+  return left == right || NormalUri(left).view() == NormalUri(right).view();
 }
 
 bool containsUri(std::string_view parent, std::string_view child) {

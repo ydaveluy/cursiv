@@ -128,9 +128,8 @@ class HiddenNodeFormatter {
     return grammar != nullptr ? grammar->recordRule((*_cst)[_node])
                               : std::string_view{};
   }
-  [[nodiscard]] std::string_view text() const noexcept {
-    return _cst->text(_node);
-  }
+  // The record's text, without the '\r' of a CRLF it ends inside.
+  [[nodiscard]] std::string_view text() const noexcept;
   // The document's line ending, not this record's: a rewritten comment that
   // held none of its own would otherwise mix styles into the file.
   [[nodiscard]] std::string_view newlineStyle() const noexcept {

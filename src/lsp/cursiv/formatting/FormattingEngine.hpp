@@ -8,12 +8,12 @@
 #include <unordered_map>
 #include <vector>
 
+#include "cursiv/formatting/FormattingAction.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/formatting/FormattingAction.hpp"
 
 // The engine: rules in, minimal edits out. It knows the CST and the document,
 // never a grammar.

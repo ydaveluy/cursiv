@@ -51,8 +51,11 @@ struct GrammarLexicon {
   [[nodiscard]] virtual LineRole lineRole(ElementId) const = 0;
   // The first ignored or hidden spelling in scope that neither token absorbs.
   // In a layout grammar a content line starts at the derivation's indentation.
-  [[nodiscard]] virtual std::string_view separator(
-      ElementId scope, ElementId before, ElementId after, std::string_view previous, char next) const = 0;
+  [[nodiscard]] virtual std::string_view separator(ElementId scope,
+                                                   ElementId before,
+                                                   ElementId after,
+                                                   std::string_view previous,
+                                                   char next) const = 0;
 };
 
 }  // namespace cursiv::fuzzer::detail

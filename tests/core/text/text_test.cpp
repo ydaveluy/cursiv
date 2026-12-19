@@ -1,28 +1,39 @@
 // The class syntax of `cr<>`, a std::regex bracket expression without its
 // brackets read among scalars, and a text lowered as a client lowers it.
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
+#include "core/parser/TranslationGrammar.hpp"
 #include "cursiv/Check.hpp"
+#include "cursiv/engine/lexer/CharClass.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
 #include "cursiv/grammar/expr.hpp"
-#include "cursiv/text/unicode/UnicodeRange.hpp"
 #include "cursiv/grammar/word_final_in.hpp"
-#include "cursiv/engine/lexer/CharClass.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/services/CoreServices.hpp"
+#include "cursiv/services/SharedCoreServices.hpp"
+#include "cursiv/syntax-tree/SourceTranslation.hpp"
 #include "cursiv/text/ClassItem.hpp"
 #include "cursiv/text/TextBuilder.hpp"
 #include "cursiv/text/lower_case.hpp"
 #include "cursiv/text/scalar_at.hpp"
+#include "cursiv/text/unicode/UnicodeRange.hpp"
 #include "cursiv/utils/ctstring.hpp"
+#include "cursiv/workspace/Document.hpp"
 #include "support/Throws.hpp"
+#include "translatelr/generated/Base/Module.hpp"
 
 using namespace cursiv;
 using namespace cursiv::engine;
@@ -182,8 +193,7 @@ constexpr bool intersection_is(std::string_view a, std::string_view b,
   const auto actual = x.intersected(y);
   const auto law = x.complemented().united(y.complemented()).complemented();
   return actual.r == law.r && actual.holdsInvalid == law.holdsInvalid &&
-         std::equal(actual.r.begin(), actual.r.end(), want.begin(),
-                    want.end());
+         std::equal(actual.r.begin(), actual.r.end(), want.begin(), want.end());
 }
 
 static_assert(intersection_is("", "", {}));
@@ -285,11 +295,14 @@ static_assert(detail::word_class<Other>::has(0xE000));
 static_assert(!detail::word_class<Other>::has(U'A'));
 static_assert(!detail::word_class<Other>::has(0xD800));
 
-static_assert(detail::scalar_start("a\x80" "b", 1) == 1);
+static_assert(detail::scalar_start("a\x80"
+                                   "b",
+                                   1) == 1);
 static_assert(detail::scalar_start("a\xc3\x80", 2) == 1);
 static_assert(detail::scalar_start("a\xe0\x80\x80", 3) == 3);
 static_assert(detail::scalar_start("a\xf0\x9f\x98\x80", 4) == 1);
-static_assert(detail::last_scalar("a\x80") == kNoScalar && detail::last_scalar("aé") == U'é');
+static_assert(detail::last_scalar("a\x80") == kNoScalar &&
+              detail::last_scalar("aé") == U'é');
 
 // What the compile-time refusals of `cr<>` stand on.
 using detail::ClassFault;
@@ -340,8 +353,10 @@ bool same_ranges(const gen::CharClass& c,
 }
 
 void utf8_ranges_cover_the_scalars_in_order() {
-  for (const auto [first, last] : {unicode::Range{0, 0x10FFFF}, {0x809, 0x274B},
-                                   {0xD813, 0xE041}, {0x46FFF, 0x87002}}) {
+  for (const auto [first, last] : {unicode::Range{0, 0x10FFFF},
+                                   {0x809, 0x274B},
+                                   {0xD813, 0xE041},
+                                   {0x46FFF, 0x87002}}) {
     char32_t next = first;
     auto check = [&](const gen::ByteRange* bytes, unsigned length) {
       char lo[4], hi[4];
@@ -491,61 +506,295 @@ void a_builder_writes_its_own_text() {
   CHECK(w.text() == (want += more + "a\nbe\n"));
 }
 
+namespace {
+
+// `$` spells `class `.
+class ClassSigilTranslator final : public SourceTranslator {
+ public:
+  void translate(std::string_view /*uri*/, std::string_view source,
+                 SourceTranslation& out,
+                 const CancellationToken& /*cancelToken*/) const override {
+    for (auto at = source.find('$'); at != std::string_view::npos;
+         at = source.find('$', at + 1))
+      out.replace(at, at + 1, "class ");
+  }
+};
+
+// The translation test grammar as a language.
+struct TraceLanguage {
+  SharedCoreServices shared;
+  CoreServices services{shared};
+  explicit TraceLanguage(
+      std::unique_ptr<const SourceTranslator> translator = nullptr) {
+    services.parser = ttrans::generated::Base::createParser();
+    services.sourceTranslator = std::move(translator);
+  }
+};
+
+// A document read as a workspace reads it.
+struct ParsedUnit {
+  Document document;
+  ParsedUnit(const CoreServices& language, std::string text)
+      : document(TextDocument::create("file:///t.trans", "ttrans", 0,
+                                      std::move(text))) {
+    document.parseResult = parseDocumentText(
+        language, document.uri, document.textDocument().getText(), kNoCancel);
+    document.parseResult.value->parent = &document;
+  }
+  [[nodiscard]] const ttrans::Unit& unit() const {
+    return *document.parseResult.valueAs<ttrans::Unit>();
+  }
+  [[nodiscard]] std::string_view text() const {
+    return document.textDocument().getText();
+  }
+};
+
+// The regions, each before those inside it, with their depth.
+using Flat = std::vector<std::pair<std::size_t, const TraceRegion*>>;
+
+void flatten(const std::vector<TraceRegion>& regions, std::size_t depth,
+             Flat& out) {
+  for (const TraceRegion& r : regions) {
+    out.emplace_back(depth, &r);
+    flatten(r.children, depth + 1, out);
+  }
+}
+
+using Pieces =
+    std::vector<std::tuple<std::size_t, std::string_view, std::string_view>>;
+
+// Each region as its depth, the generated text it covers and the source text
+// it names.
+Pieces pieces(const TextTrace& trace, std::string_view text,
+              std::string_view source) {
+  Flat flat;
+  flatten(trace.regions, 0, flat);
+  Pieces out;
+  for (const auto& [depth, r] : flat)
+    out.emplace_back(depth,
+                     text.substr(r->targetSpan.begin,
+                                 r->targetSpan.end - r->targetSpan.begin),
+                     source.substr(r->sourceSpan.begin,
+                                   r->sourceSpan.end - r->sourceSpan.begin));
+  return out;
+}
+
+using Places = std::vector<std::pair<Range, Range>>;
+
+// Each region as its source and generated ranges.
+Places places(const TextTrace& trace) {
+  Flat flat;
+  flatten(trace.regions, 0, flat);
+  Places out;
+  for (const auto& [depth, r] : flat)
+    out.emplace_back(r->sourceRange, r->targetRange);
+  return out;
+}
+
+}  // namespace
+
+// A region covers what was written for a node, or for a member, with the
+// regions written inside it as children.
+void a_builder_traces_text_to_its_nodes() {
+  const TraceLanguage language;
+  const ParsedUnit parsed(language.services, "class A;\nclass Bc;");
+  TextTrace trace;
+  TextBuilder w(trace);
+  for (const ttrans::Decl* const decl : parsed.unit().decls)
+    w.traced(*decl, [&] {
+      w.open("struct ", traced<&ttrans::Decl::name>(*decl, decl->name), " {");
+      w.close("};");
+    });
+  const std::string text = w.take();
+  CHECK(text == "struct A {\n};\nstruct Bc {\n};\n");
+  CHECK(trace.sources == std::vector<std::string>{"file:///t.trans"});
+  CHECK(pieces(trace, text, parsed.text()) ==
+        Pieces{{0, "struct A {\n};", "class A;"},
+               {1, "A", "A"},
+               {0, "struct Bc {\n};", "class Bc;"},
+               {1, "Bc", "Bc"}});
+  CHECK(places(trace) == Places{{{{0, 0}, {0, 8}}, {{0, 0}, {1, 2}}},
+                                {{{0, 6}, {0, 7}}, {{0, 7}, {0, 8}}},
+                                {{{1, 0}, {1, 9}}, {{2, 0}, {3, 2}}},
+                                {{{1, 6}, {1, 8}}, {{2, 7}, {2, 9}}}});
+}
+
+// A list member is traced to its item at the index, the last one past the
+// end. Columns count UTF-16 code units, as a client does.
+void a_trace_follows_a_list_member() {
+  const TraceLanguage language;
+  const ParsedUnit parsed(language.services, "class A;\nclass Bc;");
+  const ttrans::Unit& unit = parsed.unit();
+  TextTrace trace;
+  TextBuilder w(trace);
+  w.write("\u00e9 ", traced<&ttrans::Unit::decls>(unit, 'a'), ' ',
+          traced<&ttrans::Unit::decls>(unit, "b", 1), ' ',
+          traced<&ttrans::Unit::decls>(unit, "c", 9));
+  const std::string text = w.take();
+  CHECK(pieces(trace, text, parsed.text()) == Pieces{{0, "a", "class A;"},
+                                                     {0, "b", "class Bc;"},
+                                                     {0, "c", "class Bc;"}});
+  CHECK(places(trace) == Places{{{{0, 0}, {0, 8}}, {{0, 2}, {0, 3}}},
+                                {{{1, 0}, {1, 9}}, {{0, 4}, {0, 5}}},
+                                {{{1, 0}, {1, 9}}, {{0, 6}, {0, 7}}}});
+}
+
+// No indentation, blank or line end at a region's edges, and no region for
+// what writes nothing visible.
+void a_traced_region_holds_what_shows() {
+  const TraceLanguage language;
+  const ParsedUnit parsed(language.services, "class A;");
+  const ttrans::Decl& decl = *parsed.unit().decls.front();
+  TextTrace trace;
+  TextBuilder w(trace);
+  w.open("{");
+  w.traced(decl, [&] {
+    w.write("x  \t");
+    w.line();
+    w.line("y ");
+  });
+  w.traced(decl, [&] {
+    w.write("  ");
+    w.line();
+  });
+  w.traced(decl, [] {});
+  w.close("}");
+  const std::string text = w.take();
+  CHECK(text == "{\n    x\n    y\n\n}\n");
+  CHECK(pieces(trace, text, parsed.text()) ==
+        Pieces{{0, "x\n    y", "class A;"}});
+}
+
+// A cut takes its regions out and ends those that went on past it; a region
+// whose text was cut starts again at its next character.
+void a_cut_takes_its_regions_out() {
+  const TraceLanguage language;
+  const ParsedUnit parsed(language.services, "class A;");
+  const ttrans::Decl& decl = *parsed.unit().decls.front();
+  TextTrace trace;
+  TextBuilder w(trace);
+  w.traced(decl,
+           [&] { w.write("a", traced<&ttrans::Decl::name>(decl, "bc")); });
+  w.write(traced(decl, "d"));
+  w.traced(decl, [&] {
+    w.write("e");
+    CHECK(w.cutFrom(2) == "cde");
+    w.write(" f");
+  });
+  const std::string text = w.take();
+  CHECK(text == "ab f");
+  CHECK(pieces(trace, text, parsed.text()) ==
+        Pieces{{0, "ab", "class A;"}, {1, "b", "A"}, {0, "f", "class A;"}});
+}
+
+// Taking the text ends the open regions, and the trace gets nothing more.
+// Neither a node no document holds nor a member never written adds one.
+void a_trace_ends_with_its_text() {
+  const TraceLanguage language;
+  const ParsedUnit parsed(language.services, "class A;");
+  const ParsedUnit empty(language.services, "");
+  const ParseResult loose =
+      language.services.parser->parse("class B;", kNoCancel);
+  const ttrans::Decl& alone = *loose.valueAs<ttrans::Unit>()->decls.front();
+  TextTrace trace;
+  TextBuilder w(trace);
+  std::string text;
+  w.traced(parsed.unit(), [&] {
+    w.write("u", traced<&ttrans::Unit::decls>(empty.unit(), traced(alone, 7)));
+    text = w.take();
+    w.write(traced(parsed.unit(), "w"));
+  });
+  CHECK(text == "u7");
+  CHECK(pieces(trace, text, parsed.text()) == Pieces{{0, "u7", "class A;"}});
+  CHECK(w.take() == "w");
+  CHECK(trace.regions.size() == 1);
+  TextBuilder untraced;
+  untraced.traced(parsed.unit(),
+                  [&] { untraced.write(traced(parsed.unit(), "x")); });
+  CHECK(untraced.take() == "x");
+}
+
+// Through a translator, the ranges are the document's.
+void a_trace_names_the_document_text() {
+  const TraceLanguage language(std::make_unique<ClassSigilTranslator>());
+  const ParsedUnit parsed(language.services, "$A;");
+  const ttrans::Decl& decl = *parsed.unit().decls.front();
+  TextTrace trace;
+  TextBuilder w(trace);
+  w.write(traced(decl, traced<&ttrans::Decl::name>(decl, decl.name)));
+  const std::string text = w.take();
+  CHECK(pieces(trace, text, parsed.text()) ==
+        Pieces{{0, "A", "$A;"}, {1, "A", "A"}});
+  CHECK(places(trace) == Places{{{{0, 0}, {0, 3}}, {{0, 0}, {0, 1}}},
+                                {{{0, 1}, {0, 2}}, {{0, 0}, {0, 1}}}});
+}
+
+// A traced part can not be written with a view of the builder's text.
+void a_traced_part_is_not_written_with_the_text() {
+  const TraceLanguage language;
+  const ParsedUnit parsed(language.services, "class A;");
+  TextBuilder w;
+  w.write("ab");
+  CHECK(support::throws<std::logic_error>([&] {
+    w.write(std::string_view(w.text()), traced(parsed.unit(), "c"));
+  }));
+  CHECK(w.text() == "ab");
+}
+
 int main() {
-  CHECK(same_ranges(gen::CharClass::of(0, false, R"(\s)"),
-                    {{0x09, 0x0D},
-                     {0x20, 0x20},
-                     {0xA0, 0xA0},
-                     {0x1680, 0x1680},
-                     {0x2000, 0x200A},
-                     {0x2028, 0x2029},
-                     {0x202F, 0x202F},
-                     {0x205F, 0x205F},
-                     {0x3000, 0x3000},
-                     {0xFEFF, 0xFEFF}}));
-  CHECK(same_ranges(gen::CharClass::of(0, false, R"(\S)"),
-                    {{0, 0x08},
-                     {0x0E, 0x1F},
-                     {0x21, 0x9F},
-                     {0xA1, 0x167F},
-                     {0x1681, 0x1FFF},
-                     {0x200B, 0x2027},
-                     {0x202A, 0x202E},
-                     {0x2030, 0x205E},
-                     {0x2060, 0x2FFF},
-                     {0x3001, 0xD7FF},
-                     {0xE000, 0xFEFE},
-                     {0xFF00, 0x10FFFF}}));
+  CHECK(same_ranges(gen::CharClass::of(0, false, R"(\s)"), {{0x09, 0x0D},
+                                                            {0x20, 0x20},
+                                                            {0xA0, 0xA0},
+                                                            {0x1680, 0x1680},
+                                                            {0x2000, 0x200A},
+                                                            {0x2028, 0x2029},
+                                                            {0x202F, 0x202F},
+                                                            {0x205F, 0x205F},
+                                                            {0x3000, 0x3000},
+                                                            {0xFEFF, 0xFEFF}}));
+  CHECK(
+      same_ranges(gen::CharClass::of(0, false, R"(\S)"), {{0, 0x08},
+                                                          {0x0E, 0x1F},
+                                                          {0x21, 0x9F},
+                                                          {0xA1, 0x167F},
+                                                          {0x1681, 0x1FFF},
+                                                          {0x200B, 0x2027},
+                                                          {0x202A, 0x202E},
+                                                          {0x2030, 0x205E},
+                                                          {0x2060, 0x2FFF},
+                                                          {0x3001, 0xD7FF},
+                                                          {0xE000, 0xFEFE},
+                                                          {0xFF00, 0x10FFFF}}));
   CHECK(same_ranges(gen::CharClass::of(0, false, R"(\D)"),
                     {{0, 0x2F}, {0x3A, 0xD7FF}, {0xE000, 0x10FFFF}}));
   CHECK(same_ranges(gen::CharClass::of(0, false, R"(\u00e9-\u00ff\cA)"),
-             {{0x01, 0x01}, {0xE9, 0xFF}}));
+                    {{0x01, 0x01}, {0xE9, 0xFF}}));
   CHECK(same_ranges(gen::CharClass::of(0, false, R"(\u{e9}-\u{ff}\x41)"),
                     {{0x41, 0x41}, {0xE9, 0xFF}}));
-  CHECK(same_ranges(gen::CharClass::of(0, true, R"(\w)"),
-                    {{0, 0x2F},
-                     {0x3A, 0x40},
-                     {0x5B, 0x5E},
-                     {0x60, 0x60},
-                     {0x7B, 0xD7FF},
-                     {0xE000, 0x10FFFF}}));
+  CHECK(
+      same_ranges(gen::CharClass::of(0, true, R"(\w)"), {{0, 0x2F},
+                                                         {0x3A, 0x40},
+                                                         {0x5B, 0x5E},
+                                                         {0x60, 0x60},
+                                                         {0x7B, 0xD7FF},
+                                                         {0xE000, 0x10FFFF}}));
   CHECK(!gen::CharClass::of(0, false, R"(\w)").invalid);
   CHECK(gen::CharClass::of(0, true, R"(\w)").invalid);
   CHECK(gen::CharClass::of(0, true, R"(\u{0}-\u{10FFFF})").ranges.empty());
   CHECK(gen::CharClass::of(0, true, R"(\u{0}-\u{10FFFF})").invalid);
-  CHECK(same_ranges(
-      gen::CharClass::of(detail::cp_bit(unicode::Property::WhiteSpace), false,
-                        ""),
-      {{0x09, 0x0D},
-       {0x20, 0x20},
-       {0x85, 0x85},
-       {0xA0, 0xA0},
-       {0x1680, 0x1680},
-       {0x2000, 0x200A},
-       {0x2028, 0x2029},
-       {0x202F, 0x202F},
-       {0x205F, 0x205F},
-       {0x3000, 0x3000}}));
+  CHECK(
+      same_ranges(gen::CharClass::of(
+                      detail::cp_bit(unicode::Property::WhiteSpace), false, ""),
+                  {{0x09, 0x0D},
+                   {0x20, 0x20},
+                   {0x85, 0x85},
+                   {0xA0, 0xA0},
+                   {0x1680, 0x1680},
+                   {0x2000, 0x200A},
+                   {0x2028, 0x2029},
+                   {0x202F, 0x202F},
+                   {0x205F, 0x205F},
+                   {0x3000, 0x3000}}));
   utf8_ranges_cover_the_scalars_in_order();
   a_text_lowers_as_a_client_lowers_it();
   a_text_is_quoted_as_messages_show_it();
@@ -555,5 +804,12 @@ int main() {
   a_builder_writes_its_own_text();
   a_builder_stays_within_its_indentation();
   a_builder_goes_back_to_a_place();
+  a_builder_traces_text_to_its_nodes();
+  a_trace_follows_a_list_member();
+  a_traced_region_holds_what_shows();
+  a_cut_takes_its_regions_out();
+  a_trace_ends_with_its_text();
+  a_trace_names_the_document_text();
+  a_traced_part_is_not_written_with_the_text();
   return test::report("text_test");
 }

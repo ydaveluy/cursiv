@@ -1,13 +1,3 @@
-#include "asttreelr/generated/Combined/Module.hpp"
-#include "cursiv/parser/Parser.hpp"
-#include "cursiv/syntax-tree/AstBuildError.hpp"
-#include "cursiv/syntax-tree/AstReflection.hpp"
-#include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/FuzzLane.hpp"
-#include "cursiv/Check.hpp"
-#include "engines/shared/AstMaterialiseGrammars.hpp"
-#include "engines/shared/AstTreeGrammars.hpp"
-#include "support/AstText.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
@@ -18,6 +8,17 @@
 #include <utility>
 #include <variant>
 #include <vector>
+
+#include "asttreelr/generated/Combined/Module.hpp"
+#include "cursiv/Check.hpp"
+#include "cursiv/FuzzLane.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/syntax-tree/AstBuildError.hpp"
+#include "cursiv/syntax-tree/AstReflection.hpp"
+#include "cursiv/syntax-tree/ParseResult.hpp"
+#include "engines/shared/AstMaterialiseGrammars.hpp"
+#include "engines/shared/AstTreeGrammars.hpp"
+#include "support/AstText.hpp"
 
 namespace ast_materialise_cases {
 
@@ -31,7 +32,8 @@ struct Reader {
 
 Reader reader(std::string_view prefix) {
   namespace g = ttree::generated;
-  return {g::Combined::createParser(), g::Combined::createAstReflection(), prefix};
+  return {g::Combined::createParser(), g::Combined::createAstReflection(),
+          prefix};
 }
 
 std::string tree(const Reader& r, const cursiv::ParseResult& result) {
@@ -42,7 +44,7 @@ std::string tree(const Reader& r, const cursiv::ParseResult& result) {
 
 void expect(const Reader& r, std::string_view text, std::string_view want) {
   const std::string source = "mat:" + std::string(r.prefix) + std::string(text);
-  const auto result = r.parser->parse(source);
+  const auto result = r.parser->parse(source, cursiv::kNoCancel);
   CHECK(result.accepted && result.diagnostics.empty() &&
         !result.cst().recovered());
   CHECK(result.error == cursiv::AstBuildError::None);
@@ -57,8 +59,7 @@ void expect(const Reader& r, std::string_view text, std::string_view want) {
 void part_span(const cursiv::ParseResult& result, const cursiv::AstNode* node,
                const cursiv::AstNode* parent, std::size_t begin,
                std::size_t end) {
-  const bool valid = node && parent &&
-                     node->cstNodeId < result.cst().size() &&
+  const bool valid = node && parent && node->cstNodeId < result.cst().size() &&
                      parent->cstNodeId < result.cst().size();
   CHECK(valid);
   if (!valid) return;
@@ -77,7 +78,7 @@ void part_span(const cursiv::ParseResult& result, const cursiv::AstNode* node,
 
 void successive_assigned_and_appended_values_keep_their_spans(const Reader& e) {
   const std::string source = "mat:payloadcreate:a; b.c; d[2]";
-  const auto result = e.parser->parse(source);
+  const auto result = e.parser->parse(source, cursiv::kNoCancel);
   const auto* holder = result.valueAs<tmaterialise::Holder>();
   CHECK(result.accepted && !result.cst().recovered() &&
         result.diagnostics.empty() && holder && holder->children.size() == 2);
@@ -96,7 +97,7 @@ void successive_assigned_and_appended_values_keep_their_spans(const Reader& e) {
   }
 
   const std::string adoptedSource = "chained:a.b c";
-  const auto adopted = e.parser->parse(adoptedSource);
+  const auto adopted = e.parser->parse(adoptedSource, cursiv::kNoCancel);
   const auto* block = adopted.valueAs<ttree::ast::Block>();
   CHECK(adopted.accepted && !adopted.cst().recovered() &&
         adopted.diagnostics.empty() && block && block->atoms.size() == 2);
@@ -111,9 +112,10 @@ void successive_assigned_and_appended_values_keep_their_spans(const Reader& e) {
   part_span(adopted, block->atoms[1], block, 12, 13);
 }
 
-void stacked_wrappers_and_post_operand_flags_keep_their_meaning(const Reader& e) {
+void stacked_wrappers_and_post_operand_flags_keep_their_meaning(
+    const Reader& e) {
   const std::string source = "mat:stacked:a x";
-  const auto result = e.parser->parse(source);
+  const auto result = e.parser->parse(source, cursiv::kNoCancel);
   CHECK(result.accepted && !result.cst().recovered() &&
         result.diagnostics.empty() &&
         result.error == cursiv::AstBuildError::None);
@@ -145,13 +147,14 @@ void stacked_wrappers_and_post_operand_flags_keep_their_meaning(const Reader& e)
   for (const auto* node : result.nodes()) CHECK(seen.contains(node));
 }
 
-void recursive_call_arguments_close_before_the_callers_effects(const Reader& e) {
+void recursive_call_arguments_close_before_the_callers_effects(
+    const Reader& e) {
   constexpr std::string_view prefix = "mat:recursivecalls:";
   for (const std::size_t depth : {0u, 1u, 2u, 16u}) {
     std::string source(prefix);
     source += "$a";
     for (std::size_t i = 0; i < depth; ++i) source += ":$a";
-    const auto result = e.parser->parse(source);
+    const auto result = e.parser->parse(source, cursiv::kNoCancel);
     CHECK(result.accepted && !result.cst().recovered() &&
           result.diagnostics.empty());
     CHECK(result.error == cursiv::AstBuildError::None);
@@ -204,7 +207,8 @@ void run() {
          "Block{atoms1=Index{object=Prop{object=Var{} } index=Num{} } "
          "atoms3=Var{} }");
   {
-    const auto result = chain.parser->parse("mat:atomchain:A $a B");
+    const auto result =
+        chain.parser->parse("mat:atomchain:A $a B", cursiv::kNoCancel);
     const auto* block = result.valueAs<tmaterialise::Block>();
     CHECK(block != nullptr && block->atoms.size() == 3);
     if (block != nullptr && block->atoms.size() == 3) {
@@ -216,11 +220,13 @@ void run() {
   {
     // A list longer than the waiting stack keeps its text and nodes in order.
     const auto word = [](std::size_t i) {
-      return std::string{static_cast<char>('A' + i / 26), static_cast<char>('A' + i % 26)};
+      return std::string{static_cast<char>('A' + i / 26),
+                         static_cast<char>('A' + i % 26)};
     };
     std::string source = "mat:atomchain:";
-    for (std::size_t i = 0; i < 300; ++i) source += i == 10 ? "$a " : word(i) + " ";
-    const auto result = chain.parser->parse(source);
+    for (std::size_t i = 0; i < 300; ++i)
+      source += i == 10 ? "$a " : word(i) + " ";
+    const auto result = chain.parser->parse(source, cursiv::kNoCancel);
     const auto* block = result.valueAs<tmaterialise::Block>();
     CHECK(result.accepted && block != nullptr && block->atoms.size() == 300);
     bool ordered = block != nullptr && block->atoms.size() == 300;
@@ -238,7 +244,8 @@ void run() {
   expect(flanked, "[[1], [[2]]]",
          "Row{items0=Row{} items1=Row{items0=Row{} } }");
   {
-    const auto result = flanked.parser->parse("mat:flanked:[1, [2], 3]");
+    const auto result =
+        flanked.parser->parse("mat:flanked:[1, [2], 3]", cursiv::kNoCancel);
     const auto* row = result.valueAs<tmaterialise::Row>();
     CHECK(row != nullptr && row->items.size() == 3);
     if (row != nullptr && row->items.size() == 3) {
@@ -252,14 +259,15 @@ void run() {
     std::string source = "mat:flanked:[0, [1]";
     for (int i = 2; i < 300; ++i) source += ", " + std::to_string(i);
     source += "]";
-    const auto result = flanked.parser->parse(source);
+    const auto result = flanked.parser->parse(source, cursiv::kNoCancel);
     const auto* row = result.valueAs<tmaterialise::Row>();
     CHECK(result.accepted && row != nullptr && row->items.size() == 300);
     bool ordered = row != nullptr && row->items.size() == 300;
     for (std::size_t i = 0; ordered && i < 300; ++i) {
       const auto* number = std::get_if<std::int64_t>(&row->items[i]);
-      ordered = i == 1 ? std::holds_alternative<tmaterialise::Row*>(row->items[i])
-                       : number != nullptr && *number == static_cast<std::int64_t>(i);
+      ordered =
+          i == 1 ? std::holds_alternative<tmaterialise::Row*>(row->items[i])
+                 : number != nullptr && *number == static_cast<std::int64_t>(i);
     }
     CHECK(ordered);
   }
@@ -280,7 +288,8 @@ void run() {
          "children1=Index{object=Var{} index=Num{} } }");
   successive_assigned_and_appended_values_keep_their_spans(payload);
 
-  const auto marked = reader({}).parser->parse("mat:marks:x");
+  const auto marked =
+      reader({}).parser->parse("mat:marks:x", cursiv::kNoCancel);
   const auto* marks = marked.valueAs<tmaterialise::Marks>();
   CHECK(marks != nullptr && marks->m0 && marks->m7 && marks->m15);
 
@@ -290,10 +299,12 @@ void run() {
   expect(group, "!$a; $b; $c",
          "Holder{value=Var{} children0=Var{} children1=Var{} }");
   expect(group, "; $b", "Holder{children0=Var{} }");
-  const auto flagged = group.parser->parse("mat:flaggroup:!$a");
+  const auto flagged =
+      group.parser->parse("mat:flaggroup:!$a", cursiv::kNoCancel);
   const auto* holder = flagged.valueAs<tmaterialise::Holder>();
   CHECK(holder != nullptr && holder->flag);
-  const auto plain = group.parser->parse("mat:flaggroup:; $b");
+  const auto plain =
+      group.parser->parse("mat:flaggroup:; $b", cursiv::kNoCancel);
   holder = plain.valueAs<tmaterialise::Holder>();
   CHECK(holder != nullptr && !holder->flag);
 
@@ -335,7 +346,8 @@ void run() {
   const Reader terminal = reader("unassignedterminal:");
   expect(terminal, "fn f", "Var{}");
   expect(terminal, "new.target", "Target{}");
-  const auto fnResult = terminal.parser->parse("mat:unassignedterminal:fn f");
+  const auto fnResult =
+      terminal.parser->parse("mat:unassignedterminal:fn f", cursiv::kNoCancel);
   const auto* var = fnResult.valueAs<tmaterialise::Var>();
   CHECK(var != nullptr && var->name == "f");
 
@@ -344,15 +356,17 @@ void run() {
   // token its test asks for is read by nothing, so no insertion mends it.
   const Reader lr = reader({});
   for (const char* text : {"mat:givenup:x n a ? ;", "mat:passed:n a ?"}) {
-    const auto result = lr.parser->parse(text);
-    CHECK(result.accepted == (std::string_view(text) == "mat:givenup:x n a ? ;") &&
+    const auto result = lr.parser->parse(text, cursiv::kNoCancel);
+    CHECK(result.accepted ==
+              (std::string_view(text) == "mat:givenup:x n a ? ;") &&
           !result.diagnostics.empty());
     CHECK(result.value != nullptr ||
           result.error == cursiv::AstBuildError::NoEntry);
     for (const cursiv::ParseDiagnostic& d : result.diagnostics)
       CHECK(d.kind != cursiv::DiagnosticKind::ConversionError);
   }
-  const auto held = lr.parser->parse("mat:givenup:x n a ? ;");
+  const auto held =
+      lr.parser->parse("mat:givenup:x n a ? ;", cursiv::kNoCancel);
   CHECK(tree(lr, held) == "Holder{value=Var{} }");
 
   stacked_wrappers_and_post_operand_flags_keep_their_meaning(lr);
@@ -378,7 +392,7 @@ struct Engine {
 
 std::string tree(const Engine& e, std::string_view text, std::size_t& nodes) {
   const std::string source = "mat:adopt:" + std::string(text);
-  const cursiv::ParseResult r = e.parser->parse(source);
+  const cursiv::ParseResult r = e.parser->parse(source, cursiv::kNoCancel);
   std::string out;
   nodes = 0;
   if (!r.accepted || !r.diagnostics.empty() || r.value == nullptr)
@@ -437,7 +451,7 @@ void exact_prefixes(const Engine& e, std::string_view mode, const PrefixCase& c,
   const std::string source =
       "mat:adopt:" + std::string(mode) + " " + std::string(c.text);
   const std::size_t begin = source.size() - c.text.size();
-  const auto result = e.parser->parse(source);
+  const auto result = e.parser->parse(source, cursiv::kNoCancel);
   bool good = true;
   unsigned reported = 0;
   const auto verify = [&](bool condition, const char* message,
@@ -582,7 +596,7 @@ void exact_prefixes(const Engine& e, std::string_view mode, const PrefixCase& c,
 void refuses(const Engine& e, std::string_view mode, std::string_view text) {
   const std::string source =
       "mat:adopt:" + std::string(mode) + " " + std::string(text);
-  const auto result = e.parser->parse(source);
+  const auto result = e.parser->parse(source, cursiv::kNoCancel);
   const bool clean = result.accepted && !result.cst().recovered() &&
                      result.diagnostics.empty() && result.value;
   if (clean)
@@ -599,8 +613,7 @@ void a_nullable_payload_still_wraps_the_receiver(const Engine& e) {
 }
 
 void a_receiver_created_before_any_text_has_an_empty_prefix(const Engine& e) {
-  exact_prefixes(e, "emptyhead",
-                 {"()", {{'C', 0, 2, {}}, {'N', 0, 0, {}, 0}}});
+  exact_prefixes(e, "emptyhead", {"()", {{'C', 0, 2, {}}, {'N', 0, 0, {}, 0}}});
 }
 
 void a_guard_preserves_the_empty_receiver_boundary(const Engine& e) {
@@ -609,9 +622,9 @@ void a_guard_preserves_the_empty_receiver_boundary(const Engine& e) {
 }
 
 void a_nest_inside_another_payload_keeps_both_prefixes(const Engine& e) {
-  exact_prefixes(e, "nestedpayload",
-                 {"a.b()", {{'C', 0, 5, {}}, {'S', 0, 3, "b", 0},
-                            {'N', 0, 1, "a", 1}}});
+  exact_prefixes(
+      e, "nestedpayload",
+      {"a.b()", {{'C', 0, 5, {}}, {'S', 0, 3, "b", 0}, {'N', 0, 1, "a", 1}}});
 }
 
 void optional_calls_and_selector_runs_keep_every_prefix(const Engine& e) {

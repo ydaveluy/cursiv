@@ -30,9 +30,8 @@ class DefaultWorkspaceManager : public WorkspaceManager,
       : DefaultSharedCoreService(services), _readErrors(readErrors) {}
   ~DefaultWorkspaceManager() noexcept override;
 
-  void initializeWorkspace(
-      std::span<const WorkspaceFolder> folders,
-      const CancellationToken& cancelToken = kNoCancel) override;
+  void initializeWorkspace(std::span<const WorkspaceFolder> folders,
+                           const CancellationToken& cancelToken) override;
 
   [[nodiscard]] std::span<const WorkspaceFolder> workspaceFolders()
       const noexcept override {
@@ -42,7 +41,7 @@ class DefaultWorkspaceManager : public WorkspaceManager,
     return _ready.load(std::memory_order_acquire);
   }
   [[nodiscard]] bool waitUntilReady(
-      const CancellationToken& cancelToken = kNoCancel) const override;
+      const CancellationToken& cancelToken) const override;
 
   // The default policy: hidden entries and the usual build directories out, a
   // file in when the registry claims it. The registry is also the build's
@@ -58,7 +57,7 @@ class DefaultWorkspaceManager : public WorkspaceManager,
   // is reported and skipped or fails the scan.
   [[nodiscard]] std::vector<std::string> searchFolder(
       std::string_view folderUri,
-      const CancellationToken& cancelToken = kNoCancel) const override;
+      const CancellationToken& cancelToken) const override;
 
   [[nodiscard]] BuildOptions& initialBuildOptions() noexcept override {
     return _initialBuildOptions;

@@ -24,7 +24,8 @@ struct CharClass {
 
   // The class of a `cpset` image node: its Unicode properties, its spelling
   // and whether it is complemented.
-  static CharClass of(std::uint64_t props, bool complement, std::string_view spec);
+  static CharClass of(std::uint64_t props, bool complement,
+                      std::string_view spec);
 
   [[nodiscard]] bool has(char32_t scalar) const {
     return unicode::within(ranges.data(), ranges.size(), scalar);
@@ -36,12 +37,14 @@ struct CharClass {
 // ascending order.
 template <class Emit>
 void utf8_sequences(char32_t first, char32_t last, Emit& emit) {
-  const auto spell = [&](char32_t low, char32_t high, unsigned length, unsigned lead) {
+  const auto spell = [&](char32_t low, char32_t high, unsigned length,
+                         unsigned lead) {
     char32_t lo = std::max(first, low);
     const char32_t end = std::min(last, high);
     while (lo <= end) {
       char32_t hi = end;
-      // After the first differing byte, every continuation spans its whole range.
+      // After the first differing byte, every continuation spans its whole
+      // range.
       for (unsigned i = 1; i < length; ++i) {
         const char32_t mask = (char32_t{1} << (6 * i)) - 1;
         if ((lo & ~mask) == (hi & ~mask)) break;

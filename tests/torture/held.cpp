@@ -8,21 +8,23 @@
 
 #include "asi/generated/G/Module.hpp"
 #include "asi/generated/G/Table.hpp"
+#include "cursiv/Check.hpp"
+#include "cursiv/RecoveryLane.hpp"
 #include "cursiv/engine/parser/Explorer.hpp"
 #include "cursiv/engine/parser/Machine.hpp"
 #include "cursiv/engine/parser/Parse.hpp"
 #include "cursiv/engine/parser/Split.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstBuilder.hpp"
-#include "cursiv/Check.hpp"
-#include "cursiv/RecoveryLane.hpp"
 
 namespace {
 
 // The token an explorer shifts after `text` up to `begin`, where it holds
 // `terminal` with `flags` over the bytes from `begin` to `end`.
-cursiv::engine::Token shifted_after(std::string_view text, cursiv::TextOffset begin,
-                                    cursiv::TextOffset end, std::uint16_t terminal,
+cursiv::engine::Token shifted_after(std::string_view text,
+                                    cursiv::TextOffset begin,
+                                    cursiv::TextOffset end,
+                                    std::uint16_t terminal,
                                     std::uint64_t flags) {
   namespace engine = cursiv::engine;
   const engine::Tables& tables = tasi::generated::G::kTables;
@@ -56,19 +58,22 @@ void torture_held() {
   const std::string_view word = "return";
   cursiv::Cst cst(word);
   cursiv::CstBuilder builder(cst);
-  engine::Machine m(tasi::generated::G::kTables, cst.text(), builder.stream(), cursiv::kNoCancel);
+  engine::Machine m(tasi::generated::G::kTables, cst.text(), builder.stream(),
+                    cursiv::kNoCancel);
   const std::uint16_t keyword =
-      m.walk(m.src, tasi::generated::G::kTables.modeFault[0], 1, m.src).terminal();
+      m.walk(m.src, tasi::generated::G::kTables.modeFault[0], 1, m.src)
+          .terminal();
   // `eturn` after a statement and a line break, held as `return` by a repair.
-  const engine::Token held =
-      shifted_after("a\neturn b;\n", 2, 7, keyword, engine::kReplaced | engine::kTold);
+  const engine::Token held = shifted_after("a\neturn b;\n", 2, 7, keyword,
+                                           engine::kReplaced | engine::kTold);
   CHECK(held.terminal() == keyword);
   CHECK((held.head & engine::kReplaced) != 0);
   // The text's own token is read again in the state reached.
   CHECK(shifted_after("a\neturn b;\n", 2, 7, keyword, 0).terminal() != keyword);
   // A repair after `a` reads on with `etrn` in hand, the text ends in `(`,
   // and the search sets the machine back before `etrn`, a keyword misspelt.
-  const std::unique_ptr<cursiv::Parser> parser = tasi::generated::G::createParser();
+  const std::unique_ptr<cursiv::Parser> parser =
+      tasi::generated::G::createParser();
   const cursiv::test::Proj back = cursiv::test::project(*parser, "a go etrn(");
   CHECK(back.accepted && back.recovered);
   // A reader set past the end of a text cut short gives the end.

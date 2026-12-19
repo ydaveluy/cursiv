@@ -38,24 +38,22 @@ struct MarkedDocument {
   [[nodiscard]] lsp::Range lspRange(std::string_view label) const;
 
   [[nodiscard]] lsp::CompletionList completion(
-      std::string_view label, const CancellationToken& cancel = {}) const;
+      std::string_view label, const CancellationToken& cancel) const;
   [[nodiscard]] std::optional<lsp::Hover> hover(
-      std::string_view label, const CancellationToken& cancel = {}) const;
+      std::string_view label, const CancellationToken& cancel) const;
   [[nodiscard]] std::optional<lsp::SignatureHelp> signatureHelp(
-      std::string_view label,
-      std::optional<lsp::SignatureHelpContext> context = {},
-      const CancellationToken& cancel = {}) const;
+      std::string_view label, const CancellationToken& cancel,
+      std::optional<lsp::SignatureHelpContext> context = {}) const;
   [[nodiscard]] std::vector<lsp::InlayHint> inlayHints(
-      std::string_view label, const CancellationToken& cancel = {}) const;
+      std::string_view label, const CancellationToken& cancel) const;
   [[nodiscard]] std::optional<lsp::DocumentSymbol> symbol(
-      std::string_view label, const CancellationToken& cancel = {}) const;
+      std::string_view label, const CancellationToken& cancel) const;
   void expectHighlights(std::string_view label,
-                        const CancellationToken& cancel = {}) const;
-  void expectFolding(std::string_view label,
-                     std::optional<lsp::FoldingRangeKind> kind = {},
-                     const CancellationToken& cancel = {}) const;
+                        const CancellationToken& cancel) const;
+  void expectFolding(std::string_view label, const CancellationToken& cancel,
+                     std::optional<lsp::FoldingRangeKind> kind = {}) const;
   [[nodiscard]] DecodedSemanticTokensWithRanges semanticTokens(
-      std::string_view label, const CancellationToken& cancel = {}) const;
+      std::string_view label, const CancellationToken& cancel) const;
 
   template <class T>
   [[nodiscard]] auto nodes() const {
@@ -90,13 +88,14 @@ class TestWorkspace {
   TestWorkspace& operator=(const TestWorkspace&) = delete;
 
   // All files join the same build. The result follows the input order.
+  std::vector<std::shared_ptr<Document>> parse(std::span<const TestFile> files,
+                                               const CancellationToken& cancel,
+                                               const BuildOptions& options = {},
+                                               const MarkerSyntax& syntax = {});
   std::vector<std::shared_ptr<Document>> parse(
-      std::span<const TestFile> files, const BuildOptions& options = {},
-      const MarkerSyntax& syntax = {}, const CancellationToken& cancel = {});
-  std::vector<std::shared_ptr<Document>> parse(
-      std::initializer_list<TestFile> files, const BuildOptions& options = {},
-      const MarkerSyntax& syntax = {}, const CancellationToken& cancel = {}) {
-    return parse(std::span(files), options, syntax, cancel);
+      std::initializer_list<TestFile> files, const CancellationToken& cancel,
+      const BuildOptions& options = {}, const MarkerSyntax& syntax = {}) {
+    return parse(std::span(files), cancel, options, syntax);
   }
 
   void attach(MarkedDocument file);
@@ -105,22 +104,22 @@ class TestWorkspace {
   void erase(std::string_view uri);
   void clear();
   void expectDefinition(std::string_view uri, std::string_view label,
-                        bool fullRange = false,
-                        const CancellationToken& cancel = {}) const;
+                        const CancellationToken& cancel,
+                        bool fullRange = false) const;
   void expectDeclaration(std::string_view uri, std::string_view label,
-                         bool fullRange = false,
-                         const CancellationToken& cancel = {}) const;
+                         const CancellationToken& cancel,
+                         bool fullRange = false) const;
   void expectImplementation(std::string_view uri, std::string_view label,
-                            bool fullRange = false,
-                            const CancellationToken& cancel = {}) const;
+                            const CancellationToken& cancel,
+                            bool fullRange = false) const;
   void expectTypeDefinition(std::string_view uri, std::string_view label,
-                            bool fullRange = false,
-                            const CancellationToken& cancel = {}) const;
+                            const CancellationToken& cancel,
+                            bool fullRange = false) const;
   void expectReferences(std::string_view uri, std::string_view label,
-                        bool includeDeclaration = false,
-                        const CancellationToken& cancel = {}) const;
+                        const CancellationToken& cancel,
+                        bool includeDeclaration = false) const;
   void rename(std::string_view uri, std::string_view label,
-              std::string_view newName, const CancellationToken& cancel = {});
+              std::string_view newName, const CancellationToken& cancel);
 
  private:
   void expectTargets(std::string_view uri, std::string_view label,

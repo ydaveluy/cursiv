@@ -118,9 +118,9 @@ class LanguageClientGuard {
   SharedLspServices& _shared;
 };
 
-// The workspace writer: notifications run here in order, off the read loop.
-// Past the scan, a newer document update supersedes an older one's build but
-// not its change. An update counts as applied at its build's first phase.
+// The workspace writer: notifications and the client's replies run here in
+// order, off the read loop. Past the scan, a newer update supersedes an older
+// one's build but not its change.
 class NotificationQueue {
  public:
   explicit NotificationQueue(SharedCoreServices& shared)
@@ -149,8 +149,8 @@ class NotificationQueue {
     if (_stopped || token.stop_requested()) throw_request_cancelled();
   }
 
-  // A build phase was announced: the running task counts as applied if it is a
-  // document update and the build is its own, on this queue's thread.
+  // A build phase was announced: the running task counts as applied if it is an
+  // update and the build is its own, on this queue's thread.
   void mark_running_applied() {
     {
       const std::scoped_lock lock(_m);
@@ -168,30 +168,35 @@ class NotificationQueue {
     {
       const std::scoped_lock lock(_m);
       if (std::this_thread::get_id() != _workerId || !_running ||
-          !_runningUpdate ||
-          std::ranges::none_of(_tasks, [](const Task& t) { return t.update; }))
+          !_runningUpdate || std::ranges::none_of(_tasks, [](const Task& t) {
+            return t.kind == Kind::Update;
+          }))
         return;
     }
     if (scanned()) _lock.cancelWrite();
   }
 
-  // `update` marks a document update: it cancels the write in flight and
-  // counts as applied at its build's first phase. `method` names the task to
-  // the sink and outlives the session.
-  void post(std::string_view method, std::function<void()> task, bool update) {
+  // What a task is to the requests behind it: a `Write` is waited for to its
+  // end, an `Update` (a document update, or the scan) to its build's first
+  // phase, and a client's `Reply` not at all.
+  enum class Kind : std::uint8_t { Write, Update, Reply };
+
+  // Past the scan, an update cancels the write in flight. `method` names the
+  // task to the sink and outlives the session.
+  void post(std::string_view method, std::function<void()> task, Kind kind) {
     // The task's place is made first and moved in without allocating: an
     // update refused for want of memory cancels nothing.
     std::list<Task> place;
-    place.emplace_back(std::move(task), method, update);
+    place.emplace_back(std::move(task), method, kind);
     // Cancel before publishing: once queued, this task may already be the
     // latest writer, even before notify_all. Cancellation runs callbacks, so
     // it must also stay outside the queue mutex.
-    if (update && scanned()) _lock.cancelWrite();
+    if (kind == Kind::Update && scanned()) _lock.cancelWrite();
     {
       const std::scoped_lock lock(_m);
       if (_stopped) return;
       _tasks.splice(_tasks.end(), place);
-      ++_posted;
+      if (kind != Kind::Reply) ++_posted;
     }
     _cv.notify_all();
   }
@@ -229,6 +234,7 @@ class NotificationQueue {
     for (;;) {
       std::function<void()> task;
       std::string_view method;
+      bool counted = true;
       {
         std::unique_lock lock(_m);
         // `_stopped` is published under the mutex: a stop told only by a flag
@@ -238,7 +244,8 @@ class NotificationQueue {
         if (_tasks.empty()) return;
         task = std::move(_tasks.front().run);
         method = _tasks.front().method;
-        _runningUpdate = _tasks.front().update;
+        _runningUpdate = _tasks.front().kind == Kind::Update;
+        counted = _tasks.front().kind != Kind::Reply;
         _tasks.pop_front();
         _running = true;
       }
@@ -251,10 +258,9 @@ class NotificationQueue {
       {
         const std::scoped_lock lock(_m);
         _running = false;
-        ++_served;
         // A task with no build phase -- one with no write, or one cut short
         // before its build announced anything -- counts as applied here.
-        _applied = std::max(_applied, _served);
+        if (counted) _applied = std::max(_applied, ++_served);
       }
       _cv.notify_all();
     }
@@ -267,9 +273,10 @@ class NotificationQueue {
   struct Task {
     std::function<void()> run;
     std::string_view method;
-    bool update;
+    Kind kind;
   };
-  // `_served <= _applied <= _posted`: the running task may already be applied.
+  // Counted without the client's replies. `_served <= _applied <= _posted`:
+  // the running task may already be applied.
   std::uint64_t _posted = 0;
   std::uint64_t _served = 0;
   std::uint64_t _applied = 0;
@@ -415,9 +422,9 @@ struct StopNotifications {
   ~StopNotifications() { queue.stop(); }
 };
 
-// The prologue runs on the read loop; the body is queued. `update` is a
-// document update, which cancels the write in flight. `method` names it to the
-// sink and outlives the session: a protocol name, or a custom handler's key.
+// The prologue runs on the read loop; the body is queued, as an update when
+// `update` is set. `method` names it to the sink and outlives the session: a
+// protocol name, or a custom handler's key.
 template <class Call>
 auto notification(Session& session, std::string_view method, bool update,
                   Call call) {
@@ -431,7 +438,8 @@ auto notification(Session& session, std::string_view method, bool update,
           [call, params = std::forward<decltype(params)>(params)]() mutable {
             call(params);
           },
-          update);
+          update ? NotificationQueue::Kind::Update
+                 : NotificationQueue::Kind::Write);
     } catch (...) {
       // Never queued, so never run: the sink is told of it as of a body that
       // failed.
@@ -489,26 +497,30 @@ auto request(Session& session, Call call) {
   };
 }
 
-// Forward a service result into the nullable result type defined by the protocol.
+// Forward a service result into the nullable result type defined by the
+// protocol.
 template <class Result, auto method>
 auto request(Session& session) {
-  return request(session, [&server = session.server](const auto& params, const CancellationToken& token) {
-    auto value = (server.*method)(params, token);
-    Result result;
-    if constexpr (requires { value.has_value(); }) {
-      if (value) result.emplace(std::move(*value));
-    } else {
-      result.emplace(std::move(value));
-    }
-    return result;
-  });
+  return request(session,
+                 [&server = session.server](const auto& params,
+                                            const CancellationToken& token) {
+                   auto value = (server.*method)(params, token);
+                   Result result;
+                   if constexpr (requires { value.has_value(); }) {
+                     if (value) result.emplace(std::move(*value));
+                   } else {
+                     result.emplace(std::move(value));
+                   }
+                   return result;
+                 });
 }
 
 template <auto method>
 auto notification(Session& session, std::string_view name, bool update) {
-  return notification(session, name, update, [&server = session.server](const auto& params) {
-    (server.*method)(params);
-  });
+  return notification(session, name, update,
+                      [&server = session.server](const auto& params) {
+                        (server.*method)(params);
+                      });
 }
 
 void add_lifecycle_handlers(Session& session, SharedCoreServices& shared) {
@@ -530,8 +542,10 @@ void add_lifecycle_handlers(Session& session, SharedCoreServices& shared) {
         }
       });
 
+  // The workspace scan is an update: a request behind it waits for the scan,
+  // not for the initial build's later phases.
   endpoint.onInitialized(notification(
-      session, lsp::notifications::Initialized::Method, false,
+      session, lsp::notifications::Initialized::Method, true,
       [&server](const lsp::InitializedParams&) { server.initialized(); }));
 
   // Every queued notification runs, then an empty build publishes every state
@@ -543,11 +557,11 @@ void add_lifecycle_handlers(Session& session, SharedCoreServices& shared) {
         [&shared]() {
           shared.workspaceLock->write(
               [&](const CancellationToken& token) {
-                shared.documentBuilder->build({}, {}, token);
+                shared.documentBuilder->build({}, token);
               },
               WorkspaceLock::WriteMode::Protected);
         },
-        false);
+        NotificationQueue::Kind::Write);
     session.queue.drain();
     return nullptr;
   });
@@ -626,21 +640,27 @@ void add_text_document_handlers(Session& session) {
 
   // The array arm, empty and not null: the client saves either way.
   endpoint.onTextDocumentWillSaveWaitUntil(
-      request<lsp::TextDocumentWillSaveWaitUntilResult, &LanguageServer::willSaveWaitUntil>(session));
+      request<lsp::TextDocumentWillSaveWaitUntilResult,
+              &LanguageServer::willSaveWaitUntil>(session));
 
   // A notebook's cells are documents, so the three notifications that move
   // them are document updates.
-  endpoint.onNotebookDocumentDidOpen(notification<&LanguageServer::didOpenNotebookDocument>(
-      session, lsp::notifications::NotebookDocumentDidOpen::Method, true));
+  endpoint.onNotebookDocumentDidOpen(
+      notification<&LanguageServer::didOpenNotebookDocument>(
+          session, lsp::notifications::NotebookDocumentDidOpen::Method, true));
 
-  endpoint.onNotebookDocumentDidChange(notification<&LanguageServer::didChangeNotebookDocument>(
-      session, lsp::notifications::NotebookDocumentDidChange::Method, true));
+  endpoint.onNotebookDocumentDidChange(
+      notification<&LanguageServer::didChangeNotebookDocument>(
+          session, lsp::notifications::NotebookDocumentDidChange::Method,
+          true));
 
-  endpoint.onNotebookDocumentDidSave(notification<&LanguageServer::didSaveNotebookDocument>(
-      session, lsp::notifications::NotebookDocumentDidSave::Method, false));
+  endpoint.onNotebookDocumentDidSave(
+      notification<&LanguageServer::didSaveNotebookDocument>(
+          session, lsp::notifications::NotebookDocumentDidSave::Method, false));
 
-  endpoint.onNotebookDocumentDidClose(notification<&LanguageServer::didCloseNotebookDocument>(
-      session, lsp::notifications::NotebookDocumentDidClose::Method, true));
+  endpoint.onNotebookDocumentDidClose(
+      notification<&LanguageServer::didCloseNotebookDocument>(
+          session, lsp::notifications::NotebookDocumentDidClose::Method, true));
 
   // The hierarchical answer for a client that reads it; any other client gets
   // the flat `SymbolInformation` list.
@@ -694,16 +714,19 @@ void add_text_document_handlers(Session& session) {
   // The array arm, empty and not null: an empty list is "nothing names
   // this", while null reads as "the server could not answer".
   endpoint.onTextDocumentReferences(
-      request<lsp::TextDocumentReferencesResult, &LanguageServer::references>(session));
+      request<lsp::TextDocumentReferencesResult, &LanguageServer::references>(
+          session));
 
   endpoint.onTextDocumentDocumentHighlight(
-      request<lsp::TextDocumentDocumentHighlightResult, &LanguageServer::documentHighlight>(session));
+      request<lsp::TextDocumentDocumentHighlightResult,
+              &LanguageServer::documentHighlight>(session));
 
   // Null is the protocol's "this cannot be renamed": the editor shows
   // its own message. The other two arms -- a placeholder, a default --
   // would both promise a rename this server may refuse.
   endpoint.onTextDocumentPrepareRename(
-      request<lsp::TextDocumentPrepareRenameResult, &LanguageServer::prepareRename>(session));
+      request<lsp::TextDocumentPrepareRenameResult,
+              &LanguageServer::prepareRename>(session));
 
   // Null again for a refused rename: a client with no edit applies
   // nothing, with no message worth an error's interruption.
@@ -711,22 +734,28 @@ void add_text_document_handlers(Session& session) {
       request<lsp::TextDocumentRenameResult, &LanguageServer::rename>(session));
 
   endpoint.onTextDocumentSemanticTokensFull(
-      request<lsp::TextDocumentSemanticTokensFullResult, &LanguageServer::semanticTokensFull>(session));
+      request<lsp::TextDocumentSemanticTokensFullResult,
+              &LanguageServer::semanticTokensFull>(session));
 
   endpoint.onTextDocumentSemanticTokensRange(
-      request<lsp::TextDocumentSemanticTokensRangeResult, &LanguageServer::semanticTokensRange>(session));
+      request<lsp::TextDocumentSemanticTokensRangeResult,
+              &LanguageServer::semanticTokensRange>(session));
 
   endpoint.onTextDocumentSemanticTokensFullDelta(
-      request<lsp::TextDocumentSemanticTokensFullDeltaResult, &LanguageServer::semanticTokensFullDelta>(session));
+      request<lsp::TextDocumentSemanticTokensFullDeltaResult,
+              &LanguageServer::semanticTokensFullDelta>(session));
 
   endpoint.onTextDocumentInlayHint(
-      request<lsp::TextDocumentInlayHintResult, &LanguageServer::inlayHint>(session));
+      request<lsp::TextDocumentInlayHintResult, &LanguageServer::inlayHint>(
+          session));
 
   endpoint.onTextDocumentFoldingRange(
-      request<lsp::TextDocumentFoldingRangeResult, &LanguageServer::foldingRange>(session));
+      request<lsp::TextDocumentFoldingRangeResult,
+              &LanguageServer::foldingRange>(session));
 
   endpoint.onTextDocumentSelectionRange(
-      request<lsp::TextDocumentSelectionRangeResult, &LanguageServer::selectionRange>(session));
+      request<lsp::TextDocumentSelectionRangeResult,
+              &LanguageServer::selectionRange>(session));
 
   // Null is the protocol's "nothing to show", and the default of the
   // result: a position on no documented word leaves it untouched.
@@ -736,12 +765,14 @@ void add_text_document_handlers(Session& session) {
   // The list form: `isIncomplete` makes the next keystroke ask again rather
   // than filter what it already has.
   endpoint.onTextDocumentCompletion(
-      request<lsp::TextDocumentCompletionResult, &LanguageServer::completion>(session));
+      request<lsp::TextDocumentCompletionResult, &LanguageServer::completion>(
+          session));
 
   // Null when there is no signature under the caret: the popup closes rather
   // than showing an empty frame.
   endpoint.onTextDocumentSignatureHelp(
-      request<lsp::TextDocumentSignatureHelpResult, &LanguageServer::signatureHelp>(session));
+      request<lsp::TextDocumentSignatureHelpResult,
+              &LanguageServer::signatureHelp>(session));
 
   // Null when there is nothing to offer: an empty array still draws a lightbulb
   // on some clients. A client without code action literals gets the actions
@@ -764,43 +795,67 @@ void add_text_document_handlers(Session& session) {
         return result;
       }));
 
+  // Registered whether or not a provider resolves, as for symbols: an item
+  // nobody deferred goes back as it came.
+  endpoint.onCodeActionResolve(
+      request(session, [&server](const lsp::CodeAction& params,
+                                 const CancellationToken& token) {
+        return server.codeActionResolve(params, token);
+      }));
+
   // The three formatting arms answer empty as the array, not null: "no
   // edits" and "cannot format this" are the same thing to an editor,
   // and the empty list leaves the document alone.
   endpoint.onTextDocumentFormatting(
-      request<lsp::TextDocumentFormattingResult, &LanguageServer::formatting>(session));
+      request<lsp::TextDocumentFormattingResult, &LanguageServer::formatting>(
+          session));
 
   endpoint.onTextDocumentRangeFormatting(
-      request<lsp::TextDocumentRangeFormattingResult, &LanguageServer::rangeFormatting>(session));
+      request<lsp::TextDocumentRangeFormattingResult,
+              &LanguageServer::rangeFormatting>(session));
 
   endpoint.onTextDocumentOnTypeFormatting(
-      request<lsp::TextDocumentOnTypeFormattingResult, &LanguageServer::onTypeFormatting>(session));
+      request<lsp::TextDocumentOnTypeFormattingResult,
+              &LanguageServer::onTypeFormatting>(session));
 
   endpoint.onTextDocumentDocumentLink(
-      request<lsp::TextDocumentDocumentLinkResult, &LanguageServer::documentLink>(session));
+      request<lsp::TextDocumentDocumentLinkResult,
+              &LanguageServer::documentLink>(session));
 
   endpoint.onTextDocumentCodeLens(
-      request<lsp::TextDocumentCodeLensResult, &LanguageServer::codeLens>(session));
+      request<lsp::TextDocumentCodeLensResult, &LanguageServer::codeLens>(
+          session));
+  endpoint.onCodeLensResolve(
+      request(session, [&server](const lsp::CodeLens& params,
+                                 const CancellationToken& token) {
+        return server.codeLensResolve(params, token);
+      }));
 
   // The two hierarchies, three arms each. The client walks the tree one level
   // at a time, so an expansion is its own request carrying the item it expands.
   endpoint.onTextDocumentPrepareCallHierarchy(
-      request<lsp::TextDocumentPrepareCallHierarchyResult, &LanguageServer::prepareCallHierarchy>(session));
+      request<lsp::TextDocumentPrepareCallHierarchyResult,
+              &LanguageServer::prepareCallHierarchy>(session));
 
   endpoint.onCallHierarchyIncomingCalls(
-      request<lsp::CallHierarchyIncomingCallsResult, &LanguageServer::incomingCalls>(session));
+      request<lsp::CallHierarchyIncomingCallsResult,
+              &LanguageServer::incomingCalls>(session));
 
   endpoint.onCallHierarchyOutgoingCalls(
-      request<lsp::CallHierarchyOutgoingCallsResult, &LanguageServer::outgoingCalls>(session));
+      request<lsp::CallHierarchyOutgoingCallsResult,
+              &LanguageServer::outgoingCalls>(session));
 
   endpoint.onTextDocumentPrepareTypeHierarchy(
-      request<lsp::TextDocumentPrepareTypeHierarchyResult, &LanguageServer::prepareTypeHierarchy>(session));
+      request<lsp::TextDocumentPrepareTypeHierarchyResult,
+              &LanguageServer::prepareTypeHierarchy>(session));
 
   endpoint.onTypeHierarchySupertypes(
-      request<lsp::TypeHierarchySupertypesResult, &LanguageServer::supertypes>(session));
+      request<lsp::TypeHierarchySupertypesResult, &LanguageServer::supertypes>(
+          session));
 
   endpoint.onTypeHierarchySubtypes(
-      request<lsp::TypeHierarchySubtypesResult, &LanguageServer::subtypes>(session));
+      request<lsp::TypeHierarchySubtypesResult, &LanguageServer::subtypes>(
+          session));
 
   // An unknown URI answers empty text rather than an error: the request has
   // no null arm, and "no such document" is not a protocol fault.
@@ -817,17 +872,25 @@ void add_text_document_handlers(Session& session) {
 void add_workspace_handlers(Session& session) {
   lsp::ServerEndpoint& endpoint = session.endpoint;
   LanguageServer& server = session.server;
-  endpoint.onWorkspaceDidChangeWatchedFiles(notification<&LanguageServer::didChangeWatchedFiles>(
-      session, lsp::notifications::WorkspaceDidChangeWatchedFiles::Method, true));
+  endpoint.onWorkspaceDidChangeWatchedFiles(
+      notification<&LanguageServer::didChangeWatchedFiles>(
+          session, lsp::notifications::WorkspaceDidChangeWatchedFiles::Method,
+          true));
 
-  endpoint.onWorkspaceDidChangeConfiguration(notification<&LanguageServer::didChangeConfiguration>(
-      session, lsp::notifications::WorkspaceDidChangeConfiguration::Method, false));
+  endpoint.onWorkspaceDidChangeConfiguration(
+      notification<&LanguageServer::didChangeConfiguration>(
+          session, lsp::notifications::WorkspaceDidChangeConfiguration::Method,
+          false));
 
-  endpoint.onWorkspaceDidChangeWorkspaceFolders(notification<&LanguageServer::didChangeWorkspaceFolders>(
-      session, lsp::notifications::WorkspaceDidChangeWorkspaceFolders::Method, false));
+  endpoint.onWorkspaceDidChangeWorkspaceFolders(
+      notification<&LanguageServer::didChangeWorkspaceFolders>(
+          session,
+          lsp::notifications::WorkspaceDidChangeWorkspaceFolders::Method,
+          false));
 
   endpoint.onWorkspaceSymbol(
-      request<lsp::WorkspaceSymbolResult, &LanguageServer::workspaceSymbol>(session));
+      request<lsp::WorkspaceSymbolResult, &LanguageServer::workspaceSymbol>(
+          session));
 
   // Registered whether or not the provider resolves: the capability says
   // which, and a symbol nobody resolves goes back as it came.
@@ -840,7 +903,8 @@ void add_workspace_handlers(Session& session) {
   // Null is "no result", also the answer for an unknown name: a
   // command nobody registered is not worth an error across the wire.
   endpoint.onWorkspaceExecuteCommand(
-      request<lsp::WorkspaceExecuteCommandResult, &LanguageServer::executeCommand>(session));
+      request<lsp::WorkspaceExecuteCommandResult,
+              &LanguageServer::executeCommand>(session));
 }
 
 // The explorer's six, routed with a handler whatever its options: the
@@ -850,25 +914,31 @@ void add_file_operation_handlers(Session& session,
   lsp::ServerEndpoint& endpoint = session.endpoint;
   if (shared.fileOperationHandler == nullptr) return;
 
-  endpoint.onWorkspaceDidCreateFiles(notification<&LanguageServer::didCreateFiles>(
-      session, lsp::notifications::WorkspaceDidCreateFiles::Method, false));
+  endpoint.onWorkspaceDidCreateFiles(
+      notification<&LanguageServer::didCreateFiles>(
+          session, lsp::notifications::WorkspaceDidCreateFiles::Method, false));
 
-  endpoint.onWorkspaceDidRenameFiles(notification<&LanguageServer::didRenameFiles>(
-      session, lsp::notifications::WorkspaceDidRenameFiles::Method, false));
+  endpoint.onWorkspaceDidRenameFiles(
+      notification<&LanguageServer::didRenameFiles>(
+          session, lsp::notifications::WorkspaceDidRenameFiles::Method, false));
 
-  endpoint.onWorkspaceDidDeleteFiles(notification<&LanguageServer::didDeleteFiles>(
-      session, lsp::notifications::WorkspaceDidDeleteFiles::Method, false));
+  endpoint.onWorkspaceDidDeleteFiles(
+      notification<&LanguageServer::didDeleteFiles>(
+          session, lsp::notifications::WorkspaceDidDeleteFiles::Method, false));
 
   // Null is "nothing to change": the client moves the files with no edit
   // first.
   endpoint.onWorkspaceWillCreateFiles(
-      request<lsp::WorkspaceWillCreateFilesResult, &LanguageServer::willCreateFiles>(session));
+      request<lsp::WorkspaceWillCreateFilesResult,
+              &LanguageServer::willCreateFiles>(session));
 
   endpoint.onWorkspaceWillRenameFiles(
-      request<lsp::WorkspaceWillRenameFilesResult, &LanguageServer::willRenameFiles>(session));
+      request<lsp::WorkspaceWillRenameFilesResult,
+              &LanguageServer::willRenameFiles>(session));
 
   endpoint.onWorkspaceWillDeleteFiles(
-      request<lsp::WorkspaceWillDeleteFilesResult, &LanguageServer::willDeleteFiles>(session));
+      request<lsp::WorkspaceWillDeleteFilesResult,
+              &LanguageServer::willDeleteFiles>(session));
 }
 
 // MCP over the LSP wire as one request: the params carry an MCP message, the
@@ -917,9 +987,9 @@ void add_custom_handlers(Session& session) {
   const LanguageServer::CustomHandlers& custom =
       session.server.customHandlers();
   for (const auto& [method, handler] : custom.requests) {
-    auto answer = request(
-        session, [handler = handler](lsp::json::Value&& params,
-                                     const CancellationToken& token) {
+    auto answer =
+        request(session, [handler = handler](lsp::json::Value&& params,
+                                             const CancellationToken& token) {
           return handler(one_param(std::move(params)), token);
         });
     session.endpoint.onCustomRequest(
@@ -973,7 +1043,8 @@ int startLanguageServer(SharedLspServices& shared, lsp::io::Stream& stream) {
                   shapes};
   const StopNotifications stopNotifications{queue};
   clientGuard.install(endpoint, [&queue](std::function<void()> reply) {
-    queue.post("the client's reply", std::move(reply), false);
+    queue.post("the client's reply", std::move(reply),
+               NotificationQueue::Kind::Reply);
   });
 
   add_lifecycle_handlers(session, shared);

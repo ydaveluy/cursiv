@@ -18,7 +18,7 @@ class WorkspaceSymbolProvider {
   // Called under the workspace read lock. Locations may omit their range
   // when `resolvesSymbols()` supplies it on demand.
   [[nodiscard]] virtual std::vector<lsp::WorkspaceSymbol> getSymbols(
-      std::string_view query, const CancellationToken& = {}) const = 0;
+      std::string_view query, const CancellationToken&) const = 0;
 
   // Whether `resolveSymbol` is overridden, which `resolveProvider` announces:
   // an override cannot be told from the default it replaces.
@@ -26,7 +26,7 @@ class WorkspaceSymbolProvider {
 
   // Precondition: called under the workspace read lock.
   [[nodiscard]] virtual lsp::WorkspaceSymbol resolveSymbol(
-      lsp::WorkspaceSymbol symbol, const CancellationToken& = {}) const {
+      lsp::WorkspaceSymbol symbol, const CancellationToken&) const {
     return symbol;
   }
 };

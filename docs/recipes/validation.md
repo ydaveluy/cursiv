@@ -53,28 +53,81 @@ void RecipeValidator::checkNoDuplicateUse(
 
 When the source does not write that member, the range stays as it was.
 
-`accept.warning`, `accept.information` and `accept.hint` work the same way.
-Each also accepts a `TextRange` instead of a node.
+Use `accept.error`, `accept.warning`, `accept.information` or `accept.hint`
+for a fixed severity. If the check chooses the severity at runtime, use
+`accept.diagnostic(node, severity, message)`. All five forms also accept
+a `TextRange` in place of the node.
+
+## Read and edit diagnostic details
+
+Keep using the builder to add a code, tags, related locations or JSON data.
+For a published `Diagnostic`, use `diagnostic.details.read()` to inspect
+`codeDescription`, `tags`, `relatedInformation` and `data`. Reading a plain
+diagnostic needs no allocation. A code action can look up a JSON field
+with `diagnostic.dataField("name")`, which returns a null pointer if the
+key is absent or the payload is not an object.
+
+Use `diagnostic.details.edit()` to change those fields. Each copy owns
+its details, so editing a copy leaves the original intact.
 
 ## Register it
 
-The scaffold's `register_validation_checks`, in the validator's `.cpp` file,
-lists the checks. Add yours to the list:
+In the validator's `.cpp` file, list the methods to run on the instance
+held by the language services. Each method takes a node, an acceptor
+and optionally a `const cursiv::CancellationToken&`.
 
 ```cpp title="src/core/recipe/validation/RecipeValidator.cpp"
-services.validationRegistry->registerChecks(
-    {cursiv::ValidationRegistry::makeValidationCheck<&V::checkNoDuplicateUse>(
-        *services.validator)});
+services.validationRegistry->registerChecks<&V::checkNoDuplicateUse>(
+    *services.validator);
 ```
 
-Keep the validator in `services.validator` so it stays available whenever a
-check runs. `makeValidationCheck` includes subclasses of the parameter type.
-Use `makeExactValidationCheck` for the exact type only.
+Pass multiple methods in order, as in
+`registry.registerChecks<&V::checkName, &V::checkBody>(validator)`.
+`registerChecks` includes subclasses of the parameter type.
+Use `registerExactChecks` for the exact type only. Keep the validator alive
+for as long as its checks can run.
 
 Checks registered this way belong to `cursiv::kFast`. For an expensive check,
 pass `&cursiv::kSlow` as the second argument of `registerChecks`. By default,
 editor updates run built-in diagnostics and fast checks. An explicit
-`documentBuilder->build(documents)` runs all categories.
+`documentBuilder->build(documents, token)` runs all categories.
+
+An extension can prepare a check with
+`cursiv::ValidationCheckRegistration::bind<&V::checkName>(validator)` or
+provide its own callback and target type. Both forms go through the
+registry's virtual `registerCheck` method. A null target matches every node.
+
+## Check a fact that depends on other files
+
+When only diagnostics depend on other files, let the language’s workspace
+service implement `DocumentUpdateListener`. Register it with the document
+builder and remove it when the service is destroyed. In `onUpdate`, identify
+the affected documents and call
+`resetToState(document, DocumentState::IndexedReferences)` on those already
+validated. The builder keeps their links and includes them in the current
+build. The [Requirements example](../../examples/requirements/src/core/requirements/TestCoverage.cpp)
+uses this for test coverage.
+
+For changes that affect linking, extend
+[`IndexManager::affectedDocuments`](../reference/services.md#document-lifecycle).
+
+## Skip a node or its children
+
+Override `nodeFilter` in a `DefaultDocumentValidator` subclass to select
+nodes for a validation pass. For example, this filter checks a recipe and
+skips the checks on its contents.
+
+```cpp
+NodeFilter nodeFilter(const cursiv::ValidationOptions&) const override {
+  return [](const cursiv::AstNode& node) -> cursiv::ValidateSingleNodeOptions {
+    return {.validateChildren = !cursiv::ast_cast<ast::Recipe>(&node)};
+  };
+}
+```
+
+Set `validateNode` to `false` to skip the node's own checks. An empty
+`NodeFilter` selects the whole tree without a filtering pass. The scheduler
+may call the filter concurrently and finishes filtering before checks start.
 
 ## What belongs here, and what does not
 

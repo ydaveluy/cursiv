@@ -23,7 +23,7 @@ class DefaultDocumentHighlightProvider : public DocumentHighlightProvider,
 
   [[nodiscard]] std::vector<lsp::DocumentHighlight> getDocumentHighlight(
       const Document& document, lsp::Position position,
-      const CancellationToken& token = {}) const override;
+      const CancellationToken& token) const override;
 
  protected:
   // The highlight of one site; a site naming several targets comes as its

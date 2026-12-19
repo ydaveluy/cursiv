@@ -7,8 +7,8 @@
 #include <span>
 #include <string_view>
 
-#include "cursiv/grammar/ElementId.hpp"
 #include "cursiv/ElementKind.hpp"
+#include "cursiv/grammar/ElementId.hpp"
 
 namespace cursiv::fuzzer::detail {
 

@@ -9,9 +9,9 @@
 #include <string_view>
 #include <vector>
 
+#include "cursiv/runtime/LanguageClient.hpp"
 #include "cursiv/validation/ValidationCategory.hpp"
 #include "cursiv/validation/ValidationRegistry.hpp"
-#include "cursiv/runtime/LanguageClient.hpp"
 
 namespace cursiv {
 

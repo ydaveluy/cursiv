@@ -10,18 +10,20 @@
 
 namespace cursiv {
 
-// Stable for comparisons and map keys: a local file is `file:///path`, a
-// leading drive letter is lowered with its colon escaped, and the scheme and
-// host are lower case.
+// One key with lower-case scheme, host and drive letter, and an escaped
+// drive colon. A decoded path starting with `//` without an authority
+// throws `std::invalid_argument`.
 [[nodiscard]] std::string normalizeUri(std::string_view uri);
 
 [[nodiscard]] bool isFileUri(std::string_view uri);
 
-// The local path a `file:` URI names, if it names one.
+// The local path a `file:` URI names, if it names one, as UTF-8 text: build a
+// `std::filesystem::path` from it as a `std::u8string_view`.
 [[nodiscard]] std::optional<std::string> fileUriToPath(std::string_view uri);
 
-// A relative path is taken against the working directory. An empty path names
-// no file: `std::invalid_argument`.
+// `path` is UTF-8 text, as `u8string()` gives it; a relative path is taken
+// against the working directory. An empty path names no file:
+// `std::invalid_argument`.
 [[nodiscard]] std::string pathToFileUri(std::string_view path);
 
 // Leading-dot form, lower-cased: `"Calc"` -> `".calc"`. Empty passes through.
@@ -41,13 +43,12 @@ namespace cursiv {
 
 // Whether `child` sits under `parent`: same scheme and authority, and the
 // path segment by segment, a trailing `/` not counting.
-[[nodiscard]] bool containsUri(std::string_view parent,
-                                std::string_view child);
+[[nodiscard]] bool containsUri(std::string_view parent, std::string_view child);
 
 // `to` expressed relative to `from`, which names a directory, `..` segments
 // included; the normalized absolute URI of `to` when the two are not in one
 // scheme and authority.
 [[nodiscard]] std::string relativeUri(std::string_view from,
-                                       std::string_view to);
+                                      std::string_view to);
 
 }  // namespace cursiv

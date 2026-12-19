@@ -3,12 +3,12 @@
 #include <string>
 #include <string_view>
 
-#include "ConformanceTest.hpp"
 #include "CaretOffers.hpp"
-#include "cursiv/parser/Parser.hpp"
-#include "cursiv/syntax-tree/ParseResult.hpp"
+#include "ConformanceTest.hpp"
 #include "cursiv/Check.hpp"
 #include "cursiv/ParseHelper.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/syntax-tree/ParseResult.hpp"
 #include "engines/shared/ConditionContractGrammar.hpp"
 
 namespace condition_contract_cases {
@@ -19,7 +19,7 @@ namespace condition_contract_cases {
 namespace {
 
 void reads(const cursiv::Parser& p, std::string_view text, bool want) {
-  const auto r = p.parse(text);
+  const auto r = p.parse(text, cursiv::kNoCancel);
   const bool got = r.accepted && r.diagnostics.empty() && r.value != nullptr;
   if (got != want) {
     std::printf("[%.*s]: wanted %s (accepted=%d diags=%zu value=%d)\n",
@@ -35,7 +35,7 @@ void reads(const cursiv::Parser& p, std::string_view text, bool want) {
 
 void reads_as(const cursiv::Parser& p, std::string_view text,
               std::string_view name) {
-  const auto r = p.parse(text);
+  const auto r = p.parse(text, cursiv::kNoCancel);
   const auto* holder = r.valueAs<tcondcontract::Holder>();
   const bool got = r.accepted && r.diagnostics.empty() && holder != nullptr &&
                    holder->name == name;
@@ -154,7 +154,7 @@ void run() {
   reads(p, "climbed - x + y", true);
   reads(p, "climbed - >", true);
   reads(p, "climbed ->", false);
-  const auto r = p.parse("abc");
+  const auto r = p.parse("abc", cursiv::kNoCancel);
   const auto* holder = r.valueAs<tcondcontract::Holder>();
   const bool got = r.accepted && r.diagnostics.empty() && holder != nullptr &&
                    holder->name == "abc";
@@ -213,49 +213,53 @@ void run() {
     std::string text = "doing:";
     for (int level = 0; level < 12; ++level) text += "do ";
     text += "a";
-    const auto r = p.parse(text);
+    const auto r = p.parse(text, cursiv::kNoCancel);
     CHECK(r.accepted && r.value != nullptr && !r.diagnostics.empty());
   }
   {
-    // More `do`s left open than a search follows are closed one token at a time.
+    // More `do`s left open than a search follows are closed one token at a
+    // time.
     std::string text = "doing:";
     for (int level = 0; level < 5000; ++level) text += "do ";
     text += 'a';
-    const auto r = p.parse(text);
+    const auto r = p.parse(text, cursiv::kNoCancel);
     CHECK(r.accepted && r.value != nullptr &&
-          std::ranges::none_of(r.diagnostics, [](const cursiv::ParseDiagnostic& d) {
-            return d.kind == cursiv::DiagnosticKind::Incomplete;
-          }));
+          std::ranges::none_of(
+              r.diagnostics, [](const cursiv::ParseDiagnostic& d) {
+                return d.kind == cursiv::DiagnosticKind::Incomplete;
+              }));
   }
   reads(p, "worded:local n = record {}", true);
   reads(p, "worded:local n = other {}", false);
   {
     // The word a test reads in a name is inserted at the end of the text.
-    const auto r = p.parse("worded:local n =");
+    const auto r = p.parse("worded:local n =", cursiv::kNoCancel);
     CHECK(r.accepted && r.value != nullptr && !r.diagnostics.empty());
   }
   reads(p, "listed:<a> * b * c </a>", true);
   reads(p, "listed:<a> * b <c> </a>", false);
   {
     // The `<` `/` an item's end looks for is inserted at the end of the text.
-    const auto r = p.parse("listed:<a> * b");
+    const auto r = p.parse("listed:<a> * b", cursiv::kNoCancel);
     CHECK(r.accepted && r.value != nullptr && !r.diagnostics.empty());
   }
   reads(p, "trailing:a:<x> is b:<y> is c:<z> ( )", true);
   reads(p, "trailing:b:<y> is a:<x> is", true);
   reads(p, "trailing:c:<z> (w)", false);
   reads(p, "stranded:a + b", true);
-  for (const std::string_view text : {"stranded:a + b!", "stranded:a + b # !"}) {
+  for (const std::string_view text :
+       {"stranded:a + b!", "stranded:a + b # !"}) {
     // No token ends the last operand: it is given up, and the text before it
     // keeps its tree.
-    const auto r = p.parse(text);
+    const auto r = p.parse(text, cursiv::kNoCancel);
     const auto* holder = r.valueAs<tcondcontract::Holder>();
-    CHECK(r.accepted && r.error == cursiv::AstBuildError::None && holder != nullptr &&
-          holder->sum != nullptr && holder->sum->right != nullptr &&
-          holder->sum->right->name == "b" &&
-          std::ranges::any_of(r.diagnostics, [](const cursiv::ParseDiagnostic& d) {
-            return d.kind == cursiv::DiagnosticKind::Incomplete;
-          }));
+    CHECK(r.accepted && r.error == cursiv::AstBuildError::None &&
+          holder != nullptr && holder->sum != nullptr &&
+          holder->sum->right != nullptr && holder->sum->right->name == "b" &&
+          std::ranges::any_of(
+              r.diagnostics, [](const cursiv::ParseDiagnostic& d) {
+                return d.kind == cursiv::DiagnosticKind::Incomplete;
+              }));
     cursiv::test::expectValidTree(p, text);
   }
 }

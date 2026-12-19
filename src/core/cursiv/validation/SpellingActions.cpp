@@ -136,9 +136,8 @@ std::vector<JsonValue::Array> detail::spelling_actions(
   };
   if (references == nullptr || document.language == nullptr ||
       spelt >= kSpelledSites ||
-      std::ranges::none_of(diagnostics, [&](const Diagnostic* d) {
-        return asked(*d);
-      }))
+      std::ranges::none_of(diagnostics,
+                           [&](const Diagnostic* d) { return asked(*d); }))
     return rows;
   // The asked diagnostics by span, so a site finds its own without a scan.
   std::vector<std::tuple<TextOffset, TextOffset, std::size_t>> wanted;
@@ -147,26 +146,24 @@ std::vector<JsonValue::Array> detail::spelling_actions(
       wanted.emplace_back(d.range.begin, d.range.end, i);
   std::ranges::sort(wanted);
   // The sites are spelt in the order the validator lists them.
-  references->visitUnresolved(
-      document.parseResult.cst(),
-      [&](RefState why, TextOffset begin, TextOffset end,
-          const ReferenceInfo& site) {
-        if (why != RefState::ErrorNotFound || begin == end ||
-            spelt >= kSpelledSites)
-          return;
-        bool here = false;
-        for (auto at = std::ranges::lower_bound(
-                 wanted, std::tuple{begin, end, std::size_t{0}});
-             at != wanted.end() && std::get<0>(*at) == begin &&
-             std::get<1>(*at) == end;
-             ++at)
-          if (const std::size_t i = std::get<2>(*at); rows[i].empty()) {
-            rows[i] = near_names(document, *document.language, site,
-                                 diagnostics[i]->range, token);
-            here = true;
-          }
-        if (here) ++spelt;
-      });
+  references->visitUnresolved([&](LinkingErrorKind why, TextOffset begin,
+                                  TextOffset end, const ReferenceInfo& site) {
+    if (why != LinkingErrorKind::NotFound || begin == end ||
+        spelt >= kSpelledSites)
+      return;
+    bool here = false;
+    for (auto at = std::ranges::lower_bound(
+             wanted, std::tuple{begin, end, std::size_t{0}});
+         at != wanted.end() && std::get<0>(*at) == begin &&
+         std::get<1>(*at) == end;
+         ++at)
+      if (const std::size_t i = std::get<2>(*at); rows[i].empty()) {
+        rows[i] = near_names(document, *document.language, site,
+                             diagnostics[i]->range, token);
+        here = true;
+      }
+    if (here) ++spelt;
+  });
   return rows;
 }
 

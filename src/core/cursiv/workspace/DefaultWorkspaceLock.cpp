@@ -36,8 +36,7 @@ DefaultWorkspaceLock::~DefaultWorkspaceLock() noexcept {
     // Everyone out: gated reads, immediate reads running beside a write, and
     // every entered write.
     _cv.wait(lock, [this]() {
-      return _inGate == 0 && _readers == 0 && _writersPending == 0 &&
-             !_writeHeld;
+      return _inGate == 0 && _ticketNext == _ticketServing;
     });
   }
 }
@@ -55,7 +54,6 @@ void DefaultWorkspaceLock::write(WriteAction action, WriteMode mode) {
   {
     std::scoped_lock lock(_m);
     ticket = _ticketNext++;
-    ++_writersPending;
     // A protected latest is not cancelled here but at the end of its
     // protection. Everything else keeps the low-latency model: the newest
     // write wins.
@@ -70,10 +68,8 @@ void DefaultWorkspaceLock::write(WriteAction action, WriteMode mode) {
   {
     std::unique_lock lock(_m);
     _cv.wait(lock, [this, ticket]() {
-      return _ticketServing == ticket && !_writeHeld && _readers == 0;
+      return _ticketServing == ticket && _readers == 0;
     });
-    _writeHeld = true;
-    _immediateReadsAllowed = false;
     _activeProtected = mode == WriteMode::Protected;
     _active = mine;
     // From here to the end of the action this thread's reads are the writer's
@@ -99,10 +95,7 @@ void DefaultWorkspaceLock::write(WriteAction action, WriteMode mode) {
     // A write that never allowed immediate reads ends its protection here,
     // so no mode outlives its action.
     if (!_immediateReadsAllowed) (void)endProtectionLocked();
-    _writeHeld = false;
     _immediateReadsAllowed = false;
-    _activeProtected = false;
-    --_writersPending;
     ++_ticketServing;
     _active = std::stop_source{std::nostopstate};
     _writerThread = {};
@@ -124,19 +117,14 @@ bool DefaultWorkspaceLock::read(ReadAction action,
       return true;
     }
     ++_inGate;
-    // Writers first: `_writersPending` counts waiting writes and the serving
-    // one. An `Immediate` read waits only for the serving write to allow it,
-    // and counts as a reader, so the next write drains it before any reset.
-    const bool proceed =
-        priority == ReadPriority::Immediate
-            ? _cv.wait(lock, token,
-                       [this]() {
-                         return _stopping || !_writeHeld ||
-                                _immediateReadsAllowed;
-                       })
-            : _cv.wait(lock, token, [this]() {
-                return _stopping || (!_writeHeld && _writersPending == 0);
-              });
+    // Normal reads wait for all tickets. Immediate reads wait only for
+    // the serving writer to open the gate.
+    const bool proceed = _cv.wait(lock, token, [this, priority] {
+      if (_stopping) return true;
+      if (priority == ReadPriority::Immediate)
+        return _writerThread == std::thread::id{} || _immediateReadsAllowed;
+      return _ticketNext == _ticketServing;
+    });
     if (!proceed || _stopping) {
       if (--_inGate == 0) _cv.notify_all();
       return false;
@@ -169,7 +157,7 @@ bool DefaultWorkspaceLock::read(ReadAction action,
 bool DefaultWorkspaceLock::endProtectionLocked() {
   if (!_activeProtected) return false;
   _activeProtected = false;
-  if (_writersPending > 1) return true;
+  if (_ticketNext - _ticketServing > 1) return true;
   _latestProtected = false;
   if (_latestCancelled) {
     _latestCancelled = false;
@@ -184,8 +172,8 @@ void DefaultWorkspaceLock::allowImmediateReads() {
     std::scoped_lock lock(_m);
     // Only the write itself may allow them: a caller from anywhere else would
     // let reads in beside a write it does not own.
-    if (_writerThread != std::this_thread::get_id() || !_writeHeld) return;
-    if (_immediateReadsAllowed) return;
+    if (_writerThread != std::this_thread::get_id() || _immediateReadsAllowed)
+      return;
     _immediateReadsAllowed = true;
     cancelSelf = endProtectionLocked();
     _cv.notify_all();
@@ -196,7 +184,7 @@ void DefaultWorkspaceLock::allowImmediateReads() {
 
 bool DefaultWorkspaceLock::immediateReadsAllowed() const {
   std::scoped_lock lock(_m);
-  return _writeHeld && _immediateReadsAllowed;
+  return _immediateReadsAllowed;
 }
 
 void DefaultWorkspaceLock::cancelWrite() {

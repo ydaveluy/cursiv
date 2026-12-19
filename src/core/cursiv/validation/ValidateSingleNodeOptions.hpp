@@ -11,6 +11,4 @@ struct ValidateSingleNodeOptions {
   bool validateChildren = true;
 };
 
-inline constexpr ValidateSingleNodeOptions kValidateEachNode{};
-
 }  // namespace cursiv

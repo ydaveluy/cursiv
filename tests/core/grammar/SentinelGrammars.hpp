@@ -25,8 +25,7 @@ struct Word : cursiv::GrammarSpec {
   struct LINE : terminal<lit<"//"> + many(cr<R"(^\r\n)">)> {};
   struct NAME : terminal<some(cr<"a-z">)> {};
   struct STR : terminal<lit<"\""> + many(cr<R"(^")">) + lit<"\"">> {};
-  struct Doc
-      : rule<create<ast::Node>((ref<NAME> + lit<";">) | ref<STR>)> {};
+  struct Doc : rule<create<ast::Node>((ref<NAME> + lit<";">) | ref<STR>)> {};
   using entry = Doc;
   using ignored = list<WS, BLOCK, LINE>;
 };

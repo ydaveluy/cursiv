@@ -20,7 +20,7 @@ using NodeCount = std::uint32_t;
 
 // The element of text a repair skipped: a recovered leaf read as nothing of
 // the grammar.
-inline constexpr std::uint32_t kSkippedElement = 0x1FFFFFFFu;
+inline constexpr std::uint32_t kSkippedElement = 0x0FFFFFFFu;
 
 // Sixteen bytes. `begin`/`end` are offsets and not pointers, `subtreeSize` is
 // the only structural word, and the element shares a word with the flags.
@@ -32,7 +32,9 @@ struct CstNode {
   NodeCount subtreeSize;
 
   // The element and its flags.
-  [[nodiscard]] constexpr std::uint32_t engine() const noexcept { return _engine; }
+  [[nodiscard]] constexpr std::uint32_t engine() const noexcept {
+    return _engine;
+  }
   // The element of the grammar the record was read as, a number its
   // language's tables give a meaning to, with whether it is hidden: trivia
   // stands past every element, so one comparison with a count of elements
@@ -42,7 +44,9 @@ struct CstNode {
   }
   // Whitespace and comments are kept: a formatter and the language server
   // need them.
-  [[nodiscard]] constexpr bool isHidden() const noexcept { return (_engine & kHiddenFlag) != 0; }
+  [[nodiscard]] constexpr bool isHidden() const noexcept {
+    return (_engine & kHiddenFlag) != 0;
+  }
   // A node the parse repaired to produce: an error span the recovery
   // skipped, or a parent whose body needed one. The tree stays navigable;
   // the flag says which parts to trust.
@@ -50,7 +54,8 @@ struct CstNode {
     return (_engine & kRecoveredFlag) != 0;
   }
 
-  // A repaired leaf can supply a conversion only when its terminal matched the source.
+  // A repaired leaf can supply a conversion only when its terminal matched the
+  // source.
   [[nodiscard]] constexpr bool hasMatchedText() const noexcept {
     return (_engine & (kRecoveredFlag | kMatchedRepair)) != kRecoveredFlag;
   }
@@ -70,12 +75,22 @@ struct CstNode {
   constexpr void setRecovered(bool value) noexcept {
     _engine = (_engine & ~kRecoveredFlag) | (value ? kRecoveredFlag : 0u);
   }
+  // Whether an AST node was built from this record: a walk over a node's
+  // records stops at the nodes inside it.
+  [[nodiscard]] constexpr bool holdsNode() const noexcept {
+    return (_engine & kNodeFlag) != 0;
+  }
+  constexpr void setHoldsNode(bool value) noexcept {
+    _engine = (_engine & ~kNodeFlag) | (value ? kNodeFlag : 0u);
+  }
 
  private:
   static constexpr std::uint32_t kHiddenFlag = std::uint32_t{1} << 30;
   static constexpr std::uint32_t kRecoveredFlag = std::uint32_t{1} << 31;
   static constexpr std::uint32_t kMatchedRepair = std::uint32_t{1} << 29;
-  static constexpr std::uint32_t kElementMask = ~(kRecoveredFlag | kMatchedRepair);
+  static constexpr std::uint32_t kNodeFlag = std::uint32_t{1} << 28;
+  static constexpr std::uint32_t kElementMask =
+      ~(kRecoveredFlag | kMatchedRepair | kNodeFlag);
 
   std::uint32_t _engine;
 };

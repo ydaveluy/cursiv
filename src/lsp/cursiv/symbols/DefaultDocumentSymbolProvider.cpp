@@ -10,16 +10,16 @@
 #include <vector>
 
 #include "cursiv/references/NameProvider.hpp"
+#include "cursiv/symbols/NamedNodes.hpp"
+#include "cursiv/symbols/NodeKindProvider.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/syntax-tree/CstNodeView.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
+#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/symbols/NamedNodes.hpp"
-#include "cursiv/symbols/NodeKindProvider.hpp"
-#include "cursiv/text/LspPosition.hpp"
 
 namespace cursiv {
 

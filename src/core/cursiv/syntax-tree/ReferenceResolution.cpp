@@ -1,5 +1,3 @@
-#include "cursiv/syntax-tree/AstNode.hpp"
-
 #include <atomic>
 #include <cassert>
 #include <condition_variable>
@@ -10,6 +8,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/DefaultDocumentReferences.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/macros.hpp"
@@ -24,66 +23,25 @@ static_assert(static_cast<unsigned>(RefState::ErrorThrown) < 0x80);
 // see `resolve_far`.
 constexpr unsigned kStretchBits = 15;
 
-// The lookup of a slow path: one answer goes to `target` and `which`, several
-// go to `items`.
-CURSIV_ALWAYS_INLINE inline RefState look_up(const RefResolver* resolver,
-                                             std::uint32_t handle,
-                                             AstNode** target,
-                                             std::uint8_t* which,
-                                             MultiRefItems* items) {
-  if (items != nullptr) return resolver->resolveAll(handle, *items);
-  const auto answer = resolver->resolve(handle);
-  *target = answer.target;
-  *which = answer.which;
-  return answer.state;
-}
-
-CURSIV_ALWAYS_INLINE inline void forget(AstNode** target, std::uint8_t* which,
-                                        MultiRefItems* items) noexcept {
-  if (items != nullptr) {
-    items->clear();
-  } else {
-    *target = nullptr;
-    *which = 0;
-  }
-}
-
-// What a slow path was called with, kept to make the same call again.
-struct Asked {
-  RefState* state;
-  const RefResolver* resolver;
-  std::uint32_t handle;
-  AstNode** target;
-  std::uint8_t* which;
-  MultiRefItems* items;
-
-  RefState again() const {
-    return items != nullptr
-               ? resolve_all_slow(*state, resolver, handle, *items)
-               : resolve_one_slow(*state, resolver, handle, *target, *which);
-  }
-};
-
-// A nested resolution given up for want of stack. It leaves as a cancelled one
-// does, and the resolution that drives its nest asks it again.
+// The driving resolution retries this reference on a fresh stretch of stack.
 struct PutOff final : OperationCancelled {
-  explicit PutOff(const Asked& asked) : asked(asked) {}
-  Asked asked;
+  explicit PutOff(const RefAccess& ref) : ref(ref) {}
+  const RefAccess& ref;
 };
 
 // What a driving resolution was handed back: `waiting` is asked again newest
 // first, and no reference in `refs` is put off a second time.
 struct PutOffs {
-  std::vector<Asked> waiting;
-  std::unordered_set<const void*> refs;
+  std::vector<const RefAccess*> waiting;
+  std::unordered_set<const RefState*> refs;
 
-  void take(const Asked& asked) {
-    refs.insert(asked.state);
-    waiting.push_back(asked);
+  void take(const RefAccess& ref) {
+    refs.insert(&ref.state);
+    waiting.push_back(&ref);
   }
   void ask() {
     while (!waiting.empty()) {
-      (void)waiting.back().again();
+      (void)waiting.back()->resolve();
       waiting.pop_back();
     }
   }
@@ -94,7 +52,7 @@ struct PutOffs {
 // them only while their owner waits.
 struct Frame {
   // The reference's state byte, unique per reference; null for a root.
-  const void* ref = nullptr;
+  const RefState* ref = nullptr;
   // The phase's token: a root's own, inherited by every resolution under it.
   const CancellationToken* cancelToken = &kNoCancel;
   Frame* prev = nullptr;
@@ -150,7 +108,7 @@ class Filed {
   Frame& _frame;
 };
 
-const Frame* resolving_frame(const Frame* chain, const void* ref) noexcept {
+const Frame* resolving_frame(const Frame* chain, const RefState* ref) noexcept {
   for (const Frame* f = chain; f != nullptr; f = f->prev)
     if (f->ref == ref) return f;
   return nullptr;
@@ -191,7 +149,7 @@ bool closes_cycle(Waits& shared, Wait& request) noexcept {
   return false;
 }
 
-RefState wait_for_reference(RefState& state) {
+CURSIV_COLD CURSIV_NOINLINE RefState wait_for_reference(RefState& state) {
   Frame* const chain = newest;
   if (const auto* mine = resolving_frame(chain, &state)) {
     mark_cycle(chain, mine);
@@ -257,9 +215,11 @@ void publish(RefState& state, RefState result) noexcept {
 
 // Computes under `frame` unless its phase is cancelled: the answer published,
 // or what leaves cleared and published.
-template <class Compute, class Clear>
-CURSIV_ALWAYS_INLINE inline RefState settle(RefState& state, const Frame& frame,
-                                            Compute compute, Clear clear) {
+template <class Compute>
+CURSIV_ALWAYS_INLINE inline RefState settle(const RefAccess& ref,
+                                            const Frame& frame,
+                                            Compute compute) {
+  auto& state = ref.state;
   try {
     throwIfCancelled(*frame.cancelToken);
     RefState result = compute();
@@ -268,11 +228,11 @@ CURSIV_ALWAYS_INLINE inline RefState settle(RefState& state, const Frame& frame,
     publish(state, result);
     return result;
   } catch (const OperationCancelled&) {
-    clear();
+    ref.clear();
     publish(state, RefState::Unresolved);
     throw;
   } catch (...) {
-    clear();
+    ref.clear();
     publish(state, frame.cycle.load(std::memory_order_relaxed)
                        ? RefState::ErrorCycle
                        : RefState::ErrorThrown);
@@ -284,43 +244,33 @@ CURSIV_ALWAYS_INLINE inline RefState settle(RefState& state, const Frame& frame,
 // one before it. The first of a nest drives: later ones are put off to it and
 // asked again from there, so a nest stays within about two stretches.
 CURSIV_COLD CURSIV_NOINLINE RefState resolve_far(Frame& frame,
-                                                 const Asked& asked) {
-  RefState& state = *asked.state;
-  const auto compute = [&] {
-    return look_up(asked.resolver, asked.handle, asked.target, asked.which,
-                   asked.items);
-  };
-  const auto clear = [&]() noexcept {
-    forget(asked.target, asked.which, asked.items);
-  };
+                                                 const RefAccess& ref) {
+  const auto compute = [&] { return ref.resolver->resolve(ref); };
   for (const Frame* f = frame.prev; f->ref != nullptr; f = f->prev) {
     if (f->putOffs == nullptr) continue;
     if (f->putOffs->refs.contains(frame.ref))
-      return settle(state, frame, compute, clear);
-    publish(state, RefState::Unresolved);
-    throw PutOff(asked);
+      return settle(ref, frame, compute);
+    publish(ref.state, RefState::Unresolved);
+    throw PutOff(ref);
   }
   PutOffs putOffs;
   frame.putOffs = &putOffs;
-  return settle(
-      state, frame,
-      [&] {
-        for (;;) {
-          try {
-            putOffs.ask();
-            return compute();
-          } catch (const PutOff& putOff) {
-            clear();
-            putOffs.take(putOff.asked);
-          }
-        }
-      },
-      clear);
+  return settle(ref, frame, [&] {
+    for (;;) {
+      try {
+        putOffs.ask();
+        return compute();
+      } catch (const PutOff& putOff) {
+        ref.clear();
+        putOffs.take(putOff.ref);
+      }
+    }
+  });
 }
 
-CURSIV_ALWAYS_INLINE inline RefState resolve_guarded(
-    RefState& state, const RefResolver* resolver, std::uint32_t handle,
-    AstNode** target, std::uint8_t* which, MultiRefItems* items) {
+}  // namespace
+
+RefState RefAccess::resolve_slow() const {
   const std::atomic_ref st(state);
   RefState current = RefState::Unresolved;
   while (!st.compare_exchange_strong(current, RefState::Resolving,
@@ -335,24 +285,8 @@ CURSIV_ALWAYS_INLINE inline RefState resolve_guarded(
         reinterpret_cast<std::uintptr_t>(frame.prev)) >>
        kStretchBits) != 0 &&
       frame.prev->ref != nullptr) [[unlikely]]
-    return resolve_far(frame, {&state, resolver, handle, target, which, items});
-  return settle(
-      state, frame,
-      [&] { return look_up(resolver, handle, target, which, items); },
-      [&]() noexcept { forget(target, which, items); });
-}
-
-}  // namespace
-
-RefState resolve_one_slow(RefState& state, const RefResolver* resolver,
-                          std::uint32_t handle, AstNode*& target,
-                          std::uint8_t& which) {
-  return resolve_guarded(state, resolver, handle, &target, &which, nullptr);
-}
-
-RefState resolve_all_slow(RefState& state, const RefResolver* resolver,
-                          std::uint32_t handle, MultiRefItems& out) {
-  return resolve_guarded(state, resolver, handle, nullptr, nullptr, &out);
+    return resolve_far(frame, *this);
+  return settle(*this, frame, [&] { return resolver->resolve(*this); });
 }
 
 }  // namespace cursiv::detail
@@ -366,11 +300,10 @@ void DefaultDocumentReferences::force(std::span<const detail::RefHandle> which,
   if (which.empty()) return;
   detail::Frame root{.cancelToken = &cancelToken};
   const detail::Filed filed(root);
-  const detail::RefOps* const ops = _f.refOps;
   for (const detail::RefHandle& h : which) {
     if (h.owner == nullptr) continue;
     try {
-      ops[h.field].force(*h.owner, h.index);
+      (void)_f.reference(h).resolve();
     } catch (const OperationCancelled&) {
       throw;
     } catch (...) {

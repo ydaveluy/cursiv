@@ -6,8 +6,8 @@
 
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/ServiceSlot.hpp"
-#include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
+#include "cursiv/utils/FunctionRef.hpp"
 
 namespace cursiv {
 

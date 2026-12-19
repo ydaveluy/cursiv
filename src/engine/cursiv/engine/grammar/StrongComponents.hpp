@@ -13,7 +13,8 @@ namespace cursiv::engine {
 // Visit each component after every component it depends on.
 template <class Visit>
 constexpr void strong_components(std::span<const std::uint32_t> starts,
-                                 std::span<const std::uint32_t> edges, Visit visit) {
+                                 std::span<const std::uint32_t> edges,
+                                 Visit visit) {
   constexpr auto none = ~std::uint32_t{};
   const std::size_t n = starts.empty() ? 0 : starts.size() - 1;
   std::vector<std::uint32_t> found(n, none), low(n, none);
@@ -44,7 +45,9 @@ constexpr void strong_components(std::span<const std::uint32_t> starts,
       if (!path.empty() && low[v] < low[path.back()]) low[path.back()] = low[v];
       if (low[v] != found[v]) continue;
       auto first = stack.size();
-      do { low[stack[--first]] = none; } while (stack[first] != v);
+      do {
+        low[stack[--first]] = none;
+      } while (stack[first] != v);
       visit(std::span<const std::uint32_t>(stack).subspan(first));
       stack.resize(first);
     }

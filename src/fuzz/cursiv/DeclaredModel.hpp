@@ -10,6 +10,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "cursiv/ElementKind.hpp"
+#include "cursiv/GrammarModel.hpp"
 #include "cursiv/grammar/ElementId.hpp"
 #include "cursiv/grammar/ExprShape.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
@@ -17,8 +19,6 @@
 #include "cursiv/grammar/expr.hpp"
 #include "cursiv/utils/TypeName.hpp"
 #include "cursiv/utils/typelist.hpp"
-#include "cursiv/ElementKind.hpp"
-#include "cursiv/GrammarModel.hpp"
 
 namespace cursiv::fuzzer::detail::model {
 
@@ -40,7 +40,8 @@ template <class E, class... Ks>
 struct refs<E, TypeList<Ks...>> : tl_cat<typename refs<Ks>::type...> {};
 // A region's configuration names rules: they are reachable through it.
 template <class... Is, class... Hs, class E>
-struct refs<cursiv::detail::Skip<TypeList<Is...>, TypeList<Hs...>, E>, TypeList<E>>
+struct refs<cursiv::detail::Skip<TypeList<Is...>, TypeList<Hs...>, E>,
+            TypeList<E>>
     : tl_cat<TypeList<Is...>, TypeList<Hs...>, typename refs<E>::type> {};
 template <class R>
 struct refs<cursiv::detail::Ref<R>, TypeList<>> {
@@ -57,7 +58,8 @@ struct guard_refs {
 template <class Gd>
 struct guard_refs<Gd, true> : refs<Gd> {};
 template <str S, bool CI, class Gd, bool Keyword>
-struct refs<cursiv::detail::Lit<S, CI, Gd, Keyword>, TypeList<>> : guard_refs<Gd> {};
+struct refs<cursiv::detail::Lit<S, CI, Gd, Keyword>, TypeList<>>
+    : guard_refs<Gd> {};
 
 // The primary an infix rule climbs over is reached by declaration, not by its
 // synthesised body.
@@ -111,78 +113,112 @@ inline constexpr ElementKind shape_kind = [] {
   return ElementKind{};
 }();
 template <str S, bool CI, class Gd, bool Keyword>
-inline constexpr ElementKind shape_kind<cursiv::detail::Lit<S, CI, Gd, Keyword>> = ElementKind::literal;
+inline constexpr ElementKind
+    shape_kind<cursiv::detail::Lit<S, CI, Gd, Keyword>> = ElementKind::literal;
 template <std::uint64_t M, bool N, str S>
-inline constexpr ElementKind shape_kind<cursiv::detail::CpSet<M, N, S>> = ElementKind::character_range;
+inline constexpr ElementKind shape_kind<cursiv::detail::CpSet<M, N, S>> =
+    ElementKind::character_range;
 template <>
-inline constexpr ElementKind shape_kind<cursiv::detail::Byte> = ElementKind::any_character;
+inline constexpr ElementKind shape_kind<cursiv::detail::Byte> =
+    ElementKind::any_character;
 template <>
-inline constexpr ElementKind shape_kind<cursiv::detail::AnyChar> = ElementKind::any_character;
+inline constexpr ElementKind shape_kind<cursiv::detail::AnyChar> =
+    ElementKind::any_character;
 template <class O, class Cl>
-inline constexpr ElementKind shape_kind<cursiv::detail::Through<O, Cl>> = ElementKind::through;
+inline constexpr ElementKind shape_kind<cursiv::detail::Through<O, Cl>> =
+    ElementKind::through;
 template <class... Es>
-inline constexpr ElementKind shape_kind<cursiv::detail::Seq<Es...>> = ElementKind::group;
+inline constexpr ElementKind shape_kind<cursiv::detail::Seq<Es...>> =
+    ElementKind::group;
 template <class... Es>
-inline constexpr ElementKind shape_kind<cursiv::detail::Choice<Es...>> = ElementKind::ordered_choice;
+inline constexpr ElementKind shape_kind<cursiv::detail::Choice<Es...>> =
+    ElementKind::ordered_choice;
 template <class... Es>
-inline constexpr ElementKind shape_kind<cursiv::detail::Unordered<Es...>> = ElementKind::unordered_group;
+inline constexpr ElementKind shape_kind<cursiv::detail::Unordered<Es...>> =
+    ElementKind::unordered_group;
 template <std::size_t Mn, std::size_t Mx, class E>
-inline constexpr ElementKind shape_kind<cursiv::detail::Repeat<Mn, Mx, E>> = ElementKind::repetition;
+inline constexpr ElementKind shape_kind<cursiv::detail::Repeat<Mn, Mx, E>> =
+    ElementKind::repetition;
 template <>
-inline constexpr ElementKind shape_kind<cursiv::detail::Eof> = ElementKind::not_predicate;
+inline constexpr ElementKind shape_kind<cursiv::detail::Eof> =
+    ElementKind::not_predicate;
 template <>
-inline constexpr ElementKind shape_kind<cursiv::detail::Indent> = ElementKind::layout;
+inline constexpr ElementKind shape_kind<cursiv::detail::Indent> =
+    ElementKind::layout;
 template <>
-inline constexpr ElementKind shape_kind<cursiv::detail::Dedent> = ElementKind::layout;
+inline constexpr ElementKind shape_kind<cursiv::detail::Dedent> =
+    ElementKind::layout;
 template <class E>
-inline constexpr ElementKind shape_kind<cursiv::detail::Not<E>> = ElementKind::not_predicate;
+inline constexpr ElementKind shape_kind<cursiv::detail::Not<E>> =
+    ElementKind::not_predicate;
 template <class E>
-inline constexpr ElementKind shape_kind<cursiv::detail::And<E>> = ElementKind::and_predicate;
+inline constexpr ElementKind shape_kind<cursiv::detail::And<E>> =
+    ElementKind::and_predicate;
 // Zero-width where a condition holds, which the walk cannot impose: an
 // assertion.
 template <class T, class C>
-inline constexpr ElementKind shape_kind<cursiv::detail::Implied<T, C>> = ElementKind::and_predicate;
+inline constexpr ElementKind shape_kind<cursiv::detail::Implied<T, C>> =
+    ElementKind::and_predicate;
 template <class E>
-inline constexpr ElementKind shape_kind<cursiv::detail::GapHas<E>> = ElementKind::and_predicate;
+inline constexpr ElementKind shape_kind<cursiv::detail::GapHas<E>> =
+    ElementKind::and_predicate;
 template <class E>
-inline constexpr ElementKind shape_kind<cursiv::detail::GapIs<E>> = ElementKind::and_predicate;
+inline constexpr ElementKind shape_kind<cursiv::detail::GapIs<E>> =
+    ElementKind::and_predicate;
 template <>
-inline constexpr ElementKind shape_kind<cursiv::detail::GapIs<cursiv::detail::Epsilon>> = ElementKind::empty_gap;
+inline constexpr ElementKind
+    shape_kind<cursiv::detail::GapIs<cursiv::detail::Epsilon>> =
+        ElementKind::empty_gap;
 template <auto P, class E>
-inline constexpr ElementKind shape_kind<cursiv::detail::Assign<P, E>> = ElementKind::assignment;
+inline constexpr ElementKind shape_kind<cursiv::detail::Assign<P, E>> =
+    ElementKind::assignment;
 template <auto P, class E>
-inline constexpr ElementKind shape_kind<cursiv::detail::Append<P, E>> = ElementKind::assignment;
+inline constexpr ElementKind shape_kind<cursiv::detail::Append<P, E>> =
+    ElementKind::assignment;
 template <auto P, class E>
-inline constexpr ElementKind shape_kind<cursiv::detail::Flag<P, E>> = ElementKind::flag;
+inline constexpr ElementKind shape_kind<cursiv::detail::Flag<P, E>> =
+    ElementKind::flag;
 template <class T, class E>
-inline constexpr ElementKind shape_kind<cursiv::detail::Create<T, E>> = ElementKind::create;
+inline constexpr ElementKind shape_kind<cursiv::detail::Create<T, E>> =
+    ElementKind::create;
 template <class T, auto P, class E>
-inline constexpr ElementKind shape_kind<cursiv::detail::Nest<T, P, E>> = ElementKind::nest;
+inline constexpr ElementKind shape_kind<cursiv::detail::Nest<T, P, E>> =
+    ElementKind::nest;
 template <class I, class H, class E>
-inline constexpr ElementKind shape_kind<cursiv::detail::Skip<I, H, E>> = ElementKind::skip_region;
+inline constexpr ElementKind shape_kind<cursiv::detail::Skip<I, H, E>> =
+    ElementKind::skip_region;
 
 template <class E>
 struct local;
 template <class E, class Children>
 struct local_children;
 template <class E, class... Ks>
-struct local_children<E, TypeList<Ks...>> : tl_cat<TypeList<E>, typename local<Ks>::type...> {};
+struct local_children<E, TypeList<Ks...>>
+    : tl_cat<TypeList<E>, typename local<Ks>::type...> {};
 
-// Each position precedes its children. A bounded scan occupies a single position.
+// Each position precedes its children. A bounded scan occupies a single
+// position.
 template <class E>
-struct local : local_children<E, cond_t<shape_kind<E> == ElementKind::through,
-                                        TypeList<>, typename ExprShape<E>::children>> {};
+struct local
+    : local_children<E, cond_t<shape_kind<E> == ElementKind::through,
+                               TypeList<>, typename ExprShape<E>::children>> {};
 template <class E>
 struct local<cursiv::detail::Trigger<E>> : local<E> {};
 template <class E, str T>
 struct local<cursiv::detail::Doc<E, T>> : local<E> {};
 template <>
-struct local<cursiv::detail::Epsilon> { using type = TypeList<>; };
+struct local<cursiv::detail::Epsilon> {
+  using type = TypeList<>;
+};
 template <class D>
-struct local<cursiv::detail::SuperT<D>> { using type = TypeList<>; };
+struct local<cursiv::detail::SuperT<D>> {
+  using type = TypeList<>;
+};
 // The named rule owns the position of a reference.
 template <class R>
-struct local<cursiv::detail::Ref<R>> { using type = TypeList<>; };
+struct local<cursiv::detail::Ref<R>> {
+  using type = TypeList<>;
+};
 
 // A terminal is one token and an infix rule builds its own shape: neither's
 // body is walked. The climb's operators are positions of their own, named
@@ -246,7 +282,8 @@ consteval ElementKind kind_of() {
     if constexpr (kIsTerminalRule<T>) {
       using Body = cursiv::detail::declared_body_t<T>;
       if constexpr (std::is_same_v<Body, cursiv::detail::Indent> ||
-                    std::is_same_v<Body, cursiv::detail::Dedent>) return ElementKind::layout;
+                    std::is_same_v<Body, cursiv::detail::Dedent>)
+        return ElementKind::layout;
       return ElementKind::terminal_rule;
     } else if constexpr (cursiv::detail::is_infix_rule<T>)
       return ElementKind::infix_rule;

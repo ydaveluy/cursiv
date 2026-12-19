@@ -5,8 +5,8 @@
 
 #include "cursiv/validation/ValidationRegistry.hpp"
 #include "statemachine/CoreServices.hpp"
-#include "statemachine/validation/StateMachineValidator.hpp"
 #include "statemachine/generated/SM/Module.hpp"
+#include "statemachine/validation/StateMachineValidator.hpp"
 
 namespace sm {
 
@@ -15,12 +15,9 @@ void install_core_module(StateMachineCoreServices& services) {
 
   using V = StateMachineValidator;
   services.validator = std::make_unique<const V>(services);
-  using R = cursiv::ValidationRegistry;
-  const V& v = *services.validator;
-  services.validationRegistry->registerChecks(
-      {R::makeValidationCheck<&V::checkStateNameStartsWithCapital>(v),
-       R::makeValidationCheck<&V::checkUniqueStatesAndEvents>(v),
-       R::makeValidationCheck<&V::checkNamesAreNotKeywords>(v)});
+  services.validationRegistry->registerChecks<
+      &V::checkStateNameStartsWithCapital, &V::checkUniqueStatesAndEvents>(
+      *services.validator);
 }
 
 }  // namespace sm

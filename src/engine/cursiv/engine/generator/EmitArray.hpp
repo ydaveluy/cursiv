@@ -37,7 +37,8 @@ inline std::string cpp_literal(std::string_view text) {
 // `filler`: no array holds nothing.
 template <class Values>
 void emit_array(std::string& out, std::string_view type, std::string_view name,
-                const Values& values, std::size_t perLine, std::string_view filler = "0") {
+                const Values& values, std::size_t perLine,
+                std::string_view filler = "0") {
   out += "constexpr ";
   out += type;
   out += " ";

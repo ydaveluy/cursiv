@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "cursiv/utils/UriUtils.hpp"
+#include "cursiv/utils/Utf8Path.hpp"
 #include "cursiv/workspace/FileSystemProvider.hpp"
 
 namespace cursiv {
@@ -24,7 +25,7 @@ std::filesystem::path local_path(std::string_view uri) {
   if (!path.has_value())
     throw FileSystemError("cursiv: '" + std::string(uri) +
                           "' names no local path");
-  return std::filesystem::path(*path);
+  return detail::utf8_path(*path);
 }
 
 struct FileCloser {
@@ -88,7 +89,7 @@ FileSystemNode LocalFileSystemProvider::stat(std::string_view uri) const {
                           "': " + ec.message());
   return {std::filesystem::is_regular_file(status),
           std::filesystem::is_directory(status),
-          pathToFileUri(path.string())};
+          pathToFileUri(detail::utf8_text(path.u8string()))};
 }
 
 // False for what is absent, a URI that names no local path included; it
@@ -97,7 +98,7 @@ bool LocalFileSystemProvider::exists(std::string_view uri) const {
   const auto path = fileUriToPath(uri);
   if (!path.has_value()) return false;
   std::error_code ec;
-  const bool there = std::filesystem::exists(std::filesystem::path(*path), ec);
+  const bool there = std::filesystem::exists(detail::utf8_path(*path), ec);
   if (ec)
     throw FileSystemError("cursiv: cannot tell whether '" + std::string(uri) +
                           "' exists: " + ec.message());
@@ -129,7 +130,8 @@ std::vector<FileSystemNode> LocalFileSystemProvider::readDirectory(
     if (kind) continue;
     const bool file = std::filesystem::is_regular_file(status);
     const bool directory = std::filesystem::is_directory(status);
-    nodes.emplace_back(file, directory, pathToFileUri(it->path().string()));
+    nodes.emplace_back(file, directory,
+                       pathToFileUri(detail::utf8_text(it->path().u8string())));
   }
   if (ec)
     throw FileSystemError("cursiv: cannot list '" + std::string(uri) +

@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -36,6 +37,7 @@
 #include "cursiv/observability/ObservabilitySink.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/references/DefaultLinker.hpp"
+#include "cursiv/references/DefaultNameProvider.hpp"
 #include "cursiv/references/DefaultScopeComputation.hpp"
 #include "cursiv/references/DefaultScopeProvider.hpp"
 #include "cursiv/references/Linker.hpp"
@@ -55,8 +57,8 @@
 #include "cursiv/validation/ValidationAcceptor.hpp"
 #include "cursiv/validation/ValidationCategory.hpp"
 #include "cursiv/validation/ValidationRegistry.hpp"
-#include "cursiv/workspace/AstNodeDescriptionProvider.hpp"
 #include "cursiv/workspace/AstNodeLocator.hpp"
+#include "cursiv/workspace/DefaultAstNodeDescriptionProvider.hpp"
 #include "cursiv/workspace/DefaultDocumentBuilder.hpp"
 #include "cursiv/workspace/DefaultDocumentFactory.hpp"
 #include "cursiv/workspace/DefaultDocuments.hpp"
@@ -74,6 +76,7 @@
 #include "cursiv/workspace/LocalSymbols.hpp"
 #include "cursiv/workspace/MemoryFileSystemProvider.hpp"
 #include "cursiv/workspace/ReferenceDescriptionProvider.hpp"
+#include "cursiv/workspace/ReferenceDescriptions.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
 #include "cursiv/workspace/WorkspaceFolder.hpp"
 #include "cursiv/workspace/WorkspaceLock.hpp"
@@ -106,10 +109,11 @@ struct World : support::CoreWorkspace {
   [[nodiscard]] std::shared_ptr<cursiv::Document> build(
       std::string text) const {
     const std::shared_ptr<cursiv::Document> document =
-        shared.documentFactory->fromString(std::move(text), "file:///l.ws");
+        shared.documentFactory->fromString(std::move(text), "file:///l.ws",
+                                           cursiv::kNoCancel);
     shared.documents->addDocument(document);
     cursiv::Document* const one[] = {document.get()};
-    shared.documentBuilder->build(one);
+    shared.documentBuilder->build(one, cursiv::kNoCancel);
     return document;
   }
 };
@@ -166,9 +170,8 @@ void an_unheld_node_refuses_to_have_a_path() {
   ws::ast::DataType orphan;
   orphan.parent = document->parseResult.value;  // claims a container...
   // ...which holds it nowhere.
-  CHECK(support::throws<std::invalid_argument>([&] {
-    (void)world.locator->getAstNodePath(orphan);
-  }));
+  CHECK(support::throws<std::invalid_argument>(
+      [&] { (void)world.locator->getAstNodePath(orphan); }));
 }
 
 }  // namespace
@@ -222,14 +225,13 @@ void a_default_workspace_build_uses_its_workers() {
         overlapped = false;
     }
   } together;
-  cursiv::Document* documents[] = {
-      world.add("file:///a.ws", "datatype A\n"),
-      world.add("file:///b.ws", "datatype B\n")};
+  cursiv::Document* documents[] = {world.add("file:///a.ws", "datatype A\n"),
+                                   world.add("file:///b.ws", "datatype B\n")};
   for (auto* document : documents)
     world.shared.documentBuilder->resetToState(*document,
                                                cursiv::DocumentState::Changed);
   world.shared.documentBuilder->addDocumentPhaseListener(together);
-  world.shared.documentBuilder->build(documents);
+  world.shared.documentBuilder->build(documents, cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentPhaseListener(together);
   CHECK(together.entered == 2);
   CHECK(together.overlapped);
@@ -237,7 +239,6 @@ void a_default_workspace_build_uses_its_workers() {
     CHECK(document->state.load() == cursiv::DocumentState::Validated);
 }
 
-#if !defined(__wasi__) || defined(_REENTRANT)
 void exported_symbols_are_collected_in_parallel() {
   struct Together final : cursiv::DefaultScopeComputation {
     using DefaultScopeComputation::DefaultScopeComputation;
@@ -263,26 +264,26 @@ void exported_symbols_are_collected_in_parallel() {
     language.scopeComputation = std::move(scopes);
   });
   world.shared.taskScheduler = std::make_unique<cursiv::TaskScheduler>(2);
-  cursiv::Document* documents[] = {
-      world.add("file:///b.ws", "datatype B"),
-      world.add("file:///a.ws", "datatype A")};
-  world.shared.documentBuilder->build(documents);
+  cursiv::Document* documents[] = {world.add("file:///b.ws", "datatype B"),
+                                   world.add("file:///a.ws", "datatype A")};
+  world.shared.documentBuilder->build(documents, cursiv::kNoCancel);
   CHECK(observed->calls == 2);
   CHECK(observed->entered.try_wait());
   CHECK(observed->overlapped);
 }
-#endif
 
 void exports_keep_uri_order(bool interrupt) {
   std::stop_source cancellation;
   World world;
-  world.shared.taskScheduler = std::make_unique<cursiv::TaskScheduler>(2);
+  if (support::kHasThreads)
+    world.shared.taskScheduler = std::make_unique<cursiv::TaskScheduler>(2);
   struct Indexed final : cursiv::DocumentPhaseListener {
     std::mutex mutex;
     std::vector<cursiv::DocumentId> order;
     std::stop_source* cancellation;
     explicit Indexed(std::stop_source* stop) : cancellation(stop) {}
-    void onDocumentPhase(cursiv::Document& document, cursiv::DocumentState state,
+    void onDocumentPhase(cursiv::Document& document,
+                         cursiv::DocumentState state,
                          const cursiv::CancellationToken&) override {
       if (state != cursiv::DocumentState::IndexedContent) return;
       const std::lock_guard lock(mutex);
@@ -299,19 +300,19 @@ void exports_keep_uri_order(bool interrupt) {
   world.shared.documentBuilder->addDocumentPhaseListener(indexed);
   bool cancelled = false;
   try {
-    world.shared.documentBuilder->build(documents, {}, cancellation.get_token());
+    world.shared.documentBuilder->build(documents, cancellation.get_token());
   } catch (const cursiv::OperationCancelled&) {
     cancelled = true;
   }
   CHECK(cancelled == interrupt);
-  if (cancelled) world.shared.documentBuilder->build(documents);
+  if (cancelled)
+    world.shared.documentBuilder->build(documents, cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentPhaseListener(indexed);
   auto expected = std::vector{first->id, second->id, use->id};
   std::ranges::sort(expected);
   std::ranges::sort(indexed.order);
   CHECK(indexed.order == expected);
-  const auto* winner = world.shared.indexManager->findByName(
-      "Same", true, {}, *first->language->astReflection);
+  const auto* winner = world.shared.indexManager->findByName({"Same", true});
   CHECK(winner != nullptr);
   CHECK(winner != nullptr && winner->documentId == first->id);
   CHECK(!use->hasLinkingErrors());
@@ -332,7 +333,7 @@ void a_build_drops_a_resolution_no_index_protects() {
   cursiv::Document* use =
       world.add("file:///use.ws", "entity Uses { f : Same }");
   cursiv::Document* both[] = {second, use};
-  world.shared.documentBuilder->build(both);
+  world.shared.documentBuilder->build(both, cursiv::kNoCancel);
   world.shared.documentBuilder->resetToState(
       *use, cursiv::DocumentState::ComputedScopes);
   const auto target_of = [&] {
@@ -344,24 +345,25 @@ void a_build_drops_a_resolution_no_index_protects() {
   CHECK(target_of() == second);
   cursiv::Document* first = world.add("file:///first.ws", "datatype Same");
   cursiv::Document* added[] = {first};
-  world.shared.documentBuilder->build(added);
+  world.shared.documentBuilder->build(added, cursiv::kNoCancel);
   CHECK(target_of() == first);
 }
 
+struct Affected final : cursiv::DefaultIndexManager {
+  using DefaultIndexManager::DefaultIndexManager;
+  mutable unsigned calls = 0;
+  cursiv::DocumentId forced = cursiv::kNoDocument;
+  std::unordered_set<cursiv::DocumentId> affectedDocuments(
+      const std::unordered_set<cursiv::DocumentId>& changed) const override {
+    ++calls;
+    auto result = DefaultIndexManager::affectedDocuments(changed);
+    if (forced != cursiv::kNoDocument) result.insert(forced);
+    return result;
+  }
+};
+
 void an_update_honors_an_overridden_affected_check() {
   World world;
-  struct Affected final : cursiv::DefaultIndexManager {
-    using DefaultIndexManager::DefaultIndexManager;
-    mutable std::atomic<unsigned> calls{0};
-    cursiv::DocumentId forced = cursiv::kNoDocument;
-    bool isAffected(const cursiv::Document& document,
-                    const std::unordered_set<cursiv::DocumentId>& changed)
-        const override {
-      ++calls;
-      return document.id == forced ||
-             DefaultIndexManager::isAffected(document, changed);
-    }
-  };
   auto index = std::make_unique<Affected>(world.shared);
   Affected* observed = index.get();
   world.shared.indexManager = std::move(index);
@@ -371,13 +373,14 @@ void an_update_honors_an_overridden_affected_check() {
   cursiv::Document* unrelated =
       world.add("file:///unrelated.ws", "datatype Other");
   cursiv::Document* documents[] = {target, dependent, unrelated};
-  world.shared.documentBuilder->build(documents);
+  world.shared.documentBuilder->build(documents, cursiv::kNoCancel);
   observed->forced = unrelated->id;
   observed->calls = 0;
   struct Relinked final : cursiv::DocumentPhaseListener {
     cursiv::DocumentId forced = cursiv::kNoDocument;
     std::atomic<unsigned> calls{0};
-    void onDocumentPhase(cursiv::Document& document, cursiv::DocumentState state,
+    void onDocumentPhase(cursiv::Document& document,
+                         cursiv::DocumentState state,
                          const cursiv::CancellationToken&) override {
       if (document.id == forced && state == cursiv::DocumentState::Linked)
         ++calls;
@@ -386,45 +389,50 @@ void an_update_honors_an_overridden_affected_check() {
   relinked.forced = unrelated->id;
   world.shared.documentBuilder->addDocumentPhaseListener(relinked);
   const std::string_view changed[] = {target->uri};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentPhaseListener(relinked);
   CHECK(observed->calls >= 1);
   CHECK(relinked.calls == 1);
   CHECK(!dependent->hasLinkingErrors());
-  const std::unordered_set<cursiv::DocumentId> moved = {dependent->id, target->id};
-  CHECK(world.shared.indexManager->isAffected(*dependent, moved));
+  const std::unordered_set<cursiv::DocumentId> moved = {dependent->id,
+                                                        target->id};
+  const auto affected = world.shared.indexManager->affectedDocuments(moved);
+  CHECK(affected.contains(dependent->id));
+  CHECK(affected.contains(unrelated->id));
 }
 
-// Among the documents that read nothing from the change, an update links again
-// those `shouldRelink` names, and those alone.
+// The index can replace the default retries without losing dependants.
 void an_update_honors_an_overridden_relink_check() {
-  struct Relinking final : cursiv::DefaultDocumentBuilder {
-    using DefaultDocumentBuilder::DefaultDocumentBuilder;
+  struct Relinking final : cursiv::DefaultIndexManager {
+    using DefaultIndexManager::DefaultIndexManager;
     cursiv::DocumentId forced = cursiv::kNoDocument;
-    bool shouldRelink(
-        const cursiv::Document& document,
-        const std::unordered_set<cursiv::DocumentId>&) const override {
-      return document.id == forced;
+    void collectUnresolved(
+        const std::unordered_set<cursiv::DocumentId>& changed,
+        std::unordered_set<cursiv::DocumentId>& retries) const override {
+      if (!changed.empty()) retries = {forced};
     }
   };
   World world;
-  auto builder = std::make_unique<Relinking>(world.shared);
-  Relinking* const relinking = builder.get();
-  world.shared.documentBuilder = std::move(builder);
-  cursiv::Document* const target = world.add("file:///target.ws", "datatype Type");
+  auto index = std::make_unique<Relinking>(world.shared);
+  Relinking* const relinking = index.get();
+  world.shared.indexManager = std::move(index);
+  cursiv::Document* const target =
+      world.add("file:///target.ws", "datatype Type");
   cursiv::Document* const broken =
       world.add("file:///broken.ws", "entity B { f : Missing }");
   cursiv::Document* const forced =
       world.add("file:///forced.ws", "datatype Other");
-  cursiv::Document* documents[] = {target, broken, forced};
-  world.shared.documentBuilder->build(documents);
+  auto* dependent = world.add("file:///dependent.ws", "entity E { f : Type }");
+  cursiv::Document* documents[] = {target, broken, forced, dependent};
+  world.shared.documentBuilder->build(documents, cursiv::kNoCancel);
   CHECK(broken->hasLinkingErrors());
   relinking->forced = forced->id;
 
   struct Linked final : cursiv::DocumentPhaseListener {
     std::mutex mutex;
     std::map<cursiv::DocumentId, int> count;
-    void onDocumentPhase(cursiv::Document& document, cursiv::DocumentState state,
+    void onDocumentPhase(cursiv::Document& document,
+                         cursiv::DocumentState state,
                          const cursiv::CancellationToken&) override {
       const std::scoped_lock lock(mutex);
       if (state == cursiv::DocumentState::Linked) ++count[document.id];
@@ -432,8 +440,9 @@ void an_update_honors_an_overridden_relink_check() {
   } linked;
   world.shared.documentBuilder->addDocumentPhaseListener(linked);
   const std::string_view changed[] = {target->uri};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentPhaseListener(linked);
+  CHECK(linked.count[dependent->id] == 1);
   CHECK(linked.count[forced->id] == 1);
   CHECK(linked.count[broken->id] == 0);
 }
@@ -443,20 +452,11 @@ void an_update_honors_an_overridden_relink_check() {
 // would grow its memory with each edit of what it depends on.
 void a_relinked_document_keeps_its_scopes() {
   World world;
-  struct Affected final : cursiv::DefaultIndexManager {
-    using DefaultIndexManager::DefaultIndexManager;
-    cursiv::DocumentId forced = cursiv::kNoDocument;
-    bool isAffected(const cursiv::Document& document,
-                    const std::unordered_set<cursiv::DocumentId>& changed)
-        const override {
-      return document.id == forced ||
-             DefaultIndexManager::isAffected(document, changed);
-    }
-  };
   auto index = std::make_unique<Affected>(world.shared);
   Affected* const observed = index.get();
   world.shared.indexManager = std::move(index);
-  cursiv::Document* const target = world.add("file:///target.ws", "datatype Type");
+  cursiv::Document* const target =
+      world.add("file:///target.ws", "datatype Type");
   cursiv::Document* const dependent =
       world.add("file:///dependent.ws", "entity D { f : Type }");
   cursiv::Document* const broken =
@@ -464,7 +464,7 @@ void a_relinked_document_keeps_its_scopes() {
   cursiv::Document* const forced =
       world.add("file:///forced.ws", "datatype Other");
   cursiv::Document* documents[] = {target, dependent, broken, forced};
-  world.shared.documentBuilder->build(documents);
+  world.shared.documentBuilder->build(documents, cursiv::kNoCancel);
   CHECK(!dependent->hasLinkingErrors());
   CHECK(broken->hasLinkingErrors());
   observed->forced = forced->id;
@@ -472,7 +472,8 @@ void a_relinked_document_keeps_its_scopes() {
   struct Phases final : cursiv::DocumentPhaseListener {
     std::mutex mutex;
     std::map<std::pair<cursiv::DocumentId, cursiv::DocumentState>, int> count;
-    void onDocumentPhase(cursiv::Document& document, cursiv::DocumentState state,
+    void onDocumentPhase(cursiv::Document& document,
+                         cursiv::DocumentState state,
                          const cursiv::CancellationToken&) override {
       const std::scoped_lock lock(mutex);
       ++count[{document.id, state}];
@@ -480,7 +481,7 @@ void a_relinked_document_keeps_its_scopes() {
   } phases;
   world.shared.documentBuilder->addDocumentPhaseListener(phases);
   const std::string_view changed[] = {target->uri};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentPhaseListener(phases);
 
   for (const cursiv::Document* const kept : {dependent, broken, forced}) {
@@ -521,7 +522,7 @@ void factory_then_build_parses_once() {
   CHECK(document->state.load() == cursiv::DocumentState::Parsed);
   const cursiv::AstNode* const root = document->parseResult.value;
   cursiv::Document* const set[] = {document};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   CHECK(counter->calls.load() == 1);
   CHECK(document->parseResult.value == root);
   CHECK(document->state.load() == cursiv::DocumentState::Validated);
@@ -535,7 +536,8 @@ struct FollowingScope final : cursiv::DefaultScopeProvider {
   std::latch* entered = nullptr;
   std::latch* release = nullptr;
   const cursiv::AstNodeDescription* getScopeEntry(
-      const cursiv::ReferenceInfo& context, std::string_view name) const override {
+      const cursiv::ReferenceInfo& context,
+      std::string_view name) const override {
     if (name == "C" && entered != nullptr) {
       entered->count_down();
       release->wait();
@@ -569,12 +571,12 @@ void concurrent_linking_waits_for_a_candidates_own_reference() {
       b->parseResult.valueAs<ws::ast::Workspace>()->elements[0]);
   cursiv::Document* documents[] = {a, b};
   auto build = std::async(std::launch::async, [&] {
-    world.shared.documentBuilder->build(documents);
+    world.shared.documentBuilder->build(documents, cursiv::kNoCancel);
   });
   entered.wait();
   const auto deadline = std::chrono::steady_clock::now() + 2s;
   const std::atomic_ref<cursiv::RefState> state(
-      cursiv::detail::RefAccess::state(bb->superType));
+      cursiv::detail::RefAccess::of(bb->superType).state);
   while (state.load() != cursiv::detail::kRefObserved &&
          std::chrono::steady_clock::now() < deadline)
     std::this_thread::yield();
@@ -608,13 +610,13 @@ void references_to_a_later_document_can_resolve_lazily() {
     CHECK(aa->superType.get() == bb);
     CHECK(bb->superType.get() != nullptr);
   };
-  world.shared.documentBuilder->build(documents);
+  world.shared.documentBuilder->build(documents, cursiv::kNoCancel);
   check();
   // Also cover a resumed build: its retained scopes are not computed again.
   for (auto* d : documents)
     world.shared.documentBuilder->resetToState(
         *d, cursiv::DocumentState::ComputedScopes);
-  world.shared.documentBuilder->build(documents);
+  world.shared.documentBuilder->build(documents, cursiv::kNoCancel);
   check();
 }
 
@@ -630,8 +632,9 @@ struct HuntingScopes final : cursiv::DefaultScopeComputation {
          document.parseResult.valueAs<ws::ast::Workspace>()->elements)
       if (const auto* entity = cursiv::ast_cast<ws::ast::Entity>(element))
         if (const auto* found = services.shared().indexManager->findByName(
-                entity->superType.refText, true, {}, *services.astReflection))
-          if (const auto* parent = cursiv::ast_cast<ws::ast::Entity>(found->node))
+                {entity->superType.refText, true}))
+          if (const auto* parent =
+                  cursiv::ast_cast<ws::ast::Entity>(found->node))
             for (int k = 0; k < 8; ++k) {
               (void)parent->superType.resolve();
               std::this_thread::yield();
@@ -651,7 +654,8 @@ void a_reference_read_while_scoping_is_read_again() {
     World world([](cursiv::CoreServices& language) {
       language.scopeComputation = std::make_unique<HuntingScopes>(language);
     });
-    world.shared.taskScheduler = std::make_unique<cursiv::TaskScheduler>(4);
+    if (support::kHasThreads)
+      world.shared.taskScheduler = std::make_unique<cursiv::TaskScheduler>(4);
     std::vector<cursiv::Document*> chain;
     for (int i = 0; i < kChain; ++i)
       chain.push_back(world.add(
@@ -659,7 +663,7 @@ void a_reference_read_while_scoping_is_read_again() {
           "entity E" + std::to_string(i) +
               (i + 1 < kChain ? " extends E" + std::to_string(i + 1) : "") +
               " { }\n"));
-    world.shared.documentBuilder->build(chain);
+    world.shared.documentBuilder->build(chain, cursiv::kNoCancel);
     int kept = 0;
     for (int i = 0; i + 1 < kChain; ++i)
       if (cursiv::ast_cast<ws::ast::Entity>(
@@ -677,7 +681,7 @@ void a_build_runs_every_phase() {
       world.add("file:///a.ws", "datatype String\nentity E { f : String }\n");
   cursiv::Document* const set[] = {document};
 
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   CHECK(document->state.load() == cursiv::DocumentState::Validated);
   CHECK(!document->localSymbols.empty());
 
@@ -707,10 +711,11 @@ void the_states_are_reported_in_order() {
 
   PhaseLog received;
   world.shared.documentBuilder->addBuildPhaseListener(received);
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   world.shared.documentBuilder->removeBuildPhaseListener(received);
 
-  // Exports follow parsing, then scopes, linking, reference indexing and checks.
+  // Exports follow parsing, then scopes, linking, reference indexing and
+  // checks.
   CHECK(received.states.size() == 6);
   CHECK(received.states[0] == cursiv::DocumentState::Parsed);
   CHECK(received.states[1] == cursiv::DocumentState::IndexedContent);
@@ -729,7 +734,7 @@ void what_does_not_resolve_is_said() {
   cursiv::Document* const document =
       world.add("file:///a.ws", "datatype String\nentity E { f : Absent }\n");
   cursiv::Document* const set[] = {document};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
 
   CHECK(document->diagnostics.size() == 1);
   const cursiv::Diagnostic& d = document->diagnostics.front();
@@ -744,13 +749,8 @@ void what_does_not_resolve_is_said() {
   // written text so a quick fix needs no English parsed back out.
   CHECK(!d.code.has_value());
   CHECK(cursiv::dataCode(d) == cursiv::kLinkingError);
-  CHECK(d.data.has_value() && d.data->isObject());
-  if (d.data.has_value() && d.data->isObject()) {
-    const auto at = d.data->object().find(cursiv::kLinkingRefText);
-    CHECK(at != d.data->object().end());
-    if (at != d.data->object().end())
-      CHECK(at->second.isString() && at->second.string() == "Absent");
-  }
+  const auto* text = d.dataField(cursiv::kLinkingRefText);
+  CHECK(text && text->isString() && text->string() == "Absent");
 }
 
 // Going back down takes what was derived with it.
@@ -759,7 +759,7 @@ void a_reset_forgets_what_was_derived() {
   cursiv::Document* const a =
       world.add("file:///a.ws", "datatype String\nentity E { f : String }\n");
   cursiv::Document* const set[] = {a};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   CHECK(!a->localSymbols.empty());
 
   world.shared.documentBuilder->resetToState(*a,
@@ -775,18 +775,111 @@ void a_reset_forgets_what_was_derived() {
   CHECK(exported == 0);
 }
 
+struct CancelAfter final : cursiv::BuildPhaseListener {
+  explicit CancelAfter(cursiv::DocumentState phase) : after(phase) {}
+  cursiv::DocumentState after;
+  cursiv::CancellationTokenSource source;
+  void onBuildPhase(cursiv::DocumentState state,
+                    std::span<cursiv::Document* const>,
+                    const cursiv::CancellationToken&) override {
+    if (state == after) source.request_stop();
+  }
+};
+
+void building_an_edited_target_reindexes_its_users() {
+  World world;
+  const auto docs = world.built(
+      {{"file:///a.ws", "datatype T"}, {"file:///b.ws", "entity E { f : T }"}});
+  const auto revision = docs[1]->buildRevision;
+  auto& target = *docs[0];
+  target.isOpen = true;
+  cursiv::Document* const changed[] = {&target};
+  auto& builder = *world.shared.documentBuilder;
+  const auto edit = [&](std::string text, int version) {
+    const cursiv::TextDocumentContentChangeEvent edits[] = {
+        {std::nullopt, std::move(text)}};
+    CHECK(world.shared.documentFactory->updateTextDocument(target, edits,
+                                                           version));
+  };
+  edit("datatype T\n", 2);
+  builder.build(changed, cursiv::kNoCancel, {false, {}});
+  CHECK(target.state == cursiv::DocumentState::IndexedReferences);
+  CHECK(docs[1]->state == cursiv::DocumentState::Validated);
+  CHECK(docs[1]->diagnostics.empty());
+  const auto* model = target.parseResult.valueAs<ws::ast::Workspace>();
+  std::size_t uses = 0;
+  (void)world.shared.indexManager->visitReferences(
+      target.id, model->elements[0]->cstNodeId, [&](const auto&) {
+        ++uses;
+        return true;
+      });
+  CHECK(uses == 1);
+
+  edit("datatype Z", 3);
+  CancelAfter cut(cursiv::DocumentState::IndexedContent);
+  builder.addBuildPhaseListener(cut);
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { builder.build(changed, cut.source.get_token()); }));
+  builder.removeBuildPhaseListener(cut);
+  CHECK(target.state == cursiv::DocumentState::IndexedContent);
+  builder.build(changed, cursiv::kNoCancel);
+  CHECK(docs[1]->buildRevision == revision);
+  CHECK(docs[1]->state == cursiv::DocumentState::Validated);
+  CHECK(docs[1]->hasLinkingErrors());
+  CHECK(docs[1]->diagnostics.size() == 1);
+}
+
+void a_targeted_build_waits_for_an_unindexed_target() {
+  using enum cursiv::DocumentState;
+  World world;
+  const auto docs = world.built({{"file:///a.ws", "datatype T"},
+                                 {"file:///b.ws", "entity E { f : T }"},
+                                 {"file:///c.ws", "datatype C"}});
+  auto& builder = *world.shared.documentBuilder;
+  cursiv::CancellationTokenSource cut;
+  cut.request_stop();
+  const std::string_view changed[] = {docs[0]->uri};
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { builder.update(changed, {}, cut.get_token()); }));
+  CHECK(docs[0]->state == Changed);
+  CHECK(docs[1]->state == ComputedScopes);
+
+  const auto buildOther = [&](cursiv::DocumentState targetState) {
+    builder.build({&docs[2], 1}, cursiv::kNoCancel);
+    CHECK(docs[0]->state == targetState);
+    CHECK(docs[1]->state == ComputedScopes);
+    CHECK(docs[1]->diagnostics.empty());
+  };
+  buildOther(Changed);
+  world.shared.documentFactory->update(*docs[0], cursiv::kNoCancel);
+  buildOther(Parsed);
+
+  builder.update({}, {}, cursiv::kNoCancel);
+  CHECK(docs[0]->state == Validated);
+  CHECK(docs[1]->state == Validated);
+  CHECK(docs[1]->diagnostics.empty());
+
+  auto* failed = world.add("file:///failed.ws", "datatype Broken");
+  failed->reportBuildFailure("exports");
+  builder.resetToState(*docs[1], ComputedScopes);
+  builder.build({&docs[2], 1}, cursiv::kNoCancel);
+  CHECK(failed->state == Parsed && failed->buildFailed);
+  CHECK(docs[1]->state == Validated);
+  CHECK(docs[1]->diagnostics.empty());
+}
+
 // A change rebuilds what aimed at it, and leaves the rest alone.
 void an_update_rebuilds_what_aimed_at_the_change() {
   const World world;
   cursiv::Document* const a = world.add("file:///a.ws", "datatype String\n");
   cursiv::Document* const b = world.add("file:///b.ws", "datatype Other\n");
   cursiv::Document* const set[] = {a, b};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
 
   PhaseLog received;
   world.shared.documentBuilder->addBuildPhaseListener(received);
   const std::string_view changed[] = {"file:///a.ws"};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   world.shared.documentBuilder->removeBuildPhaseListener(received);
 
   // Only `a` went back down: `b` names nothing of it.
@@ -803,19 +896,19 @@ void a_document_made_again_is_validated_again() {
   cursiv::Documents& store = *world.shared.documents;
   cursiv::DocumentBuilder& builder = *world.shared.documentBuilder;
   {
-    const std::shared_ptr<cursiv::Document> first =
-        store.createDocument("file:///again.ws", "datatype A\n");
+    const std::shared_ptr<cursiv::Document> first = store.createDocument(
+        "file:///again.ws", "datatype A\n", cursiv::kNoCancel);
     cursiv::Document* const set[] = {first.get()};
-    builder.build(set);
+    builder.build(set, cursiv::kNoCancel);
     CHECK(first->state.load() == cursiv::DocumentState::Validated &&
           first->diagnostics.empty());
     (void)world.shared.indexManager->remove(first->id);
     (void)store.deleteDocument(first->id);
   }
   const std::shared_ptr<cursiv::Document> again =
-      store.createDocument("file:///again.ws", "datatype\n");
+      store.createDocument("file:///again.ws", "datatype\n", cursiv::kNoCancel);
   cursiv::Document* const set[] = {again.get()};
-  builder.build(set);
+  builder.build(set, cursiv::kNoCancel);
   CHECK(again->state.load() == cursiv::DocumentState::Validated);
   CHECK(!again->diagnostics.empty());
 }
@@ -828,7 +921,7 @@ void an_update_clears_the_incoming_edge_before_deleting_its_target() {
   cursiv::Document* const b =
       world.add("file:///b.ws", "entity E { f : Shared }\n");
   cursiv::Document* const set[] = {a, b};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   CHECK(!b->hasLinkingErrors());
 
   const cursiv::AstNodeDescription* shared = nullptr;
@@ -849,7 +942,7 @@ void an_update_clears_the_incoming_edge_before_deleting_its_target() {
   CHECK(!unreferenced());
 
   const std::string_view deleted[] = {"file:///a.ws"};
-  world.shared.documentBuilder->update({}, deleted);
+  world.shared.documentBuilder->update({}, deleted, cursiv::kNoCancel);
 
   CHECK(world.shared.documents->getDocument("file:///a.ws") == nullptr);
   CHECK(unreferenced());
@@ -864,16 +957,17 @@ void a_relinked_document_takes_the_updates_request() {
   cursiv::Document* const a =
       world.add("file:///a.ws", "entity E { f : Missing }\n");
   cursiv::Document* const setA[] = {a};
-  world.shared.documentBuilder->build(setA, cursiv::BuildOptions{false, {}});
+  world.shared.documentBuilder->build(setA, cursiv::kNoCancel,
+                                      cursiv::BuildOptions{false, {}});
 
   CHECK(a->state.load() == cursiv::DocumentState::IndexedReferences);
   CHECK(a->diagnostics.empty());  // asked for none, published none
 
   cursiv::Document* const b = world.add("file:///b.ws", "datatype Other\n");
   cursiv::Document* const setB[] = {b};
-  world.shared.documentBuilder->build(setB);
+  world.shared.documentBuilder->build(setB, cursiv::kNoCancel);
   const std::string_view changed[] = {"file:///b.ws"};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
 
   CHECK(a->state.load() == cursiv::DocumentState::Validated);
   CHECK(!a->diagnostics.empty());
@@ -891,14 +985,14 @@ void a_reset_forgets_an_interrupted_request() {
   source.request_stop();
   bool cancelled = false;
   try {
-    world.shared.documentBuilder->build(set, cursiv::BuildOptions{false, {}},
-                                        source.get_token());
+    world.shared.documentBuilder->build(set, source.get_token(),
+                                        cursiv::BuildOptions{false, {}});
   } catch (const cursiv::OperationCancelled&) {
     cancelled = true;
   }
   CHECK(cancelled);
   const std::string_view changed[] = {"file:///a.ws"};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   CHECK(a->state.load() == cursiv::DocumentState::Validated);
   CHECK(!a->diagnostics.empty());
 }
@@ -927,7 +1021,7 @@ void a_document_sent_down_by_a_listener_keeps_the_builds_request() {
   sendingDown.sent = {b, c};
   builder.addDocumentUpdateListener(sendingDown);
   cursiv::Document* const both[] = {a, b};
-  builder.build(both, cursiv::BuildOptions{false, {}});
+  builder.build(both, cursiv::kNoCancel, cursiv::BuildOptions{false, {}});
   builder.removeDocumentUpdateListener(sendingDown);
   CHECK(b->state.load() == cursiv::DocumentState::IndexedReferences);
   CHECK(b->diagnostics.empty());
@@ -935,18 +1029,20 @@ void a_document_sent_down_by_a_listener_keeps_the_builds_request() {
   CHECK(!c->diagnostics.empty());
 }
 
-void an_update_lists_the_post_notification_workspace_once() {
+void updates_visit_only_documents_that_can_need_work() {
   World world;
-  struct Store final : cursiv::DefaultDocuments, cursiv::DocumentUpdateListener {
+  struct Store final : cursiv::DefaultDocuments,
+                       cursiv::DocumentUpdateListener {
     using DefaultDocuments::DefaultDocuments;
     mutable unsigned listings = 0;
-    std::vector<std::shared_ptr<cursiv::Document>> all() const override {
+    void visit(Visitor visitor) const override {
       ++listings;
-      return DefaultDocuments::all();
+      DefaultDocuments::visit(visitor);
     }
     void onUpdate(std::span<const std::string_view>,
                   std::span<const std::string_view>) override {
-      createDocument("file:///listener.ws", "datatype Added");
+      createDocument("file:///listener.ws", "datatype Added",
+                     cursiv::kNoCancel);
       listings = 0;
     }
   };
@@ -954,16 +1050,89 @@ void an_update_lists_the_post_notification_workspace_once() {
   auto& listener = *store;
   world.shared.documents = std::move(store);
   auto& builder = *world.shared.documentBuilder;
+  auto* first = world.built("file:///a.ws", "datatype A");
+  const auto revision = first->buildRevision;
+  auto* second = world.built("file:///b.ws", "datatype B");
+  builder.build({&first, 1}, cursiv::kNoCancel);
+  CHECK(listener.listings == 0);
+  CHECK(listener.size() == 2);
+  CHECK(first->buildRevision == revision);
+  CHECK(second->state == cursiv::DocumentState::Validated);
+  builder.update({}, {}, cursiv::kNoCancel);
+  CHECK(listener.listings == 1);
+  listener.listings = 0;
+  builder.update({}, {}, cursiv::kNoCancel);
+  first->isOpen = true;
+  world.shared.documentFactory->attachTextDocument(
+      *first, cursiv::TextDocument::create(first->uri, {}, 1, "datatype A2"));
+  const std::string_view changed[] = {first->uri};
+  builder.update(changed, {}, cursiv::kNoCancel);
+  CHECK(listener.listings == 0);
+  CHECK(first->state == cursiv::DocumentState::Validated);
+  CHECK(first->buildRevision != revision);
+  CHECK(second->state == cursiv::DocumentState::Validated);
+  builder.resetToState(*second, cursiv::DocumentState::IndexedReferences);
+  builder.update({}, {}, cursiv::kNoCancel);
+  CHECK(listener.listings == 0);
+  CHECK(second->state == cursiv::DocumentState::Validated);
+
+  auto* use = world.built("file:///use.ws", "entity Use { f : B }");
+  CHECK(!use->hasLinkingErrors());
+  builder.resetToState(*second, cursiv::DocumentState::Changed);
+  CHECK(use->state == cursiv::DocumentState::ComputedScopes);
+  CHECK(listener.listings == 0);
+  const std::string_view deleted[] = {second->uri};
+  builder.update({}, deleted, cursiv::kNoCancel);
+  CHECK(listener.size() == 2);
+  CHECK(use->hasLinkingErrors());
+  std::unordered_set<cursiv::DocumentId> unresolved;
+  world.shared.indexManager->collectUnresolved({}, unresolved);
+  CHECK(unresolved.size() == 1 && unresolved.contains(use->id));
+  listener.listings = 0;
+  world.built("file:///replacement.ws", "datatype B");
+  CHECK(!use->hasLinkingErrors());
+  unresolved.clear();
+  world.shared.indexManager->collectUnresolved({}, unresolved);
+  CHECK(unresolved.empty());
+  CHECK(listener.listings == 0);
+
+  builder.update({}, {}, cursiv::kNoCancel);
   auto* pending = world.add("file:///pending.ws", "datatype Pending");
-  builder.build({});
+  builder.build({}, cursiv::kNoCancel);
   CHECK(pending->state == cursiv::DocumentState::Parsed);
   builder.addDocumentUpdateListener(listener);
-  builder.update({}, {});
+  builder.update({}, {}, cursiv::kNoCancel);
   builder.removeDocumentUpdateListener(listener);
   CHECK(listener.listings == 1);
   CHECK(pending->state == cursiv::DocumentState::Validated);
   const auto added = listener.getDocument("file:///listener.ws");
   CHECK(added && added->state == cursiv::DocumentState::Validated);
+}
+
+void retrying_a_missing_name_keeps_unfinished_validation() {
+  int slow = 0;
+  World world([&](cursiv::CoreServices& language) {
+    language.validationRegistry->registerAfterDocument(
+        [&](const cursiv::Document&, cursiv::ValidationAcceptor&,
+            const cursiv::CancellationToken&) { ++slow; },
+        &cursiv::kSlow);
+  });
+  auto& builder = *world.shared.documentBuilder;
+  auto* use = world.add("file:///use.ws", "entity E { f : Missing }");
+  cursiv::Document* const set[] = {use};
+  CancelAfter cut(cursiv::DocumentState::IndexedReferences);
+  builder.addBuildPhaseListener(cut);
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { builder.build(set, cut.source.get_token()); }));
+  builder.removeBuildPhaseListener(cut);
+  CHECK(use->state == cursiv::DocumentState::IndexedReferences);
+  CHECK(use->hasLinkingErrors());
+  CHECK(slow == 0);
+  const auto revision = use->buildRevision;
+  builder.update({}, {}, cursiv::kNoCancel);
+  CHECK(use->buildRevision == revision);
+  CHECK(use->state == cursiv::DocumentState::Validated);
+  CHECK(slow == 1);
 }
 
 // A request cut after its last state is finished by the next update, however
@@ -972,32 +1141,17 @@ void an_update_finishes_an_interrupted_request() {
   const World world;
   cursiv::Document* const a = world.add("file:///a.ws", "datatype D\n");
   cursiv::Document* const set[] = {a};
-  cursiv::CancellationTokenSource source;
-  struct CutAt final : cursiv::BuildPhaseListener {
-    cursiv::CancellationTokenSource* source = nullptr;
-    void onBuildPhase(cursiv::DocumentState reached,
-                      std::span<cursiv::Document* const>,
-                      const cursiv::CancellationToken&) override {
-      if (reached == cursiv::DocumentState::IndexedReferences)
-        source->request_stop();
-    }
-  } cut;
-  cut.source = &source;
-  world.shared.documentBuilder->addBuildPhaseListener(cut);
-  bool cancelled = false;
-  try {
-    world.shared.documentBuilder->build(set, cursiv::BuildOptions{false, {}},
-                                        source.get_token());
-  } catch (const cursiv::OperationCancelled&) {
-    cancelled = true;
-  }
-  world.shared.documentBuilder->removeBuildPhaseListener(cut);
-  CHECK(cancelled);
+  CancelAfter cut(cursiv::DocumentState::IndexedReferences);
+  auto& builder = *world.shared.documentBuilder;
+  builder.addBuildPhaseListener(cut);
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { builder.build(set, cut.source.get_token(), {false, {}}); }));
+  builder.removeBuildPhaseListener(cut);
   CHECK(a->state.load() == cursiv::DocumentState::IndexedReferences);
 
-  world.shared.documentBuilder->update({}, {});
+  builder.update({}, {}, cursiv::kNoCancel);
   // Finished, so the next ask takes.
-  world.shared.documentBuilder->build(set);
+  builder.build(set, cursiv::kNoCancel);
   CHECK(a->state.load() == cursiv::DocumentState::Validated);
 }
 
@@ -1036,7 +1190,7 @@ const cursiv::AstNode* referenced_type(const cursiv::Document& document) {
 }
 
 void a_new_homonym_retargets_without_reparsing(bool fromDisk,
-                                             bool caseInsensitive) {
+                                               bool caseInsensitive) {
   World world([&](cursiv::CoreServices& language) {
     if (caseInsensitive)
       language.scopeProvider =
@@ -1049,12 +1203,12 @@ void a_new_homonym_retargets_without_reparsing(bool fromDisk,
   auto& lock = *world.shared.workspaceLock;
   auto* b = world.add("file:///b.ws",
                       caseInsensitive ? "datatype Σοφία" : "datatype Same");
-  auto* c = world.add("file:///c.ws", caseInsensitive
-                                          ? "entity C { f : ςΟΦΊΑ }"
-                                          : "entity C { f : Same }");
+  auto* c =
+      world.add("file:///c.ws", caseInsensitive ? "entity C { f : ςΟΦΊΑ }"
+                                                : "entity C { f : Same }");
   cursiv::Document* initial[] = {b, c};
   lock.write([&](const cursiv::CancellationToken& token) {
-    builder.build(initial, {}, token);
+    builder.build(initial, token);
   });
   CHECK(referenced_type(*c) != nullptr &&
         referenced_type(*c)->getDocument() == b);
@@ -1071,7 +1225,7 @@ void a_new_homonym_retargets_without_reparsing(bool fromDisk,
         builder.update(changed, {}, token);
       } else {
         cursiv::Document* added[] = {world.add(uri, text)};
-        builder.build(added, {}, token);
+        builder.build(added, token);
       }
     });
     return world.shared.documents->getDocument(uri);
@@ -1147,7 +1301,7 @@ void cancelling_after_an_export_does_not_leave_stale_links(bool fromDisk) {
   auto* c = world.add("file:///c.ws", "entity C { f : Same }");
   cursiv::Document* initial[] = {b, c};
   lock.write([&](const cursiv::CancellationToken& token) {
-    builder.build(initial, {}, token);
+    builder.build(initial, token);
   });
   CHECK(referenced_type(*c) != nullptr &&
         referenced_type(*c)->getDocument() == b);
@@ -1160,8 +1314,9 @@ void cancelling_after_an_export_does_not_leave_stale_links(bool fromDisk) {
         const std::string_view changed[] = {"file:///a.ws"};
         builder.update(changed, {}, cancellation.get_token());
       } else {
-        cursiv::Document* added[] = {world.add("file:///a.ws", "datatype Same")};
-        builder.build(added, {}, cancellation.get_token());
+        cursiv::Document* added[] = {
+            world.add("file:///a.ws", "datatype Same")};
+        builder.build(added, cancellation.get_token());
       }
     } catch (const cursiv::OperationCancelled&) {
       cancelled = true;
@@ -1170,8 +1325,7 @@ void cancelling_after_an_export_does_not_leave_stale_links(bool fromDisk) {
   CHECK(cancelled && observed->fired);
   const auto a = world.shared.documents->getDocument("file:///a.ws");
   CHECK(a != nullptr);
-  const auto* exported = world.shared.indexManager->findByName(
-      "Same", true, {}, *b->language->astReflection);
+  const auto* exported = world.shared.indexManager->findByName({"Same", true});
   CHECK(exported != nullptr && a != nullptr && exported->documentId == a->id);
   CHECK(c->parseResult.value == root && c->buildRevision == revision);
   if (c->state.load() == cursiv::DocumentState::Validated) {
@@ -1204,14 +1358,15 @@ void deferred_callbacks_are_drained_before_failure() {
   auto* c = world.add("file:///c.ws", "entity C { f : Same }");
   cursiv::Document* initial[] = {b, c};
   lock.write([&](const cursiv::CancellationToken& token) {
-    builder.build(initial, {}, token);
+    builder.build(initial, token);
   });
   const auto* root = c->parseResult.value;
   const auto revision = c->buildRevision;
   struct ThrowOnParsed final : cursiv::DocumentPhaseListener {
     std::atomic<unsigned> parsed{0}, indexed{0}, other{0};
     std::atomic<bool> thrown{false};
-    void onDocumentPhase(cursiv::Document& document, cursiv::DocumentState state,
+    void onDocumentPhase(cursiv::Document& document,
+                         cursiv::DocumentState state,
                          const cursiv::CancellationToken&) override {
       if (document.uri == "file:///d.ws") ++other;
       if (document.uri != "file:///a.ws") return;
@@ -1236,7 +1391,8 @@ void deferred_callbacks_are_drained_before_failure() {
   CHECK(failed);
   CHECK(listener.parsed == 1 && listener.indexed == 0 && listener.other == 2);
   const auto a = world.shared.documents->getDocument("file:///a.ws");
-  CHECK(a != nullptr && a->state.load() == cursiv::DocumentState::IndexedContent);
+  CHECK(a != nullptr &&
+        a->state.load() == cursiv::DocumentState::IndexedContent);
   CHECK(c->parseResult.value == root && c->buildRevision == revision);
   CHECK(c->state.load() < cursiv::DocumentState::Linked);
 
@@ -1261,7 +1417,7 @@ void a_listener_that_always_throws_fails_only_its_build() {
       world.add("file:///u.ws", "entity E { f : T }\n");
   cursiv::Document* const both[] = {target, user};
   auto& builder = *world.shared.documentBuilder;
-  builder.build(both);
+  builder.build(both, cursiv::kNoCancel);
   struct Always final : cursiv::DocumentPhaseListener {
     cursiv::DocumentId watched = cursiv::kNoDocument;
     void onDocumentPhase(cursiv::Document& document,
@@ -1275,12 +1431,14 @@ void a_listener_that_always_throws_fails_only_its_build() {
   always.watched = user->id;
   builder.addDocumentPhaseListener(always);
   builder.resetToState(*user, cursiv::DocumentState::ComputedScopes);
-  CHECK(support::throws<std::runtime_error>([&] { builder.build(both); }));
+  CHECK(support::throws<std::runtime_error>(
+      [&] { builder.build(both, cursiv::kNoCancel); }));
 
   cursiv::Document* const other = world.add("file:///o.ws", "datatype O\n");
   cursiv::Document* const one[] = {other};
   for (int i = 0; i < 3; ++i)
-    CHECK(!support::throws<std::runtime_error>([&] { builder.build(one); }));
+    CHECK(!support::throws<std::runtime_error>(
+        [&] { builder.build(one, cursiv::kNoCancel); }));
   CHECK(other->state.load() == cursiv::DocumentState::Validated);
   builder.removeDocumentPhaseListener(always);
 }
@@ -1298,7 +1456,7 @@ void a_listener_receives_a_document_s_states_in_order() {
       world.add("file:///b.ws", "datatype Same"),
       world.add("file:///c.ws", "entity C { f : Same }")};
   lock.write([&](const cursiv::CancellationToken& token) {
-    builder.build(initial, {}, token);
+    builder.build(initial, token);
   });
   struct ThrowOnce final : cursiv::DocumentPhaseListener {
     std::atomic<bool> thrown{false};
@@ -1341,11 +1499,10 @@ void deferred_states_are_told_when_publishing_fails() {
   struct Refusing final : cursiv::DefaultIndexManager {
     using DefaultIndexManager::DefaultIndexManager;
     bool armed = false;
-    bool isAffected(
-        const cursiv::Document& document,
+    std::unordered_set<cursiv::DocumentId> affectedDocuments(
         const std::unordered_set<cursiv::DocumentId>& changed) const override {
       if (armed && !changed.empty()) throw std::runtime_error("index");
-      return DefaultIndexManager::isAffected(document, changed);
+      return DefaultIndexManager::affectedDocuments(changed);
     }
   };
   auto index = std::make_unique<Refusing>(world.shared);
@@ -1355,7 +1512,7 @@ void deferred_states_are_told_when_publishing_fails() {
   cursiv::Document* initial[] = {
       world.add("file:///b.ws", "datatype B"),
       world.add("file:///c.ws", "entity C { f : B }")};
-  builder.build(initial);
+  builder.build(initial, cursiv::kNoCancel);
   struct PhaseLog final : cursiv::DocumentPhaseListener {
     std::mutex m;
     std::vector<cursiv::DocumentState> states;
@@ -1370,16 +1527,16 @@ void deferred_states_are_told_when_publishing_fails() {
   cursiv::Document* added[] = {world.add("file:///a.ws", "datatype A")};
   builder.resetToState(*added[0], cursiv::DocumentState::Changed);
   refusing->armed = true;
-  CHECK(support::throws<std::runtime_error>([&] { builder.build(added); }));
+  CHECK(support::throws<std::runtime_error>(
+      [&] { builder.build(added, cursiv::kNoCancel); }));
   refusing->armed = false;
   using enum cursiv::DocumentState;
   CHECK((received.states == std::vector{Parsed, IndexedContent}));
-  builder.build(added);
+  builder.build(added, cursiv::kNoCancel);
   CHECK(added[0]->state.load() == Validated);
   builder.removeDocumentPhaseListener(received);
 }
 
-#if !defined(__wasi__) || defined(_REENTRANT)
 // A listener that waits for the state it is told about, on its own document,
 // is answered at once, also after another listener threw.
 void a_listener_waiting_on_its_own_state_is_answered() {
@@ -1394,7 +1551,7 @@ void a_listener_waiting_on_its_own_state_is_answered() {
       world.add("file:///b.ws", "datatype Same"),
       world.add("file:///c.ws", "entity C { f : Same }")};
   lock.write([&](const cursiv::CancellationToken& token) {
-    builder.build(initial, {}, token);
+    builder.build(initial, token);
   });
   struct ThrowOnce final : cursiv::DocumentPhaseListener {
     std::atomic<bool> thrown{false};
@@ -1442,9 +1599,7 @@ void a_listener_waiting_on_its_own_state_is_answered() {
   builder.removeDocumentPhaseListener(waiter);
   builder.removeDocumentPhaseListener(thrower);
 }
-#endif
 
-#if !defined(__wasi__) || defined(_REENTRANT)
 void phase_callbacks_read_after_homonym_invalidation() {
   World world;
   world.shared.taskScheduler = std::make_unique<cursiv::TaskScheduler>(2);
@@ -1458,7 +1613,7 @@ void phase_callbacks_read_after_homonym_invalidation() {
   auto* c = world.add("file:///c.ws", "entity C { f : Same }");
   cursiv::Document* initial[] = {b, c};
   lock.write([&](const cursiv::CancellationToken& token) {
-    builder.build(initial, {}, token);
+    builder.build(initial, token);
   });
   const auto* root = c->parseResult.value;
   const auto revision = c->buildRevision;
@@ -1469,7 +1624,8 @@ void phase_callbacks_read_after_homonym_invalidation() {
     std::uint64_t revision = 0;
     std::atomic<unsigned> parsed{0}, indexed{0}, admitted{0}, invalidated{0};
     std::atomic<unsigned> wrong{0};
-    void onDocumentPhase(cursiv::Document& document, cursiv::DocumentState state,
+    void onDocumentPhase(cursiv::Document& document,
+                         cursiv::DocumentState state,
                          const cursiv::CancellationToken&) override {
       if (document.uri != "file:///a.ws") return;
       if (state == cursiv::DocumentState::Parsed)
@@ -1517,7 +1673,6 @@ void phase_callbacks_read_after_homonym_invalidation() {
   CHECK(a != nullptr && referenced_type(*c) != nullptr &&
         referenced_type(*c)->getDocument() == a.get());
 }
-#endif
 
 void every_document_is_reported_on_its_own() {
   const World world;
@@ -1527,7 +1682,7 @@ void every_document_is_reported_on_its_own() {
 
   PhaseLogPerDocument received;
   world.shared.documentBuilder->addDocumentPhaseListener(received);
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentPhaseListener(received);
 
   const std::vector<cursiv::DocumentState> forA = received.of(a->id);
@@ -1581,7 +1736,7 @@ void the_scopes_are_barred_before_the_first_link() {
 
   PhaseSequence received;
   world.shared.documentBuilder->addDocumentPhaseListener(received);
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentPhaseListener(received);
 
   const std::vector<PhaseSequence::Step> steps = received.steps();
@@ -1640,14 +1795,14 @@ void a_new_file_and_a_recreated_file_are_parsed_once() {
   });
   world.shared.fileSystemProvider = std::make_unique<FakeFiles>();
   const std::string_view changed[] = {FakeFiles::kA};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   const auto first = world.shared.documents->getDocument(FakeFiles::kA);
   CHECK(first != nullptr);
   CHECK(counter->calls.load() == 1);
   if (first == nullptr) return;
   CHECK(first->state.load() == cursiv::DocumentState::Validated);
 
-  world.shared.documentBuilder->update(changed, changed);
+  world.shared.documentBuilder->update(changed, changed, cursiv::kNoCancel);
   const auto recreated = world.shared.documents->getDocument(FakeFiles::kA);
   CHECK(recreated != nullptr);
   CHECK(counter->calls.load() == 2);
@@ -1674,7 +1829,9 @@ void a_wait_follows_a_document_made_again() {
   CHECK(waiter.wait_for(20ms) == std::future_status::timeout);
   const std::string_view again[] = {FakeFiles::kA};
   world.shared.workspaceLock->write(
-      [&](const cursiv::CancellationToken& token) { builder.update(again, again, token); });
+      [&](const cursiv::CancellationToken& token) {
+        builder.update(again, again, token);
+      });
   const bool answered = waiter.wait_for(2s) == std::future_status::ready;
   CHECK(answered);
   if (!answered) stop.request_stop();
@@ -1692,19 +1849,28 @@ void a_changed_folder_takes_its_documents_down() {
   cursiv::Document* const b =
       world.add(std::string(FakeFiles::kB), "datatype Other\n");
   cursiv::Document* const set[] = {a, b};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   CHECK(a->state.load() == cursiv::DocumentState::Validated);
 
   const std::uint64_t beforeA = a->buildRevision;
   const std::uint64_t beforeB = b->buildRevision;
   const std::string_view changed[] = {FakeFiles::kFolder};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
 
   // Both went back down and rose again; neither was left behind.
   CHECK(a->buildRevision != beforeA);
   CHECK(b->buildRevision != beforeB);
   CHECK(a->state.load() == cursiv::DocumentState::Validated);
   CHECK(b->state.load() == cursiv::DocumentState::Validated);
+
+  // A stopped update still takes them down, for the next build to rebuild.
+  cursiv::CancellationTokenSource cut;
+  cut.request_stop();
+  CHECK(support::throws<cursiv::OperationCancelled>([&] {
+    world.shared.documentBuilder->update(changed, {}, cut.get_token());
+  }));
+  CHECK(a->state.load() == cursiv::DocumentState::Changed);
+  CHECK(b->state.load() == cursiv::DocumentState::Changed);
 }
 
 // A build asks what it says: an earlier one, interrupted before the document
@@ -1719,15 +1885,15 @@ void a_build_replaces_an_interrupted_request() {
   source.request_stop();
   bool cancelled = false;
   try {
-    world.shared.documentBuilder->build(set, cursiv::BuildOptions{false, {}},
-                                        source.get_token());
+    world.shared.documentBuilder->build(set, source.get_token(),
+                                        cursiv::BuildOptions{false, {}});
   } catch (const cursiv::OperationCancelled&) {
     cancelled = true;
   }
   CHECK(cancelled);
   CHECK(a->state.load() < cursiv::DocumentState::Validated);
 
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   CHECK(a->state.load() == cursiv::DocumentState::Validated);
   CHECK(!a->diagnostics.empty());
 }
@@ -1741,7 +1907,7 @@ void a_duplicate_in_the_set_builds_once() {
 
   PhaseLog received;
   world.shared.documentBuilder->addBuildPhaseListener(received);
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   world.shared.documentBuilder->removeBuildPhaseListener(received);
 
   CHECK(a->state.load() == cursiv::DocumentState::Validated);
@@ -1774,7 +1940,7 @@ void a_language_option_hook_may_read_the_builder() {
   world.shared.documentBuilder = std::move(builder);
   cursiv::Document* const built = world.add("file:///built.ws", "datatype A");
   cursiv::Document* const set[] = {built};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   reading->built = built;
   const cursiv::Document* const fresh =
       world.add("file:///fresh.ws", "datatype B");
@@ -1788,15 +1954,16 @@ void a_wait_answers_all_its_outcomes() {
   const World world;
   cursiv::Document* const a = world.add("file:///a.ws", "datatype A\n");
   cursiv::Document* const set[] = {a};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
 
   cursiv::DocumentBuilder& builder = *world.shared.documentBuilder;
-  CHECK(builder.waitUntil(cursiv::DocumentState::Validated) ==
-        cursiv::WaitOutcome::Reached);
-  CHECK(builder.waitUntil(cursiv::DocumentState::Validated, a->id) ==
-        cursiv::WaitOutcome::Reached);
   CHECK(builder.waitUntil(cursiv::DocumentState::Validated,
-                          static_cast<cursiv::DocumentId>(9999)) ==
+                          cursiv::kNoCancel) == cursiv::WaitOutcome::Reached);
+  CHECK(builder.waitUntil(cursiv::DocumentState::Validated, a->id,
+                          cursiv::kNoCancel) == cursiv::WaitOutcome::Reached);
+  CHECK(builder.waitUntil(cursiv::DocumentState::Validated,
+                          static_cast<cursiv::DocumentId>(9999),
+                          cursiv::kNoCancel) ==
         cursiv::WaitOutcome::Unreachable);
   cursiv::CancellationTokenSource source;
   source.request_stop();
@@ -1822,10 +1989,10 @@ void a_wait_can_precede_the_first_build() {
   CHECK(workspace.wait_for(20ms) == std::future_status::timeout);
   CHECK(individual.wait_for(20ms) == std::future_status::timeout);
   cursiv::Document* const documents[] = {document};
-  builder.build(documents);
+  builder.build(documents, cursiv::kNoCancel);
   const auto ready = std::future_status::ready;
-  const bool completed = workspace.wait_for(2s) == ready &&
-                         individual.wait_for(2s) == ready;
+  const bool completed =
+      workspace.wait_for(2s) == ready && individual.wait_for(2s) == ready;
   CHECK(completed);
   if (!completed) stop.request_stop();
   CHECK(workspace.get() == cursiv::WaitOutcome::Reached);
@@ -1839,7 +2006,7 @@ void a_document_knows_its_links_are_broken() {
       world.add("file:///a.ws", "entity E { f : Missing }\n");
   cursiv::Document* const clean = world.add("file:///b.ws", "datatype B\n");
   cursiv::Document* const set[] = {broken, clean};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   CHECK(broken->hasLinkingErrors());
   CHECK(!clean->hasLinkingErrors());
 }
@@ -1860,14 +2027,14 @@ void a_failed_build_answers_its_waiters() {
   world.shared.documentBuilder->addDocumentPhaseListener(throwing);
   bool failed = false;
   try {
-    world.shared.documentBuilder->build(set);
+    world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   } catch (const std::runtime_error&) {
     failed = true;
   }
   world.shared.documentBuilder->removeDocumentPhaseListener(throwing);
   CHECK(failed);
   CHECK(world.shared.documentBuilder->waitUntil(
-            cursiv::DocumentState::Validated, a->id) ==
+            cursiv::DocumentState::Validated, a->id, cursiv::kNoCancel) ==
         cursiv::WaitOutcome::BuildFailed);
 }
 
@@ -1891,9 +2058,9 @@ void a_refused_record_publishes_no_diagnostic() {
       world.add("file:///a.ws", "entity E { f : Missing }\n");
   cursiv::Document* const set[] = {a};
   CHECK(support::throws<std::bad_alloc>(
-      [&] { world.shared.documentBuilder->build(set); }));
+      [&] { world.shared.documentBuilder->build(set, cursiv::kNoCancel); }));
   CHECK(a->diagnostics.empty());
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   CHECK(a->state.load() == cursiv::DocumentState::Validated);
   CHECK(a->diagnostics.size() == 1);
 }
@@ -1910,9 +2077,9 @@ void a_failed_update_listener_answers_the_waiters(bool update) {
   const std::string_view changed[] = {"file:///a.ws"};
   const auto run = [&] {
     if (update)
-      builder.update(changed, {});
+      builder.update(changed, {}, cursiv::kNoCancel);
     else
-      builder.build(set);
+      builder.build(set, cursiv::kNoCancel);
   };
   cursiv::CancellationTokenSource stop;
   std::vector<std::future<cursiv::WaitOutcome>> waits;
@@ -1993,7 +2160,7 @@ void a_request_reads_beside_a_running_build() {
 
   // One build first: the race is about a document that has a tree to lose.
   cursiv::Document* const set[] = {document};
-  builder.build(set);
+  builder.build(set, cursiv::kNoCancel);
   CHECK(document->state.load() == cursiv::DocumentState::Validated);
 
   std::atomic<bool> stop{false};
@@ -2010,8 +2177,8 @@ void a_request_reads_beside_a_running_build() {
 
   for (int round = 0; round < 400; ++round) {
     // A state not reached means the writer is mid-reset: ask again.
-    if (builder.waitUntil(cursiv::DocumentState::Parsed, id, {}) !=
-        cursiv::WaitOutcome::Reached)
+    if (builder.waitUntil(cursiv::DocumentState::Parsed, id,
+                          cursiv::kNoCancel) != cursiv::WaitOutcome::Reached)
       continue;
     (void)lock.read(
         [&] {
@@ -2027,7 +2194,7 @@ void a_request_reads_beside_a_running_build() {
           if (cst.size() == 0 || cst.text(cst.entryRoot()).empty()) ++torn;
           ++served;
         },
-        {}, cursiv::WorkspaceLock::ReadPriority::Immediate);
+        cursiv::kNoCancel, cursiv::WorkspaceLock::ReadPriority::Immediate);
   }
   stop = true;
   writer.join();
@@ -2050,7 +2217,7 @@ void a_request_reads_the_index_beside_a_running_build() {
   cursiv::IndexManager& index = *world.shared.indexManager;
 
   cursiv::Document* const set[] = {a, b};
-  builder.build(set);
+  builder.build(set, cursiv::kNoCancel);
   CHECK(b->state.load() == cursiv::DocumentState::Validated);
 
   std::atomic<bool> stop{false};
@@ -2075,7 +2242,7 @@ void a_request_reads_the_index_beside_a_running_build() {
                                     });
           ++served;
         },
-        {}, cursiv::WorkspaceLock::ReadPriority::Immediate);
+        cursiv::kNoCancel, cursiv::WorkspaceLock::ReadPriority::Immediate);
   }
   stop = true;
   writer.join();
@@ -2091,7 +2258,7 @@ class CancelOnceReferences final : public cursiv::ReferenceDescriptionProvider {
   CancelOnceReferences(const cursiv::CoreServices& services,
                        cursiv::CancellationTokenSource* source)
       : _inner(services), _source(source) {}
-  [[nodiscard]] std::vector<cursiv::ReferenceDescription> createDescriptions(
+  [[nodiscard]] cursiv::ReferenceDescriptions createDescriptions(
       const cursiv::Document& document,
       const cursiv::CancellationToken& token) const override {
     if (!_fired.exchange(true)) {
@@ -2147,14 +2314,14 @@ void a_build_cut_after_linking_relinks_next_time() {
 
   bool cancelled = false;
   try {
-    world.shared.documentBuilder->build(set, {}, source.get_token());
+    world.shared.documentBuilder->build(set, source.get_token());
   } catch (const cursiv::OperationCancelled&) {
     cancelled = true;
   }
   CHECK(cancelled);
   CHECK(a->state.load() < cursiv::DocumentState::Linked);
 
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   CHECK(a->state.load() == cursiv::DocumentState::Validated);
   CHECK(a->hasLinkingErrors());
   CHECK(!a->diagnostics.empty());
@@ -2166,7 +2333,7 @@ void a_reference_index_failure_keeps_the_completed_link() {
     using DefaultReferenceDescriptionProvider::
         DefaultReferenceDescriptionProvider;
     mutable std::atomic<bool> refuse{true};
-    std::vector<cursiv::ReferenceDescription> createDescriptions(
+    cursiv::ReferenceDescriptions createDescriptions(
         const cursiv::Document& document,
         const cursiv::CancellationToken& token) const override {
       if (document.textDocument().getText().starts_with("entity Bug") &&
@@ -2186,18 +2353,48 @@ void a_reference_index_failure_keeps_the_completed_link() {
   auto& builder = *world.shared.documentBuilder;
   CHECK(docs[0]->state == Validated && use.state == Linked);
   CHECK(referenced_type(use) != nullptr);
-  CHECK(builder.waitUntil(IndexedReferences, use.id) ==
+  CHECK(builder.waitUntil(IndexedReferences, use.id, cursiv::kNoCancel) ==
         cursiv::WaitOutcome::BuildFailed);
-  CHECK(builder.waitUntil(Validated) == cursiv::WaitOutcome::Reached);
+  CHECK(builder.waitUntil(Validated, cursiv::kNoCancel) ==
+        cursiv::WaitOutcome::Reached);
   CHECK(use.diagnostics.size() == 1 &&
         use.diagnostics[0].message ==
             "Collecting references failed: unknown exception");
 
-  builder.update({}, {});
+  builder.update({}, {}, cursiv::kNoCancel);
   CHECK(use.buildFailed);
-  builder.build({&docs[1], 1});
+  builder.build({&docs[1], 1}, cursiv::kNoCancel);
   CHECK(use.state == Validated && use.diagnostics.empty());
-  CHECK(world.shared.indexManager->isAffected(use, {docs[0]->id}));
+  CHECK(world.shared.indexManager->affectedDocuments({docs[0]->id})
+            .contains(use.id));
+}
+
+void a_build_retries_a_service_that_failed_before_cancellation() {
+  struct FailOnce final : cursiv::DefaultScopeComputation {
+    using DefaultScopeComputation::DefaultScopeComputation;
+    mutable bool fail = true;
+    std::vector<cursiv::AstNodeDescription> collectExportedSymbols(
+        const cursiv::Document& document,
+        const cursiv::CancellationToken& token) const override {
+      if (std::exchange(fail, false)) throw std::runtime_error("exports");
+      return DefaultScopeComputation::collectExportedSymbols(document, token);
+    }
+  };
+  World world([](cursiv::CoreServices& language) {
+    language.scopeComputation = std::make_unique<FailOnce>(language);
+  });
+  CancelAfter cut(cursiv::DocumentState::IndexedContent);
+  auto& builder = *world.shared.documentBuilder;
+  auto* a = world.add("file:///a.ws", "datatype A");
+  cursiv::Document* const set[] = {a};
+  builder.addBuildPhaseListener(cut);
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { builder.build(set, cut.source.get_token()); }));
+  builder.removeBuildPhaseListener(cut);
+  CHECK(a->buildFailed && a->state == cursiv::DocumentState::Parsed);
+  builder.build(set, cursiv::kNoCancel);
+  CHECK(!a->buildFailed && a->diagnostics.empty());
+  CHECK(a->state == cursiv::DocumentState::Validated);
 }
 
 void a_reset_to_computed_scopes_keeps_lazy_resolution() {
@@ -2208,7 +2405,7 @@ void a_reset_to_computed_scopes_keeps_lazy_resolution() {
   auto* consumer = world.add("file:///use.ws", "entity E { f : T }");
   cursiv::Document* documents[] = {target, consumer};
   lock.write([&](const cursiv::CancellationToken& token) {
-    builder.build(documents, {}, token);
+    builder.build(documents, token);
   });
   const auto* original = referenced_type(*consumer);
   CHECK(original != nullptr);
@@ -2216,7 +2413,8 @@ void a_reset_to_computed_scopes_keeps_lazy_resolution() {
     builder.resetToState(*consumer, cursiv::DocumentState::ComputedScopes);
   });
   CHECK(consumer->state.load() == cursiv::DocumentState::ComputedScopes);
-  (void)lock.read([&] { CHECK(referenced_type(*consumer) == original); });
+  (void)lock.read([&] { CHECK(referenced_type(*consumer) == original); },
+                  cursiv::kNoCancel);
 }
 
 // A tree that stays is unlinked; one that goes is not: its resolutions go with
@@ -2241,7 +2439,7 @@ void only_a_kept_tree_is_unlinked() {
   auto* document = world.add("file:///a.ws", "entity E { f : E }");
   cursiv::Document* documents[] = {document};
   lock.write([&](const cursiv::CancellationToken& token) {
-    builder.build(documents, {}, token);
+    builder.build(documents, token);
   });
   const int built = linker->unlinked;
   lock.write([&](const cursiv::CancellationToken&) {
@@ -2266,14 +2464,15 @@ void a_dropped_tree_lets_go_of_what_read_it(Drop drop) {
   auto* other = world.add("file:///other.ws", "entity O { f : Missing }");
   cursiv::Document* documents[] = {target, consumer, other};
   lock.write([&](const cursiv::CancellationToken& token) {
-    world.shared.documentBuilder->build(documents, {}, token);
+    world.shared.documentBuilder->build(documents, token);
   });
   CHECK(referenced_type(*consumer) != nullptr);
   lock.write([&](const cursiv::CancellationToken&) { drop(world, *target); });
   CHECK(other->state.load() == cursiv::DocumentState::Validated);
   CHECK(consumer->state.load() == cursiv::DocumentState::ComputedScopes);
   if (consumer->state.load() != cursiv::DocumentState::ComputedScopes) return;
-  (void)lock.read([&] { CHECK(referenced_type(*consumer) == nullptr); });
+  (void)lock.read([&] { CHECK(referenced_type(*consumer) == nullptr); },
+                  cursiv::kNoCancel);
 }
 
 void every_way_to_drop_a_tree_lets_go_of_it() {
@@ -2294,7 +2493,7 @@ void every_way_to_drop_a_tree_lets_go_of_it() {
       });
   a_dropped_tree_lets_go_of_what_read_it(
       [](const World& world, cursiv::Document& target) {
-        world.shared.documentFactory->update(target);
+        world.shared.documentFactory->update(target, cursiv::kNoCancel);
       });
 }
 
@@ -2306,7 +2505,7 @@ void a_build_from_linked_reindexes_its_resolutions(bool changedTarget) {
   auto* consumer = world.add("file:///use.ws", "entity E { f : T }");
   cursiv::Document* documents[] = {target, consumer};
   lock.write([&](const cursiv::CancellationToken& token) {
-    builder.build(documents, {}, token);
+    builder.build(documents, token);
   });
   const auto* original = referenced_type(*consumer);
   CHECK(original != nullptr);
@@ -2331,7 +2530,7 @@ void a_build_from_linked_reindexes_its_resolutions(bool changedTarget) {
   }
   cursiv::Document* consumers[] = {consumer};
   lock.write([&](const cursiv::CancellationToken& token) {
-    builder.build(consumers, {}, token);
+    builder.build(consumers, token);
   });
   std::size_t edges = 0;
   (void)world.shared.indexManager->visitReferences(
@@ -2354,7 +2553,7 @@ void an_update_drops_unindexed_resolutions(cursiv::DocumentState stopAfter,
   auto* target = world.add("file:///target.ws", "datatype T");
   cursiv::Document* const targets[] = {target};
   lock.write([&](const cursiv::CancellationToken& token) {
-    builder.build(targets, {}, token);
+    builder.build(targets, token);
   });
   auto* consumer = world.add("file:///use.ws", "entity E { f : T }");
   cursiv::Document* const consumers[] = {consumer};
@@ -2377,7 +2576,7 @@ void an_update_drops_unindexed_resolutions(cursiv::DocumentState stopAfter,
   bool cancelled = false;
   lock.write([&](const cursiv::CancellationToken&) {
     try {
-      builder.build(consumers, {false, {}}, cancellation.get_token());
+      builder.build(consumers, cancellation.get_token(), {false, {}});
     } catch (const cursiv::OperationCancelled&) {
       cancelled = true;
     }
@@ -2386,7 +2585,8 @@ void an_update_drops_unindexed_resolutions(cursiv::DocumentState stopAfter,
   CHECK(cancelled);
   CHECK(consumer->state.load() == cursiv::DocumentState::ComputedScopes);
   const cursiv::AstNode* original = nullptr;
-  (void)lock.read([&] { original = referenced_type(*consumer); });
+  (void)lock.read([&] { original = referenced_type(*consumer); },
+                  cursiv::kNoCancel);
   CHECK(original != nullptr && original->getDocument() == target);
   CHECK(!consumer->hasLinkingErrors());
 
@@ -2430,12 +2630,13 @@ void an_update_drops_unindexed_resolutions(cursiv::DocumentState stopAfter,
   CHECK(consumer->parseResult.value == root);
   CHECK(consumer->buildRevision == revision);
   CHECK(consumer->state.load() == cursiv::DocumentState::ComputedScopes);
-  (void)lock.read([&] { CHECK(referenced_type(*consumer) == nullptr); });
+  (void)lock.read([&] { CHECK(referenced_type(*consumer) == nullptr); },
+                  cursiv::kNoCancel);
   CHECK(world.shared.documents->hasDocument("file:///target.ws") != deleted);
 
   lock.write([&](const cursiv::CancellationToken& token) {
-    if (!deleted) builder.build(targets, {}, token);
-    builder.build(consumers, {false, {}}, token);
+    if (!deleted) builder.build(targets, token);
+    builder.build(consumers, token, {false, {}});
   });
   CHECK(consumer->state.load() == cursiv::DocumentState::IndexedReferences);
   CHECK(consumer->hasLinkingErrors());
@@ -2450,7 +2651,7 @@ void a_cut_update_leaves_no_half_reset() {
   cursiv::Document* const b = world.add("file:///b.ws", "entity E { f : A }\n");
   cursiv::Document* const c = world.add("file:///c.ws", "datatype C\n");
   cursiv::Document* const all[] = {a, b, c};
-  world.shared.documentBuilder->build(all);
+  world.shared.documentBuilder->build(all, cursiv::kNoCancel);
   CHECK(!b->hasLinkingErrors());
 
   struct Told final : cursiv::DocumentUpdateListener {
@@ -2499,7 +2700,7 @@ void a_cut_update_takes_the_workspace_state_down() {
   cursiv::DocumentBuilder& builder = *world.shared.documentBuilder;
   cursiv::Document* const a = world.add("file:///a.ws", "datatype A\n");
   cursiv::Document* const set[] = {a};
-  builder.build(set);
+  builder.build(set, cursiv::kNoCancel);
 
   cursiv::CancellationTokenSource superseded;
   superseded.request_stop();
@@ -2511,14 +2712,15 @@ void a_cut_update_takes_the_workspace_state_down() {
   CHECK(a->state.load() == cursiv::DocumentState::Changed);
   CHECK(builder.currentState() == cursiv::DocumentState::Changed);
   auto onA = std::async(std::launch::async, [&] {
-    return builder.waitUntil(cursiv::DocumentState::Linked, a->id);
+    return builder.waitUntil(cursiv::DocumentState::Linked, a->id,
+                             cursiv::kNoCancel);
   });
   auto onAll = std::async(std::launch::async, [&] {
-    return builder.waitUntil(cursiv::DocumentState::Linked);
+    return builder.waitUntil(cursiv::DocumentState::Linked, cursiv::kNoCancel);
   });
   CHECK(onA.wait_for(20ms) == std::future_status::timeout);
   CHECK(onAll.wait_for(0ms) == std::future_status::timeout);
-  builder.update({}, {}, {});
+  builder.update({}, {}, cursiv::kNoCancel);
   CHECK(onA.get() == cursiv::WaitOutcome::Reached);
   CHECK(onAll.get() == cursiv::WaitOutcome::Reached);
 
@@ -2531,7 +2733,7 @@ void a_cut_update_takes_the_workspace_state_down() {
   } throwing;
   builder.addDocumentUpdateListener(throwing);
   try {
-    builder.build(set);
+    builder.build(set, cursiv::kNoCancel);
   } catch (const std::runtime_error&) {
   }
   builder.removeDocumentUpdateListener(throwing);
@@ -2547,16 +2749,17 @@ void a_state_reached_once_is_reported_once() {
         std::make_unique<CancelOnceScopes>(language, &source);
   });
   cursiv::Document* const a = world.add("file:///a.ws", "datatype A\n");
-  world.shared.documentBuilder->resetToState(*a, cursiv::DocumentState::Changed);
+  world.shared.documentBuilder->resetToState(*a,
+                                             cursiv::DocumentState::Changed);
   cursiv::Document* const set[] = {a};
   PhaseLogPerDocument received;
   world.shared.documentBuilder->addDocumentPhaseListener(received);
   try {
-    world.shared.documentBuilder->build(set, {}, source.get_token());
+    world.shared.documentBuilder->build(set, source.get_token());
   } catch (const cursiv::OperationCancelled&) {
   }
   CHECK(a->state.load() == cursiv::DocumentState::Parsed);
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentPhaseListener(received);
   const std::vector<cursiv::DocumentState> states = received.of(a->id);
   CHECK(std::ranges::count(states, cursiv::DocumentState::Parsed) == 1);
@@ -2575,18 +2778,18 @@ void a_deleted_documents_request_dies_with_it() {
   cursiv::CancellationTokenSource source;
   source.request_stop();
   try {
-    world.shared.documentBuilder->build(set, cursiv::BuildOptions{false, {}},
-                                        source.get_token());
+    world.shared.documentBuilder->build(set, source.get_token(),
+                                        cursiv::BuildOptions{false, {}});
   } catch (const cursiv::OperationCancelled&) {
   }
   const std::string_view gone[] = {std::string_view(uri)};
-  world.shared.documentBuilder->update({}, gone);
+  world.shared.documentBuilder->update({}, gone, cursiv::kNoCancel);
   CHECK(!world.shared.documents->hasDocument(uri));
 
   cursiv::Document* const again = world.add(uri, "entity E { f : Missing }\n");
   CHECK(again->id == wasId);
   cursiv::Document* const reborn[] = {again};
-  world.shared.documentBuilder->build(reborn);
+  world.shared.documentBuilder->build(reborn, cursiv::kNoCancel);
   CHECK(!again->diagnostics.empty());
 }
 
@@ -2595,7 +2798,7 @@ void a_reset_to_parsed_takes_the_exports_down() {
   const World world;
   cursiv::Document* const a = world.add("file:///a.ws", "datatype A\n");
   cursiv::Document* const set[] = {a};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   const auto exported = [&] {
     std::size_t count = 0;
     const cursiv::DocumentId only[] = {a->id};
@@ -2620,7 +2823,7 @@ void a_walk_over_some_documents_sees_those_alone() {
   cursiv::Document* const a = world.add("file:///a.ws", "datatype A\n");
   cursiv::Document* const c = world.add("file:///c.ws", "datatype C\n");
   cursiv::Document* const set[] = {a, b, c};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   const auto names = [&](std::span<const cursiv::DocumentId> asked) {
     std::vector<std::string_view> found;
     (void)world.shared.indexManager->visitElements(
@@ -2636,24 +2839,55 @@ void a_walk_over_some_documents_sees_those_alone() {
   CHECK(names(one) == (std::vector<std::string_view>{"B"}));
 }
 
-// A scope computation that hands its table back as it filled it.
+void scopes_describe_only_names_supplied_by_the_language() {
+  struct Names final : cursiv::DefaultNameProvider {
+    using DefaultNameProvider::DefaultNameProvider;
+    std::optional<std::string_view> getName(
+        const cursiv::AstNode& node) const override {
+      if (cursiv::ast_cast<ws::ast::Workspace>(&node)) return "Synthetic";
+      if (cursiv::ast_cast<ws::ast::Entity>(&node)) return "";
+      return std::nullopt;
+    }
+  };
+  World world([](cursiv::CoreServices& ws) {
+    ws.nameProvider = std::make_unique<Names>(ws);
+    ws.scopeComputation = std::make_unique<cursiv::DefaultScopeComputation>(ws);
+  });
+  const auto* d = world.built("file:///names.ws", "datatype T entity E {}");
+  CHECK(d->localSymbols.empty());
+  const auto exports =
+      world.ws->scopeComputation->collectExportedSymbols(*d, cursiv::kNoCancel);
+  CHECK(exports.size() == 1);
+  CHECK(exports.front().name == "Synthetic");
+  auto& root = *d->parseResult.value;
+  CHECK(exports.front().node == &root);
+  const auto& provider = *world.ws->astNodeDescriptionProvider;
+  const auto implicit = provider.createDescription(root);
+  const auto empty = provider.createDescription(root, {}, d);
+  const auto alias = provider.createDescription(root, "Alias", d);
+  CHECK(implicit && implicit->name == "Synthetic");
+  CHECK(empty && empty->name == "Synthetic");
+  CHECK(alias && alias->name == "Alias");
+}
+
+// A scope computation that collects its whole table itself.
 struct PlainScopes final : cursiv::DefaultScopeComputation {
   using DefaultScopeComputation::DefaultScopeComputation;
   [[nodiscard]] cursiv::LocalSymbols collectLocalSymbols(
       const cursiv::Document& document,
       const cursiv::CancellationToken&) const override {
-    cursiv::LocalSymbols symbols;
+    cursiv::LocalSymbols::Builder symbols;
     for (cursiv::AstNode* const node : document.parseResult.nodes())
       if (node->parent != nullptr && cursiv::isNamed(*node))
         if (const auto described =
                 services.astNodeDescriptionProvider->createDescription(
                     *node, {}, &document))
           symbols.add(node->parent, *described);
-    return symbols;
+    return symbols.build();
   }
 };
 
-// The builder makes the table readable: its author adds entries, no more.
+// Linking reads the table a language built itself.
 void a_scope_table_is_readable_as_its_author_filled_it() {
   World world([](cursiv::CoreServices& ws) {
     ws.scopeComputation = std::make_unique<PlainScopes>(ws);
@@ -2686,10 +2920,11 @@ void an_unlinked_reference_resolves_again() {
 void a_document_outside_the_store_is_refused() {
   const World world;
   const std::shared_ptr<cursiv::Document> loose =
-      world.shared.documentFactory->fromString("datatype A\n", "file:///l.ws");
+      world.shared.documentFactory->fromString("datatype A\n", "file:///l.ws",
+                                               cursiv::kNoCancel);
   cursiv::Document* const set[] = {loose.get()};
   CHECK(support::throws<cursiv::DocumentStoreError>(
-      [&] { world.shared.documentBuilder->build(set); }));
+      [&] { world.shared.documentBuilder->build(set, cursiv::kNoCancel); }));
 }
 
 // A listener is told the name each document is known by, whatever spelling
@@ -2707,7 +2942,7 @@ void an_update_names_documents_as_the_store_does() {
   cursiv::DocumentBuilder& builder = *world.shared.documentBuilder;
   builder.addDocumentUpdateListener(told);
   const std::string_view twice[] = {"FILE:///n/a.ws", "file:///n/./a.ws"};
-  builder.update(twice, {});
+  builder.update(twice, {}, cursiv::kNoCancel);
   builder.removeDocumentUpdateListener(told);
   CHECK(told.changed == std::vector<std::string>{"file:///n/a.ws"});
 }
@@ -2718,12 +2953,45 @@ void a_reset_after_the_build_of_its_write_is_refused() {
   cursiv::Document* const a = world.built("file:///a.ws", "datatype A\n");
   world.shared.workspaceLock->write([&](const cursiv::CancellationToken&) {
     const std::string_view changed[] = {a->uri};
-    world.shared.documentBuilder->update(changed, {});
+    world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
     CHECK(support::throws<std::logic_error>([&] {
       world.shared.documentBuilder->resetToState(
           *a, cursiv::DocumentState::Changed);
     }));
   });
+
+  // The refusal comes first: a document read beside the write keeps its links.
+  cursiv::Document* const d =
+      world.built("file:///d.ws", "entity E { f : A }\n");
+  (void)world.add("file:///b.ws", "datatype B\n");
+  struct Resets final : cursiv::DocumentUpdateListener {
+    const cursiv::Document* watched = nullptr;
+    int count = 0;
+    void onUpdate(std::span<const std::string_view>,
+                  std::span<const std::string_view>) override {}
+    void onReset(const cursiv::Document& document,
+                 cursiv::DocumentState) override {
+      if (&document == watched) ++count;
+    }
+  } resets;
+  resets.watched = d;
+  world.shared.documentBuilder->addDocumentUpdateListener(resets);
+  world.shared.workspaceLock->write([&](const cursiv::CancellationToken&) {
+    world.shared.documentBuilder->resetToState(
+        *d, cursiv::DocumentState::ComputedScopes);
+    cursiv::Document* const one[] = {a};
+    world.shared.documentBuilder->build(one, cursiv::kNoCancel);
+    const auto* const entity = cursiv::ast_cast<ws::ast::Entity>(
+        d->parseResult.valueAs<ws::ast::Workspace>()->elements[0]);
+    CHECK(entity->features[0]->type.get() != nullptr);
+    resets.count = 0;
+    CHECK(support::throws<std::logic_error>([&] {
+      world.shared.documentBuilder->resetToState(
+          *a, cursiv::DocumentState::Changed);
+    }));
+    CHECK(resets.count == 0);
+  });
+  world.shared.documentBuilder->removeDocumentUpdateListener(resets);
 }
 
 // A listener that gives up does not silence the one after it.
@@ -2740,7 +3008,7 @@ void every_listener_receives_each_state() {
   PhaseLogPerDocument received;
   world.shared.documentBuilder->addDocumentPhaseListener(givingUp);
   world.shared.documentBuilder->addDocumentPhaseListener(received);
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentPhaseListener(received);
   world.shared.documentBuilder->removeDocumentPhaseListener(givingUp);
   CHECK(a->state.load() == cursiv::DocumentState::Validated);
@@ -2756,7 +3024,7 @@ void a_throwing_listener_silences_none_after_it() {
       world.add("file:///u.ws", "entity E { f : T }\n");
   cursiv::Document* const both[] = {target, user};
   auto& builder = *world.shared.documentBuilder;
-  builder.build(both);
+  builder.build(both, cursiv::kNoCancel);
   // Registered first, so the cache below receives after it.
   struct Failing final : cursiv::DocumentPhaseListener {
     cursiv::DocumentId watched = cursiv::kNoDocument;
@@ -2779,15 +3047,16 @@ void a_throwing_listener_silences_none_after_it() {
     const cursiv::DocumentCache<int> cache(world.shared, IndexedReferences);
     CHECK(cache.get(user->id, [] { return 1; }) == 1);
     builder.resetToState(*user, ComputedScopes);
-    CHECK(support::throws<std::runtime_error>([&] { builder.build(both); }));
+    CHECK(support::throws<std::runtime_error>(
+        [&] { builder.build(both, cursiv::kNoCancel); }));
     CHECK(!cache.get(user->id).has_value());
     CHECK((failing.received == std::vector{Linked, IndexedReferences}));
     CHECK(user->state.load() == IndexedReferences);
-    CHECK(builder.waitUntil(IndexedReferences, user->id) ==
+    CHECK(builder.waitUntil(IndexedReferences, user->id, cursiv::kNoCancel) ==
           cursiv::WaitOutcome::Reached);
 
     failing.received.clear();
-    builder.build(both);
+    builder.build(both, cursiv::kNoCancel);
     CHECK((failing.received == std::vector{Validated}));
   }
   builder.removeDocumentPhaseListener(failing);
@@ -2804,7 +3073,7 @@ void an_update_listener_that_throws_silences_none_after_it() {
   world.shared.fileSystemProvider = std::move(files);
   auto& builder = *world.shared.documentBuilder;
   const std::string_view changed[] = {"file:///a.ws"};
-  builder.update(changed, {});
+  builder.update(changed, {}, cursiv::kNoCancel);
   const auto a = world.shared.documents->getDocument("file:///a.ws");
   CHECK(a != nullptr);
   if (a == nullptr) return;
@@ -2821,7 +3090,7 @@ void an_update_listener_that_throws_silences_none_after_it() {
     disk->addFile("file:///a.ws", "datatype B\n");
     bool failed = false;
     try {
-      builder.update(changed, {});
+      builder.update(changed, {}, cursiv::kNoCancel);
     } catch (const std::logic_error&) {
       failed = true;
     }
@@ -2829,6 +3098,116 @@ void an_update_listener_that_throws_silences_none_after_it() {
     CHECK(!cache.get(a->id).has_value());
   }
   builder.removeDocumentUpdateListener(throwing);
+}
+
+void a_deleted_document_is_reported_even_if_a_reset_throws() {
+  struct Index final : cursiv::DefaultIndexManager {
+    using DefaultIndexManager::DefaultIndexManager;
+    std::vector<cursiv::DocumentId> removed;
+    bool remove(cursiv::DocumentId id) override {
+      removed.push_back(id);
+      return DefaultIndexManager::remove(id);
+    }
+  };
+  World world;
+  auto index = std::make_unique<Index>(world.shared);
+  const auto& deleted = index->removed;
+  world.shared.indexManager = std::move(index);
+  const auto id = world.built("file:///old.ws", "datatype T")->id;
+  struct Throwing final : cursiv::DocumentUpdateListener {
+    std::size_t removals = 0;
+    void onUpdate(std::span<const std::string_view>,
+                  std::span<const std::string_view> deleted) override {
+      removals += deleted.size();
+    }
+    void onReset(const cursiv::Document&,
+                 cursiv::DocumentState state) override {
+      if (state == cursiv::DocumentState::Changed)
+        throw std::runtime_error("reset");
+    }
+  } listener;
+  auto& builder = *world.shared.documentBuilder;
+  builder.addDocumentUpdateListener(listener);
+  const std::string_view removed[] = {"file:///old.ws"};
+  CHECK(support::throws<std::runtime_error>(
+      [&] { builder.update({}, removed, cursiv::kNoCancel); }));
+  CHECK(!world.shared.documents->hasDocument(removed[0]));
+  CHECK(listener.removals == 1);
+  builder.update({}, removed, cursiv::kNoCancel);
+  builder.removeDocumentUpdateListener(listener);
+  CHECK(listener.removals == 1);
+  CHECK(deleted.size() == 1 && deleted.front() == id);
+}
+
+void a_throwing_reset_finishes_the_whole_update() {
+  using enum cursiv::DocumentState;
+  struct Builder final : cursiv::DefaultDocumentBuilder {
+    using DefaultDocumentBuilder::DefaultDocumentBuilder;
+    void cleanUpDeleted(std::string_view uri) override {
+      DefaultDocumentBuilder::cleanUpDeleted(uri);
+      throw std::runtime_error("cleanup");
+    }
+  };
+  World world;
+  auto files = std::make_unique<cursiv::MemoryFileSystemProvider>();
+  files->addFile("file:///new.ws", "datatype New");
+  world.shared.fileSystemProvider = std::move(files);
+  world.shared.documentBuilder = std::make_unique<Builder>(world.shared);
+  const auto docs = world.built({{"file:///a.ws", "datatype T"},
+                                 {"file:///b.ws", "entity B { f : T }"},
+                                 {"file:///c.ws", "entity C { f : T }"},
+                                 {"file:///d.ws", "entity D { f : T }"}});
+  auto& builder = *world.shared.documentBuilder;
+  const auto& store = *world.shared.documents;
+  const auto* target = referenced_type(*docs[1]);
+  CHECK(target != nullptr);
+  if (target == nullptr) return;
+  const auto symbol = target->cstNodeId;
+  const std::string_view changed[] = {"file:///a.ws", "file:///b.ws",
+                                      "file:///new.ws"};
+  const std::string_view deleted[] = {"file:///c.ws", "file:///d.ws"};
+  struct Throwing final : cursiv::DocumentUpdateListener {
+    std::span<cursiv::Document* const> batch;
+    std::vector<std::string> seen;
+    std::vector<std::string> updated, removed;
+    void onUpdate(std::span<const std::string_view> changed,
+                  std::span<const std::string_view> deleted) override {
+      updated.insert(updated.end(), changed.begin(), changed.end());
+      removed.insert(removed.end(), deleted.begin(), deleted.end());
+      throw std::runtime_error("update");
+    }
+    void onReset(const cursiv::Document& d,
+                 cursiv::DocumentState state) override {
+      if (state != cursiv::DocumentState::Changed) return;
+      for (const auto* other : batch)
+        CHECK(other->state == cursiv::DocumentState::Changed &&
+              !other->hasAst());
+      seen.push_back(d.uri);
+      throw std::runtime_error(d.uri);
+    }
+  } throwing;
+  throwing.batch = docs;
+  builder.addDocumentUpdateListener(throwing);
+  try {
+    builder.update(changed, deleted, cursiv::kNoCancel);
+    CHECK(false);
+  } catch (const std::runtime_error& error) {
+    CHECK(error.what() == changed[0]);
+  }
+  builder.removeDocumentUpdateListener(throwing);
+  const std::vector<std::string> expected = {"file:///a.ws", "file:///b.ws",
+                                             "file:///c.ws", "file:///d.ws"};
+  CHECK(throwing.seen == expected);
+  CHECK(std::ranges::equal(throwing.updated, changed));
+  CHECK(std::ranges::equal(throwing.removed, deleted));
+  CHECK(store.hasDocument("file:///new.ws"));
+  CHECK(docs[0]->state == Changed && !docs[0]->hasAst());
+  CHECK(docs[1]->state == Changed && !docs[1]->hasAst());
+  for (const auto uri : deleted) CHECK(!store.hasDocument(uri));
+  CHECK(world.shared.indexManager->visitReferences(
+      docs[0]->id, symbol, [](const auto&) { return false; }));
+  builder.update({}, {}, cursiv::kNoCancel);
+  CHECK(docs[1]->state == Validated && referenced_type(*docs[1]) != nullptr);
 }
 
 // A build says what it touches, the way an update does.
@@ -2846,7 +3225,7 @@ void a_build_reports_what_it_builds() {
     }
   } told;
   world.shared.documentBuilder->addDocumentUpdateListener(told);
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentUpdateListener(told);
   CHECK(told.changed == std::vector<std::string>{"file:///a.ws"});
   CHECK(told.deleted == 0);
@@ -2860,14 +3239,15 @@ void an_update_validates_what_was_built_without_validation() {
   cursiv::Document* const set[] = {a};
   PhaseLogPerDocument phases;
   world.shared.documentBuilder->addDocumentPhaseListener(phases);
-  world.shared.documentBuilder->build(set, cursiv::BuildOptions{false, {}});
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel,
+                                      cursiv::BuildOptions{false, {}});
   CHECK(a->state.load() == cursiv::DocumentState::IndexedReferences);
   CHECK(phases.of(a->id).back() == cursiv::DocumentState::IndexedReferences);
   CHECK(world.shared.documentBuilder->waitUntil(
-            cursiv::DocumentState::Validated, a->id) ==
+            cursiv::DocumentState::Validated, a->id, cursiv::kNoCancel) ==
         cursiv::WaitOutcome::Unreachable);
   world.shared.documentBuilder->removeDocumentPhaseListener(phases);
-  world.shared.documentBuilder->update({}, {});
+  world.shared.documentBuilder->update({}, {}, cursiv::kNoCancel);
   CHECK(a->state.load() == cursiv::DocumentState::Validated);
 }
 
@@ -2883,12 +3263,27 @@ void an_update_builds_with_the_update_options() {
   cursiv::Document* const a =
       world.add("file:///a.ws", "entity E { f : Missing }\n");
   const std::string_view changed[] = {"file:///a.ws"};
-  builder.update(changed, {});
+  builder.update(changed, {}, cursiv::kNoCancel);
   CHECK(!a->diagnostics.empty());
   builder.updateBuildOptions() = cursiv::BuildOptions{false, {}};
-  builder.update(changed, {});
+  builder.update(changed, {}, cursiv::kNoCancel);
   CHECK(a->state.load() == cursiv::DocumentState::IndexedReferences);
   CHECK(a->diagnostics.empty());
+}
+
+void revalidation_reuses_cleared_diagnostic_storage() {
+  const World world;
+  auto& builder = *world.shared.documentBuilder;
+  auto* document = world.add("file:///a.ws", "entity E { f : Missing }\n");
+  cursiv::Document* const set[] = {document};
+  builder.build(set, cursiv::kNoCancel);
+  CHECK(document->diagnostics.size() == 1);
+  const auto* previous = document->diagnostics.data();
+  builder.resetToState(*document, cursiv::DocumentState::IndexedReferences);
+  CHECK(document->diagnostics.empty());
+  builder.build(set, cursiv::kNoCancel);
+  CHECK(document->diagnostics.size() == 1);
+  CHECK(document->diagnostics.data() == previous);
 }
 
 // An update compares each document with what it asks now: a category added
@@ -2898,20 +3293,128 @@ void an_update_runs_a_category_added_to_its_options() {
     language.validationRegistry->registerAfterDocument(
         [](const cursiv::Document&, cursiv::ValidationAcceptor& accept,
            const cursiv::CancellationToken&) {
-          accept.accept(cursiv::TextRange{0, 0},
-                        cursiv::DiagnosticSeverity::Warning, "slow check ran");
+          accept.diagnostic(cursiv::TextRange{0, 0},
+                            cursiv::DiagnosticSeverity::Warning,
+                            "slow check ran");
         },
         &cursiv::kSlow);
   });
   cursiv::DocumentBuilder& builder = *world.shared.documentBuilder;
   const cursiv::Document* const a = world.add("file:///a.ws", "datatype A\n");
   const std::string_view changed[] = {"file:///a.ws"};
-  builder.update(changed, {});
+  builder.update(changed, {}, cursiv::kNoCancel);
   CHECK(a->state.load() == cursiv::DocumentState::Validated);
   CHECK(a->diagnostics.empty());
   builder.updateBuildOptions().validationCategories.push_back(&cursiv::kSlow);
-  builder.update({}, {});
+  builder.update({}, {}, cursiv::kNoCancel);
   CHECK(a->diagnostics.size() == 1);
+}
+
+void an_update_rechecks_a_documents_policy_without_a_text_edit() {
+  struct Project final : cursiv::DefaultDocumentBuilder {
+    using DefaultDocumentBuilder::DefaultDocumentBuilder;
+    const cursiv::Document* selected = nullptr;
+    std::vector<const cursiv::ValidationCategory*>
+    findMissingValidationCategories(
+        const cursiv::Document& d, const cursiv::CoreServices& language,
+        std::span<const cursiv::ValidationCategory* const> requested)
+        const override {
+      const cursiv::ValidationCategory* extra[] = {&cursiv::kSlow};
+      if (&d == selected) requested = extra;
+      return DefaultDocumentBuilder::findMissingValidationCategories(
+          d, language, requested);
+    }
+  };
+  World world;
+  std::vector<cursiv::DocumentId> checked;
+  world.ws->validationRegistry->registerAfterDocument(
+      [&](const cursiv::Document& d, cursiv::ValidationAcceptor&,
+          const cursiv::CancellationToken&) { checked.push_back(d.id); },
+      &cursiv::kSlow);
+  auto builder = std::make_unique<Project>(world.shared);
+  auto& project = *builder;
+  world.shared.documentBuilder = std::move(builder);
+  auto* a = world.add("file:///a.ws", "datatype A");
+  world.add("file:///b.ws", "datatype B");
+  project.update({}, {}, cursiv::kNoCancel);
+  CHECK(checked.empty());
+  project.selected = a;
+  project.update({}, {}, cursiv::kNoCancel);
+  project.update({}, {}, cursiv::kNoCancel);
+  CHECK(checked == std::vector{a->id});
+}
+
+void a_deferred_validation_remains_pending() {
+  struct Deferred final : cursiv::DefaultDocumentBuilder {
+    using DefaultDocumentBuilder::DefaultDocumentBuilder;
+    bool defer = false;
+
+    std::vector<cursiv::Document*> pending(
+        std::span<cursiv::Document* const> all,
+        cursiv::DocumentState end) const override {
+      if (defer && end == cursiv::DocumentState::Validated) return {};
+      return DefaultDocumentBuilder::pending(all, end);
+    }
+  };
+  World world;
+  auto builder = std::make_unique<Deferred>(world.shared);
+  auto& b = *builder;
+  world.shared.documentBuilder = std::move(builder);
+  auto* d = world.add("file:///a.ws", "datatype A");
+  b.update({}, {}, cursiv::kNoCancel);
+  b.resetToState(*d, cursiv::DocumentState::IndexedReferences);
+  b.defer = true;
+  b.update({}, {}, cursiv::kNoCancel);
+  CHECK(d->state == cursiv::DocumentState::IndexedReferences);
+  b.defer = false;
+  b.update({}, {}, cursiv::kNoCancel);
+  CHECK(d->state == cursiv::DocumentState::Validated);
+}
+
+void updates_follow_the_registry_and_resume_narrow_requests() {
+  World world;
+  auto& builder = *world.shared.documentBuilder;
+  builder.updateBuildOptions().validationCategories.clear();
+  auto* first = world.add("file:///first.ws", "datatype A");
+  builder.update({}, {}, cursiv::kNoCancel);
+  int slow = 0;
+  first->language->validationRegistry->registerAfterDocument(
+      [&](const cursiv::Document&, cursiv::ValidationAcceptor&,
+          const cursiv::CancellationToken&) { ++slow; },
+      &cursiv::kSlow);
+  builder.update({}, {}, cursiv::kNoCancel);
+  CHECK(slow == 1);
+  auto* next = world.add("file:///next.ws", "datatype B");
+  const cursiv::BuildOptions narrow{true, {&cursiv::kFast}};
+  builder.build({&next, 1}, cursiv::kNoCancel, narrow);
+  CHECK(slow == 1);
+  builder.update({}, {}, cursiv::kNoCancel);
+  CHECK(slow == 2);
+  builder.resetToState(*first, cursiv::DocumentState::IndexedReferences);
+  cursiv::CancellationTokenSource source;
+  source.request_stop();
+  try {
+    builder.build({&first, 1}, source.get_token(), narrow);
+    CHECK(false);
+  } catch (const cursiv::OperationCancelled&) {
+  }
+  builder.update({}, {}, cursiv::kNoCancel);
+  CHECK(first->state == cursiv::DocumentState::Validated);
+  CHECK(slow == 2);
+  builder.update({}, {}, cursiv::kNoCancel);
+  CHECK(slow == 3);
+  builder.update({}, {}, cursiv::kNoCancel);
+  CHECK(slow == 3);
+
+  const std::string_view deleted[] = {"file:///first.ws", "file:///next.ws"};
+  builder.update({}, deleted, cursiv::kNoCancel);
+  world.shared.serviceRegistry.reset();
+  cursiv::installDefaultSharedCoreServices(world.shared);
+  builder.update({}, {}, cursiv::kNoCancel);
+  world.ws = &support::add_workspace<cursiv::CoreServices>(world.shared);
+  auto* replacement = world.add(deleted[0], "datatype Replacement");
+  builder.update({}, {}, cursiv::kNoCancel);
+  CHECK(replacement->state == cursiv::DocumentState::Validated);
 }
 
 // A build asks a validated document for what it asks now, whatever a build
@@ -2921,8 +3424,9 @@ void a_build_runs_a_category_a_cut_build_did_not_ask() {
     language.validationRegistry->registerAfterDocument(
         [](const cursiv::Document&, cursiv::ValidationAcceptor& accept,
            const cursiv::CancellationToken&) {
-          accept.accept(cursiv::TextRange{0, 0},
-                        cursiv::DiagnosticSeverity::Warning, "slow check ran");
+          accept.diagnostic(cursiv::TextRange{0, 0},
+                            cursiv::DiagnosticSeverity::Warning,
+                            "slow check ran");
         },
         &cursiv::kSlow);
   });
@@ -2948,7 +3452,7 @@ void a_build_runs_a_category_a_cut_build_did_not_ask() {
   cursiv::Document* const both[] = {a, b};
   bool cancelled = false;
   try {
-    builder.build(both, builder.updateBuildOptions(), source.get_token());
+    builder.build(both, source.get_token(), builder.updateBuildOptions());
   } catch (const cursiv::OperationCancelled&) {
     cancelled = true;
   }
@@ -2960,7 +3464,7 @@ void a_build_runs_a_category_a_cut_build_did_not_ask() {
   cursiv::BuildOptions wider = builder.updateBuildOptions();
   wider.validationCategories.push_back(&cursiv::kSlow);
   cursiv::Document* const one[] = {a};
-  builder.build(one, wider);
+  builder.build(one, cursiv::kNoCancel, wider);
   CHECK(a->diagnostics.size() == 1);
 }
 
@@ -2991,7 +3495,7 @@ void a_new_file_waits_unparsed_for_the_parse_phase() {
   if (installed == nullptr) return;
   CHECK(installed->state.load() == cursiv::DocumentState::Changed);
 
-  world.shared.documentBuilder->update({}, {});
+  world.shared.documentBuilder->update({}, {}, cursiv::kNoCancel);
   CHECK(counter->calls.load() == 1);
   CHECK(installed->state.load() == cursiv::DocumentState::Validated);
   CHECK(installed->textDocument().getText() == "datatype String\n");
@@ -3014,7 +3518,8 @@ void a_new_text_leaves_no_row_of_the_old_tree() {
     std::size_t count = 0;
     (void)world.shared.indexManager->visitElements(
         nullptr, {}, [&](const cursiv::AstNodeDescription& row) {
-          // Reads the bytes: under a sanitizer a row of a freed tree stops here.
+          // Reads the bytes: under a sanitizer a row of a freed tree stops
+          // here.
           count += row.name.empty() || row.name.front() != '\0' ? 1 : 0;
           return true;
         });
@@ -3031,7 +3536,7 @@ void a_new_text_leaves_no_row_of_the_old_tree() {
   cursiv::Document* const e =
       support::built(world.shared, "file:///more.ws", "datatype More\n");
   CHECK(rows(world) == 1);
-  world.shared.documentFactory->update(*e);
+  world.shared.documentFactory->update(*e, cursiv::kNoCancel);
   CHECK(rows(world) == 0);
 }
 
@@ -3051,7 +3556,7 @@ void a_new_file_is_read_once() {
   const CountingFiles* const files = owned.get();
   world.shared.fileSystemProvider = std::move(owned);
   const std::string_view changed[] = {FakeFiles::kFolder};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   CHECK(world.shared.documents->all().size() == 2);
   CHECK(files->reads.load() == 2);
 }
@@ -3064,7 +3569,7 @@ void a_new_file_that_cannot_be_read_is_said_and_stays_empty() {
   const support::CaptureSink* const capture =
       &support::capture_observations(world.shared);
   const std::string_view changed[] = {FakeFiles::kFolder};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
 
   const auto a = world.shared.documents->getDocument(FakeFiles::kA);
   CHECK(a != nullptr && a->state.load() == cursiv::DocumentState::Validated);
@@ -3089,7 +3594,7 @@ void a_document_wait_is_answered_at_its_own_state() {
   a->isOpen = true;
   auto waiter = std::async(std::launch::async, [&] {
     return world.shared.documentBuilder->waitUntil(
-        cursiv::DocumentState::IndexedContent, a->id);
+        cursiv::DocumentState::IndexedContent, a->id, cursiv::kNoCancel);
   });
   CHECK(waiter.wait_for(20ms) == std::future_status::timeout);
 
@@ -3111,7 +3616,7 @@ void a_document_wait_is_answered_at_its_own_state() {
   hold.waiter = &waiter;
   world.shared.documentBuilder->addDocumentPhaseListener(hold);
   cursiv::Document* const set[] = {b, a};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentPhaseListener(hold);
   CHECK(hold.answered);
   CHECK(waiter.get() == cursiv::WaitOutcome::Reached);
@@ -3126,7 +3631,7 @@ struct LoadingScope final : cursiv::DefaultScopeProvider {
       const cursiv::ReferenceInfo& context,
       std::string_view name) const override {
     (void)services.shared().documents->getOrCreateDocument(
-        "file:///lib/" + std::string(name) + ".ws");
+        "file:///lib/" + std::string(name) + ".ws", cursiv::kNoCancel);
     return DefaultScopeProvider::getScopeEntry(context, name);
   }
 };
@@ -3147,7 +3652,7 @@ void the_store_refuses_a_load_from_a_build_phase() {
     cursiv::Document* const set[] = {
         world.add("file:///u.ws", "entity E { f : L }\n")};
     world.shared.workspaceLock->write([&](const cursiv::CancellationToken& t) {
-      world.shared.documentBuilder->build(set, {}, t);
+      world.shared.documentBuilder->build(set, t);
     });
     std::_Exit(0);
   }
@@ -3160,11 +3665,21 @@ void the_store_refuses_a_load_from_a_build_phase() {
 }  // namespace
 
 void run() {
-  a_default_workspace_build_uses_its_workers();
-#if !defined(__wasi__) || defined(_REENTRANT)
-  exported_symbols_are_collected_in_parallel();
-  phase_callbacks_read_after_homonym_invalidation();
-#endif
+  if (support::kHasThreads) {
+    a_default_workspace_build_uses_its_workers();
+    exported_symbols_are_collected_in_parallel();
+    phase_callbacks_read_after_homonym_invalidation();
+    a_listener_waiting_on_its_own_state_is_answered();
+    concurrent_linking_waits_for_a_candidates_own_reference();
+    a_wait_follows_a_document_made_again();
+    a_document_wait_is_answered_at_its_own_state();
+    a_wait_can_precede_the_first_build();
+    a_failed_update_listener_answers_the_waiters(false);
+    a_failed_update_listener_answers_the_waiters(true);
+    a_request_reads_beside_a_running_build();
+    a_request_reads_the_index_beside_a_running_build();
+    a_cut_update_takes_the_workspace_state_down();
+  }
   exports_keep_uri_order(false);
   exports_keep_uri_order(true);
   a_build_drops_a_resolution_no_index_protects();
@@ -3193,32 +3708,29 @@ void run() {
   a_listener_that_always_throws_fails_only_its_build();
   a_listener_receives_a_document_s_states_in_order();
   deferred_states_are_told_when_publishing_fails();
-#if !defined(__wasi__) || defined(_REENTRANT)
-  a_listener_waiting_on_its_own_state_is_answered();
-#endif
-  concurrent_linking_waits_for_a_candidates_own_reference();
   references_to_a_later_document_can_resolve_lazily();
   a_reference_read_while_scoping_is_read_again();
   factory_then_build_parses_once();
   a_new_file_and_a_recreated_file_are_parsed_once();
-  a_wait_follows_a_document_made_again();
   a_build_runs_every_phase();
   the_states_are_reported_in_order();
   what_does_not_resolve_is_said();
   a_reset_forgets_what_was_derived();
+  building_an_edited_target_reindexes_its_users();
+  a_targeted_build_waits_for_an_unindexed_target();
   an_update_rebuilds_what_aimed_at_the_change();
   an_update_clears_the_incoming_edge_before_deleting_its_target();
   a_document_made_again_is_validated_again();
   a_relinked_document_takes_the_updates_request();
   a_reset_forgets_an_interrupted_request();
   a_document_sent_down_by_a_listener_keeps_the_builds_request();
+  retrying_a_missing_name_keeps_unfinished_validation();
   an_update_finishes_an_interrupted_request();
-  an_update_lists_the_post_notification_workspace_once();
+  updates_visit_only_documents_that_can_need_work();
   a_new_file_waits_unparsed_for_the_parse_phase();
   a_new_text_leaves_no_row_of_the_old_tree();
   a_new_file_is_read_once();
   a_new_file_that_cannot_be_read_is_said_and_stays_empty();
-  a_document_wait_is_answered_at_its_own_state();
 #if !defined(NDEBUG) && !defined(__wasi__) && !defined(_WIN32)
   the_store_refuses_a_load_from_a_build_phase();
 #endif
@@ -3229,22 +3741,18 @@ void run() {
   a_duplicate_in_the_set_builds_once();
   a_wait_answers_all_its_outcomes();
   a_language_option_hook_may_read_the_builder();
-  a_wait_can_precede_the_first_build();
   a_document_knows_its_links_are_broken();
   a_failed_build_answers_its_waiters();
   a_refused_record_publishes_no_diagnostic();
-  a_failed_update_listener_answers_the_waiters(false);
-  a_failed_update_listener_answers_the_waiters(true);
-  a_request_reads_beside_a_running_build();
-  a_request_reads_the_index_beside_a_running_build();
   a_build_cut_after_linking_relinks_next_time();
   a_reference_index_failure_keeps_the_completed_link();
+  a_build_retries_a_service_that_failed_before_cancellation();
   a_cut_update_leaves_no_half_reset();
-  a_cut_update_takes_the_workspace_state_down();
   a_state_reached_once_is_reported_once();
   a_deleted_documents_request_dies_with_it();
   a_reset_to_parsed_takes_the_exports_down();
   a_walk_over_some_documents_sees_those_alone();
+  scopes_describe_only_names_supplied_by_the_language();
   a_scope_table_is_readable_as_its_author_filled_it();
   an_unlinked_reference_resolves_again();
   a_document_outside_the_store_is_refused();
@@ -3253,10 +3761,16 @@ void run() {
   every_listener_receives_each_state();
   a_throwing_listener_silences_none_after_it();
   an_update_listener_that_throws_silences_none_after_it();
+  a_deleted_document_is_reported_even_if_a_reset_throws();
+  a_throwing_reset_finishes_the_whole_update();
   a_build_reports_what_it_builds();
   an_update_validates_what_was_built_without_validation();
   an_update_builds_with_the_update_options();
+  revalidation_reuses_cleared_diagnostic_storage();
   an_update_runs_a_category_added_to_its_options();
+  an_update_rechecks_a_documents_policy_without_a_text_edit();
+  a_deferred_validation_remains_pending();
+  updates_follow_the_registry_and_resume_narrow_requests();
   a_build_runs_a_category_a_cut_build_did_not_ask();
 }
 
@@ -3295,7 +3809,8 @@ bool throws(cursiv::FunctionRef<void()> f) {
 
 void a_text_becomes_a_parsed_document() {
   World world(false);
-  const auto d = world.factory.fromString(kSource, "file:///w/a.ws");
+  const auto d =
+      world.factory.fromString(kSource, "file:///w/a.ws", cursiv::kNoCancel);
 
   CHECK(d != nullptr);
   CHECK(d->uri == "file:///w/a.ws");
@@ -3324,21 +3839,24 @@ void a_text_becomes_a_parsed_document() {
 // A spelling the caller wrote is not the name the document is known by.
 void the_uri_is_normalized_once() {
   World world(false);
-  const auto d = world.factory.fromString(kSource, "FILE:/w/a%2Ews");
+  const auto d =
+      world.factory.fromString(kSource, "FILE:/w/a%2Ews", cursiv::kNoCancel);
   CHECK(d->uri == "file:///w/a.ws");
   CHECK(d->textDocument().uri() == "file:///w/a.ws");
 }
 
 void a_language_nobody_registered_has_no_document() {
   World world(false);
-  CHECK(
-      throws([&] { (void)world.factory.fromString("x", "file:///w/a.txt"); }));
+  CHECK(throws([&] {
+    (void)world.factory.fromString("x", "file:///w/a.txt", cursiv::kNoCancel);
+  }));
 }
 
 void a_broken_text_is_still_a_document() {
   World world(false);
-  const auto d = world.factory.fromString(
-      "datatype String\nentity A { x  String }\n", "file:///w/a.ws");
+  const auto d =
+      world.factory.fromString("datatype String\nentity A { x  String }\n",
+                               "file:///w/a.ws", cursiv::kNoCancel);
   CHECK(d->hasAst());
   CHECK(d->parseRecovered());
   CHECK(!d->parseResult.diagnostics.empty());
@@ -3358,7 +3876,7 @@ void a_uri_is_read_from_the_disk_it_names() {
   const std::string uri = cursiv::pathToFileUri((dir / "a.ws").string());
 
   World world(true);
-  const auto d = world.factory.fromUri(uri);
+  const auto d = world.factory.fromUri(uri, cursiv::kNoCancel);
   CHECK(d->uri == uri);
   CHECK(d->textDocument().getText() == kSource);
   CHECK(d->parseResult.accepted);
@@ -3366,7 +3884,7 @@ void a_uri_is_read_from_the_disk_it_names() {
   // Nothing readable behind it is not a document.
   CHECK(throws([&] {
     (void)world.factory.fromUri(
-        cursiv::pathToFileUri((dir / "gone.ws").string()));
+        cursiv::pathToFileUri((dir / "gone.ws").string()), cursiv::kNoCancel);
   }));
   std::filesystem::remove_all(dir);
 }
@@ -3374,7 +3892,9 @@ void a_uri_is_read_from_the_disk_it_names() {
 // A workspace with no disk cannot answer `fromUri`, and says so.
 void without_a_disk_a_uri_is_not_readable() {
   World world(false);
-  CHECK(throws([&] { (void)world.factory.fromUri("file:///w/a.ws"); }));
+  CHECK(throws([&] {
+    (void)world.factory.fromUri("file:///w/a.ws", cursiv::kNoCancel);
+  }));
 }
 
 // A closed document's truth is the disk: an update reads it again, and a
@@ -3390,14 +3910,14 @@ void an_update_reads_the_disk_again() {
   }
   const std::string uri = cursiv::pathToFileUri((dir / "a.ws").string());
   World world(true);
-  const auto d = world.factory.fromUri(uri);
+  const auto d = world.factory.fromUri(uri, cursiv::kNoCancel);
   const std::string edited = "datatype Other\n";
   {
     std::ofstream out(dir / "a.ws", std::ios::binary);
     out << edited;
   }
   const auto revision = d->buildRevision;
-  world.factory.update(*d);
+  world.factory.update(*d, cursiv::kNoCancel);
   CHECK(d->buildRevision == revision + 1);
   CHECK(d->textDocument().getText() == edited);
   CHECK(d->parseResult.accepted);
@@ -3408,13 +3928,13 @@ void an_update_reads_the_disk_again() {
     std::ofstream out(dir / "a.ws", std::ios::binary);
     out << kSource;
   }
-  world.factory.update(*d);
+  world.factory.update(*d, cursiv::kNoCancel);
   CHECK(d->textDocument().getText() == edited);
 
   // Gone from the disk, the text held is what there is.
   d->isOpen = false;
   std::filesystem::remove_all(dir);
-  world.factory.update(*d);
+  world.factory.update(*d, cursiv::kNoCancel);
   CHECK(d->textDocument().getText() == edited);
 }
 
@@ -3422,12 +3942,13 @@ void an_update_reads_the_disk_again() {
 // next, and the revision moves so a stale key can be told apart.
 void an_update_reparses_from_scratch() {
   World world(false);
-  const auto d = world.factory.fromString(kSource, "file:///w/a.ws");
+  const auto d =
+      world.factory.fromString(kSource, "file:///w/a.ws", cursiv::kNoCancel);
   d->diagnostics.push_back({});
   d->state = cursiv::DocumentState::Validated;
   const std::uint64_t before = d->buildRevision;
 
-  world.factory.update(*d);
+  world.factory.update(*d, cursiv::kNoCancel);
   CHECK(d->state.load() == cursiv::DocumentState::Parsed);
   // The rebuild re-parents the new root: the old one is gone with its tree.
   CHECK(d->parseResult.value->getDocument() == d.get());
@@ -3451,8 +3972,10 @@ void a_cancelled_token_makes_no_document() {
 // A text the client already versioned comes in whole, version kept.
 void a_text_document_becomes_a_parsed_document() {
   World world(false);
-  const auto d = world.factory.fromTextDocument(cursiv::TextDocument::create(
-      "file:///w/a.ws", "workspace", 7, std::string(kSource)));
+  const auto d = world.factory.fromTextDocument(
+      cursiv::TextDocument::create("file:///w/a.ws", "workspace", 7,
+                                   std::string(kSource)),
+      cursiv::kNoCancel);
   CHECK(d != nullptr);
   CHECK(d->textDocument().version() == 7);
   CHECK(d->parseResult.accepted && d->hasAst());
@@ -3467,7 +3990,7 @@ void a_text_document_becomes_a_parsed_document() {
   CHECK(waiting->textDocument().languageId() == "workspace");
   CHECK(waiting->textDocument().version() == 3);
   CHECK(!waiting->hasAst());
-  world.factory.update(*waiting);
+  world.factory.update(*waiting, cursiv::kNoCancel);
   CHECK(waiting->state.load() == cursiv::DocumentState::Parsed);
   CHECK(waiting->parseResult.accepted && waiting->hasAst());
 }
@@ -3479,8 +4002,10 @@ void from_text_document_preserves_the_buffer_and_client_metadata() {
   for (const std::string_view id : {"", "editor-ws"}) {
     auto input = cursiv::TextDocument::create("FILE:/w/a%2Ews", std::string(id),
                                               7, source);
-    const auto buffer = reinterpret_cast<std::uintptr_t>(input.getText().data());
-    const auto d = world.factory.fromTextDocument(std::move(input));
+    const auto buffer =
+        reinterpret_cast<std::uintptr_t>(input.getText().data());
+    const auto d =
+        world.factory.fromTextDocument(std::move(input), cursiv::kNoCancel);
     const auto& text = d->textDocument();
     CHECK(reinterpret_cast<std::uintptr_t>(text.getText().data()) == buffer);
     CHECK(text.getText() == source);
@@ -3494,7 +4019,8 @@ void from_text_document_preserves_the_buffer_and_client_metadata() {
 // object, same id, back to `Changed` with nothing parsed yet.
 void an_attached_text_takes_the_document_back_down() {
   World world(false);
-  const auto d = world.factory.fromString(kSource, "file:///w/a.ws");
+  const auto d =
+      world.factory.fromString(kSource, "file:///w/a.ws", cursiv::kNoCancel);
   d->state = cursiv::DocumentState::Validated;
   const cursiv::DocumentId id = d->id;
 
@@ -3512,7 +4038,8 @@ void an_attached_text_takes_the_document_back_down() {
 void an_edit_moves_the_text_in_place() {
   using Change = cursiv::TextDocumentContentChangeEvent;
   World world(false);
-  const auto d = world.factory.fromString(kSource, "file:///w/a.ws");
+  const auto d =
+      world.factory.fromString(kSource, "file:///w/a.ws", cursiv::kNoCancel);
   d->state = cursiv::DocumentState::Validated;
   const cursiv::DocumentId id = d->id;
   const std::string before(d->textDocument().getText());
@@ -3661,7 +4188,7 @@ void get_or_create_returns_the_held_document() {
   const auto d = document("file:///a/b.t");
   store.addDocument(d);
 
-  CHECK(store.getOrCreateDocument("file:///a/b.t") == d);
+  CHECK(store.getOrCreateDocument("file:///a/b.t", cursiv::kNoCancel) == d);
 }
 
 // Nothing held is nothing to invalidate, and no builder is needed to say so.
@@ -3711,9 +4238,8 @@ void one_scheme_is_one_id_whatever_its_case() {
   CHECK(store.getDocuments("mem:///w").size() == 1);
   CHECK(store.getDocuments("MEM:///w").size() == 1);
   CHECK(store.getOrCreateDocumentId("mem:///w/a.t") == d->id);
-  CHECK(support::throws<cursiv::DocumentStoreError>([&] {
-    store.addDocument(document("mem:///w/a.t"));
-  }));
+  CHECK(support::throws<cursiv::DocumentStoreError>(
+      [&] { store.addDocument(document("mem:///w/a.t")); }));
   CHECK(store.all().size() == 1);
 }
 
@@ -3726,9 +4252,8 @@ void a_final_slash_is_one_id() {
 
   CHECK(store.getOrCreateDocumentId("mem:///w/a.t/") == d->id);
   CHECK(store.getDocument("mem:///w/a.t/") == d);
-  CHECK(support::throws<cursiv::DocumentStoreError>([&] {
-    store.addDocument(document("mem:///w/a.t/"));
-  }));
+  CHECK(support::throws<cursiv::DocumentStoreError>(
+      [&] { store.addDocument(document("mem:///w/a.t/")); }));
   CHECK(store.all().size() == 1);
   CHECK(store.getDocuments("mem:///w").size() == 1);
 }
@@ -3786,9 +4311,8 @@ void ids_are_never_reused() {
 void one_uri_is_added_once() {
   cursiv::DefaultDocuments store{completeShared()};
   store.addDocument(document("file:///a/b.t"));
-  CHECK(support::throws<cursiv::DocumentStoreError>([&] {
-    store.addDocument(document("file:///a/b.t"));
-  }));
+  CHECK(support::throws<cursiv::DocumentStoreError>(
+      [&] { store.addDocument(document("file:///a/b.t")); }));
   // ...and the one already held is still the one held.
   CHECK(store.getDocument("file:///a/b.t") != nullptr);
 }
@@ -3803,14 +4327,16 @@ void get_or_create_reads_the_disk_when_nothing_is_held() {
   cursiv::installDefaultSharedCoreServices(world);
   (void)support::add_workspace<cursiv::CoreServices>(world);
 
-  const auto created = world.documents->getOrCreateDocument("file:///w/a.ws");
+  const auto created =
+      world.documents->getOrCreateDocument("file:///w/a.ws", cursiv::kNoCancel);
   CHECK(created != nullptr);
   CHECK(created->textDocument().getText() == "datatype A\n");
-  CHECK(world.documents->getOrCreateDocument("file:///w/a.ws") == created);
+  CHECK(world.documents->getOrCreateDocument("file:///w/a.ws",
+                                             cursiv::kNoCancel) == created);
 
   // ...and `createDocument` builds from the text it is handed, no disk at all.
-  const auto typed =
-      world.documents->createDocument("file:///w/b.ws", "datatype B\n");
+  const auto typed = world.documents->createDocument(
+      "file:///w/b.ws", "datatype B\n", cursiv::kNoCancel);
   CHECK(typed != nullptr);
   CHECK(typed->textDocument().getText() == "datatype B\n");
   CHECK(world.documents->getDocument("file:///w/b.ws") == typed);
@@ -3896,28 +4422,47 @@ namespace {
 void an_empty_workspace_has_no_disk() {
   const cursiv::EmptyFileSystemProvider fs;
   CHECK(!fs.exists("file:///a/b.txt"));
-  CHECK(support::throws<cursiv::FileSystemError>([&] {
-    (void)fs.readFile("file:///a/b.txt");
-  }));
-  CHECK(support::throws<cursiv::FileSystemError>([&] {
-    (void)fs.readBinary("file:///a/b.txt");
-  }));
-  CHECK(support::throws<cursiv::FileSystemError>([&] {
-    (void)fs.stat("file:///a/b.txt");
-  }));
+  CHECK(support::throws<cursiv::FileSystemError>(
+      [&] { (void)fs.readFile("file:///a/b.txt"); }));
+  CHECK(support::throws<cursiv::FileSystemError>(
+      [&] { (void)fs.readBinary("file:///a/b.txt"); }));
+  CHECK(support::throws<cursiv::FileSystemError>(
+      [&] { (void)fs.stat("file:///a/b.txt"); }));
   // Not an error: an empty workspace has directories with nothing in them.
   CHECK(fs.readDirectory("file:///a").empty());
 }
 
 void a_uri_that_names_no_path_is_a_failed_read() {
   const cursiv::LocalFileSystemProvider fs;
-  CHECK(support::throws<cursiv::FileSystemError>([&] {
-    (void)fs.readFile("http://example.com/a.txt");
-  }));
+  CHECK(support::throws<cursiv::FileSystemError>(
+      [&] { (void)fs.readFile("http://example.com/a.txt"); }));
   CHECK(!fs.exists("http://example.com/a.txt"));
-  CHECK(support::throws<cursiv::FileSystemError>([&] {
-    (void)fs.stat("untitled:one");
-  }));
+  CHECK(support::throws<cursiv::FileSystemError>(
+      [&] { (void)fs.stat("untitled:one"); }));
+}
+
+// A name past ASCII reads back, and every URI spells it in UTF-8.
+void a_name_past_ascii_reads_back() {
+  const std::filesystem::path dir =
+      std::filesystem::path(CURSIV_TEST_SCRATCH_DIR) / "cursiv_fs_utf8";
+  std::filesystem::remove_all(dir);
+  const std::filesystem::path folder =
+      dir / std::filesystem::path(u8"caf\u00e9");
+  std::filesystem::create_directories(folder);
+  {
+    std::ofstream out(folder / std::filesystem::path(u8"\u00e9.txt"));
+    out << "hello";
+  }
+  const cursiv::LocalFileSystemProvider fs;
+  const std::string folderUri =
+      cursiv::pathToFileUri(dir.string()) + "/caf%C3%A9";
+  const std::string fileUri = folderUri + "/%C3%A9.txt";
+  CHECK(cursiv::pathToFileUri(dir.string() + "/caf\xC3\xA9") == folderUri);
+  CHECK(fs.stat(folderUri).isDirectory);
+  CHECK(fs.readFile(fileUri) == "hello");
+  const auto nodes = fs.readDirectory(folderUri);
+  CHECK(nodes.size() == 1 && nodes.front().uri == fileUri);
+  std::filesystem::remove_all(dir);
 }
 
 void what_is_on_disk_reads_back() {
@@ -3933,8 +4478,7 @@ void what_is_on_disk_reads_back() {
   }
 
   const cursiv::LocalFileSystemProvider fs;
-  const std::string fileUri =
-      cursiv::pathToFileUri((dir / "a.txt").string());
+  const std::string fileUri = cursiv::pathToFileUri((dir / "a.txt").string());
   const std::string dirUri = cursiv::pathToFileUri(dir.string());
 
   CHECK(fs.exists(fileUri));
@@ -3959,9 +4503,8 @@ void what_is_on_disk_reads_back() {
     (void)fs.readFile(cursiv::pathToFileUri((dir / "nope.txt").string()));
   }));
   // A folder is not readable as a file, and says so as this interface does.
-  CHECK(support::throws<cursiv::FileSystemError>([&] {
-    (void)fs.readFile(dirUri);
-  }));
+  CHECK(support::throws<cursiv::FileSystemError>(
+      [&] { (void)fs.readFile(dirUri); }));
 
   const std::vector<cursiv::FileSystemNode> entries = fs.readDirectory(dirUri);
   CHECK(entries.size() == 2);
@@ -3977,10 +4520,11 @@ void what_is_on_disk_reads_back() {
   // is neither a file nor a folder, listed or asked alone: the scan and an
   // event about it see the same entry.
   std::error_code symlinkError;
-  std::filesystem::create_directory_symlink(dir, dir / "sub" / "loop", symlinkError);
+  std::filesystem::create_directory_symlink(dir, dir / "sub" / "loop",
+                                            symlinkError);
   if (!symlinkError) {
-    const auto linked = fs.readDirectory(
-        cursiv::pathToFileUri((dir / "sub").string()));
+    const auto linked =
+        fs.readDirectory(cursiv::pathToFileUri((dir / "sub").string()));
     CHECK(linked.size() == 1);
     CHECK(!linked.front().isDirectory && !linked.front().isFile);
     const cursiv::FileSystemNode loop = fs.stat(linked.front().uri);
@@ -4004,12 +4548,15 @@ void an_escaped_nul_names_no_file() {
       std::filesystem::path(CURSIV_TEST_SCRATCH_DIR) / "cursiv_fs_nul";
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
-  { std::ofstream(dir / "secret") << "not a .ws file"; }
+  {
+    std::ofstream(dir / "secret") << "not a .ws file";
+  }
   const std::string uri =
       cursiv::pathToFileUri((dir / "secret").string()) + "%00.ws";
   CHECK(!cursiv::fileUriToPath(uri).has_value());
   const cursiv::LocalFileSystemProvider fs;
-  CHECK(support::throws<cursiv::FileSystemError>([&] { (void)fs.readFile(uri); }));
+  CHECK(support::throws<cursiv::FileSystemError>(
+      [&] { (void)fs.readFile(uri); }));
   std::filesystem::remove_all(dir);
 }
 
@@ -4029,9 +4576,8 @@ void size_is_a_hint_and_read_errors_are_reported() {
   }
   // Reading the unmapped zero page fails with EIO, after open succeeds.
   if (std::filesystem::exists("/proc/self/mem"))
-    CHECK(support::throws<cursiv::FileSystemError>([&] {
-      (void)fs.readBinary("file:///proc/self/mem");
-    }));
+    CHECK(support::throws<cursiv::FileSystemError>(
+        [&] { (void)fs.readBinary("file:///proc/self/mem"); }));
 }
 #endif
 
@@ -4041,6 +4587,7 @@ void run() {
   an_empty_workspace_has_no_disk();
   a_uri_that_names_no_path_is_a_failed_read();
   what_is_on_disk_reads_back();
+  a_name_past_ascii_reads_back();
   an_escaped_nul_names_no_file();
 #if defined(__linux__)
   size_is_a_hint_and_read_errors_are_reported();
@@ -4059,14 +4606,14 @@ struct World : support::CoreWorkspace {
   // A document taken all the way to `IndexedReferences`.
   std::shared_ptr<cursiv::Document> built(const std::string& uri,
                                           std::string text) const {
-    auto document =
-        shared.documentFactory->fromString(std::move(text), std::move(uri));
+    auto document = shared.documentFactory->fromString(
+        std::move(text), std::move(uri), cursiv::kNoCancel);
     shared.documents->addDocument(document);
-    shared.indexManager->updateContent(*document);
+    shared.indexManager->updateContent(*document, cursiv::kNoCancel);
     document->localSymbols =
-        ws->scopeComputation->collectLocalSymbols(*document);
-    ws->linker->link(*document);
-    shared.indexManager->updateReferences(*document);
+        ws->scopeComputation->collectLocalSymbols(*document, cursiv::kNoCancel);
+    ws->linker->link(*document, cursiv::kNoCancel);
+    shared.indexManager->updateReferences(*document, cursiv::kNoCancel);
     document->state = cursiv::DocumentState::IndexedReferences;
     return document;
   }
@@ -4108,19 +4655,48 @@ void a_type_filter_includes_derived_types() {
   const auto types = world.exported(&cursiv::kAstTypeTag<ws::ast::Type>);
   CHECK(types.size() == 2);
   CHECK(has(types, "String") && has(types, "Person"));
-  const auto datatypes = world.exported(&cursiv::kAstTypeTag<ws::ast::DataType>);
+  const auto datatypes =
+      world.exported(&cursiv::kAstTypeTag<ws::ast::DataType>);
   CHECK(datatypes.size() == 1 && has(datatypes, "String"));
   CHECK(world.exported(&cursiv::kAstTypeTag<ws::ast::Feature>).empty());
+}
+
+void a_nested_lookup_sees_updated_exports_during_a_visit() {
+  const World world;
+  auto& index = *world.shared.indexManager;
+  CHECK(index.findByName({"Same", true}) == nullptr);
+  const auto first = world.built("file:///a.ws", "datatype Same");
+  const auto second = world.built("file:///b.ws", "datatype Same");
+  CHECK(world.exported().size() == 2);
+
+  std::vector<cursiv::DocumentId> visited;
+  CHECK(index.visitByName({"Same", true}, [&](const auto& entry) {
+    visited.push_back(entry.documentId);
+    if (entry.documentId == first->id) {
+      CHECK(index.removeContent(second->id));
+      CHECK(world.exported().size() == 1);
+      unsigned matches = 0;
+      CHECK(index.visitByName({"Same", true}, [&](const auto& current) {
+        CHECK(current.documentId == first->id);
+        ++matches;
+        return true;
+      }));
+      CHECK(matches == 1);
+    }
+    return true;
+  }));
+  CHECK((visited == std::vector{first->id, second->id}));
 }
 
 void homonyms_follow_normalized_uri_order() {
   for (unsigned permutation = 0; permutation < 4; ++permutation) {
     const World world;
     const auto first = world.shared.documentFactory->fromString(
-        "datatype Same\ndatatype Same\ndatatype FirstOnly\n",
-        "file:/a.ws");
+        "datatype Same\ndatatype Same\ndatatype FirstOnly\n", "file:/a.ws",
+        cursiv::kNoCancel);
     const auto second = world.shared.documentFactory->fromString(
-        "datatype Same\ndatatype SecondOnly\n", "file:///b.ws");
+        "datatype Same\ndatatype SecondOnly\n", "file:///b.ws",
+        cursiv::kNoCancel);
     CHECK(first->uri == "file:///a.ws");
     const bool reverseIds = (permutation & 1) != 0;
     world.shared.documents->addDocument(reverseIds ? second : first);
@@ -4128,14 +4704,17 @@ void homonyms_follow_normalized_uri_order() {
     CHECK((first->id < second->id) != reverseIds);
 
     auto& index = *world.shared.indexManager;
-    const auto& reflection = *world.ws->astReflection;
     const bool reversePublication = (permutation & 2) != 0;
-    index.updateContent(reversePublication ? *second : *first);
-    index.updateContent(reversePublication ? *first : *second);
+    index.updateContent(reversePublication ? *second : *first,
+                        cursiv::kNoCancel);
+    index.updateContent(reversePublication ? *first : *second,
+                        cursiv::kNoCancel);
     const auto firstExports =
-        world.ws->scopeComputation->collectExportedSymbols(*first);
+        world.ws->scopeComputation->collectExportedSymbols(*first,
+                                                           cursiv::kNoCancel);
     const auto secondExports =
-        world.ws->scopeComputation->collectExportedSymbols(*second);
+        world.ws->scopeComputation->collectExportedSymbols(*second,
+                                                           cursiv::kNoCancel);
     CHECK(firstExports.size() == 3 && secondExports.size() == 2);
     if (firstExports.size() != 3 || secondExports.size() != 2) continue;
 
@@ -4145,15 +4724,14 @@ void homonyms_follow_normalized_uri_order() {
         {first->id, firstExports[1].symbolId},
         {second->id, secondExports[0].symbolId}};
     const auto checkOrder = [&] {
-      const auto* found = index.findByName("Same", true, {}, reflection);
+      const auto* found = index.findByName({"Same", true});
       CHECK(found != nullptr);
       if (found != nullptr)
         CHECK(Symbol(found->documentId, found->symbolId) == expected.front());
 
       std::vector<Symbol> matches;
       CHECK(index.visitByName(
-          "Same", true, {}, reflection,
-          [&](const cursiv::AstNodeDescription& description) {
+          {"Same", true}, [&](const cursiv::AstNodeDescription& description) {
             matches.emplace_back(description.documentId, description.symbolId);
             return true;
           }));
@@ -4168,20 +4746,20 @@ void homonyms_follow_normalized_uri_order() {
             return true;
           }));
       CHECK((names == std::vector<std::string>{"Same", "Same", "FirstOnly",
-                                              "Same", "SecondOnly"}));
+                                               "Same", "SecondOnly"}));
     };
     checkOrder();
-    index.updateContent(*second);
-    index.updateContent(*first);
+    index.updateContent(*second, cursiv::kNoCancel);
+    index.updateContent(*first, cursiv::kNoCancel);
     checkOrder();
     for (int i = 0; i < 40; ++i)
       (void)world.built("file:///extra" + std::to_string(i) + ".ws",
                         "datatype Extra");
     checkOrder();
     CHECK(index.removeContent(first->id));
-    const auto* remaining = index.findByName("Same", true, {}, reflection);
+    const auto* remaining = index.findByName({"Same", true});
     CHECK(remaining != nullptr && remaining->documentId == second->id);
-    index.updateContent(*first);
+    index.updateContent(*first, cursiv::kNoCancel);
     checkOrder();
   }
 }
@@ -4196,17 +4774,15 @@ void racing_readers_see_the_whole_view() {
         world.built("file:///d" + std::to_string(i) + ".ws",
                     "datatype Same\ndatatype T" + std::to_string(i) + "\n"));
   const auto& index = *world.shared.indexManager;
-  const auto& reflection = *world.ws->astReflection;
   std::atomic<int> wrong{0};
   world.shared.taskScheduler->parallelFor(
       cursiv::CancellationToken{}, std::views::iota(0, 32), [&](int) {
         for (int i = 0; i < 64; ++i) {
-          const auto* found =
-              index.findByName("T" + std::to_string(i), true, {}, reflection);
+          const auto* found = index.findByName({"T" + std::to_string(i), true});
           if (found == nullptr || found->documentId != documents[i]->id)
             ++wrong;
         }
-        const auto* same = index.findByName("Same", true, {}, reflection);
+        const auto* same = index.findByName({"Same", true});
         if (same == nullptr || same->documentId != documents.front()->id)
           ++wrong;
       });
@@ -4227,7 +4803,6 @@ void readers_fill_a_view_a_writer_clears() {
         world.built("file:///d" + std::to_string(i) + ".ws", std::move(text)));
   }
   auto& index = *world.shared.indexManager;
-  const auto& reflection = *world.ws->astReflection;
   std::atomic<bool> stop{false};
   std::atomic<int> wrong{0};
   std::vector<std::jthread> readers;
@@ -4237,18 +4812,18 @@ void readers_fill_a_view_a_writer_clears() {
       while (!stop.load()) {
         x = x * 1103515245u + 12345u;
         const unsigned i = (x >> 8) % 48;
-        const std::string name = "n" + std::to_string(i) + "_" +
-                                 std::to_string((x >> 16) % 16);
-        if (index.findByName(name, false, {}, reflection) == nullptr) ++wrong;
+        const std::string name =
+            "n" + std::to_string(i) + "_" + std::to_string((x >> 16) % 16);
+        if (index.findByName({name, false}) == nullptr) ++wrong;
         bool right = false;
-        (void)index.visitByName(name, false, {}, reflection,
+        (void)index.visitByName({name, false},
                                 [&](const cursiv::AstNodeDescription& d) {
                                   right = d.documentId == documents[i]->id;
                                   return false;
                                 });
         if (!right) ++wrong;
         int same = 0;
-        (void)index.visitByName("SAME", false, {}, reflection,
+        (void)index.visitByName({"SAME", false},
                                 [&same](const cursiv::AstNodeDescription&) {
                                   ++same;
                                   return true;
@@ -4256,15 +4831,14 @@ void readers_fill_a_view_a_writer_clears() {
         if (same != 48) ++wrong;
       }
     });
-  for (unsigned w = 0; w < 400; ++w) index.updateContent(*documents[w % 48]);
+  for (unsigned w = 0; w < 400; ++w)
+    index.updateContent(*documents[w % 48], cursiv::kNoCancel);
   stop = true;
   readers.clear();
   CHECK(wrong == 0);
 }
 
-// Readers build the inverse view while a writer rewrites one document's
-// references: each reader sees the rows before or after a write, and a view
-// built from rows changed since is not published.
+// Each visit sees all of a source's references or none of them.
 void readers_build_the_inverse_view_beside_its_writer() {
   const World world;
   const auto target = world.built("file:///t.ws", "datatype T\n");
@@ -4305,7 +4879,7 @@ void readers_build_the_inverse_view_beside_its_writer() {
   // Right after its own write, the writer finds what it wrote.
   for (int w = 0; w < 300; ++w) {
     (void)index.removeReferences(users.front()->id);
-    index.updateReferences(*users.front());
+    index.updateReferences(*users.front(), cursiv::kNoCancel);
     if (count() != 32) ++wrong;
   }
   stop = true;
@@ -4354,6 +4928,10 @@ void a_symbol_knows_what_points_at_it() {
   // read above does not outlive it.
   const cursiv::DocumentId declaring = string->documentId;
   const cursiv::NodeId symbol = string->symbolId;
+  // The next two sources belong to a different block.
+  for (int i = 0; i < 64; ++i)
+    (void)world.shared.documents->getOrCreateDocumentId(
+        "file:///gap" + std::to_string(i) + ".ws");
   const auto other =
       world.built("file:///b.ws", "entity Other { f : String }\n");
   std::size_t now = 0;
@@ -4378,16 +4956,48 @@ void a_symbol_knows_what_points_at_it() {
     return found;
   };
   const std::vector all{document->id, other->id, third->id};
-  CHECK(sources() == all);
-  (void)world.shared.indexManager->removeReferences(other->id);
-  CHECK(sources() == (std::vector{document->id, third->id}));
-  world.shared.indexManager->updateReferences(*other);
+  // A nested query sees the removal while the outer visit keeps its sources.
+  std::vector<cursiv::DocumentId> visited;
+  CHECK(world.shared.indexManager->visitReferences(
+      declaring, symbol, [&](const cursiv::ReferenceDescription& row) {
+        visited.push_back(row.sourceDocumentId);
+        if (row.local) {
+          CHECK(world.shared.indexManager->removeReferences(other->id));
+          CHECK(sources() == (std::vector{document->id, third->id}));
+        }
+        return true;
+      }));
+  CHECK(visited == all);
+  world.shared.indexManager->updateReferences(*other, cursiv::kNoCancel);
   CHECK(sources() == all);
 
   // A symbol nobody names has no incoming edge.
   CHECK(world.shared.indexManager->visitReferences(
       document->id, cursiv::kNoNode,
       [](const cursiv::ReferenceDescription&) { return false; }));
+}
+
+// Incoming rows follow the source's text, though its provider lists the
+// feature's reference before the `extends` written ahead of it.
+void incoming_rows_follow_the_text() {
+  const World world;
+  const auto document = world.built(
+      "file:///a.ws", "entity B {}\nentity E extends B { f : B }\n");
+  const auto described =
+      world.ws->referenceDescriptionProvider->createDescriptions(
+          *document, cursiv::kNoCancel);
+  CHECK(!std::ranges::is_sorted(described, {},
+                                &cursiv::ReferenceDescription::sourceBegin));
+  const auto* model = document->parseResult.valueAs<ws::ast::Workspace>();
+  std::vector<cursiv::TextOffset> sites;
+  (void)world.shared.indexManager->visitReferences(
+      document->id, model->elements[0]->cstNodeId,
+      [&](const cursiv::ReferenceDescription& row) {
+        sites.push_back(row.sourceBegin);
+        return true;
+      });
+  CHECK(sites.size() == 2);
+  CHECK(std::ranges::is_sorted(sites));
 }
 
 // Removing a document takes both halves with it.
@@ -4412,11 +5022,11 @@ void only_what_points_at_a_change_is_affected() {
 
   // `b` names only its own symbols, so `a` changing leaves it alone.
   const std::unordered_set<cursiv::DocumentId> changed = {a->id};
-  CHECK(!world.shared.indexManager->isAffected(*b, changed));
+  CHECK(world.shared.indexManager->affectedDocuments(changed).empty());
   // ...and a local edge is not what affects it: its own change resets it
   // whole, before this is ever asked.
   const std::unordered_set<cursiv::DocumentId> itself = {b->id};
-  CHECK(!world.shared.indexManager->isAffected(*b, itself));
+  CHECK(world.shared.indexManager->affectedDocuments(itself).empty());
 }
 
 void affected_checks_resolve_target_mask_collisions() {
@@ -4441,16 +5051,20 @@ void affected_checks_resolve_target_mask_collisions() {
   }
   CHECK(collision != cursiv::kNoDocument && collision != target->id);
   auto& index = *world.shared.indexManager;
-  CHECK(!index.isAffected(*dependent, {collision}));
-  CHECK(!index.isAffected(*dependent, {dependent->id}));
-  CHECK(!index.isAffected(*dependent, {collision, dependent->id}));
-  CHECK(index.isAffected(*dependent, {target->id}));
-  CHECK(index.isAffected(*dependent, {collision, target->id, dependent->id}));
+  CHECK(index.affectedDocuments({collision}).empty());
+  CHECK(index.affectedDocuments({dependent->id}).empty());
+  CHECK(index.affectedDocuments({collision, dependent->id}).empty());
+  const auto affected = index.affectedDocuments({target->id});
+  CHECK(index.indexedDocumentCount() == 2);
+  CHECK(affected == std::unordered_set{dependent->id});
+  CHECK(index.affectedDocuments({collision, target->id, dependent->id}) ==
+        affected);
   CHECK(index.removeReferences(dependent->id));
-  CHECK(!index.isAffected(*dependent, {target->id}));
-  index.updateReferences(*dependent);
-  CHECK(index.isAffected(*dependent, {target->id}));
-  CHECK(!index.isAffected(*dependent, {collision}));
+  const auto removed = index.affectedDocuments({target->id});
+  CHECK(index.indexedDocumentCount() == 1 && removed.empty());
+  index.updateReferences(*dependent, cursiv::kNoCancel);
+  CHECK(index.affectedDocuments({target->id}) == affected);
+  CHECK(index.affectedDocuments({collision}).empty());
 }
 
 void imported_names_follow_reference_removal_and_replacement() {
@@ -4464,26 +5078,27 @@ void imported_names_follow_reference_removal_and_replacement() {
   auto& index = *world.shared.indexManager;
   const auto checkAffected = [&](const cursiv::Document& exporter,
                                  cursiv::DocumentId expected) {
-    index.updateContent(exporter);
+    index.updateContent(exporter, cursiv::kNoCancel);
+    const auto affected = index.affectedDocuments({});
     for (const auto& document : {a, b, c, d})
-      CHECK(index.isAffected(*document, {}) == (document->id == expected));
+      CHECK(affected.contains(document->id) == (document->id == expected));
   };
 
-  index.updateReferences(*a);
+  index.updateReferences(*a, cursiv::kNoCancel);
   CHECK(index.removeReferences(b->id));
   CHECK(index.removeReferences(a->id));
   checkAffected(*x, c->id);
-  index.updateReferences(*c);
+  index.updateReferences(*c, cursiv::kNoCancel);
   checkAffected(*y, d->id);
-  index.updateReferences(*d);
+  index.updateReferences(*d, cursiv::kNoCancel);
 
-  index.updateReferences(*b);
+  index.updateReferences(*b, cursiv::kNoCancel);
   CHECK(index.removeReferences(c->id));
   CHECK(index.removeReferences(d->id));
   checkAffected(*x, b->id);
-  index.updateReferences(*b);
+  index.updateReferences(*b, cursiv::kNoCancel);
   checkAffected(*y, b->id);
-  index.updateReferences(*b);
+  index.updateReferences(*b, cursiv::kNoCancel);
   CHECK(index.removeReferences(b->id));
   checkAffected(*x, cursiv::kNoDocument);
   checkAffected(*y, cursiv::kNoDocument);
@@ -4499,26 +5114,21 @@ void one_table_answers_both_policies() {
       "datatype STRING\ndatatype String\nentity Owner { f : String }\n");
   (void)document;
   const cursiv::IndexManager& index = *world.shared.indexManager;
-  const cursiv::AstReflection& reflection = *world.ws->astReflection;
-  const cursiv::AcceptSet any =
-      reflection.referenceAccepts(cursiv::kNoReference);
-
   // Exact: each spelling answers for itself, and only for itself.
-  const cursiv::AstNodeDescription* exact =
-      index.findByName("String", true, any, reflection);
+  const cursiv::AstNodeDescription* exact = index.findByName({"String", true});
   CHECK(exact != nullptr && exact->name == "String");
-  exact = index.findByName("STRING", true, any, reflection);
+  exact = index.findByName({"STRING", true});
   CHECK(exact != nullptr && exact->name == "STRING");
-  CHECK(index.findByName("StrinG", true, any, reflection) == nullptr);
+  CHECK(index.findByName({"StrinG", true}) == nullptr);
 
   // Folded: the first spelling in export order answers for the class.
   const cursiv::AstNodeDescription* folded =
-      index.findByName("StrinG", false, any, reflection);
+      index.findByName({"StrinG", false});
   CHECK(folded != nullptr && folded->name == "STRING");
 
   // The folded visit walks the whole class; the exact one only its spelling.
   std::vector<std::string> names;
-  CHECK(index.visitByName("string", false, any, reflection,
+  CHECK(index.visitByName({"string", false},
                           [&](const cursiv::AstNodeDescription& d) {
                             names.emplace_back(d.name);
                             return true;
@@ -4526,7 +5136,7 @@ void one_table_answers_both_policies() {
   CHECK(names.size() == 2);
   CHECK(names[0] == "STRING" && names[1] == "String");
   names.clear();
-  CHECK(index.visitByName("string", true, any, reflection,
+  CHECK(index.visitByName({"string", true},
                           [&](const cursiv::AstNodeDescription& d) {
                             names.emplace_back(d.name);
                             return true;
@@ -4557,6 +5167,7 @@ void two_languages_share_the_index() {
 
   const cursiv::ReferenceInfo context =
       static_cast<const cursiv::DefaultAstReflection&>(*world.ws->astReflection)
+          .metaData()
           .referenceInfo(site->parseResult.references->handles.front());
   CHECK(world.ws->scopeProvider->getScopeEntry(context, "StrinG") == nullptr);
   const cursiv::AstNodeDescription* const found =
@@ -4579,12 +5190,13 @@ void insensitive_names_fold_every_letter() {
       });
   const auto exporter = world.built(
       "file:///lib.ws", "datatype École\ndatatype Ωmega\ndatatype kelvin\n");
-  const auto site = world.built("file:///use.ws",
-                                "datatype Σοφία\nentity E { a : École }\n");
+  const auto site =
+      world.built("file:///use.ws", "datatype Σοφία\nentity E { a : École }\n");
   (void)exporter;
 
   const cursiv::ReferenceInfo context =
       static_cast<const cursiv::DefaultAstReflection&>(*world.ws->astReflection)
+          .metaData()
           .referenceInfo(site->parseResult.references->handles.front());
   const auto found = [&](std::string_view name) -> std::string {
     const cursiv::AstNodeDescription* const entry =
@@ -4607,10 +5219,10 @@ void only_the_resolved_are_described() {
   const auto document = world.built(
       "file:///a.ws",
       "datatype String\nentity E { a : String }\nentity F { b : Missing }\n");
-  const std::vector<cursiv::ReferenceDescription> rows =
-      world.ws->referenceDescriptionProvider->createDescriptions(*document, {});
+  const auto rows = world.ws->referenceDescriptionProvider->createDescriptions(
+      *document, cursiv::kNoCancel);
   CHECK(rows.size() == 1);
-  CHECK(rows.front().isResolved());
+  CHECK(rows.begin()->isResolved());
 }
 
 // Providers may report distinct nodes on one declaration record, repeat a
@@ -4627,9 +5239,12 @@ void large_reference_groups_keep_their_order_and_identity() {
     std::vector<Edge> edges;
     std::stop_source* cancel = nullptr;
 
-    void visitResolved(const cursiv::Cst&,
-                       cursiv::ResolvedReferenceVisitor visitor) const override {
-      for (std::size_t i = 0; i < edges.size(); ++i) {
+    // One handle per edge.
+    void visitResolved(
+        std::span<const cursiv::detail::RefHandle> which,
+        cursiv::ResolvedReferenceVisitor visitor) const override {
+      for (const auto& h : which) {
+        const auto i = static_cast<std::size_t>(&h - handles.data());
         if (cancel != nullptr && i == 40) cancel->request_stop();
         const Edge& e = edges[i];
         visitor(e.begin, e.end, *e.target, e.multi);
@@ -4654,7 +5269,8 @@ void large_reference_groups_keep_their_order_and_identity() {
   targets[65].parent = &other;
   auto edges = std::make_unique<Edges>(
       static_cast<const cursiv::DefaultAstReflection&>(*world.ws->astReflection)
-          .metaData());
+          .metaData(),
+      document.parseResult.cst());
   for (std::size_t i = 0; i < 64; ++i) {
     edges->edges.push_back({0, 9, &targets[i], true});
     if (i != 0) edges->edges.push_back({0, 9, &targets[0], true});
@@ -4671,11 +5287,15 @@ void large_reference_groups_keep_their_order_and_identity() {
     edges->edges.push_back({0, 9, &targets[i], true});
     if (i != 63) edges->edges.push_back({0, 9, &targets[63], true});
   }
+  edges->handles.resize(edges->edges.size());
   Edges* const emitted = edges.get();
   document.parseResult.references = std::move(edges);
 
-  const auto rows =
-      world.ws->referenceDescriptionProvider->createDescriptions(document);
+  const auto described =
+      world.ws->referenceDescriptionProvider->createDescriptions(
+          document, cursiv::kNoCancel);
+  const std::vector<cursiv::ReferenceDescription> rows(described.begin(),
+                                                       described.end());
   CHECK(rows.size() == 131);
   if (rows.size() != 131) return;
   for (std::size_t i = 0; i < 64; ++i) {
@@ -4703,13 +5323,17 @@ void large_reference_groups_keep_their_order_and_identity() {
 }  // namespace
 
 void run() {
+  if (support::kHasThreads) {
+    readers_fill_a_view_a_writer_clears();
+    readers_build_the_inverse_view_beside_its_writer();
+  }
   a_type_filter_includes_derived_types();
+  a_nested_lookup_sees_updated_exports_during_a_visit();
   homonyms_follow_normalized_uri_order();
   racing_readers_see_the_whole_view();
-  readers_fill_a_view_a_writer_clears();
-  readers_build_the_inverse_view_beside_its_writer();
   a_document_exports_its_top_level();
   a_symbol_knows_what_points_at_it();
+  incoming_rows_follow_the_text();
   removing_a_document_forgets_it();
   only_what_points_at_a_change_is_affected();
   affected_checks_resolve_target_mask_collisions();
@@ -4749,35 +5373,33 @@ std::vector<const cursiv::AstNodeDescription*> by_name(
     const cursiv::LocalSymbols& symbols, const cursiv::AstNode* container,
     std::string_view name) {
   std::vector<const cursiv::AstNodeDescription*> found;
-  symbols.find(container, name, cursiv::LocalSymbols::hashName(name))
-      .forEach([&](const cursiv::AstNodeDescription& entry) {
-        found.push_back(&entry);
-        return true;
-      });
+  symbols.visitNamed(container, {name, false},
+                     [&](const cursiv::AstNodeDescription& entry) {
+                       found.push_back(&entry);
+                       return true;
+                     });
   return found;
 }
 
 void nothing_is_declared_until_something_is() {
-  cursiv::LocalSymbols symbols;
-  symbols.buildIndex();
-  CHECK(symbols.empty());
+  const cursiv::LocalSymbols symbols = cursiv::LocalSymbols::Builder{}.build();
   CHECK(symbols.empty());
   CHECK(symbols.forContainer(nullptr).empty());
 }
 
 // Declaration order is the source's order, whatever the names.
 void entries_keep_the_order_the_source_wrote() {
-  cursiv::LocalSymbols symbols;
-  const auto* const container = reinterpret_cast<const cursiv::AstNode*>(0x10);
-  symbols.add(container, named("b", cursiv::NodeId{1}));
-  symbols.add(container, named("a", cursiv::NodeId{2}));
-  symbols.add(container, named("c", cursiv::NodeId{3}));
-  symbols.buildIndex();
+  const cursiv::AstNode container;
+  cursiv::LocalSymbols::Builder table;
+  table.add(&container, named("b", cursiv::NodeId{1}));
+  table.add(&container, named("a", cursiv::NodeId{2}));
+  table.add(&container, named("c", cursiv::NodeId{3}));
+  const cursiv::LocalSymbols symbols = table.build();
 
   CHECK(!symbols.empty());
   CHECK(symbols.size() == 3);
   const std::span<const cursiv::AstNodeDescription> entries =
-      symbols.forContainer(container);
+      symbols.forContainer(&container);
   CHECK(entries.size() == 3);
   CHECK(entries[0].name == "b");
   CHECK(entries[1].name == "a");
@@ -4787,32 +5409,32 @@ void entries_keep_the_order_the_source_wrote() {
 // Same name twice is not an error here: the scope provider decides which wins,
 // and it needs them in declaration order to do it.
 void a_name_declared_twice_keeps_both_in_order() {
-  cursiv::LocalSymbols symbols;
-  const auto* const container = reinterpret_cast<const cursiv::AstNode*>(0x10);
-  symbols.add(container, named("x", cursiv::NodeId{1}));
-  symbols.add(container, named("y", cursiv::NodeId{2}));
-  symbols.add(container, named("x", cursiv::NodeId{3}));
-  symbols.buildIndex();
+  const cursiv::AstNode container;
+  cursiv::LocalSymbols::Builder table;
+  table.add(&container, named("x", cursiv::NodeId{1}));
+  table.add(&container, named("y", cursiv::NodeId{2}));
+  table.add(&container, named("x", cursiv::NodeId{3}));
+  const cursiv::LocalSymbols symbols = table.build();
 
-  const auto x = by_name(symbols, container, "x");
+  const auto x = by_name(symbols, &container, "x");
   CHECK(x.size() == 2);
   CHECK(x[0]->symbolId == cursiv::NodeId{1});
   CHECK(x[1]->symbolId == cursiv::NodeId{3});
-  CHECK(by_name(symbols, container, "y").size() == 1);
-  CHECK(by_name(symbols, container, "nope").empty());
+  CHECK(by_name(symbols, &container, "y").size() == 1);
+  CHECK(by_name(symbols, &container, "nope").empty());
 }
 
 // The name table is built over the grouped entries, so a document large enough
 // to have rehashed a map several times still answers in declaration order.
 void the_index_survives_growth() {
-  cursiv::LocalSymbols symbols;
-  const auto* const container = reinterpret_cast<const cursiv::AstNode*>(0x10);
+  const cursiv::AstNode container;
+  cursiv::LocalSymbols::Builder table;
   for (cursiv::NodeId i{0}; i < cursiv::NodeId{512}; ++i)
-    symbols.add(container, named("n" + std::to_string(i % 8), i));
-  symbols.buildIndex();
+    table.add(&container, named("n" + std::to_string(i % 8), i));
+  const cursiv::LocalSymbols symbols = table.build();
 
-  CHECK(symbols.forContainer(container).size() == 512);
-  const auto n0 = by_name(symbols, container, "n0");
+  CHECK(symbols.forContainer(&container).size() == 512);
+  const auto n0 = by_name(symbols, &container, "n0");
   CHECK(n0.size() == 64);
   CHECK(n0.front()->symbolId == cursiv::NodeId{0});
   CHECK(n0.front()->name == "n0");
@@ -4822,117 +5444,124 @@ void the_index_survives_growth() {
 // Grouping is by container: two containers declaring one name are two answers,
 // and the counting sort keeps each group's own order.
 void each_container_owns_its_own() {
-  cursiv::LocalSymbols symbols;
-  const auto* const a = reinterpret_cast<const cursiv::AstNode*>(0x10);
-  const auto* const b = reinterpret_cast<const cursiv::AstNode*>(0x20);
-  symbols.add(a, named("x", cursiv::NodeId{1}));
-  symbols.add(b, named("x", cursiv::NodeId{2}));
-  symbols.buildIndex();
+  const cursiv::AstNode a, b;
+  cursiv::LocalSymbols::Builder table;
+  table.add(&a, named("x", cursiv::NodeId{1}));
+  table.add(&b, named("x", cursiv::NodeId{2}));
+  cursiv::LocalSymbols symbols = table.build();
 
   CHECK(symbols.size() == 2);
-  CHECK(by_name(symbols, a, "x")[0]->symbolId == cursiv::NodeId{1});
-  CHECK(by_name(symbols, b, "x")[0]->symbolId == cursiv::NodeId{2});
-  CHECK(symbols.forContainer(a).size() == 1);
-  CHECK(symbols.forContainer(b).size() == 1);
+  CHECK(by_name(symbols, &a, "x")[0]->symbolId == cursiv::NodeId{1});
+  CHECK(by_name(symbols, &b, "x")[0]->symbolId == cursiv::NodeId{2});
+  CHECK(symbols.forContainer(&a).size() == 1);
+  CHECK(symbols.forContainer(&b).size() == 1);
 
-  symbols.clear();
+  symbols = {};
   CHECK(symbols.empty());
-  CHECK(symbols.forContainer(a).empty());
+  CHECK(symbols.forContainer(&a).empty());
 }
 
-// Both a run per container and interleaved declarations answer the same
-// public scopes. Reusing the table after clear also exercises retained memory.
+// A run per container, interleaved declarations, and declarations split
+// over two joined builders answer the same public scopes.
 void grouping_keeps_each_containers_declarations_and_homonyms() {
   constexpr std::size_t groups = 37;
   constexpr std::string_view names[] = {"Alpha", "ALPHA", "β", "other"};
   std::vector<cursiv::AstNode> containers(groups + 1);
-  cursiv::LocalSymbols symbols;
-  symbols.reserve(groups * std::size(names) * 2);
-  for (const bool grouped : {true, false, true}) {
-    symbols.clear();
-    const auto add = [&](std::size_t group, std::size_t position) {
-      symbols.add(&containers[group],
+  for (const bool grouped : {true, false})
+    for (const bool split : {false, true}) {
+      cursiv::LocalSymbols::Builder first, second;
+      std::size_t added = 0;
+      const auto add = [&](std::size_t group, std::size_t position) {
+        auto& table =
+            split && added++ >= groups * std::size(names) / 2 ? second : first;
+        table.add(&containers[group],
                   named(std::string(names[position]),
                         static_cast<cursiv::NodeId>(group * std::size(names) +
                                                     position)));
-    };
-    if (grouped) {
-      for (std::size_t group = 0; group < groups; ++group)
+      };
+      if (grouped) {
+        for (std::size_t group = 0; group < groups; ++group)
+          for (std::size_t position = 0; position < std::size(names);
+               ++position)
+            add(group, position);
+      } else {
         for (std::size_t position = 0; position < std::size(names); ++position)
-          add(group, position);
-    } else {
-      for (std::size_t position = 0; position < std::size(names); ++position)
-        for (std::size_t group = 0; group < groups; ++group) add(group, position);
-    }
-    symbols.buildIndex();
-    CHECK(symbols.size() == groups * std::size(names));
-    for (std::size_t group = 0; group < groups; ++group) {
-      const auto entries = symbols.forContainer(&containers[group]);
-      CHECK(entries.size() == std::size(names));
-      if (entries.size() != std::size(names)) continue;
-      for (std::size_t position = 0; position < std::size(names); ++position) {
-        CHECK(entries[position].name == names[position]);
-        CHECK(entries[position].symbolId == group * std::size(names) + position);
+          for (std::size_t group = 0; group < groups; ++group)
+            add(group, position);
       }
-      const auto alpha = by_name(symbols, &containers[group], "alpha");
-      CHECK(alpha.size() == 2);
-      if (alpha.size() == 2) {
-        CHECK(alpha[0]->symbolId == group * std::size(names));
-        CHECK(alpha[1]->symbolId == group * std::size(names) + 1);
+      first.append(std::move(second));
+      const cursiv::LocalSymbols symbols = first.build();
+      CHECK(symbols.size() == groups * std::size(names));
+      for (std::size_t group = 0; group < groups; ++group) {
+        const auto entries = symbols.forContainer(&containers[group]);
+        CHECK(entries.size() == std::size(names));
+        if (entries.size() != std::size(names)) continue;
+        for (std::size_t position = 0; position < std::size(names);
+             ++position) {
+          CHECK(entries[position].name == names[position]);
+          CHECK(entries[position].symbolId ==
+                group * std::size(names) + position);
+        }
+        const auto alpha = by_name(symbols, &containers[group], "alpha");
+        CHECK(alpha.size() == 2);
+        if (alpha.size() == 2) {
+          CHECK(alpha[0]->symbolId == group * std::size(names));
+          CHECK(alpha[1]->symbolId == group * std::size(names) + 1);
+        }
+        const auto beta = by_name(symbols, &containers[group], "Β");
+        CHECK(beta.size() == 1);
+        if (beta.size() == 1)
+          CHECK(beta[0]->symbolId == group * std::size(names) + 2);
       }
-      const auto beta = by_name(symbols, &containers[group], "Β");
-      CHECK(beta.size() == 1);
-      if (beta.size() == 1)
-        CHECK(beta[0]->symbolId == group * std::size(names) + 2);
+      CHECK(symbols.forContainer(&containers.back()).empty());
+      CHECK(by_name(symbols, &containers.back(), "alpha").empty());
     }
-    CHECK(symbols.forContainer(&containers.back()).empty());
-    CHECK(by_name(symbols, &containers.back(), "alpha").empty());
-  }
 }
 
-// The names have the same folded hash on little-endian targets. The saved
-// matches must keep their spelling after the caller changes the query.
-void find_folds_the_case_and_keeps_the_order() {
-  cursiv::LocalSymbols symbols;
+// A folded hash collision must not join different names.
+void a_folded_lookup_keeps_distinct_names_apart() {
+  cursiv::LocalSymbols::Builder table;
   const cursiv::AstNode container;
-  symbols.add(&container, named("localkeypbddwrda", 1));
-  symbols.add(&container, named("iuz4pm7718_8_9yo", 2));
-  symbols.add(&container, named("LOCALKEYPBDDWRDA", 3));
-  symbols.add(&container, named("iuz4pm7718_8_9yo", 4));
-  symbols.buildIndex();
+  table.add(&container, named("localkeypbddwrda", 1));
+  table.add(&container, named("iuz4pm7718_8_9yo", 2));
+  table.add(&container, named("LOCALKEYPBDDWRDA", 3));
+  table.add(&container, named("iuz4pm7718_8_9yo", 4));
+  const cursiv::LocalSymbols symbols = table.build();
 
-  std::string query = "Localkeypbddwrda";
-  const auto matches =
-      symbols.find(&container, query, cursiv::LocalSymbols::hashName(query));
-  query[0] = 'x';
   std::vector<cursiv::NodeId> ids;
-  matches.forEach([&](const auto& entry) {
-    ids.push_back(entry.symbolId);
-    return true;
-  });
+  symbols.visitNamed(&container, {"Localkeypbddwrda", false},
+                     [&](const auto& entry) {
+                       ids.push_back(entry.symbolId);
+                       return true;
+                     });
   CHECK((ids == std::vector<cursiv::NodeId>{1, 3}));
+  ids.clear();
+  CHECK(!symbols.visitNamed(&container, {"LOCALKEYPBDDWRDA", true},
+                            [&](const auto& entry) {
+                              ids.push_back(entry.symbolId);
+                              return false;
+                            }));
+  CHECK((ids == std::vector<cursiv::NodeId>{3}));
   const auto other = by_name(symbols, &container, "IUZ4PM7718_8_9YO");
   CHECK(other.size() == 2 && other.front()->symbolId == 2 &&
         other.back()->symbolId == 4);
 }
 
-// A callback may change the caller's view: the value-taking lookup keeps
-// the spelling it started with for every candidate it visits.
+// Reassigning the caller's view does not change the query.
 void a_callback_cannot_change_the_lookup_spelling() {
-  cursiv::LocalSymbols symbols;
-  const auto* const container = reinterpret_cast<const cursiv::AstNode*>(0x10);
-  symbols.add(container, named("Alpha", cursiv::NodeId{1}));
-  symbols.add(container, named("ALPHA", cursiv::NodeId{2}));
-  symbols.buildIndex();
+  const cursiv::AstNode container;
+  cursiv::LocalSymbols::Builder table;
+  table.add(&container, named("Alpha", cursiv::NodeId{1}));
+  table.add(&container, named("ALPHA", cursiv::NodeId{2}));
+  const cursiv::LocalSymbols symbols = table.build();
 
   std::string_view name = "Alpha";
   unsigned visited = 0;
-  const auto* found =
-      symbols.firstNamed(container, name, cursiv::LocalSymbols::hashName(name),
-                         true, [&](const cursiv::AstNodeDescription&) {
-                           name = "ALPHA";
-                           return ++visited != 1;
-                         });
+  const auto* found = symbols.firstNamed(
+      &container, {name, true}, [&](const cursiv::AstNodeDescription&) {
+        name = "ALPHA";
+        return ++visited != 1;
+      });
   CHECK(found == nullptr);
   CHECK(visited == 1);
   CHECK(name == "ALPHA");
@@ -4941,48 +5570,42 @@ void a_callback_cannot_change_the_lookup_spelling() {
 // A scope walk reuses one query at several containers. Case policy and a
 // rejected homonym still select the first fitting declaration at each level.
 void a_query_keeps_its_policy_across_containers() {
-  cursiv::LocalSymbols symbols;
-  const auto* const a = reinterpret_cast<const cursiv::AstNode*>(0x10);
-  const auto* const b = reinterpret_cast<const cursiv::AstNode*>(0x20);
-  symbols.add(a, named("Alpha", cursiv::NodeId{1}));
-  symbols.add(a, named("ALPHA", cursiv::NodeId{2}));
-  symbols.add(a, named("Alpha", cursiv::NodeId{3}));
-  symbols.add(b, named("ALPHA", cursiv::NodeId{4}));
-  symbols.add(b, named("Alpha", cursiv::NodeId{5}));
-  symbols.buildIndex();
+  const cursiv::AstNode a, b;
+  cursiv::LocalSymbols::Builder table;
+  table.add(&a, named("Alpha", cursiv::NodeId{1}));
+  table.add(&a, named("ALPHA", cursiv::NodeId{2}));
+  table.add(&a, named("Alpha", cursiv::NodeId{3}));
+  table.add(&b, named("ALPHA", cursiv::NodeId{4}));
+  table.add(&b, named("Alpha", cursiv::NodeId{5}));
+  const cursiv::LocalSymbols symbols = table.build();
 
-  const cursiv::LocalSymbols::NameQuery exact{
-      "Alpha", cursiv::LocalSymbols::hashName("Alpha"), true};
-  const cursiv::LocalSymbols::NameQuery folded{
-      "alpha", cursiv::LocalSymbols::hashName("alpha"), false};
+  const cursiv::NameQuery exact{"Alpha", true};
+  const cursiv::NameQuery folded{"alpha", false};
   const auto first = [&](const cursiv::AstNode* container,
-                          const cursiv::LocalSymbols::NameQuery& query) {
-    return symbols.firstNamed(
-        container, query, [](const cursiv::AstNodeDescription& entry) {
-          return entry.symbolId != cursiv::NodeId{1};
-        });
+                         const cursiv::NameQuery& query) {
+    return symbols.firstNamed(container, query,
+                              [](const cursiv::AstNodeDescription& entry) {
+                                return entry.symbolId != cursiv::NodeId{1};
+                              });
   };
-  const auto* exactA = first(a, exact);
-  const auto* exactB = first(b, exact);
-  const auto* foldedA = first(a, folded);
-  const auto* foldedB = first(b, folded);
+  const auto* exactA = first(&a, exact);
+  const auto* exactB = first(&b, exact);
+  const auto* foldedA = first(&a, folded);
+  const auto* foldedB = first(&b, folded);
   CHECK(exactA != nullptr && exactA->symbolId == cursiv::NodeId{3});
   CHECK(exactB != nullptr && exactB->symbolId == cursiv::NodeId{5});
   CHECK(foldedA != nullptr && foldedA->symbolId == cursiv::NodeId{2});
   CHECK(foldedB != nullptr && foldedB->symbolId == cursiv::NodeId{4});
 }
 
-// A container whose bit another container set holds nothing: the filter
-// only says maybe, and the tables answer. Every address that can share a bit
-// with the held ones is asked.
+// Even when two containers share a filter bit, only one has declarations.
 void a_container_sharing_a_bit_holds_nothing() {
-  cursiv::LocalSymbols symbols;
-  const auto at = [](std::uintptr_t k) {
-    return reinterpret_cast<const cursiv::AstNode*>(0x10 + 16 * k);
-  };
+  cursiv::LocalSymbols::Builder table;
+  const std::vector<cursiv::AstNode> containers(8 + 4096);
+  const auto at = [&](std::size_t k) { return &containers[k]; };
   for (std::uintptr_t k = 0; k < 8; ++k)
-    symbols.add(at(k), named("x", static_cast<cursiv::NodeId>(k)));
-  symbols.buildIndex();
+    table.add(at(k), named("x", static_cast<cursiv::NodeId>(k)));
+  const cursiv::LocalSymbols symbols = table.build();
   bool nothing = true;
   for (std::uintptr_t k = 8; k < 8 + 4096; ++k)
     nothing = nothing && by_name(symbols, at(k), "x").empty() &&
@@ -5006,11 +5629,11 @@ std::shared_ptr<cursiv::Document> nested_packages(
   text += inner;
   text += std::string(static_cast<std::size_t>(depth), '}');
   const std::shared_ptr<cursiv::Document> document =
-      world.shared.documentFactory->fromString(std::move(text),
-                                               "file:///deep.ws");
+      world.shared.documentFactory->fromString(
+          std::move(text), "file:///deep.ws", cursiv::kNoCancel);
   world.shared.documents->addDocument(document);
   cursiv::Document* const one[] = {document.get()};
-  world.shared.documentBuilder->build(one);
+  world.shared.documentBuilder->build(one, cursiv::kNoCancel);
   return document;
 }
 
@@ -5037,6 +5660,7 @@ void a_deep_walk_reaches_the_holders_in_order() {
   const std::vector<std::vector<std::size_t>> holders = {{},
                                                          {0},
                                                          {302},
+                                                         {0, 302},
                                                          {40},
                                                          {31, 32, 33},
                                                          {63, 64, 65, 96, 97},
@@ -5044,10 +5668,10 @@ void a_deep_walk_reaches_the_holders_in_order() {
                                                          {5, 150, 298, 302},
                                                          {0, 1, 2, 301, 302}};
   for (const std::vector<std::size_t>& held : holders) {
-    cursiv::LocalSymbols symbols;
+    cursiv::LocalSymbols::Builder table;
     for (const std::size_t at : held)
-      symbols.add(chain[at], named("x", static_cast<cursiv::NodeId>(at)));
-    symbols.buildIndex();
+      table.add(chain[at], named("x", static_cast<cursiv::NodeId>(at)));
+    const cursiv::LocalSymbols symbols = table.build();
 
     std::vector<const cursiv::AstNode*> expected;
     for (const std::size_t at : held) expected.push_back(chain[at]);
@@ -5073,6 +5697,7 @@ void a_deep_walk_reaches_the_holders_in_order() {
     CHECK(bounded == expected);
     // Each level once at most; with one holder or none, a fraction of them.
     CHECK(visits <= chain.size());
+    if (held == std::vector<std::size_t>{302}) CHECK(visits == 1);
     if (held.size() <= 1) CHECK(visits < chain.size() / 4);
 
     // Stopped at a holder, the walk goes no further.
@@ -5122,7 +5747,7 @@ void run() {
   the_index_survives_growth();
   each_container_owns_its_own();
   grouping_keeps_each_containers_declarations_and_homonyms();
-  find_folds_the_case_and_keeps_the_order();
+  a_folded_lookup_keeps_distinct_names_apart();
   a_callback_cannot_change_the_lookup_spelling();
   a_query_keeps_its_policy_across_containers();
   a_container_sharing_a_bit_holds_nothing();
@@ -5150,9 +5775,8 @@ void stat_and_exists_tell_files_from_folders() {
   CHECK(fs.exists("mem:///w/a.txt"));
   CHECK(fs.exists("mem:///w/sub"));
   CHECK(!fs.exists("mem:///w/nope"));
-  CHECK(support::throws<cursiv::FileSystemError>([&] {
-    (void)fs.stat("mem:///w/nope");
-  }));
+  CHECK(support::throws<cursiv::FileSystemError>(
+      [&] { (void)fs.stat("mem:///w/nope"); }));
 }
 
 // A key that is itself a file also answers as the root of the deeper keys
@@ -5198,12 +5822,26 @@ void read_directory_walks_one_level() {
   CHECK(sub[1].isDirectory && sub[1].uri == "mem:/w/sub/deep");
 }
 
+void empty_segments_preserve_the_file_uri() {
+  cursiv::MemoryFileSystemProvider fs;
+  fs.addFile("mem:/w//a.ws", "A");
+  fs.addFile("mem:/w///sub//b.ws", "B");
+  const auto entries = fs.readDirectory("mem:/w");
+  CHECK(entries.size() == 2);
+  if (entries.size() != 2) return;
+  CHECK(entries[0].isDirectory && entries[0].uri == "mem:/w///sub");
+  CHECK(entries[1].isFile && entries[1].uri == "mem:/w//a.ws");
+  const auto sub = fs.readDirectory(entries[0].uri);
+  CHECK(sub.size() == 1 && sub[0].isFile && sub[0].uri == "mem:/w///sub//b.ws");
+}
+
 }  // namespace
 
 void run() {
   stat_and_exists_tell_files_from_folders();
   a_file_can_also_be_a_folders_root();
   read_directory_walks_one_level();
+  empty_segments_preserve_the_file_uri();
 }
 
 }  // namespace memory_file_system_provider
@@ -5478,9 +6116,8 @@ void overlapping_edits_are_refused() {
       {{{0, 0}, {0, 3}}, "X"},
       {{{0, 2}, {0, 5}}, "Y"},
   };
-  CHECK(support::throws<std::invalid_argument>([&] {
-    (void)cursiv::TextDocument::applyEdits(d, edits);
-  }));
+  CHECK(support::throws<std::invalid_argument>(
+      [&] { (void)cursiv::TextDocument::applyEdits(d, edits); }));
   // Touching is legal: one edit may end where the next starts.
   const std::vector<cursiv::TextEdit> touching = {
       {{{0, 0}, {0, 2}}, "X"},
@@ -5510,7 +6147,8 @@ void an_ascii_line_answers_in_bytes() {
 void mixed_line_breaks_at_every_alignment() {
   for (cursiv::TextOffset n = 0; n <= 32; ++n) {
     const std::string prefix(n, 'x');
-    const auto d = doc(prefix + "\r\n" + prefix + "\xC3\xA9j\n\n\r\r\n0123456789abcdef");
+    const auto d =
+        doc(prefix + "\r\n" + prefix + "\xC3\xA9j\n\n\r\r\n0123456789abcdef");
     CHECK(d.lineCount() == 6);
     CHECK(d.positionAt(n) == (cursiv::Position{0, n}));
     CHECK(d.positionAt(n + 1) == (cursiv::Position{0, n}));
@@ -5657,11 +6295,16 @@ void an_ill_formed_subpart_is_one_replacement() {
   CHECK(r.start.character <= r.end.character);
   CHECK(illFormed.offsetAt({0, 8}) == 8);
   // A Latin-1 e-acute reads as a lead whose sequence never comes.
-  const cursiv::TextDocument latin1 = doc("\xE9" "abcdefghij");
+  const cursiv::TextDocument latin1 =
+      doc("\xE9"
+          "abcdefghij");
   CHECK(latin1.positionAt(8).character == 8);
   CHECK(latin1.offsetAt({0, 1}) == 1);
   // A well-formed prefix cut short is one subpart, not one per byte.
-  CHECK(doc("\xE2\x82" "A").positionAt(3).character == 2);
+  CHECK(doc("\xE2\x82"
+            "A")
+            .positionAt(3)
+            .character == 2);
   // Overlong, surrogate and out-of-range forms are a subpart per byte.
   CHECK(doc("\xC0\x80").positionAt(2).character == 2);
   CHECK(doc("\xED\xA0\x80").positionAt(3).character == 3);
@@ -5726,11 +6369,22 @@ std::vector<Item> replacing_decode(std::string_view text) {
 // count, invalid and truncated bytes between them -- against that decoder, and
 // every column back.
 void ill_formed_text_answers_what_a_replacing_decoder_answers() {
-  constexpr std::string_view kPieces[] = {
-      "abcdefgh", "a",   "\xc3\xa9", "\xe2\x82\xac", "\xf0\x9f\x98\x80",
-      "\n",       "\r\n", "\x80",     "\xbf",         "\xc3",
-      "\xe2\x82",  "\xf0\x9f\x98", "\xc0\x80", "\xed\xa0\x80", "\xf5",
-      "\xff"};
+  constexpr std::string_view kPieces[] = {"abcdefgh",
+                                          "a",
+                                          "\xc3\xa9",
+                                          "\xe2\x82\xac",
+                                          "\xf0\x9f\x98\x80",
+                                          "\n",
+                                          "\r\n",
+                                          "\x80",
+                                          "\xbf",
+                                          "\xc3",
+                                          "\xe2\x82",
+                                          "\xf0\x9f\x98",
+                                          "\xc0\x80",
+                                          "\xed\xa0\x80",
+                                          "\xf5",
+                                          "\xff"};
   constexpr std::size_t kCount = std::size(kPieces);
   unsigned x = 7;
   for (int round = 0; round < 1500; ++round) {
@@ -6043,7 +6697,8 @@ void the_scan_builds_what_the_folders_hold() {
   world.disk->addFile("file:///w/sub/b.ws", "datatype B\n");
   world.disk->addFile("file:///w/note.txt", "not ours\n");
   const cursiv::WorkspaceFolder folders[] = {{"file:///w", "w"}};
-  world.shared.workspaceManager->initializeWorkspace(folders);
+  world.shared.workspaceManager->initializeWorkspace(folders,
+                                                     cursiv::kNoCancel);
 
   const cursiv::Documents& store = *world.shared.documents;
   const auto a = store.getDocument("file:///w/a.ws");
@@ -6056,7 +6711,7 @@ void the_scan_builds_what_the_folders_hold() {
 
   // Resolved once the documents are in: no wait left.
   CHECK(world.shared.workspaceManager->isReady());
-  CHECK(world.shared.workspaceManager->waitUntilReady());
+  CHECK(world.shared.workspaceManager->waitUntilReady(cursiv::kNoCancel));
 }
 
 // A second scan links what was broken against what arrived, on the same parse.
@@ -6064,7 +6719,8 @@ void a_scan_relinks_what_is_broken_with_its_scopes_kept() {
   World world;
   world.disk->addFile("file:///w/use.ws", "entity E { f : Late }\n");
   const cursiv::WorkspaceFolder folders[] = {{"file:///w", "w"}};
-  world.shared.workspaceManager->initializeWorkspace(folders);
+  world.shared.workspaceManager->initializeWorkspace(folders,
+                                                     cursiv::kNoCancel);
   const auto use = world.shared.documents->getDocument("file:///w/use.ws");
   CHECK(use != nullptr && use->hasLinkingErrors());
   if (use == nullptr) return;
@@ -6072,20 +6728,63 @@ void a_scan_relinks_what_is_broken_with_its_scopes_kept() {
   struct Scoped final : cursiv::DocumentPhaseListener {
     cursiv::DocumentId watched = cursiv::kNoDocument;
     std::atomic<unsigned> scoped{0};
-    void onDocumentPhase(cursiv::Document& document, cursiv::DocumentState state,
+    void onDocumentPhase(cursiv::Document& document,
+                         cursiv::DocumentState state,
                          const cursiv::CancellationToken&) override {
-      if (document.id == watched && state == cursiv::DocumentState::ComputedScopes)
+      if (document.id == watched &&
+          state == cursiv::DocumentState::ComputedScopes)
         ++scoped;
     }
   } phases;
   phases.watched = use->id;
   world.shared.documentBuilder->addDocumentPhaseListener(phases);
   world.disk->addFile("file:///w/late.ws", "datatype Late\n");
-  world.shared.workspaceManager->initializeWorkspace(folders);
+  world.shared.workspaceManager->initializeWorkspace(folders,
+                                                     cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentPhaseListener(phases);
   CHECK(!use->hasLinkingErrors());
   CHECK(!use->localSymbols.empty());
   CHECK(phases.scoped == 0);
+}
+
+void a_folder_update_obeys_the_scan_read_policy() {
+  using Manager = cursiv::DefaultWorkspaceManager;
+  struct Files final : cursiv::MemoryFileSystemProvider {
+    std::vector<cursiv::FileSystemNode> readDirectory(
+        std::string_view uri) const override {
+      if (uri == "file:///w/sub") throw cursiv::FileSystemError("unreadable");
+      return MemoryFileSystemProvider::readDirectory(uri);
+    }
+  };
+  World world;
+  auto files = std::make_unique<Files>();
+  files->addFile("file:///w/a.ws", "datatype A");
+  files->addFile("file:///w/sub/b.ws", "datatype B");
+  world.shared.fileSystemProvider = std::move(files);
+  auto& shared = world.shared;
+  const std::string_view folder[] = {"file:///w"};
+  shared.workspaceManager =
+      std::make_unique<Manager>(shared, Manager::ReadErrors::Throw);
+  CHECK(support::throws<cursiv::FileSystemError>(
+      [&] { shared.documentBuilder->update(folder, {}, cursiv::kNoCancel); }));
+  struct CustomFolders final : Manager {
+    using Manager::Manager;
+    cursiv::WorkspaceFolder root{"file:///w/sub", "sub"};
+    std::span<const cursiv::WorkspaceFolder> workspaceFolders()
+        const noexcept override {
+      return {&root, 1};
+    }
+  };
+  const auto& log = support::capture_observations(shared);
+  shared.workspaceManager = std::make_unique<CustomFolders>(shared);
+  shared.documentBuilder->update(folder, {}, cursiv::kNoCancel);
+  CHECK(log.seen.size() == 1);
+  CHECK(!log.seen.empty() &&
+        log.seen.front().code ==
+            cursiv::ObservationCode::WorkspaceBootstrapFailed &&
+        log.seen.front().severity == cursiv::ObservationSeverity::Error);
+  CHECK(shared.documents->hasDocument("file:///w/a.ws"));
+  CHECK(!shared.documents->hasDocument("file:///w/sub/b.ws"));
 }
 
 void an_unclaimed_file_kept_by_a_custom_filter_is_skipped() {
@@ -6100,9 +6799,22 @@ void an_unclaimed_file_kept_by_a_custom_filter_is_skipped() {
   world.disk->addFile("file:///w/a.ws", "datatype A\n");
   world.disk->addFile("file:///w/unknown.txt", "not a language");
   const cursiv::WorkspaceFolder folders[] = {{"file:///w", "w"}};
-  world.shared.workspaceManager->initializeWorkspace(folders);
+  world.shared.workspaceManager->initializeWorkspace(folders,
+                                                     cursiv::kNoCancel);
   CHECK(world.shared.documents->all().size() == 1);
   CHECK(world.shared.documents->hasDocument("file:///w/a.ws"));
+
+  world.disk->addFile("file:///w/z.ws", "datatype Z");
+  const std::string_view changed[] = {"file:///w"};
+  CHECK(!support::throws<cursiv::ServiceRegistryError>([&] {
+    world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
+  }));
+  CHECK(world.shared.documents->hasDocument("file:///w/z.ws"));
+  const std::string_view unknown[] = {"file:///w/unknown.txt"};
+  CHECK(!support::throws<cursiv::ServiceRegistryError>([&] {
+    world.shared.documentBuilder->update(unknown, {}, cursiv::kNoCancel);
+  }));
+  CHECK(!world.shared.documents->hasDocument("file:///w/unknown.txt"));
 }
 
 void the_filter_keeps_what_a_language_claims() {
@@ -6126,7 +6838,8 @@ void an_upper_case_scheme_names_the_same_file() {
   CHECK(world.disk->readFile("MEM:///w/a.ws") == "datatype A\n");
   CHECK(world.disk->readFile("mem:///w/a.ws") == "datatype A\n");
   const cursiv::WorkspaceFolder folders[] = {{"MEM:///w", "w"}};
-  world.shared.workspaceManager->initializeWorkspace(folders);
+  world.shared.workspaceManager->initializeWorkspace(folders,
+                                                     cursiv::kNoCancel);
   const auto a = world.shared.documents->getDocument("MEM:///w/a.ws");
   CHECK(a != nullptr && a->state.load() == cursiv::DocumentState::Validated);
 }
@@ -6137,6 +6850,11 @@ void an_upper_case_scheme_names_the_same_file() {
 void an_entry_outside_the_root_of_its_folder_is_not_included() {
   struct SourceRoot final : cursiv::DefaultWorkspaceManager {
     using DefaultWorkspaceManager::DefaultWorkspaceManager;
+    cursiv::WorkspaceFolder folder{"mem:///w", "w"};
+    std::span<const cursiv::WorkspaceFolder> workspaceFolders()
+        const noexcept override {
+      return {&folder, 1};
+    }
 
    protected:
     std::string getRootFolder(
@@ -6148,8 +6866,10 @@ void an_entry_outside_the_root_of_its_folder_is_not_included() {
   world.shared.workspaceManager = std::make_unique<SourceRoot>(world.shared);
   world.disk->addFile("mem:///w/src/a.ws", "datatype A\n");
   world.disk->addFile("mem:///w/docs/b.ws", "datatype B\n");
-  const cursiv::WorkspaceFolder folders[] = {{"mem:///w", "w"}};
-  world.shared.workspaceManager->initializeWorkspace(folders);
+  auto& workspace = *world.shared.workspaceManager;
+  CHECK(!workspace.isIncluded({true, false, "mem:///w/docs/b.ws"}));
+  workspace.initializeWorkspace(workspace.workspaceFolders(),
+                                cursiv::kNoCancel);
   CHECK(world.shared.documents->hasDocument("mem:///w/src/a.ws"));
   CHECK(!world.shared.documents->hasDocument("mem:///w/docs/b.ws"));
 
@@ -6174,7 +6894,7 @@ void an_entry_outside_the_root_of_its_folder_is_not_included() {
 // them, even when the folders hold nothing at all.
 void additional_documents_load_even_without_folders() {
   World world(/*withLibrary=*/true);
-  world.shared.workspaceManager->initializeWorkspace({});
+  world.shared.workspaceManager->initializeWorkspace({}, cursiv::kNoCancel);
   const auto library = world.shared.documents->getDocument("mem:///lib.ws");
   CHECK(library != nullptr);
   CHECK(library->state.load() == cursiv::DocumentState::Validated);
@@ -6183,12 +6903,13 @@ void additional_documents_load_even_without_folders() {
 void the_scan_relinks_an_open_document_built_before_startup() {
   World world;
   const auto document = world.shared.documents->createDocument(
-      "file:///w/open.ws", "entity E { f : Library }\n");
+      "file:///w/open.ws", "entity E { f : Library }\n", cursiv::kNoCancel);
   document->isOpen = true;
   cursiv::Document* documents[] = {document.get()};
-  world.shared.workspaceLock->write([&](const cursiv::CancellationToken& token) {
-    world.shared.documentBuilder->build(documents, {}, token);
-  });
+  world.shared.workspaceLock->write(
+      [&](const cursiv::CancellationToken& token) {
+        world.shared.documentBuilder->build(documents, token);
+      });
   CHECK(document->hasLinkingErrors());
   CHECK(!document->diagnostics.empty());
   const auto* root = document->parseResult.value;
@@ -6196,9 +6917,10 @@ void the_scan_relinks_an_open_document_built_before_startup() {
 
   world.disk->addFile("file:///w/library.ws", "datatype Library\n");
   const cursiv::WorkspaceFolder folders[] = {{"file:///w", "w"}};
-  world.shared.workspaceLock->write([&](const cursiv::CancellationToken& token) {
-    world.shared.workspaceManager->initializeWorkspace(folders, token);
-  });
+  world.shared.workspaceLock->write(
+      [&](const cursiv::CancellationToken& token) {
+        world.shared.workspaceManager->initializeWorkspace(folders, token);
+      });
   CHECK(!document->hasLinkingErrors());
   CHECK(document->diagnostics.empty());
   CHECK(document->state.load() == cursiv::DocumentState::Validated);
@@ -6211,7 +6933,8 @@ void a_scan_updates_existing_links_and_keeps_the_requested_options() {
   world.disk->addFile("file:///w/b.ws", "datatype Same");
   world.disk->addFile("file:///w/use.ws", "entity E { f : Same }");
   const cursiv::WorkspaceFolder folders[] = {{"file:///w", "w"}};
-  world.shared.workspaceManager->initializeWorkspace(folders);
+  world.shared.workspaceManager->initializeWorkspace(folders,
+                                                     cursiv::kNoCancel);
   const auto use = world.shared.documents->getDocument("file:///w/use.ws");
   const auto* root = use->parseResult.value;
   const auto revision = use->buildRevision;
@@ -6224,9 +6947,10 @@ void a_scan_updates_existing_links_and_keeps_the_requested_options() {
   CHECK(target() == "file:///w/b.ws");
   world.disk->addFile("file:///w/a.ws", "datatype Same");
   world.shared.workspaceManager->initialBuildOptions() = {false, {}};
-  world.shared.workspaceLock->write([&](const cursiv::CancellationToken& token) {
-    world.shared.workspaceManager->initializeWorkspace(folders, token);
-  });
+  world.shared.workspaceLock->write(
+      [&](const cursiv::CancellationToken& token) {
+        world.shared.workspaceManager->initializeWorkspace(folders, token);
+      });
   CHECK(target() == "file:///w/a.ws");
   CHECK(use->parseResult.value == root);
   CHECK(use->buildRevision == revision);
@@ -6241,7 +6965,8 @@ void the_initial_options_govern_the_first_build() {
   world.shared.workspaceManager->initialBuildOptions() =
       cursiv::BuildOptions{false, {}};
   const cursiv::WorkspaceFolder folders[] = {{"file:///w", "w"}};
-  world.shared.workspaceManager->initializeWorkspace(folders);
+  world.shared.workspaceManager->initializeWorkspace(folders,
+                                                     cursiv::kNoCancel);
 
   const auto a = world.shared.documents->getDocument("file:///w/a.ws");
   CHECK(a != nullptr);
@@ -6257,19 +6982,20 @@ void the_scan_asks_what_an_update_asks() {
       ->validationRegistry->registerAfterDocument(
           [](const cursiv::Document&, cursiv::ValidationAcceptor& accept,
              const cursiv::CancellationToken&) {
-            accept.accept(cursiv::TextRange{0, 0},
-                          cursiv::DiagnosticSeverity::Warning,
-                          "slow check ran");
+            accept.diagnostic(cursiv::TextRange{0, 0},
+                              cursiv::DiagnosticSeverity::Warning,
+                              "slow check ran");
           },
           &cursiv::kSlow);
   world.disk->addFile("file:///w/a.ws", "datatype A\n");
   const cursiv::WorkspaceFolder folders[] = {{"file:///w", "w"}};
-  world.shared.workspaceManager->initializeWorkspace(folders);
+  world.shared.workspaceManager->initializeWorkspace(folders,
+                                                     cursiv::kNoCancel);
   const auto a = world.shared.documents->getDocument("file:///w/a.ws");
   CHECK(a != nullptr && a->state.load() == cursiv::DocumentState::Validated);
   CHECK(a != nullptr && a->diagnostics.empty());
   const std::string_view changed[] = {"file:///w/a.ws"};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   CHECK(a != nullptr && a->diagnostics.empty());
 }
 
@@ -6290,12 +7016,11 @@ void ready_resolves_when_the_scan_throws() {
   World world;
   world.shared.workspaceManager = std::make_unique<Failing>(world.shared);
   CHECK(support::throws<std::runtime_error>([&] {
-    world.shared.workspaceManager->initializeWorkspace({});
+    world.shared.workspaceManager->initializeWorkspace({}, cursiv::kNoCancel);
   }));
   CHECK(world.shared.workspaceManager->isReady());
 }
 
-#if !defined(__wasi__) || defined(_REENTRANT)
 // A folder's files are read and parsed on the pool, and still enter the store
 // in the order of the walk: the ids a scan reading them one by one gives.
 void the_scan_parses_a_folder_on_the_pool() {
@@ -6328,13 +7053,15 @@ void the_scan_parses_a_folder_on_the_pool() {
   world.disk->addFile("file:///w/a.ws", "entity A { f : C }\n");
   world.disk->addFile("file:///w/sub/c.ws", "datatype C\n");
   const cursiv::WorkspaceFolder folders[] = {{"file:///w", "w"}};
-  world.shared.workspaceManager->initializeWorkspace(folders);
+  world.shared.workspaceManager->initializeWorkspace(folders,
+                                                     cursiv::kNoCancel);
 
   CHECK(observed.calls == 3);
   CHECK(observed.overlapped);
   const cursiv::Documents& store = *world.shared.documents;
   const std::vector<std::string> walked =
-      world.shared.workspaceManager->searchFolder("file:///w");
+      world.shared.workspaceManager->searchFolder("file:///w",
+                                                  cursiv::kNoCancel);
   CHECK(walked.size() == 3);
   for (std::size_t i = 0; i < walked.size(); ++i)
     CHECK(store.getDocumentId(walked[i]) == static_cast<cursiv::DocumentId>(i));
@@ -6342,7 +7069,6 @@ void the_scan_parses_a_folder_on_the_pool() {
   CHECK(a != nullptr && !a->hasLinkingErrors());
   CHECK(a != nullptr && a->state.load() == cursiv::DocumentState::Validated);
 }
-#endif
 
 void a_parser_failure_is_local_to_its_document() {
   using enum cursiv::DocumentState;
@@ -6364,7 +7090,8 @@ void a_parser_failure_is_local_to_its_document() {
   world.disk->addFile("file:///w/b.ws", "broken");
   world.disk->addFile("file:///w/c.ws", "datatype C");
   const cursiv::WorkspaceFolder folders[] = {{"file:///w", "w"}};
-  world.shared.workspaceManager->initializeWorkspace(folders);
+  world.shared.workspaceManager->initializeWorkspace(folders,
+                                                     cursiv::kNoCancel);
   auto& builder = *world.shared.documentBuilder;
   const auto& store = *world.shared.documents;
   const auto a = store.getDocument("file:///w/a.ws");
@@ -6373,15 +7100,15 @@ void a_parser_failure_is_local_to_its_document() {
   CHECK(a && b && c);
   if (!a || !b || !c) return;
   CHECK(world.shared.workspaceManager->isReady());
-  CHECK(builder.waitUntil(Validated) == Reached);
-  CHECK(builder.waitUntil(Validated, c->id) == Reached);
-  CHECK(builder.waitUntil(Validated, a->id) == Reached);
+  CHECK(builder.waitUntil(Validated, cursiv::kNoCancel) == Reached);
+  CHECK(builder.waitUntil(Validated, c->id, cursiv::kNoCancel) == Reached);
+  CHECK(builder.waitUntil(Validated, a->id, cursiv::kNoCancel) == Reached);
   CHECK(a->hasLinkingErrors());
 
   const auto failed = [&] {
     CHECK(b->buildFailed && b->state == Changed && !b->hasAst());
     CHECK(b->textDocument().getText() == "broken");
-    CHECK(builder.waitUntil(Parsed, b->id) == BuildFailed);
+    CHECK(builder.waitUntil(Parsed, b->id, cursiv::kNoCancel) == BuildFailed);
     CHECK(b->diagnostics.size() == 1);
     if (!b->diagnostics.empty()) {
       CHECK(b->diagnostics[0].code == "language-service-error");
@@ -6391,26 +7118,28 @@ void a_parser_failure_is_local_to_its_document() {
   failed();
   const std::string_view changed[] = {b->uri};
   world.disk->addFile(b->uri, "datatype B");
-  builder.update(changed, {});
-  CHECK(builder.waitUntil(Validated, b->id) == Reached);
+  builder.update(changed, {}, cursiv::kNoCancel);
+  CHECK(builder.waitUntil(Validated, b->id, cursiv::kNoCancel) == Reached);
   CHECK(!b->buildFailed && b->diagnostics.empty());
   CHECK(!a->hasLinkingErrors());
   world.disk->addFile(b->uri, "broken");
-  builder.update(changed, {});
+  builder.update(changed, {}, cursiv::kNoCancel);
   failed();
   CHECK(a->hasLinkingErrors());
   CHECK(c->state == Validated && c->diagnostics.empty());
 
   world.disk->addFile(b->uri, "exhausted");
-  CHECK(support::throws<std::bad_alloc>([&] { builder.update(changed, {}); }));
+  CHECK(support::throws<std::bad_alloc>(
+      [&] { builder.update(changed, {}, cursiv::kNoCancel); }));
   CHECK(!b->buildFailed && b->diagnostics.empty());
-  CHECK(builder.waitUntil(Validated) == BuildFailed);
+  CHECK(builder.waitUntil(Validated, cursiv::kNoCancel) == BuildFailed);
 }
 
 }  // namespace
 
 void run() {
   the_scan_builds_what_the_folders_hold();
+  a_folder_update_obeys_the_scan_read_policy();
   a_scan_relinks_what_is_broken_with_its_scopes_kept();
   the_filter_keeps_what_a_language_claims();
   an_upper_case_scheme_names_the_same_file();
@@ -6422,9 +7151,7 @@ void run() {
   the_initial_options_govern_the_first_build();
   the_scan_asks_what_an_update_asks();
   ready_resolves_when_the_scan_throws();
-#if !defined(__wasi__) || defined(_REENTRANT)
-  the_scan_parses_a_folder_on_the_pool();
-#endif
+  if (support::kHasThreads) the_scan_parses_a_folder_on_the_pool();
   a_parser_failure_is_local_to_its_document();
 }
 

@@ -10,8 +10,9 @@
 #include <utility>
 #include <vector>
 
-#include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/formatting/FormattingEngine.hpp"
+#include "cursiv/formatting/LineTerminator.hpp"
+#include "cursiv/syntax-tree/CstNode.hpp"
 
 namespace cursiv {
 
@@ -65,8 +66,14 @@ std::string HiddenNodeFormatter::indentation(std::int32_t delta) const {
   return detail::indentation_text(static_cast<std::int32_t>(level), *_options);
 }
 
+std::string_view HiddenNodeFormatter::text() const noexcept {
+  const CstNode& node = (*_cst)[_node];
+  return _cst->text().substr(
+      node.begin, detail::outside_crlf(_cst->text(), node.end) - node.begin);
+}
+
 void HiddenNodeFormatter::replace(std::string text) const {
-  if (text == _cst->text(_node)) return;
+  if (text == this->text()) return;
   _collector->replaceHidden(_node, std::move(text));
 }
 

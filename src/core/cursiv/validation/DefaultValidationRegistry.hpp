@@ -1,9 +1,7 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
 #include <exception>
-#include <memory>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -11,6 +9,7 @@
 
 #include "cursiv/services/DefaultCoreService.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/syntax-tree/OwnedNodes.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/validation/ValidationAcceptor.hpp"
 #include "cursiv/validation/ValidationCategory.hpp"
@@ -51,16 +50,15 @@ class DefaultValidationRegistry : public ValidationRegistry,
     return _after;
   }
 
-  void runChecks(const AstNode&, ValidationAcceptor&, ValidationCategories,
+  void runChecks(OwnedNodes, ValidationAcceptor&, ValidationCategories,
                  const CancellationToken&) const override;
 
   void handleException(std::exception_ptr failure, std::string_view context,
                        ValidationAcceptor& accept,
                        const AstNode* node) const override;
 
-  [[nodiscard]] std::size_t checkCount() const noexcept override {
-    return _count;
-  }
+  [[nodiscard]] std::size_t checkCount(
+      ValidationCategories categories = {}) const noexcept override;
   [[nodiscard]] std::span<const ValidationCategory* const> categories()
       const noexcept override {
     return _categories;
@@ -69,42 +67,34 @@ class DefaultValidationRegistry : public ValidationRegistry,
  private:
   struct Entry {
     const ValidationCategory* category;
-    std::shared_ptr<const ValidationCheck> check;
+    ValidationCheck check;
   };
   struct Row {
     const AstTypeTag* type = nullptr;
-    std::vector<Entry> entries;
+    std::vector<std::size_t> entries;
   };
 
-  // Refuses `kBuiltIn` (reserved) and a null check; notes the category.
+  void recordCategory(const ValidationCategory* category);
   void fileDocumentCheck(std::vector<DocumentCheckEntry>& into,
                          DocumentCheck check,
                          const ValidationCategory* category);
   [[nodiscard]] std::size_t hashSlotOf(const AstTypeTag* type) const noexcept;
   // The slot holding `type`, or the empty one where it would go.
   [[nodiscard]] std::size_t slotOf(const AstTypeTag* type) const noexcept;
-  [[nodiscard]] std::vector<Entry>& entriesOf(const AstTypeTag* type);
-  [[nodiscard]] bool rehash(std::size_t size, std::uint64_t mul);
-  void runMatched(const AstNode&, ValidationAcceptor&, ValidationCategories,
-                  const CancellationToken&) const;
-
+  [[nodiscard]] std::vector<std::size_t>& entriesOf(const AstTypeTag* type);
   // Open-addressed on the tag, power of two, at most a quarter full.
   std::vector<Row> _byType;
   std::size_t _typeMask = 0;
   std::size_t _typeCount = 0;
-  // Odd, so the product stays a bijection: a new multiplier can part tags.
-  std::uint64_t _mul = 0x9e3779b97f4a7c15ull;
-  // Every filed tag on its hash slot, and no check on every node: a node's
-  // hash slot then decides alone, and the many nodes no check watches are
-  // turned away by one compare.
-  bool _hashSlotDecides = false;
+  // Every tag occupies its initial slot, so a single comparison suffices.
+  bool _direct = false;
   // The checks no type filters -- those whose target is `cursiv::AstNode`.
-  std::vector<Entry> _everyNode;
+  std::vector<std::size_t> _everyNode;
   // The document-level hooks, in registration order.
   std::vector<DocumentCheckEntry> _before;
   std::vector<DocumentCheckEntry> _after;
-  // Registrations, not index rows: one check on a base counts once.
-  std::size_t _count = 0;
+  // Each registration is stored once. Rows hold indices in registration order.
+  std::vector<Entry> _checks;
   std::vector<const ValidationCategory*> _categories;
 };
 

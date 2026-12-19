@@ -31,14 +31,18 @@ Streamable HTTP.
 | `text-document-content` | one document's text |
 | `get-diagnostics` | workspace diagnostics, optionally restricted by directory |
 | `validate` | the diagnostics of a text, linked against the workspace and then discarded; every validation category runs |
-| `document-symbols` | one document's outline, nested as in the editor |
+| `document-symbols` | one document's outline as the editor shows it, with the detail the language gives each symbol |
 | `symbols` | a name search across the workspace |
-| `references` | every place that refers to a declaration |
-| `hover` | the declaration, type and documentation at a position |
-| `rename` | the edits a rename would make, without checking the language's naming rules |
+| `references` | every place the editor's find references lists for a name, its declaration included |
+| `hover` | where go to definition leads from a position, and the hover text shown there |
+| `rename` | the edits the language's rename would make, with each edit's new text |
 | `expected-at` | what may be written at a position |
 | `scope-candidates` | the declarations each reference at a position could resolve to |
-| `format` | the formatted document text; needs an installed formatter |
+| `format` | the formatted document text |
+
+`document-symbols`, `references`, `hover`, `rename` and `format` ask the
+language's editor providers, so they answer as the editor does. A language that
+removes one of these providers refuses its tool.
 
 Each grammar is also a text resource. Use the URI returned by `languages` or
 `resources/list`. For example, the ID `my language` gives
@@ -139,8 +143,10 @@ server->registerTool(
 
 Call `install_mcp_service` from the function that registers your languages
 (`register_lsp_services` in the scaffold), so it runs before the server
-starts. A core-only application derives from `DefaultMcpService`, which has
-the same tools except `format`.
+starts. A core-only application derives from `DefaultMcpService`. It has no
+`format`, and it answers `document-symbols`, `references`, `hover` and `rename`
+from the core services: the outline and the hover name each declaration with
+its type, and `rename` does not check the language's naming rules.
 
 Give each tool a unique name and each resource a unique URI. To replace or
 remove a standard tool, override its registration method, such as

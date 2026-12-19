@@ -7,11 +7,11 @@
 #include <string>
 #include <string_view>
 
+#include "cursiv/Check.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
 #include "optionals/generated/OptionalsG/Module.hpp"
 #include "torture/OptionalsGrammar.hpp"
 
@@ -40,7 +40,7 @@ bool clean(const cursiv::ParseResult& r) {
 // A parse no repair finishes still has to leave a tape a reader can walk,
 // and an accepted one a tree.
 void walkable(const cursiv::Parser& parser, std::string_view broken) {
-  const cursiv::ParseResult r = parser.parse(broken);
+  const cursiv::ParseResult r = parser.parse(broken, cursiv::kNoCancel);
   const cursiv::Cst& cst = r.cst();
   for (cursiv::NodeId i = 0; i < cst.size(); ++i)
     CHECK(cst[i].begin <= cst[i].end && cst[i].end <= broken.size());
@@ -51,7 +51,7 @@ void walkable(const cursiv::Parser& parser, std::string_view broken) {
 // expectation is a clause the document leaves out.
 void one(const cursiv::Parser& parser, const std::string& text,
          const std::string (&want)[kClauses], std::size_t items) {
-  const cursiv::ParseResult r = parser.parse(text);
+  const cursiv::ParseResult r = parser.parse(text, cursiv::kNoCancel);
   if (!clean(r)) {
     std::printf("  FAIL optionals: `%s` was not taken cleanly\n", text.c_str());
     ++failures;
@@ -98,7 +98,7 @@ void optionals(const cursiv::Parser& parser) {
   one(parser, "optionals { k03 x k11 y k20 z r2 p r2 q }", want3, 2);
 
   // The order is the alternative's, and factoring does not loosen it.
-  CHECK(!clean(parser.parse("optionals { k05 a k02 b }")));
+  CHECK(!clean(parser.parse("optionals { k05 a k02 b }", cursiv::kNoCancel)));
 
   // A repair inside an auxiliary still returns the accepted document's tree.
   for (std::string_view broken :
@@ -109,7 +109,7 @@ void optionals(const cursiv::Parser& parser) {
 
 void separated_one(const cursiv::Parser& parser, const std::string& text,
                    const std::string (&want)[kSeparatedClauses]) {
-  const cursiv::ParseResult r = parser.parse(text);
+  const cursiv::ParseResult r = parser.parse(text, cursiv::kNoCancel);
   if (!clean(r)) {
     std::printf("  FAIL separated: `%s` was not taken cleanly\n", text.c_str());
     ++failures;
@@ -145,13 +145,14 @@ void separated(const cursiv::Parser& parser) {
 // A clause opening on the keyword which may follow its own rule.
 void entangled(const cursiv::Parser& parser) {
   {
-    const cursiv::ParseResult r = parser.parse("entangled rec a rec b");
+    const cursiv::ParseResult r =
+        parser.parse("entangled rec a rec b", cursiv::kNoCancel);
     CHECK(clean(r));
     CHECK(r.valueAs<ast::Recs>() != nullptr);
   }
   {
     const cursiv::ParseResult r =
-        parser.parse("entangled rec a k1 x k4 y k8 z rec b");
+        parser.parse("entangled rec a k1 x k4 y k8 z rec b", cursiv::kNoCancel);
     CHECK(clean(r));
     const ast::Recs* m = r.valueAs<ast::Recs>();
     CHECK(m != nullptr && m->items.size() == 1);
@@ -172,9 +173,9 @@ void torture_optionals() {
 
   // The emitter must escape a literal newline in its generated C++ text.
   // It remains a real token here, even though the other cases ignore it.
-  const auto newline = parser->parse("newline:sample\n");
+  const auto newline = parser->parse("newline:sample\n", cursiv::kNoCancel);
   CHECK(clean(newline));
   const auto* doc = newline.valueAs<tnl::ast::Doc>();
   CHECK(doc != nullptr && doc->name == "sample");
-  CHECK(!clean(parser->parse("newline:sample")));
+  CHECK(!clean(parser->parse("newline:sample", cursiv::kNoCancel)));
 }

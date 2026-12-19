@@ -22,11 +22,12 @@ struct G : cursiv::GrammarSpec {
   struct B : terminal<lit<"x">> {};
   static constexpr auto semi = implied(lit<";">, eof);
   struct First : rule<flag<&Node::first>(ref<A>) + semi> {};
-  struct Second : rule<flag<&Node::second>(ref<B>) +
-                       implied(lit<":">, eof) + gap::none> {};
+  struct Second
+      : rule<flag<&Node::second>(ref<B>) + implied(lit<":">, eof) + gap::none> {
+  };
   struct Part : rule<lit<"p"> + (ref<First> | ref<Second>)> {};
   struct Root : rule<create<Node>(assign<&Node::child>(ref<Part>) +
-                                 implied(lit<",">, eof) + semi)> {};
+                                  implied(lit<",">, eof) + semi)> {};
   using entry = Root;
 };
 
@@ -42,7 +43,7 @@ struct Node : cursiv::Extends<cursiv::AstNode> {
 struct G : cursiv::GrammarSpec {
   struct First : rule<flag<&Node::first>(lit<"p">)> {};
   struct Second : rule<flag<&Node::second>(lit<"p">)> {};
-  static constexpr auto tail = (lit<"x"> | lit<"y"> | lit<"z">) + many(lit<"n">);
+  static constexpr auto tail = (lit<"x"> | lit<"y"> | lit<"z">)+many(lit<"n">);
   struct Root : rule<((ref<First> + tail + lit<"a">) |
                       (ref<Second> + tail + lit<"b">)) +
                      lit<"!">> {};

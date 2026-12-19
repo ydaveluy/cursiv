@@ -112,7 +112,7 @@ cursiv_generate_language(ID         arithexpr
 #include "arithmetics/generated/ArithExpression/Module.hpp"
 
 const auto parser = arith::generated::ArithExpression::createParser();
-const cursiv::ParseResult result = parser->parse("1 + 2 * 3");
+const cursiv::ParseResult result = parser->parse("1 + 2 * 3", cursiv::kNoCancel);
 const auto* expression = result.valueAs<arith::ast::Expression>();
 ```
 

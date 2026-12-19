@@ -10,7 +10,8 @@ namespace cursiv::engine {
 struct FoldedWord {
   // Empty in a set of this word alone, whose guard reads the whole token.
   std::string_view text;
-  // A plain spelling, the root word boundary, a pending guard, or a matcher entry.
+  // A plain spelling, the root word boundary, a pending guard, or a matcher
+  // entry.
   std::uint32_t guard;
   static constexpr std::uint32_t kPlain = ~std::uint32_t{0};
   static constexpr std::uint32_t kWord = kPlain - 1;
@@ -29,7 +30,8 @@ struct GrammarWord {
   }
 
   // A null view has no prose yet. An empty, non-null view records a conflict.
-  static std::string_view shared_doc(std::string_view a, std::string_view b) noexcept {
+  static std::string_view shared_doc(std::string_view a,
+                                     std::string_view b) noexcept {
     if (a.data() == nullptr) return b;
     if (b.data() == nullptr || a == b) return a;
     return "";

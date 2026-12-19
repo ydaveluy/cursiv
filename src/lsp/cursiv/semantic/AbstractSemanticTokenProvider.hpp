@@ -63,14 +63,14 @@ class AbstractSemanticTokenProvider : public SemanticTokenProvider {
 
   [[nodiscard]] lsp::SemanticTokens semanticHighlight(
       const Document& document, const lsp::SemanticTokensParams& params,
-      const CancellationToken& token = {}) const override;
+      const CancellationToken& token) const override;
   [[nodiscard]] lsp::SemanticTokens semanticHighlightRange(
       const Document& document, const lsp::SemanticTokensRangeParams& params,
-      const CancellationToken& token = {}) const override;
+      const CancellationToken& token) const override;
   [[nodiscard]] lsp::OneOf<lsp::SemanticTokens, lsp::SemanticTokensDelta>
   semanticHighlightDelta(const Document& document,
                          const lsp::SemanticTokensDeltaParams& params,
-                         const CancellationToken& token = {}) const override;
+                         const CancellationToken& token) const override;
 
   // The index of a type and the bit of a modifier, by name. Nothing, and no
   // bit, for a name the legend does not hold, or a modifier past the 31st.

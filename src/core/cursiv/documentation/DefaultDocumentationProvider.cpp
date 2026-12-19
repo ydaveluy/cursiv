@@ -1,7 +1,5 @@
-#include "cursiv/utils/UriUtils.hpp"
 #include "cursiv/documentation/DefaultDocumentationProvider.hpp"
 
-#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,13 +11,15 @@
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
-#include "cursiv/syntax-tree/AstReflection.hpp"
 #include "cursiv/syntax-tree/CstNodeView.hpp"
 #include "cursiv/text/Position.hpp"
+#include "cursiv/utils/UriUtils.hpp"
 #include "cursiv/workspace/Document.hpp"
+#include "cursiv/workspace/DocumentState.hpp"
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/IndexManager.hpp"
 #include "cursiv/workspace/LocalSymbols.hpp"
+#include "cursiv/workspace/NameQuery.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
 
 namespace cursiv {
@@ -97,28 +97,24 @@ std::optional<AstNodeDescription>
 DefaultDocumentationProvider::findNameInLocalSymbols(
     const AstNode& node, const Document& document,
     std::string_view name) const {
-  const std::uint64_t hash = LocalSymbols::hashName(name);
-  const LocalSymbols& symbols = document.localSymbols;
-  std::optional<AstNodeDescription> found;
+  // Below ComputedScopes the builder may still be writing the symbols.
+  if (document.state.load() < DocumentState::ComputedScopes)
+    return std::nullopt;
+  const NameQuery query{name, true};
+  const auto& symbols = document.localSymbols;
+  const AstNodeDescription* found = nullptr;
   symbols.walkScopes(&node, &document, [&](const AstNode* scope) {
-    symbols.find(scope, name, hash)
-        .forEach([&](const AstNodeDescription& entry) {
-          if (entry.name != name) return true;
-          found = entry;
-          return false;
-        });
-    return found.has_value();
+    found = symbols.firstNamed(scope, query, [](const auto&) { return true; });
+    return found != nullptr;
   });
-  return found;
+  if (!found) return std::nullopt;
+  return *found;
 }
 
 std::optional<AstNodeDescription>
 DefaultDocumentationProvider::findNameInGlobalScope(
     const AstNode&, const Document&, std::string_view name) const {
-  // An empty AcceptSet accepts every type.
-  const AstNodeDescription* const found =
-      shared.indexManager->findByName(name, /*caseSensitive=*/true, {},
-                                               *services.astReflection);
+  const auto* found = shared.indexManager->findByName({name, true});
   if (found == nullptr) return std::nullopt;
   return *found;
 }

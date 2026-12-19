@@ -14,7 +14,8 @@ struct StateMachineSharedServices : StateMachineSharedCoreServices,
                                     cursiv::SharedLspServices {};
 
 struct StateMachineServices final
-    : cursiv::LspServicesFor<StateMachineCoreServices, StateMachineSharedServices> {
+    : cursiv::LspServicesFor<StateMachineCoreServices,
+                             StateMachineSharedServices> {
   using LspServicesFor::LspServicesFor;
 };
 

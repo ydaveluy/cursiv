@@ -26,13 +26,13 @@ struct ServiceRequirement {
 namespace WorkspaceState {
 
 inline constexpr ServiceRequirement kParsed{ServiceRequirement::Type::Workspace,
-                                           DocumentState::Parsed};
+                                            DocumentState::Parsed};
 inline constexpr ServiceRequirement kIndexedContent{
     ServiceRequirement::Type::Workspace, DocumentState::IndexedContent};
 inline constexpr ServiceRequirement kComputedScopes{
     ServiceRequirement::Type::Workspace, DocumentState::ComputedScopes};
 inline constexpr ServiceRequirement kLinked{ServiceRequirement::Type::Workspace,
-                                           DocumentState::Linked};
+                                            DocumentState::Linked};
 inline constexpr ServiceRequirement kIndexedReferences{
     ServiceRequirement::Type::Workspace, DocumentState::IndexedReferences};
 inline constexpr ServiceRequirement kValidated{

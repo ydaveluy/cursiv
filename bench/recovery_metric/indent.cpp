@@ -24,8 +24,7 @@ std::string word(std::uint64_t& s) {
   static constexpr char kLetters[] = "abcdefghijklmnopqrstuvwxyz";
   std::string w;
   const std::size_t n = 2 + bench::splitmix64(s) % 6;
-  for (std::size_t i = 0; i < n; ++i)
-    w += kLetters[bench::splitmix64(s) % 26];
+  for (std::size_t i = 0; i < n; ++i) w += kLetters[bench::splitmix64(s) % 26];
   return w;
 }
 
@@ -64,9 +63,8 @@ const metric::Registered kLanguage{{
     .actions = &kActions,
     .documents =
         [] {
-          return std::vector<std::string>{document(0x1d3e7, 3),
-                                          document(0x1d3e8, 4),
-                                          document(0x1d3e9, 5)};
+          return std::vector<std::string>{
+              document(0x1d3e7, 3), document(0x1d3e8, 4), document(0x1d3e9, 5)};
         },
 }};
 

@@ -51,8 +51,7 @@ using Services = dm::DomainModelCoreServices;
 using Shared = dm::DomainModelSharedCoreServices;
 
 constexpr std::string_view kCapital = "Type name should start with a capital.";
-constexpr std::string_view kCycle =
-    "Entity extends itself, directly or through a cycle.";
+constexpr std::string_view kCycle = "The inheritance chain contains a cycle.";
 
 struct World {
   cursiv::CoreLanguage<Services, Shared> services =
@@ -141,7 +140,7 @@ struct Disk {
       files->addFile(uri, text);
       uris.emplace_back(uri);
     }
-    services.shared->documentBuilder->update(uris, {});
+    services.shared->documentBuilder->update(uris, {}, cursiv::kNoCancel);
   }
 
   [[nodiscard]] std::size_t cycles(std::string_view uri) const {
@@ -171,21 +170,23 @@ void a_cycle_closed_in_another_document_is_an_error_in_both() {
   CHECK(disk.cycles(kB) == 1);
 }
 
-// The same for `a`, which the edit does not touch: its result changes when the
-// loop closes in `c`, and again when it opens. `E` is on no loop, but its walk
-// never ends either.
+// Both branches leading into the loop change with C, including the branch
+// that joins B directly. The separate chain stays valid.
 void a_cycle_through_an_untouched_document_is_an_error() {
   Disk disk;
-  disk.write({{std::string(kA), "entity A extends B {\n}\n"},
-              {std::string(kB), "entity B extends C {\n}\n"},
-              {std::string(kC), "entity C {\n}\n"}});
+  disk.write(
+      {{std::string(kA),
+        "entity Left extends A {} entity Right extends B {}\n"
+        "entity A extends B {} entity Valid extends Base {} entity Base {}"},
+       {std::string(kB), "entity B extends C {\n}\n"},
+       {std::string(kC), "entity C {\n}\n"}});
   CHECK(disk.cycles(kA) == 0);
   CHECK(disk.cycles(kB) == 0);
   CHECK(disk.cycles(kC) == 0);
   disk.write({{std::string(kC),
                "entity C extends A {\n}\n"
                "entity E extends C {\n}\n"}});
-  CHECK(disk.cycles(kA) == 1);
+  CHECK(disk.cycles(kA) == 3);
   CHECK(disk.cycles(kB) == 1);
   CHECK(disk.cycles(kC) == 2);
   disk.write({{std::string(kC), "entity C {\n}\n"}});
@@ -220,10 +221,46 @@ void a_loop_closed_through_a_homonym_comes_and_goes() {
   disk.write({{std::string(kA), "entity B extends Z {\n}\n"}});
   CHECK(disk.cycles(kA) == 1);
   CHECK(disk.cycles(kC) == 1);
-  disk.write({{kD, "entity Z {\n}\n"}});
+  CHECK(disk.cycles(kD) == 1);
+  disk.files->addFile(kD, "entity Z {\n}\n");
+  auto& builder = *disk.services.shared->documentBuilder;
+  auto* z = disk.services.shared->documents->getDocument(kD).get();
+  builder.resetToState(*z, cursiv::DocumentState::Changed);
+  builder.build({&z, 1}, cursiv::kNoCancel);
+  CHECK(disk.services.shared->documents->getDocument(kC)->state
+        == cursiv::DocumentState::Validated);
   CHECK(disk.cycles(kA) == 0);
   CHECK(disk.cycles(kC) == 0);
   CHECK(disk.cycles(kD) == 0);
+}
+
+// Retrying Missing unlinks the whole document of F, then the whole document
+// of G. The new B changes the other inheritance chain in that same file.
+void a_retry_can_retarget_another_chain_in_the_same_document() {
+  Disk disk;
+  disk.write({{std::string(kB), "entity B {}"},
+              {std::string(kC), "entity G extends F {} entity A extends B {}"},
+              {"file:///f.dmodel",
+               "entity F extends F {} entity X extends Missing {}"},
+              {"file:///u.dmodel", "entity U extends A {}"}});
+  CHECK(disk.cycles("file:///u.dmodel") == 0);
+  disk.write({{std::string(kA), "entity B extends A {}"}});
+  CHECK(disk.cycles("file:///u.dmodel") == 1);
+}
+
+// Even with an unrelated document still awaiting its first build, a repaired
+// link changes the answer for every subtype.
+void repairing_a_link_rechecks_subtypes_with_a_partial_index() {
+  Disk disk;
+  disk.write({{std::string(kA), "entity A extends B {}"},
+              {std::string(kC), "entity C extends A {}"}});
+  CHECK(disk.cycles(kC) == 0);
+  disk.services.shared->documents->createDocument(
+      "file:///d.dmodel", "datatype D", cursiv::kNoCancel);
+  disk.write({{std::string(kB), "entity B extends A {}"}});
+  CHECK(disk.cycles(kA) == 1);
+  CHECK(disk.cycles(kB) == 1);
+  CHECK(disk.cycles(kC) == 1);
 }
 
 // A chain over many documents, each entity extending the next one's. An edit
@@ -399,11 +436,12 @@ struct Scopes {
 
 void* scope(void* arg) {
   auto* job = static_cast<Scopes*>(arg);
-  job->local =
-      job->services->scopeComputation->collectLocalSymbols(*job->document)
-          .size();
+  job->local = job->services->scopeComputation
+                   ->collectLocalSymbols(*job->document, cursiv::kNoCancel)
+                   .size();
   job->exported =
-      job->services->scopeComputation->collectExportedSymbols(*job->document)
+      job->services->scopeComputation
+          ->collectExportedSymbols(*job->document, cursiv::kNoCancel)
           .size();
   const auto* const model = cursiv::ast_cast<const dm::ast::DomainModel>(
       job->document->parseResult.value);
@@ -516,10 +554,10 @@ void a_token_that_opens_an_element_names_the_member_it_fills() {
   const std::unique_ptr<cursiv::Parser> engine =
       dm::generated::DomainModel::createParser();
   const std::string src = "datatype String\n";
-  const cursiv::ParseResult r = engine->parse(src);
+  const cursiv::ParseResult r = engine->parse(src, cursiv::kNoCancel);
   std::vector<cursiv::NextFeature> out;
   const auto at = static_cast<cursiv::TextOffset>(src.size());
-  engine->nextFeaturesAt(r.cst(), at, at, out);
+  engine->nextFeaturesAt(r.cst(), at, at, out, cursiv::kNoCancel);
   CHECK(!out.empty());
   std::size_t named = 0, opens = 0;
   for (const cursiv::NextFeature& f : out) {
@@ -529,8 +567,8 @@ void a_token_that_opens_an_element_names_the_member_it_fills() {
           return text == "entity" || text == "datatype" || text == "package";
         });
     opens += opener ? 1u : 0u;
-    if (opener) CHECK(f.property == "elements");
-    named += f.property.empty() ? 0u : 1u;
+    if (opener) CHECK(f.propertyName() == "elements");
+    named += !f.property ? 0u : 1u;
   }
   CHECK(opens == 3);
   // ...and a token that closes one opens nothing, so it names nothing.
@@ -568,8 +606,8 @@ void qualified_names_borrow_the_documents_own_text() {
     std::fill(qualifier.begin(), qualifier.end(), 'x');
     std::fill(own.begin(), own.end(), 'y');
   }
-  const auto empty = names.keepQualifiedName(
-      document, std::string_view{}, std::string_view{});
+  const auto empty =
+      names.keepQualifiedName(document, std::string_view{}, std::string_view{});
   CHECK(empty.empty() && empty.data() != nullptr);
   for (int i = 0; i < 32; ++i) (void)document.keepText(std::string(4096, 'x'));
   CHECK(flat == std::string_view("a\0b.E\0F", 7));
@@ -589,6 +627,8 @@ int main() {
   a_cycle_through_an_untouched_document_is_an_error();
   a_cycle_closed_two_documents_away_is_an_error_at_the_start();
   a_loop_closed_through_a_homonym_comes_and_goes();
+  a_retry_can_retarget_another_chain_in_the_same_document();
+  repairing_a_link_rechecks_subtypes_with_a_partial_index();
   a_chain_over_many_documents_is_looked_up_once_per_edit();
   an_edit_revalidates_only_the_walks_through_it();
   models_generate_their_golden_java();

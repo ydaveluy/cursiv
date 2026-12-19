@@ -40,12 +40,10 @@ struct Last : cursiv::GrammarSpec {
   // This token is in the section's alphabet, even at the small guards over
   // ID below. It may cross their horizon, including a `>` inside its body.
   struct LONG : terminal<cr<"a-z"> + many(cr<"a-z >">) + lit<"!">> {};
-  struct Mid
-      : rule<create<ast::Item>(!(ref<ID> + eof) +
-                               assign<&ast::Item::text>(ref<ID>))> {};
-  struct Fin
-      : rule<create<ast::Marked>(&(ref<ID> + eof) +
-                                 assign<&ast::Item::text>(ref<ID>))> {};
+  struct Mid : rule<create<ast::Item>(!(ref<ID> + eof) +
+                                      assign<&ast::Item::text>(ref<ID>))> {};
+  struct Fin : rule<create<ast::Marked>(&(ref<ID> + eof) +
+                                        assign<&ast::Item::text>(ref<ID>))> {};
   struct Root
       : rule<create<ast::Items>((&(ref<LONG> + eof) + ref<LONG>) |
                                 (many(append<&ast::Items::items>(ref<Mid>)) +
@@ -59,9 +57,9 @@ struct Last : cursiv::GrammarSpec {
 struct Reach : cursiv::GrammarSpec {
   struct WS : terminal<some(cr<" ">)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
-  struct Mark
-      : rule<create<ast::Marked>(&(ref<ID> + lit<">">) +
-                                 assign<&ast::Item::text>(ref<ID>))> {};
+  struct Mark : rule<create<ast::Marked>(
+                    &(ref<ID> + lit<">">)+assign<&ast::Item::text>(ref<ID>))> {
+  };
   struct Plain : rule<create<ast::Item>(assign<&ast::Item::text>(ref<ID>))> {};
   struct Root : rule<create<ast::Items>(
                     many(append<&ast::Items::items>(ref<Mark> | ref<Plain>)))> {
@@ -76,7 +74,8 @@ struct ReachRule : Reach {
   struct Mark : rule<create<ast::Marked>(&ref<Ahead> +
                                          assign<&ast::Item::text>(ref<ID>))> {};
   struct Root : rule<create<ast::Items>(
-                    many(append<&ast::Items::items>(ref<Mark> | ref<Plain>)))> {};
+                    many(append<&ast::Items::items>(ref<Mark> | ref<Plain>)))> {
+  };
   using entry = Root;
 };
 
@@ -98,8 +97,9 @@ struct Quoted : cursiv::GrammarSpec {
   struct NOTE : terminal<through(lit<"/*">, lit<"*/">)> {};
   struct Item : rule<create<ast::Item>(assign<&ast::Item::text>(ref<ID>) |
                                        assign<&ast::Item::text>(ref<STR>))> {};
-  struct Root : rule<create<ast::Items>(
-                    many(append<&ast::Items::items>(ref<Item>)))> {};
+  struct Root
+      : rule<create<ast::Items>(many(append<&ast::Items::items>(ref<Item>)))> {
+  };
   using entry = Root;
   using ignored = WS;
   using hidden = NOTE;
@@ -123,8 +123,8 @@ struct Hushed : cursiv::GrammarSpec {
   struct Ended
       : rule<create<ast::Marked>(lit<"="> + assign<&ast::Item::text>(ref<ID>) +
                                  option(gap::none + kw<"N">) + lit<";">)> {};
-  struct Root : rule<create<ast::Items>(many(
-                    append<&ast::Items::items>(ref<Item> | ref<Ended> | ref<Keyword>)))> {};
+  struct Root : rule<create<ast::Items>(many(append<&ast::Items::items>(
+                    ref<Item> | ref<Ended> | ref<Keyword>)))> {};
   using entry = Root;
   using ignored = WS;
   using hidden = MUTE;

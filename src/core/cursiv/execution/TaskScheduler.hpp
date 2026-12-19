@@ -30,12 +30,11 @@ class TaskScheduler {
   // oversubscribed. Zero on a single core, where everything below runs inline.
   [[nodiscard]] static std::size_t defaultWorkerCount() noexcept;
 
-  // Applies `task` to every element and waits; the first exception is rethrown,
-  // before any cancellation. Inline below `minParallelCount` or for a range not
-  // sized and random-access. May nest; range and task must outlive the call.
+  // Runs inline for a single item or a range without a size or random access.
+  // Nested calls are allowed. The first exception takes priority over
+  // cancellation and is rethrown after every part has finished.
   template <class Range, class F>
-  void parallelFor(const CancellationToken& token, Range&& range, F&& task,
-                   std::size_t minParallelCount = 2);
+  void parallelFor(const CancellationToken& token, Range&& range, F&& task);
 
   // As above, for many small items: `task` takes runs of at least `minRun`
   // items, starting at multiples of `minRun`. A span shorter than two runs goes
@@ -44,8 +43,6 @@ class TaskScheduler {
   void parallelFor(const CancellationToken& token, std::span<T> items,
                    std::size_t minRun, F&& task);
 
-  // Used to skip a nested fan-out that would only oversubscribe a busy pool.
-  [[nodiscard]] bool onWorkerThread() const noexcept;
   [[nodiscard]] std::size_t workerCount() const noexcept;
 
  private:
@@ -58,7 +55,7 @@ class TaskScheduler {
 
 template <class Range, class F>
 void TaskScheduler::parallelFor(const CancellationToken& token, Range&& range,
-                                F&& task, std::size_t minParallelCount) {
+                                F&& task) {
   throwIfCancelled(token);
   // One iterator, never copied: an input range's may only move.
   auto current = std::ranges::begin(range);
@@ -68,7 +65,7 @@ void TaskScheduler::parallelFor(const CancellationToken& token, Range&& range,
                 std::ranges::sized_range<Range>) {
     const auto count = static_cast<std::size_t>(std::ranges::size(range));
     if (count == 0) return;
-    if (_pool != nullptr && count > 1 && count >= minParallelCount) {
+    if (_pool != nullptr && count > 1) {
       parallelForIndexed(token, count, [&](std::size_t index) {
         task(*(current + static_cast<std::ptrdiff_t>(index)));
       });

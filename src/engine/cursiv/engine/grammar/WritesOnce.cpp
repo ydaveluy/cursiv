@@ -32,7 +32,8 @@ class Check {
       for (std::size_t i = 0; i < width; ++i) {
         const auto one = _single[i];
         _single[i] = branch_id({one, 0});
-        if (i + width < _single.size()) _single[i + width] = branch_id({0, one});
+        if (i + width < _single.size())
+          _single[i + width] = branch_id({0, one});
       }
       ++_depth;
     }
@@ -49,7 +50,8 @@ class Check {
       Members wrote = 0;
       switch (stage.kind) {
         case ImageRuleKind::node:
-          wrote = written(_image.node(*stage.body, _image.folds(_rule))).members;
+          wrote =
+              written(_image.node(*stage.body, _image.folds(_rule))).members;
           break;
         case ImageRuleKind::infix: {
           // Its node is its primary's, or one of its levels' with their
@@ -59,19 +61,25 @@ class Check {
           Members operands = 0;
           unsigned twice = none;
           for (const void* row : {stage.leftRow, stage.rightRow})
-            if (const auto m = member(row); m != none && !merge(operands, _single[m])) twice = m;
+            if (const auto m = member(row);
+                m != none && !merge(operands, _single[m]))
+              twice = m;
           for (std::uint32_t l = 0; l < stage.levelCount; ++l) {
             // A binary level writes both operands; a prefix or postfix level
             // builds its own node: its operand member, then its operator's.
             const Association group = stage.levels[l].group;
-            const bool unary = group == Association::Prefix || group == Association::Postfix;
+            const bool unary =
+                group == Association::Prefix || group == Association::Postfix;
             const unsigned operand = member(stage.levels[l].operandRow);
             if (!unary && twice != none) refuse(twice, "twice");
             if (!unary) merge(wrote, operands);
             if (operand != none) merge(wrote, _single[operand]);
             for (std::uint32_t o = 0; o < stage.levels[l].count; ++o)
-              if (const auto m = member(stage.levels[l].ops[o].row); m != none) {
-                if (unary ? m == operand : overlap(operands, _single[m]) != none) refuse(m, "twice");
+              if (const auto m = member(stage.levels[l].ops[o].row);
+                  m != none) {
+                if (unary ? m == operand
+                          : overlap(operands, _single[m]) != none)
+                  refuse(m, "twice");
                 merge(wrote, _single[m]);
               }
           }
@@ -135,9 +143,11 @@ class Check {
   }
 
   [[noreturn]] void refuse(unsigned m, std::string_view how) const {
-    throw Refused("rule " + std::string(_image.rules[_rule]->name) + " writes the member '" +
-                  std::string(_names[m]) + "' " + std::string(how) +
-                  ": a member that holds one value is written once into a node");
+    throw Refused(
+        "rule " + std::string(_image.rules[_rule]->name) +
+        " writes the member '" + std::string(_names[m]) + "' " +
+        std::string(how) +
+        ": a member that holds one value is written once into a node");
   }
 
   // Leaves hold 64 properties. A union shares every unchanged branch with its
@@ -147,7 +157,8 @@ class Check {
     return _branches.size();
   }
 
-  static constexpr unsigned kMaxDepth = std::numeric_limits<unsigned>::digits - 6;
+  static constexpr unsigned kMaxDepth =
+      std::numeric_limits<unsigned>::digits - 6;
 
   bool merge(Members& set, Members other) {
     struct Frame {
@@ -167,7 +178,8 @@ class Check {
       Members joined = a | b;
       while (depth < _depth) {
         auto& frame = path[depth];
-        const auto left = _branches[frame.a - 1], right = _branches[frame.b - 1];
+        const auto left = _branches[frame.a - 1],
+                   right = _branches[frame.b - 1];
         if (!frame.high) {
           frame.low = joined;
           frame.high = true;
@@ -176,7 +188,9 @@ class Check {
           break;
         }
         const std::array branch{frame.low, joined};
-        joined = branch == left ? frame.a : branch == right ? frame.b : branch_id(branch);
+        joined = branch == left    ? frame.a
+                 : branch == right ? frame.b
+                                   : branch_id(branch);
         ++depth;
       }
       if (depth == _depth) {
@@ -188,7 +202,10 @@ class Check {
   }
 
   unsigned overlap(Members a, Members b) const {
-    struct Pair { Members a, b; unsigned depth, base; };
+    struct Pair {
+      Members a, b;
+      unsigned depth, base;
+    };
     std::array<Pair, kMaxDepth + 1> work;
     unsigned count = 0;
     work[count++] = {a, b, _depth, 0};
@@ -215,7 +232,9 @@ class Check {
     const auto children = [&](ImageId id) {
       const auto& n = _image.nodes[id];
       // Conditions read without writing into the node.
-      const auto count = n.kind == ImageKind::andOf || n.kind == ImageKind::notOf ? 0u : n.count;
+      const auto count =
+          n.kind == ImageKind::andOf || n.kind == ImageKind::notOf ? 0u
+                                                                   : n.count;
       return std::span(_image.children).subspan(n.first, count);
     };
     _writes.clear();
@@ -252,7 +271,9 @@ class Check {
           return out;
         case ImageKind::repeat: {
           out = child(0);
-          if (n.n > 1) check_overlap(out.members, out.first, "at every turn of a repetition");
+          if (n.n > 1)
+            check_overlap(out.members, out.first,
+                          "at every turn of a repetition");
           out.renewed &= n.m != 0;
           return out;
         }

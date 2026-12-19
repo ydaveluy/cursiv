@@ -22,7 +22,9 @@ template <class E, class... Ks>
 struct refs<E, TypeList<Ks...>> : detail::tl_cat<refs_t<Ks>...> {};
 // Scanner callbacks share the stable dependency index used by both compilers.
 template <auto F>
-struct refs<detail::Scan<F>, TypeList<>> { using type = TypeList<detail::Scan<F>>; };
+struct refs<detail::Scan<F>, TypeList<>> {
+  using type = TypeList<detail::Scan<F>>;
+};
 template <class R>
 struct refs<detail::Ref<R>, TypeList<>> {
   using type = TypeList<R>;
@@ -39,12 +41,15 @@ struct refs<detail::Ref<R>, TypeList<>> {
 // A section reaches its grammar's entry and trivia, scoped to it, and the
 // tokens around.
 template <class G, class O, class M, class C>
-struct refs<detail::Embed<G, detail::Seq<O, M, C>>, TypeList<detail::Seq<O, M, C>>>
-    : detail::tl_cat<TypeList<detail::section_entry_t<G>>, detail::section_ignored_t<G>,
-             detail::section_hidden_t<G>, refs_t<O>, refs_t<C>> {};
+struct refs<detail::Embed<G, detail::Seq<O, M, C>>,
+            TypeList<detail::Seq<O, M, C>>>
+    : detail::tl_cat<TypeList<detail::section_entry_t<G>>,
+                     detail::section_ignored_t<G>, detail::section_hidden_t<G>,
+                     refs_t<O>, refs_t<C>> {};
 // A region's configuration names rules: they are reachable through it.
 template <class I, class H, class E>
-struct refs<detail::Skip<I, H, E>, TypeList<E>> : detail::tl_cat<I, H, refs_t<E>> {};
+struct refs<detail::Skip<I, H, E>, TypeList<E>>
+    : detail::tl_cat<I, H, refs_t<E>> {};
 // A literal's guard is an expression the lexer runs, so a rule named only
 // there is reachable. `void` and the unresolved sentinel are not expressions.
 template <class Gd, bool Real = std::is_base_of_v<detail::GrammarNode, Gd>>
@@ -67,7 +72,9 @@ struct as_condition<ConditionRule<R>> {
   using type = ConditionRule<R>;
 };
 template <auto F>
-struct as_condition<detail::Scan<F>> { using type = detail::Scan<F>; };
+struct as_condition<detail::Scan<F>> {
+  using type = detail::Scan<F>;
+};
 template <class L>
 struct as_conditions;
 template <class... Rs>
@@ -79,7 +86,8 @@ template <class E, class Children = typename detail::ExprShape<E>::children>
 struct cond_refs : refs<E> {};
 template <class E, class K, class... Ks>
 struct cond_refs<E, TypeList<K, Ks...>>
-    : detail::tl_cat<typename cond_refs<K>::type, typename cond_refs<Ks>::type...> {};
+    : detail::tl_cat<typename cond_refs<K>::type,
+                     typename cond_refs<Ks>::type...> {};
 // A section in a condition is refused by name when the grammar is lowered.
 template <class G, class E>
 struct cond_refs<detail::Embed<G, E>, TypeList<E>> {
@@ -89,10 +97,12 @@ struct cond_refs<detail::Embed<G, E>, TypeList<E>> {
 // them.
 template <class I, class H, class E>
 struct cond_refs<detail::Skip<I, H, E>, TypeList<E>>
-    : detail::tl_cat<typename as_conditions<I>::type, typename as_conditions<H>::type,
-             typename cond_refs<E>::type> {};
+    : detail::tl_cat<typename as_conditions<I>::type,
+                     typename as_conditions<H>::type,
+                     typename cond_refs<E>::type> {};
 template <class R>
-  requires detail::is_inline_terminal<R> || (!kIsTerminalRule<R> && detail::is_data_rule<R>)
+  requires detail::is_inline_terminal<R> ||
+           (!kIsTerminalRule<R> && detail::is_data_rule<R>)
 struct cond_refs<detail::Ref<R>, TypeList<>> {
   using type = TypeList<ConditionRule<R>>;
 };
@@ -113,7 +123,9 @@ struct reached_refs<S, ConditionRule<R>>
     : as_conditions<refs_t<body_of<S, R>>> {};
 
 template <class S, auto F>
-struct reached_refs<S, detail::Scan<F>> { using type = TypeList<>; };
+struct reached_refs<S, detail::Scan<F>> {
+  using type = TypeList<>;
+};
 
 // To the fixpoint: `Seen` is both the answer and the guard, so no rule is
 // walked twice and a cycle terminates.
@@ -139,9 +151,10 @@ struct as_declared<TypeList<Rs...>> {
 // reaches is not in its language.
 template <class S>
 struct roots
-    : detail::dedupe<detail::tl_cat_t<TypeList<detail::declared_of_t<typename S::entry>>,
-                      typename as_declared<typename S::ignored>::type,
-                      typename as_declared<typename S::hidden>::type>> {};
+    : detail::dedupe<
+          detail::tl_cat_t<TypeList<detail::declared_of_t<typename S::entry>>,
+                           typename as_declared<typename S::ignored>::type,
+                           typename as_declared<typename S::hidden>::type>> {};
 template <class S>
 using reached_all_t =
     typename closure<S, typename roots<S>::type, typename roots<S>::type>::type;
@@ -155,7 +168,9 @@ struct visible_rule<ConditionRule<R>> {
   using type = TypeList<>;
 };
 template <auto F>
-struct visible_rule<detail::Scan<F>> { using type = TypeList<>; };
+struct visible_rule<detail::Scan<F>> {
+  using type = TypeList<>;
+};
 template <class L>
 struct visible_rules;
 template <class... Rs>

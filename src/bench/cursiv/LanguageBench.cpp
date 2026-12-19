@@ -8,6 +8,7 @@
 // CURSIV_BENCH_DUMP=DIR (each row's diagnostics and resolutions).
 
 #include <algorithm>
+#include <bit>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -32,17 +33,28 @@
 #include <sched.h>
 #endif
 
-#include "cursiv/utils/HostDirectory.hpp"
 #include "cursiv/LanguageBench.hpp"
 #include "cursiv/execution/TaskScheduler.hpp"
+#include "cursiv/utils/HostDirectory.hpp"
+#include "cursiv/utils/JsonString.hpp"
 
 namespace cursiv::bench {
 namespace {
 
 using detail::Shape;
 
-constexpr const char* kStageName[detail::kStageCount] = {
-    "parse+index", "scopes", "link", "validate", "build"};
+struct StageInfo {
+  const char* name;
+  const char* unit;
+  std::size_t detail::DocumentCounts::* count;
+};
+
+constexpr StageInfo kStages[detail::kStageCount] = {
+    {"parse+index", "token", &detail::DocumentCounts::tokens},
+    {"scopes", "AST node", &detail::DocumentCounts::nodes},
+    {"link", "reference", &detail::DocumentCounts::references},
+    {"validate", "AST node", &detail::DocumentCounts::nodes},
+    {"build", "token", &detail::DocumentCounts::tokens}};
 
 // The document sizes. A few KiB is what an editor reparses on a keystroke and
 // shows the fixed costs; 128 MiB (`--full`) shows whether anything grows
@@ -136,13 +148,35 @@ std::string size_label(std::size_t bytes) {
 
 namespace cursiv::bench::detail {
 
+void DocumentCounts::add_tree(const ParseResult& result) {
+  result.cst().visitLeaves(
+      [&](const CstLeaf& leaf) { tokens += is_token(leaf); });
+  nodes += result.nodes().size();
+}
+
+void DocumentCounts::count_documents(std::span<Document* const> documents) {
+  *this = {};
+  for (const Document* document : documents) {
+    const auto& result = document->parseResult;
+    add_tree(result);
+    diagnostics += document->diagnostics.size();
+    if (result.references) {
+      references += result.references->handles.size();
+      result.references->visitResolved(
+          result.references->handles,
+          [&](TextOffset, TextOffset, const AstNode&, bool) { ++resolved; });
+    }
+  }
+}
+
 void parse_probe(const char* name, const cursiv::Parser& engine,
-                 const std::string& src) {
+                 const std::string& src, DocumentCounts* counts) {
   {
-    const cursiv::ParseResult r = engine.parse(src);
+    const cursiv::ParseResult r = engine.parse(src, cursiv::kNoCancel);
     if (!r.cst().accepted() || r.cst().recovered())
       refused(name, "refused by the parser");
     if (!r || r.value == nullptr) refused(name, "refused by the builder");
+    if (counts) counts->add_tree(r);
   }
 
   // Instruction-count mode: the whole parse N times, no clock, for
@@ -157,7 +191,7 @@ void parse_probe(const char* name, const cursiv::Parser& engine,
       reps = std::max(1, std::atoi(r));
     std::size_t sink = 0;
     for (int i = 0; i < reps; ++i) {
-      const cursiv::ParseResult r = engine.parse(src);
+      const cursiv::ParseResult r = engine.parse(src, cursiv::kNoCancel);
       if (!r) refused(name, "refused mid-measurement");
       sink += reinterpret_cast<std::uintptr_t>(r.value) & 1u;
     }
@@ -247,6 +281,8 @@ Options options(int argc, char** argv, std::span<const Language> languages) {
       o.list = true;
     else if (arg == "--no-lsp")
       o.lsp = false;
+    else if (arg == "--recovery")
+      o.recovery = true;
     else if (arg == "--iterations")
       o.iterations = std::atoi(value(i).c_str());
     else if (arg == "--json")
@@ -310,6 +346,11 @@ Options options(int argc, char** argv, std::span<const Language> languages) {
   if (!o.full && env("CURSIV_BENCH_FULL") != nullptr) o.full = true;
 
   if (o.help) return o;
+  if (o.recovery) {
+    if (o.files.empty() || env("CURSIV_IR_STAGE"))
+      usage_error("--recovery requires workspace builds of input files");
+    o.lsp = false;
+  }
   if (!o.dumpDir.empty() && !o.corpusDir.empty())
     usage_error("--corpus cannot be combined with --dump-corpus");
   if (!o.files.empty()) {
@@ -337,6 +378,8 @@ Options options(int argc, char** argv, std::span<const Language> languages) {
       usage_error("--dump-corpus requires a corpus generator");
     if (o.rss && language.workspace == nullptr)
       usage_error("--rss requires workspace stages on this target");
+    if (o.recovery && language.workspace == nullptr)
+      usage_error("--recovery requires workspace stages on this target");
   }
   if (!any) usage_error("the filter selects no language");
   if (!o.stages && !anyMulti)
@@ -360,17 +403,15 @@ Options options(int argc, char** argv, std::span<const Language> languages) {
 
   if (o.multiBytes == 0)
     o.multiBytes = o.full ? kFullMultiBytes : kDefaultMultiBytes;
-  if (!singleWorkersGiven)
-    o.singleWorkers = cursiv::TaskScheduler::defaultWorkerCount();
+  const std::size_t machine = cursiv::TaskScheduler::defaultWorkerCount();
+  if (!singleWorkersGiven) o.singleWorkers = machine;
   if (o.workers.empty()) {
-    // 0, 1, 2, 4, 8 and the machine's default width. The submitting thread
-    // works too, so `w` workers run `w + 1` documents at a time.
-    const std::size_t machine = cursiv::TaskScheduler::defaultWorkerCount();
-    o.workers.push_back(0);
-    for (const std::size_t w :
-         {std::size_t{1}, std::size_t{2}, std::size_t{4}, std::size_t{8}})
-      if (w < machine) o.workers.push_back(w);
-    if (machine != 0) o.workers.push_back(machine);
+    // Sample up to four intervals per doubling, counting the caller as a
+    // thread.
+    for (std::size_t threads = 1; threads <= machine;
+         threads += std::max<std::size_t>(1, std::bit_floor(threads) / 4))
+      o.workers.push_back(threads - 1);
+    o.workers.push_back(machine);
   }
   // One language, and the mode refuses rather than reports: the second
   // language of a run builds on an allocator the first already grew, so
@@ -459,12 +500,15 @@ std::string grouped(std::uint64_t value) {
   return out;
 }
 
-void print_document_counts(std::size_t references, std::size_t resolved,
-                           std::size_t diagnostics) {
+void print_document_counts(const DocumentCounts& counts) {
   std::printf("\n  Document\n");
+  std::printf("    %-22s %s\n", "tokens", grouped(counts.tokens).c_str());
+  std::printf("    %-22s %s\n", "AST nodes", grouped(counts.nodes).c_str());
   std::printf("    %-22s %s / %s\n", "resolved references",
-              grouped(resolved).c_str(), grouped(references).c_str());
-  std::printf("    %-22s %s\n", "diagnostics", grouped(diagnostics).c_str());
+              grouped(counts.resolved).c_str(),
+              grouped(counts.references).c_str());
+  std::printf("    %-22s %s\n", "diagnostics",
+              grouped(counts.diagnostics).c_str());
 }
 
 void print_perf(const Row& row) {
@@ -495,15 +539,15 @@ void print_rss_row(const Row& row) {
     if (!row.rss[stage].valid) continue;
     if (stage == kBuild) std::printf("\n");
     std::printf(
-        "  %-14s %+16.1f\n", kStageName[stage],
+        "  %-14s %+16.1f\n", kStages[stage].name,
         static_cast<double>(row.rss[stage].current) / (1024.0 * 1024.0));
   }
   const RssSample& r = row.rss[kBuild];
   if (r.valid && row.bytes != 0) {
     if (!r.peakValid)
-      std::printf("\n  %-22s %12s\n", "peak", "n/a");
+      std::printf("\n  %-22s %12s\n", "peak added", "n/a");
     else
-      std::printf("\n  %-22s %12.1f MiB%s\n", "peak",
+      std::printf("\n  %-22s %12.1f MiB%s\n", "peak added",
                   static_cast<double>(r.peak) / (1024.0 * 1024.0),
                   row.rssPeakReset ? "" : "  (whole process, not reset)");
     std::printf(
@@ -521,28 +565,33 @@ void print_row(const Row& row) {
     std::printf(", %lld ms idle before each",
                 static_cast<long long>(row.pause.count()));
   std::printf("\n");
-  const bool hardware =
-      row.bytes != 0 && std::ranges::any_of(row.perf, [](const PerfSample& p) {
-        return p.valid;
-      });
+  const bool hardware = std::ranges::any_of(
+      row.perf, [](const PerfSample& p) { return p.valid; });
   std::printf("\n  Pipeline\n");
-  std::printf("    %-14s %12s %12s", "Stage",
-              paused ? "median (ms)" : "best (ms)", "MiB/s");
-  if (hardware) std::printf(" %12s %12s", "cycles/B", "instr/B");
+  std::printf("    %-12s %11s %10s", "Stage",
+              paused ? "Median (ms)" : "Best (ms)", "MiB/s");
+  if (hardware)
+    std::printf("  |  %-9s %10s  %12s", "Cost per", "Cycles", "Instructions");
   std::printf("\n");
   for (std::size_t stage = 0; stage < kStageCount; ++stage) {
     if (row.ms[stage] < 0.0) continue;
     if (stage == kBuild) std::printf("\n");
-    std::printf("    %-14s %12.3f %12.1f", kStageName[stage], row.ms[stage],
+    const auto& info = kStages[stage];
+    std::printf("    %-12s %11.3f %10.1f", info.name, row.ms[stage],
                 throughput(row.bytes, row.ms[stage]));
-    if (const PerfSample& p = row.perf[stage]; hardware && p.valid)
-      std::printf(
-          " %12.2f %12.2f",
-          static_cast<double>(p.cycles) / static_cast<double>(row.bytes),
-          static_cast<double>(p.instructions) / static_cast<double>(row.bytes));
+    if (hardware) {
+      std::printf("  |  %-9s", info.unit);
+      const auto count = static_cast<double>(row.*info.count);
+      const PerfSample& p = row.perf[stage];
+      if (p.valid && count > 0)
+        std::printf(" %10.2f  %12.2f", static_cast<double>(p.cycles) / count,
+                    static_cast<double>(p.instructions) / count);
+      else
+        std::printf(" %10s  %12s", "n/a", "n/a");
+    }
     std::printf("\n");
   }
-  print_document_counts(row.references, row.resolved, row.diagnostics);
+  print_document_counts(row);
   print_perf(row);
   if (std::ranges::any_of(row.lsp, [](const ServiceMeasurement& service) {
         return service.ms >= 0;
@@ -577,15 +626,20 @@ std::size_t usable_cpus() {
 
 // The submitting thread is one of them; zero workers is one thread, inline.
 double threads_of(std::size_t workers) {
-  return static_cast<double>(workers == 0 ? 1 : workers + 1);
+  return static_cast<double>(workers + 1);
 }
 
 // The scaling curve: `speedup` against the serial point, `efficiency` that
-// over the threads. `phase1` is `total - link`, both from the fastest build.
+// over the threads. `phase1` is `total - link`, both from the fastest build,
+// or the median one after a pause.
 void print_multi(const MultiRow& row) {
-  std::printf("[multi] %s/%s refs=%s files=%zu bytes=%zu iterations=%d\n",
+  std::printf("[multi] %s/%s refs=%s files=%zu bytes=%zu iterations=%d",
               row.language.c_str(), row.shape.c_str(), refs_name(row.refs),
               row.files, row.bytes, row.iterations);
+  if (row.pause.count() > 0)
+    std::printf(", %lld ms idle before each",
+                static_cast<long long>(row.pause.count()));
+  std::printf("\n");
   std::printf("  %7s %11s %13s %11s %11s %9s %11s\n", "workers", "total(ms)",
               "total(MiB/s)", "phase1(ms)", "link(ms)", "speedup",
               "efficiency");
@@ -611,25 +665,15 @@ void print_multi(const MultiRow& row) {
               (widest.totalMs - widest.linkMs) > 0.0
                   ? (baseTotal - baseLink) / (widest.totalMs - widest.linkMs)
                   : 0.0);
-  print_document_counts(row.references, row.resolved, row.diagnostics);
+  print_document_counts(row);
   std::printf("\n");
 }
 
 // Names, paths and file names are free text, quotes and backslashes included.
 std::string json_escape(std::string_view text) {
   std::string out;
-  for (const unsigned char c : text) {
-    if (c == '"' || c == '\\') {
-      out += '\\';
-      out += static_cast<char>(c);
-    } else if (c < 0x20) {
-      char buf[7];
-      std::snprintf(buf, sizeof buf, "\\u%04x", static_cast<unsigned int>(c));
-      out += buf;
-    } else {
-      out += static_cast<char>(c);
-    }
-  }
+  cursiv::detail::escape_json_string(text,
+                                     [&](std::string_view s) { out += s; });
   return out;
 }
 
@@ -652,7 +696,10 @@ std::string multi_json(const std::vector<MultiRow>& rows) {
            R"(", "shape": ")" + json_escape(row.shape) + R"(", "refs": ")" +
            refs_name(row.refs) + R"(", "files": )" + std::to_string(row.files) +
            ", \"bytes\": " + std::to_string(row.bytes) +
+           ", \"tokens\": " + std::to_string(row.tokens) +
+           ", \"nodes\": " + std::to_string(row.nodes) +
            ", \"iterations\": " + std::to_string(row.iterations) +
+           ", \"pause_ms\": " + std::to_string(row.pause.count()) +
            ", \"references\": " + std::to_string(row.references) +
            ", \"resolved\": " + std::to_string(row.resolved) +
            ", \"diagnostics\": " + std::to_string(row.diagnostics) +
@@ -676,9 +723,9 @@ std::string multi_json(const std::vector<MultiRow>& rows) {
 void write_multi_csv(const std::string& path,
                      const std::vector<MultiRow>& rows) {
   std::string out =
-      "language,shape,refs,files,bytes,iterations,workers,"
+      "language,shape,refs,files,bytes,iterations,pause_ms,workers,"
       "total_ms,link_ms,phase1_ms,total_mibps,speedup,efficiency,"
-      "references,resolved,diagnostics\n";
+      "references,resolved,diagnostics,tokens,nodes\n";
   for (const MultiRow& row : rows) {
     if (row.points.empty()) continue;
     const double baseTotal = row.points.front().totalMs;
@@ -689,14 +736,14 @@ void write_multi_csv(const std::string& path,
       const double width = threads_of(point.workers) / baseThreads;
       char buf[512];
       std::snprintf(buf, sizeof buf,
-                    "%s,%zu,%zu,%d,%zu,%.6f,%.6f,%.6f,%.3f,%.4f,%.4f,"
-                    "%zu,%zu,%zu\n",
+                    "%s,%zu,%zu,%d,%lld,%zu,%.6f,%.6f,%.6f,%.3f,%.4f,%.4f,"
+                    "%zu,%zu,%zu,%zu,%zu\n",
                     refs_name(row.refs), row.files, row.bytes, row.iterations,
-                    point.workers, point.totalMs, point.linkMs,
-                    point.totalMs - point.linkMs,
+                    static_cast<long long>(row.pause.count()), point.workers,
+                    point.totalMs, point.linkMs, point.totalMs - point.linkMs,
                     throughput(row.bytes, point.totalMs), speedup,
                     width > 0.0 ? speedup / width : 0.0, row.references,
-                    row.resolved, row.diagnostics);
+                    row.resolved, row.diagnostics, row.tokens, row.nodes);
       out += csv_field(row.language) + "," + csv_field(row.shape) + "," + buf;
     }
   }
@@ -723,7 +770,7 @@ std::string rss_json(const Row& row, bool resident) {
   for (std::size_t stage = 0; stage < kStageCount; ++stage) {
     if (stage != 0) out += ", ";
     out += '"';
-    out += kStageName[stage];
+    out += kStages[stage].name;
     out += "\": ";
     out +=
         row.rss[stage].valid ? std::to_string(row.rss[stage].current) : "null";
@@ -743,7 +790,7 @@ std::string perf_json(const Row& row) {
   for (std::size_t stage = 0; stage < kStageCount; ++stage) {
     if (stage != 0) out += ", ";
     out += '"';
-    out += kStageName[stage];
+    out += kStages[stage].name;
     out += "\": ";
     const PerfSample& p = row.perf[stage];
     out += p.valid && row.ms[stage] >= 0.0
@@ -763,13 +810,15 @@ void write_json(const std::string& path, const std::vector<Row>& rows,
     out += R"(    {"language": ")" + json_escape(row.language) +
            R"(", "label": ")" + json_escape(row.label) + R"(", "bytes": )" +
            std::to_string(row.bytes) +
+           ", \"tokens\": " + std::to_string(row.tokens) +
+           ", \"nodes\": " + std::to_string(row.nodes) +
            ", \"iterations\": " + std::to_string(row.iterations) +
            ", \"pause_ms\": " + std::to_string(row.pause.count()) +
            R"(, "source": ")" + json_escape(row.source) + R"(", "stages": {)";
     for (std::size_t stage = 0; stage < kStageCount; ++stage) {
       if (stage != 0) out += ", ";
       out += "\"";
-      out += kStageName[stage];
+      out += kStages[stage].name;
       out += "\": ";
       if (row.ms[stage] < 0.0) {
         out += "null";
@@ -779,7 +828,9 @@ void write_json(const std::string& path, const std::vector<Row>& rows,
         out += buf;
       }
     }
-    out += "}, \"references\": " + std::to_string(row.references) +
+    out += "}";
+    if (row.recovery) out += ", \"recovery\": true";
+    out += ", \"references\": " + std::to_string(row.references) +
            ", \"resolved\": " + std::to_string(row.resolved) +
            ", \"diagnostics\": " + std::to_string(row.diagnostics) +
            ", \"rss\": " + rss_json(row, resident) +
@@ -817,23 +868,20 @@ void write_json(const std::string& path, const std::vector<Row>& rows,
 void write_csv(const std::string& path, const std::vector<Row>& rows,
                bool resident) {
   std::string out = "language,label,bytes,iterations,pause_ms";
-  for (const char* name : kStageName) {
-    out += ",";
-    out += name;
-    out += "_ms";
-  }
-  for (const char* name : kStageName) {
-    out += ",";
-    out += name;
-    out += "_mibps";
-  }
+  const auto columns = [&](const char* suffix) {
+    for (const auto& stage : kStages) {
+      out += ",";
+      out += stage.name;
+      out += suffix;
+    }
+  };
+  columns("_ms");
+  columns("_mibps");
   out += ",references,resolved,diagnostics";
-  for (const char* name : kStageName) {
-    out += ",";
-    out += name;
-    out += "_rss_bytes";
-  }
-  out += ",rss_peak_bytes,rss_peak_reset\n";
+  columns("_rss_bytes");
+  out += ",rss_peak_bytes,rss_peak_reset,tokens,nodes";
+  if (!rows.empty() && rows.front().recovery) out += ",recovery";
+  out += "\n";
   for (const Row& row : rows) {
     out += csv_field(row.language) + "," + csv_field(row.label) + "," +
            std::to_string(row.bytes) + "," + std::to_string(row.iterations) +
@@ -868,6 +916,8 @@ void write_csv(const std::string& path, const std::vector<Row>& rows,
       out += std::to_string(build.peak);
     out += ",";
     if (resident) out += row.rssPeakReset ? "true" : "false";
+    out += "," + std::to_string(row.tokens) + "," + std::to_string(row.nodes);
+    if (row.recovery) out += ",true";
     out += "\n";
   }
   write_file(path, out);
@@ -896,6 +946,16 @@ void write_lsp_csv(const std::string& path, const std::vector<Row>& rows) {
   write_file(path, out);
 }
 
+// A generated text, then the companion its language builds beside it.
+void add_generated(std::vector<Source>& sources, const Language& language,
+                   std::string text) {
+  std::string companion =
+      language.companion != nullptr ? language.companion(text) : std::string();
+  sources.push_back({std::move(text), language.extension});
+  if (!companion.empty())
+    sources.push_back({std::move(companion), language.companionExtension});
+}
+
 std::string multi_set_dir(const Language& language, Shape shape) {
   return std::string("multi/") + language.name + "-" + shape_name(shape);
 }
@@ -922,7 +982,8 @@ std::vector<std::string> multi_texts(const Options& o, const Language& language,
   return files;
 }
 
-// Record the file names in the manifest so another benchmark run can reuse the corpus.
+// Record the file names in the manifest so another benchmark run can reuse the
+// corpus.
 int dump_corpus(const Options& o, std::span<const Language> languages) {
   std::error_code ec;
   std::filesystem::create_directories(checked_path(o.dumpDir), ec);
@@ -1020,8 +1081,10 @@ int cursiv::bench::run(int argc, char** argv,
         "  --csv PATH             write CSV results\n"
         "  --rss                  one input, one cold workspace build\n"
         "  --pause MS             idle before each timed build (median "
-        "pipeline)\n"
+        "build)\n"
         "  --no-lsp               skip LSP provider timings\n"
+        "  --recovery             require repaired input files, skip LSP "
+        "probes\n"
         "  --list                 list languages and inputs\n"
         "  --sizes 16K,4M,...      generated corpus sizes\n"
         "  --full                 include 32MiB and 128MiB\n"
@@ -1030,7 +1093,7 @@ int cursiv::bench::run(int argc, char** argv,
         "  --multi / --no-multi   generated multi-document lane only / skip "
         "it\n"
         "  --multi-bytes N        byte budget per generated workspace shape\n"
-        "  --workers 0,1,2,4      worker counts for the multi-document lane\n",
+        "  --workers 0,1,3,7      workspace workers, excluding the caller\n",
         argv[0],
         languages.size() == 1 && languages.front().corpus == nullptr
             ? "file [file ...]"
@@ -1053,10 +1116,9 @@ int cursiv::bench::run(int argc, char** argv,
           });
       if (generated || !o.corpusDir.empty())
         for (const std::size_t bytes : o.sizes)
-          std::printf(
-              "  size %-8s (%zu B, %d iterations)\n",
-              size_label(bytes).c_str(), bytes,
-              o.iterations > 0 ? o.iterations : iterations_for(bytes));
+          std::printf("  size %-8s (%zu B, %d iterations)\n",
+                      size_label(bytes).c_str(), bytes,
+                      o.iterations > 0 ? o.iterations : iterations_for(bytes));
       else
         std::printf("  input: file [file ...]\n");
     } else {
@@ -1087,26 +1149,30 @@ int cursiv::bench::run(int argc, char** argv,
   std::vector<detail::Row> rows;
   for (const Language& language : languages) {
     if (!detail::selected(o, language.name) || (!o.stages && !irMode)) continue;
-    const auto measure = [&](std::string label, const std::string& source,
+    const auto measure = [&](std::string label,
+                             std::vector<detail::Source> sources,
                              std::string origin) {
+      const std::string& source = sources.front().text;
       detail::Row row;
       row.language = language.name;
       row.label = std::move(label);
       row.source = std::move(origin);
-      row.bytes = source.size();
+      for (const detail::Source& each : sources) row.bytes += each.text.size();
       row.iterations =
           o.iterations > 0 ? o.iterations : iterations_for(row.bytes);
       row.pause = o.pause;
+      row.recovery = o.recovery;
 
       if (irMode) {
-        language.parse(source);
+        language.parse(source, nullptr);
         return;
       }
 
-      if (!o.rss) language.parse(source);
+      if (!o.rss && !o.recovery)
+        language.parse(source, language.workspace ? nullptr : &row);
       if (language.workspace != nullptr)
         language.workspace(row.iterations, o.rss, o.pause, o.singleWorkers,
-                           source, row);
+                           sources, row);
       if (!o.rss && o.lsp && language.lsp != nullptr)
         language.lsp(row.iterations, source, row);
       if (o.rss)
@@ -1119,15 +1185,18 @@ int cursiv::bench::run(int argc, char** argv,
     if (!o.files.empty()) {
       for (const std::string& path : o.files)
         measure(std::filesystem::path(path).filename().string(),
-                detail::read_file(path), "disk:" + path);
+                {{detail::read_file(path), language.extension}},
+                "disk:" + path);
     } else {
       for (const std::size_t bytes : o.sizes) {
         const std::string label = size_label(bytes);
-        const std::string source =
+        std::vector<detail::Source> sources;
+        detail::add_generated(
+            sources, language,
             o.corpusDir.empty()
                 ? language.corpus(bytes)
-                : detail::read_file(detail::corpus_path(o, language, label));
-        measure(label, source,
+                : detail::read_file(detail::corpus_path(o, language, label)));
+        measure(label, std::move(sources),
                 o.corpusDir.empty()
                     ? "generated"
                     : "disk:" + detail::corpus_path(o, language, label));
@@ -1154,17 +1223,19 @@ int cursiv::bench::run(int argc, char** argv,
       for (std::size_t s = 0;
            s < static_cast<std::size_t>(detail::Shape::Count); ++s) {
         const auto shape = static_cast<detail::Shape>(s);
-        const std::vector<std::string> files =
-            detail::multi_texts(o, language, shape);
+        std::vector<detail::Source> files;
+        for (std::string& text : detail::multi_texts(o, language, shape))
+          detail::add_generated(files, language, std::move(text));
         detail::MultiRow row;
         row.language = language.name;
         row.shape = shape_name(shape);
         row.refs = language.multiRefs;
         row.files = files.size();
-        for (const std::string& text : files) row.bytes += text.size();
+        for (const detail::Source& file : files) row.bytes += file.text.size();
         row.iterations =
             o.iterations > 0 ? o.iterations : iterations_for(row.bytes);
-        language.multi(row.iterations, files, o.workers, row);
+        row.pause = o.pause;
+        language.multi(row.iterations, row.pause, files, o.workers, row);
         detail::print_multi(row);
         std::fflush(stdout);
         multiRows.push_back(std::move(row));

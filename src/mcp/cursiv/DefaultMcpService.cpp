@@ -74,19 +74,23 @@ namespace json = lsp::json;
 // Answers past this count are elided: a model reads the head of a list, and an
 // unbounded workspace dump would drown the lines it asked for.
 constexpr std::size_t kMaxLines = 200;
-// An outline deeper than this says how much it leaves out below.
-constexpr std::size_t kMaxOutlineDepth = 16;
 
 constexpr std::string_view kSeverities[] = {"error", "warning", "information",
                                             "hint"};
 
-McpToolResult at_position(
-    SharedCoreServices& shared, const McpToolPosition& at, ServiceRequirement requirement,
-    const CancellationToken& token, std::string_view empty,
-    FunctionRef<void(const Document&, const CoreServices&, TextOffset, std::string&)> render) {
-  return routeDocumentTool(shared, at.uri, requirement, token,
-      [&](const Document& document, const CoreServices& language, std::string& out) {
-        render(document, language, document.textDocument().offsetAt({at.line, at.column}), out);
+McpToolResult at_position(SharedCoreServices& shared, const McpToolPosition& at,
+                          ServiceRequirement requirement,
+                          const CancellationToken& token,
+                          std::string_view empty,
+                          FunctionRef<void(const Document&, const CoreServices&,
+                                           TextOffset, std::string&)>
+                              render) {
+  return routeDocumentTool(
+      shared, at.uri, requirement, token,
+      [&](const Document& document, const CoreServices& language,
+          std::string& out) {
+        render(document, language,
+               document.textDocument().offsetAt({at.line, at.column}), out);
         if (out.empty()) out = empty;
       });
 }
@@ -128,19 +132,15 @@ void append_diagnostics(std::string& out, const Document& document,
     // editor.
     const char* sep = " -- fix: ";
     const auto name = [&](const JsonValue& row) {
-      if (!row.isObject()) return;
-      const auto title = row.object().find(std::string(detail::kTitleField));
-      if (title == row.object().end() || !title->second.isString()) return;
+      const auto* title = row.field(detail::kTitleField);
+      if (!title || !title->isString()) return;
       out += sep;
-      out += title->second.string();
+      out += title->string();
       sep = "; ";
     };
-    if (diagnostic.data.has_value() && diagnostic.data->isObject()) {
-      const JsonValue::Object& data = diagnostic.data->object();
-      const auto rows = data.find(std::string(detail::kDefaultCodeActionsKey));
-      if (rows != data.end() && rows->second.isArray())
-        for (const JsonValue& row : rows->second.array()) name(row);
-    }
+    if (const auto* rows = diagnostic.dataField(detail::kDefaultCodeActionsKey);
+        rows && rows->isArray())
+      for (const JsonValue& row : rows->array()) name(row);
     for (const JsonValue& row : spelled[i]) name(row);
     out += '\n';
   }
@@ -305,7 +305,7 @@ ScratchInput scratch_input(const json::Value& arguments,
 
 std::string scratch_uri(std::uint32_t slot, std::string_view name) {
   return pathToFileUri("/.mcp-scratch/" + std::to_string(slot) + "/" +
-                          std::string(name));
+                       std::string(name));
 }
 
 }  // namespace
@@ -315,7 +315,8 @@ DefaultMcpService::DefaultMcpService(SharedCoreServices& shared,
     : sharedServices(shared), serverOptions(std::move(options)) {}
 
 std::unique_ptr<McpServer> DefaultMcpService::createServer() const {
-  auto server = std::make_unique<McpServer>(serverOptions.name, serverOptions.version);
+  auto server =
+      std::make_unique<McpServer>(serverOptions.name, serverOptions.version);
   server->addInstructions(
       "A cursiv language workspace. Discover with 'languages'; learn a "
       "syntax from the cursiv://grammar/<languageId> resource or the "
@@ -392,7 +393,7 @@ void DefaultMcpService::registerGrammarTool(McpServer& server) const {
        .inputSchema =
            toolObjectSchema(std::move(properties), std::move(required))},
       [&shared = sharedServices](const json::Value& arguments,
-                          const CancellationToken&) {
+                                 const CancellationToken&) {
         std::string error;
         const GrammarSource* const grammar =
             pick_grammar(shared, arguments, error);
@@ -402,7 +403,8 @@ void DefaultMcpService::registerGrammarTool(McpServer& server) const {
 }
 
 void DefaultMcpService::registerGrammarResources(McpServer& server) const {
-  for (const CoreServices* const language : sharedServices.serviceRegistry->all()) {
+  for (const CoreServices* const language :
+       sharedServices.serviceRegistry->all()) {
     const GrammarSource* const grammar = language->grammarSource.get();
     if (grammar == nullptr) continue;
     const std::string& id = language->languageMetaData.languageId;
@@ -432,7 +434,7 @@ void DefaultMcpService::registerRuleTool(McpServer& server) const {
        .inputSchema =
            toolObjectSchema(std::move(properties), std::move(required))},
       [&shared = sharedServices](const json::Value& arguments,
-                          const CancellationToken&) {
+                                 const CancellationToken&) {
         const json::Value* const name = toolArgument(arguments, "name");
         if (name == nullptr || !name->isString())
           throw std::invalid_argument("'name' is the rule to print");
@@ -467,7 +469,7 @@ void DefaultMcpService::registerDiagnosticsTool(McpServer& server) const {
            "the given directory, ordered by file.",
        .inputSchema = toolObjectSchema(std::move(properties), {})},
       [&shared = sharedServices](const json::Value& arguments,
-                          const CancellationToken& token) {
+                                 const CancellationToken& token) {
         const auto* directory = optional_string(arguments, "directory");
         std::string out;
         if (std::optional<McpToolResult> unread = read_workspace_at(
@@ -515,7 +517,7 @@ void DefaultMcpService::registerValidateTool(McpServer& server) const {
        .inputSchema =
            toolObjectSchema(std::move(properties), std::move(required))},
       [&shared = sharedServices](const json::Value& arguments,
-                          const CancellationToken& token) {
+                                 const CancellationToken& token) {
         const json::Value* const text = toolArgument(arguments, "text");
         if (text == nullptr || !text->isString())
           throw std::invalid_argument("'text' is the document to validate");
@@ -587,12 +589,12 @@ void DefaultMcpService::registerValidateTool(McpServer& server) const {
                   const std::shared_ptr<Document> document =
                       shared.documents->getDocument(uri);
                   if (document == nullptr) {
-                    result = McpToolResult{"the text to validate was removed",
-                                           true};
+                    result =
+                        McpToolResult{"the text to validate was removed", true};
                     return;
                   }
                   Document* const built = document.get();
-                  builder.build({&built, 1}, {}, either);
+                  builder.build({&built, 1}, either);
                   const bool failed = document->buildFailed;
                   if (!failed &&
                       document->state.load() < DocumentState::Validated) {
@@ -627,8 +629,8 @@ void DefaultMcpService::registerSymbolsTool(McpServer& server) const {
   json::Object properties;
   properties["query"] =
       toolProperty("string",
-                    "case-insensitive substring of the name (optional; empty "
-                    "lists every exported symbol)");
+                   "case-insensitive substring of the name (optional; empty "
+                   "lists every exported symbol)");
   server.registerTool(
       {.name = "symbols",
        .title = "Workspace Symbols",
@@ -636,7 +638,7 @@ void DefaultMcpService::registerSymbolsTool(McpServer& server) const {
                       "declared type and location.",
        .inputSchema = toolObjectSchema(std::move(properties), {})},
       [&shared = sharedServices](const json::Value& arguments,
-                          const CancellationToken& token) {
+                                 const CancellationToken& token) {
         const auto* query = optional_string(arguments, "query");
         // Both sides lowered by the Unicode mapping, as a client's
         // `toLowerCase` lowers them: `école` finds `École`.
@@ -683,7 +685,7 @@ void DefaultMcpService::registerSymbolsTool(McpServer& server) const {
                               at != kNoNode && at < cst.size()) {
                             out += ':';
                             appendToolPosition(out, *owningDocument,
-                                                 cst[at].begin);
+                                               cst[at].begin);
                           }
                         }
                         out += '\n';
@@ -709,11 +711,13 @@ void DefaultMcpService::registerReferencesTool(McpServer& server) const {
            "across the workspace (declaration included).",
        .inputSchema = toolPositionSchema()},
       [&shared = sharedServices](const json::Value& arguments,
-                          const CancellationToken& token) {
+                                 const CancellationToken& token) {
         const McpToolPosition at = toolPosition(arguments);
-        return at_position(shared, at, WorkspaceState::kIndexedReferences, token,
+        return at_position(
+            shared, at, WorkspaceState::kIndexedReferences, token,
             "nothing is denoted at this position",
-            [&](const Document& document, const CoreServices& language, TextOffset offset, std::string& out) {
+            [&](const Document& document, const CoreServices& language,
+                TextOffset offset, std::string& out) {
               const Declaration declaration =
                   language.references->findDeclarations(document, offset,
                                                         token);
@@ -741,8 +745,7 @@ void DefaultMcpService::registerReferencesTool(McpServer& server) const {
                 if (owningDocument == nullptr) continue;
                 out += owningDocument->uri;
                 out += ':';
-                appendToolPosition(out, *owningDocument,
-                                     reference.sourceBegin);
+                appendToolPosition(out, *owningDocument, reference.sourceBegin);
                 out += '\n';
               }
             });
@@ -758,11 +761,13 @@ void DefaultMcpService::registerHoverTool(McpServer& server) const {
            "is declared, and the documentation its author wrote.",
        .inputSchema = toolPositionSchema()},
       [&shared = sharedServices](const json::Value& arguments,
-                          const CancellationToken& token) {
+                                 const CancellationToken& token) {
         const McpToolPosition at = toolPosition(arguments);
-        return at_position(shared, at, DocumentState::Linked, token,
+        return at_position(
+            shared, at, DocumentState::Linked, token,
             "nothing is denoted at this position",
-            [&](const Document& document, const CoreServices& language, TextOffset offset, std::string& out) {
+            [&](const Document& document, const CoreServices& language,
+                TextOffset offset, std::string& out) {
               const Declaration declaration =
                   language.references->findDeclarations(document, offset,
                                                         token);
@@ -791,12 +796,10 @@ void DefaultMcpService::registerHoverTool(McpServer& server) const {
                 // candidate may come from another grammar.
                 if (owningDocument == nullptr) continue;
                 const CoreServices* const owner = owningDocument->language;
-                const DocumentationProvider* const docs =
-                    owner == nullptr ? nullptr
-                                     : owner->documentationProvider.get();
-                if (docs == nullptr) continue;
+                if (owner == nullptr) continue;
                 if (const std::optional<std::string> prose =
-                        docs->getDocumentation(*target, owningDocument)) {
+                        owner->documentationProvider->getDocumentation(
+                            *target, owningDocument)) {
                   out += *prose;
                   out += '\n';
                 }
@@ -820,14 +823,16 @@ void DefaultMcpService::registerRenameTool(McpServer& server) const {
            "validate.",
        .inputSchema = std::move(schema)},
       [&shared = sharedServices](const json::Value& arguments,
-                          const CancellationToken& token) {
+                                 const CancellationToken& token) {
         const McpToolPosition at = toolPosition(arguments);
         const json::Value* const newName = toolArgument(arguments, "newName");
         if (newName == nullptr || !newName->isString())
           throw std::invalid_argument("'newName' is the replacement");
-        return at_position(shared, at, WorkspaceState::kIndexedReferences, token,
+        return at_position(
+            shared, at, WorkspaceState::kIndexedReferences, token,
             "nothing renamable at this position",
-            [&](const Document& document, const CoreServices& language, TextOffset offset, std::string& out) {
+            [&](const Document& document, const CoreServices& language,
+                TextOffset offset, std::string& out) {
               const Declaration declaration =
                   language.references->findDeclarations(document, offset,
                                                         token);
@@ -878,7 +883,8 @@ void DefaultMcpService::registerDocumentsTool(McpServer& server) const {
            "Lists the documents the workspace holds: uri, whether an editor "
            "holds it open, the client's version stamp, and how many "
            "diagnostics it carries so far."},
-      [&shared = sharedServices](const json::Value&, const CancellationToken& token) {
+      [&shared = sharedServices](const json::Value&,
+                                 const CancellationToken& token) {
         std::string out;
         if (!shared.workspaceLock->read(
                 [&] {
@@ -926,7 +932,7 @@ void DefaultMcpService::registerTextDocumentContentTool(
        .inputSchema =
            toolObjectSchema(std::move(properties), std::move(required))},
       [&shared = sharedServices](const json::Value& arguments,
-                          const CancellationToken& token) {
+                                 const CancellationToken& token) {
         const json::Value* const file = toolArgument(arguments, "file");
         if (file == nullptr || !file->isString())
           throw std::invalid_argument("'file' names the document");
@@ -967,7 +973,7 @@ void DefaultMcpService::registerDocumentSymbolsTool(McpServer& server) const {
        .inputSchema =
            toolObjectSchema(std::move(properties), std::move(required))},
       [&shared = sharedServices](const json::Value& arguments,
-                          const CancellationToken& token) {
+                                 const CancellationToken& token) {
         const json::Value* const file = toolArgument(arguments, "file");
         if (file == nullptr || !file->isString())
           throw std::invalid_argument("'file' names the document");
@@ -996,23 +1002,16 @@ void DefaultMcpService::registerDocumentSymbolsTool(McpServer& server) const {
                                      std::size_t depth) -> void {
                 throwIfCancelled(token);
                 const AstNode& node = *named.nodes[i];
-                out.append(2 * depth, ' ');
-                out += language.nameProvider->getName(node).value_or(
-                    named.nameNodes[i].text());
-                if (node.type != nullptr) {
-                  out += " (";
-                  out += node.type->name;
-                  out += ')';
-                }
-                out += "  ";
-                appendToolPosition(out, document, cst[node.cstNodeId].begin);
-                out += '\n';
+                detail::append_outline_row(
+                    out, depth,
+                    language.nameProvider->getName(node).value_or(
+                        named.nameNodes[i].text()),
+                    node.type == nullptr ? std::string_view{} : node.type->name,
+                    document.textDocument().positionAt(
+                        cst[node.cstNodeId].begin));
                 if (owned[i].empty()) return;
-                if (depth == kMaxOutlineDepth) {
-                  out.append(2 * depth + 2, ' ');
-                  out += "... ";
-                  out += std::to_string(below[i]);
-                  out += " nested declaration(s) not shown\n";
+                if (depth == detail::kMaxOutlineDepth) {
+                  detail::append_outline_cut(out, depth, below[i]);
                   return;
                 }
                 for (const std::size_t child : owned[i])
@@ -1062,11 +1061,13 @@ void DefaultMcpService::registerExpectedAtTool(McpServer& server) const {
            "member, call scope-candidates.",
        .inputSchema = toolPositionSchema()},
       [&shared = sharedServices](const json::Value& arguments,
-                          const CancellationToken& token) {
+                                 const CancellationToken& token) {
         const McpToolPosition at = toolPosition(arguments);
-        return at_position(shared, at, DocumentState::Parsed, token,
+        return at_position(
+            shared, at, DocumentState::Parsed, token,
             "nothing may be written at this position",
-            [&](const Document& document, const CoreServices& language, TextOffset offset, std::string& out) {
+            [&](const Document& document, const CoreServices& language,
+                TextOffset offset, std::string& out) {
               const Grammar& grammar = language.parser->getGrammar();
               std::unordered_set<std::string> seen;
               CstLeaf word;
@@ -1074,9 +1075,9 @@ void DefaultMcpService::registerExpectedAtTool(McpServer& server) const {
                        document, *language.parser, offset, word, token)) {
                 throwIfCancelled(token);
                 std::string tail;
-                if (!next.property.empty()) {
+                if (next.property != nullptr) {
                   tail += "  fills '";
-                  tail += next.property;
+                  tail += next.property->name;
                   tail += '\'';
                 }
                 if (const std::string_view doc =
@@ -1122,11 +1123,13 @@ void DefaultMcpService::registerScopeCandidatesTool(McpServer& server) const {
            "them.",
        .inputSchema = toolPositionSchema()},
       [&shared = sharedServices](const json::Value& arguments,
-                          const CancellationToken& token) {
+                                 const CancellationToken& token) {
         const McpToolPosition at = toolPosition(arguments);
-        return at_position(shared, at, DocumentState::Linked, token,
+        return at_position(
+            shared, at, DocumentState::Linked, token,
             "no cross-reference is expected at this position",
-            [&](const Document& document, const CoreServices& language, TextOffset offset, std::string& out) {
+            [&](const Document& document, const CoreServices& language,
+                TextOffset offset, std::string& out) {
               const Cst& cst = document.parseResult.cst();
               CstLeaf word;
               const std::vector<NextFeature> features =
@@ -1138,22 +1141,21 @@ void DefaultMcpService::registerScopeCandidatesTool(McpServer& server) const {
               // One list per reference member, in the order the grammar names
               // them: every site the position admits is read, and the sites
               // of one member add up their offers, as a completion's do.
-              std::map<std::pair<std::string_view, std::uint16_t>, std::size_t>
-                  members;
+              std::map<const PropertyMetaData*, std::size_t> members;
               std::vector<std::string> groups;
               using Seen =
                   std::tuple<std::size_t, std::string_view, const AstTypeTag*>;
               std::set<Seen> seen;
-              std::set<std::tuple<std::string_view, std::uint8_t,
-                                  const AstTypeTag*, bool>>
+              std::set<std::tuple<const PropertyMetaData*,
+                                  const ReferenceFilter*, bool>>
                   asked;
               for (const NextFeature& next : features) {
                 throwIfCancelled(token);
                 if (seen.size() > kMaxLines) break;
                 // Two terminals filling one site ask the same scope.
-                const auto site = std::tie(next.property, next.narrow,
-                                           next.type, next.entered);
-                if (next.property.empty() || !asked.insert(site).second)
+                if (!next.property || !next.property->isReference() ||
+                    !asked.emplace(next.property, next.narrow, next.entered)
+                         .second)
                   continue;
                 AstNodePtr entered;
                 const std::optional<ReferenceInfo> context =
@@ -1161,12 +1163,11 @@ void DefaultMcpService::registerScopeCandidatesTool(McpServer& server) const {
                                                document, container, next,
                                                entered);
                 if (!context) continue;
-                const auto [member, fresh] = members.try_emplace(
-                    std::pair{next.property, context->reference},
-                    groups.size());
+                const auto [member, fresh] =
+                    members.try_emplace(next.property, groups.size());
                 if (fresh)
                   groups.push_back("candidates for member '" +
-                                   std::string(next.property) + "':\n");
+                                   std::string(next.property->name) + "':\n");
                 const auto index = member->second;
                 (void)language.scopeProvider->visitScopeEntries(
                     *context, [&](const AstNodeDescription& entry) {

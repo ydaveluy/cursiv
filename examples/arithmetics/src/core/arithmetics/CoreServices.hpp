@@ -2,6 +2,7 @@
 
 #include <memory>
 
+#include "arithmetics/Interpreter.hpp"
 #include "arithmetics/validation/ArithmeticsValidator.hpp"
 #include "cursiv/services/CoreServicesFor.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
@@ -15,6 +16,7 @@ struct ArithmeticsSharedCoreServices : virtual cursiv::SharedCoreServices {};
 
 struct ArithmeticsCoreServices
     : cursiv::CoreServicesFor<ArithmeticsSharedCoreServices> {
+  std::unique_ptr<const Interpreter> interpreter;
   std::unique_ptr<const ArithmeticsValidator> validator;
 
   using CoreServicesFor::CoreServicesFor;
@@ -22,6 +24,7 @@ struct ArithmeticsCoreServices
   void visitServices(cursiv::FunctionRef<void(const cursiv::ServiceSlot&)>
                          yield) const override {
     cursiv::CoreServices::visitServices(yield);
+    yield({"interpreter", true, interpreter != nullptr});
     yield({"validator", true, validator != nullptr});
   }
 };

@@ -50,11 +50,12 @@ struct RepairCase {
     long long delta = 0;
     for (const RepairFault& f : faults) {
       if (offset < f.at) break;
-      const bool inside = offset < f.at + f.removed ||
-                          (f.removed == 0 && offset == f.at);
+      const bool inside =
+          offset < f.at + f.removed || (f.removed == 0 && offset == f.at);
       if (inside)
         return static_cast<TextOffset>(
-            f.at + delta + (before ? 0 : static_cast<long long>(f.inserted.size())));
+            f.at + delta +
+            (before ? 0 : static_cast<long long>(f.inserted.size())));
       delta += static_cast<long long>(f.inserted.size()) - f.removed;
     }
     return static_cast<TextOffset>(offset + delta);
@@ -64,8 +65,8 @@ struct RepairCase {
   [[nodiscard]] TextOffset placed(std::size_t i) const {
     long long delta = 0;
     for (std::size_t j = 0; j < i; ++j)
-      delta += static_cast<long long>(faults[j].inserted.size()) -
-               faults[j].removed;
+      delta +=
+          static_cast<long long>(faults[j].inserted.size()) - faults[j].removed;
     return static_cast<TextOffset>(faults[i].at + delta);
   }
 };

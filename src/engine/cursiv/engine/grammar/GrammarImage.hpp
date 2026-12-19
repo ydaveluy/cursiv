@@ -64,12 +64,7 @@ inline constexpr std::uint8_t kGapLine = 1;
 // a reader stops where it goes round the cycle again.
 inline constexpr std::uint8_t kSideCycle = 1;
 
-enum class ImageRuleKind : std::uint8_t {
-  terminal,
-  data,
-  node,
-  infix
-};
+enum class ImageRuleKind : std::uint8_t { terminal, data, node, infix };
 
 struct ImageRuleDesc;
 struct ImageStageDesc;
@@ -183,7 +178,9 @@ struct ImageNode {
     const ImageTrivia* trivia;
   };
 
-  ImageClassDesc characterClass() const { return {m, (flags & kCpNot) != 0, text}; }
+  ImageClassDesc characterClass() const {
+    return {m, (flags & kCpNot) != 0, text};
+  }
 };
 
 // An image interns nodes and rules as they are read. It belongs to one reader

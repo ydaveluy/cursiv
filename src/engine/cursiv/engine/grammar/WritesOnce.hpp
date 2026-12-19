@@ -4,8 +4,8 @@
 
 #include <cstddef>
 
-#include "cursiv/engine/grammar/LowerDesc.hpp"
 #include "cursiv/engine/grammar/GrammarImage.hpp"
+#include "cursiv/engine/grammar/LowerDesc.hpp"
 
 namespace cursiv::engine::gen {
 

@@ -23,17 +23,6 @@
 
 namespace cursiv {
 
-void Cst::indexNodes() const {
-  // A second reader waits here instead of building the index too.
-  const std::lock_guard lock(_indexLock);
-  if (published(_nodeIndex)) return;
-  _nodeRecords.assign((std::size_t{size()} + 63) / 64, 0);
-  for (const AstNode* const node : _owned)
-    if (const NodeId id = node->cstNodeId; id < size())
-      _nodeRecords[id / 64] |= std::uint64_t{1} << (id % 64);
-  publish(_nodeIndex);
-}
-
 namespace detail {
 
 // Backwards, as postorder lists a parent's children. A member's writer is
@@ -45,14 +34,10 @@ void walk_cst(const Cst& cst, NodeId root, const Match& matches,
   if (root == kNoNode || root >= cst.size()) return;
   const NodeId begin = cst.subtreeBegin(root);
   if (root <= begin) return;
-  const auto* const records = cst.nodeRecords();
-  const auto opens = [records](NodeId id) {
-    return ((records[id / 64] >> (id % 64)) & 1U) != 0;
-  };
   for (NodeId cursor = root; cursor > begin;) {
     const NodeId child = cursor - 1;
     const NodeId past = cst.subtreeBegin(child);
-    const bool boundary = opens(child);
+    const bool boundary = cst[child].holdsNode();
     if ((kWriterFirst || !boundary) && matches(child)) {
       take(child);
       cursor = past;
@@ -88,7 +73,7 @@ CstNodeView first_of(const CstNodeView& node, const Match& matches) {
   CstNodeView first;
   const Cst& cst = *node.cst;
   detail::walk_cst<false>(cst, node.id, matches,
-                                 [&](NodeId id) { first = CstNodeView{&cst, id}; });
+                          [&](NodeId id) { first = CstNodeView{&cst, id}; });
   return first;
 }
 
@@ -126,7 +111,8 @@ class SpellsKeyword {
   mutable std::optional<bool> _folds;
 };
 
-// Reverse document order except where an adoption moved an enclosing write to a later record.
+// Reverse document order except where an adoption moved an enclosing write to a
+// later record.
 template <bool kFirst, class Take>
 bool property_sites(const AstNode& owner, const Document* document,
                     std::string_view feature, const Take& take) {
@@ -139,7 +125,8 @@ bool property_sites(const AstNode& owner, const Document* document,
   auto origins = document->parseResult.propertyOrigins();
   const auto origin = [&](NodeId id) -> const AstNode* {
     if (!origins.empty() && origins.back().record > id) {
-      const auto end = std::ranges::upper_bound(origins, id, {}, &ParseResult::PropertyOrigin::record);
+      const auto end = std::ranges::upper_bound(
+          origins, id, {}, &ParseResult::PropertyOrigin::record);
       origins = {origins.begin(), end};
     }
     if (origins.empty() || origins.back().record != id) return nullptr;
@@ -148,13 +135,17 @@ bool property_sites(const AstNode& owner, const Document* document,
     return previous;
   };
   std::size_t depth = origin(node.id) != nullptr;
-  for (const AstNode* p = owner.parent; p && p->cstNodeId == node.id; p = p->parent) ++depth;
-  const auto sites = grammar->propertySites(cst[node.id], feature, depth, owner);
+  for (const AstNode* p = owner.parent; p && p->cstNodeId == node.id;
+       p = p->parent)
+    ++depth;
+  const auto sites =
+      grammar->propertySites(cst[node.id], feature, depth, owner);
   const auto emit = [&](NodeId id, const Grammar::PropertySites& writes) {
     if (const auto* child = writes.nested; child && child->parent == &owner &&
-        child->cstNodeId < cst.size() && cst.contains(id, child->cstNodeId)) {
-      const auto candidates =
-          std::ranges::equal_range(cst.owned(), child->cstNodeId, {}, &AstNode::cstNodeId);
+                                           child->cstNodeId < cst.size() &&
+                                           cst.contains(id, child->cstNodeId)) {
+      const auto candidates = std::ranges::equal_range(
+          cst.owned(), child->cstNodeId, {}, &AstNode::cstNodeId);
       if (std::ranges::find(candidates, child) != candidates.end())
         take(CstNodeView{&cst, child->cstNodeId});
     }
@@ -167,24 +158,28 @@ bool property_sites(const AstNode& owner, const Document* document,
     }
   bool adopted = false;
   if (sites.below)
-    detail::walk_cst<true>(cst, node.id, [&](NodeId id) {
-      if (const AstNode* previous = origin(id)) {
-        if (previous != &owner) return true;
-        const auto was = grammar->propertySites(cst[id], feature, 0, owner);
-        emit(id, was);
-        adopted = adopted || was.here || was.nested != nullptr;
-        return !was.below;
-      }
-      if (!grammar->recordWrites(cst[id], feature)) return false;
-      take(CstNodeView{&cst, id});
-      return true;
-    }, [](NodeId) {});
+    detail::walk_cst<true>(
+        cst, node.id,
+        [&](NodeId id) {
+          if (const AstNode* previous = origin(id)) {
+            if (previous != &owner) return true;
+            const auto was = grammar->propertySites(cst[id], feature, 0, owner);
+            emit(id, was);
+            adopted = adopted || was.here || was.nested != nullptr;
+            return !was.below;
+          }
+          if (!grammar->recordWrites(cst[id], feature)) return false;
+          take(CstNodeView{&cst, id});
+          return true;
+        },
+        [](NodeId) {});
   emit(node.id, sites);
   return adopted;
 }
 
 bool before(CstNodeView a, CstNodeView b) {
-  const NodeId first = a.cst->subtreeBegin(a.id), second = b.cst->subtreeBegin(b.id);
+  const NodeId first = a.cst->subtreeBegin(a.id),
+               second = b.cst->subtreeBegin(b.id);
   return first < second || (first == second && a.id > b.id);
 }
 
@@ -229,20 +224,21 @@ CstNodeView cstNodeOf(const AstNode& node, const Document* document) {
 }
 
 std::vector<CstNodeView> findNodesForProperty(const AstNode& node,
-                                                 std::string_view feature,
-                                                 const Document* document) {
+                                              std::string_view feature,
+                                              const Document* document) {
   std::vector<CstNodeView> found;
-  if (property_sites<false>(node, document, feature, [&](CstNodeView site) { found.push_back(site); }))
+  if (property_sites<false>(node, document, feature,
+                            [&](CstNodeView site) { found.push_back(site); }))
     std::ranges::sort(found, before);
   else
     std::ranges::reverse(found);
   return found;
 }
 
-CstNodeView findNodeForProperty(const AstNode& node,
-                                   std::string_view feature, std::size_t index,
-                                   const Document* document) {
-  if (index != 0) return clamped(findNodesForProperty(node, feature, document), index);
+CstNodeView findNodeForProperty(const AstNode& node, std::string_view feature,
+                                std::size_t index, const Document* document) {
+  if (index != 0)
+    return clamped(findNodesForProperty(node, feature, document), index);
   CstNodeView first;
   property_sites<true>(node, document, feature, [&](CstNodeView site) {
     if (!first || before(site, first)) first = site;
@@ -251,19 +247,19 @@ CstNodeView findNodeForProperty(const AstNode& node,
 }
 
 std::vector<CstNodeView> findNodesForKeyword(const AstNode& node,
-                                                std::string_view keyword,
-                                                const Document* document) {
+                                             std::string_view keyword,
+                                             const Document* document) {
   return spellings_of(cstNodeOf(node, document), keyword);
 }
 
 CstNodeView findNodeForKeyword(const AstNode& node, std::string_view keyword,
-                                  std::size_t index, const Document* document) {
+                               std::size_t index, const Document* document) {
   return spelling_of(cstNodeOf(node, document), keyword, index);
 }
 
 std::vector<CstNodeView> findHiddenNodes(const AstNode& node,
-                                           std::string_view ruleName,
-                                           const Document* document) {
+                                         std::string_view ruleName,
+                                         const Document* document) {
   return hidden_of(cstNodeOf(node, document), ruleName);
 }
 
@@ -286,12 +282,14 @@ CstLeaf detail::word_at(const Cst& cst, TextOffset offset) {
   // spelling to place a caret at either edge of that span.
   const char* caret = nullptr;
   if (const auto* translation = cst.translation())
-    if (const auto at = translation->translated(offset)) caret = translation->text().data() + *at;
+    if (const auto at = translation->translated(offset))
+      caret = translation->text().data() + *at;
   const auto word = [&](const CstLeaf& leaf, bool before) {
     if (leaf.hidden || leaf.begin == leaf.end) return false;
     const auto spelling = cst.spelling(leaf.id);
     const char* end = spelling.data() + spelling.size();
-    return (!caret || (before ? caret == end : spelling.data() <= caret && caret < end)) &&
+    return (!caret || (before ? caret == end
+                              : spelling.data() <= caret && caret < end)) &&
            word_scalar(last_scalar(spelling));
   };
   const NodeId after = cst.leafAfter(offset);
@@ -307,7 +305,8 @@ CstLeaf detail::word_at(const Cst& cst, TextOffset offset) {
   // the caret alone it would answer nothing but punctuation -- every spelling
   // ending in a letter lexes into the word behind it.
   if (after < cst.size())
-    if (const CstLeaf at = cst.asLeaf(after); at.begin <= offset && word(at, false))
+    if (const CstLeaf at = cst.asLeaf(after);
+        at.begin <= offset && word(at, false))
       return at;
   return {};
 }
@@ -323,7 +322,7 @@ std::string_view detail::read_text(const Cst& cst, TextOffset begin,
 }
 
 std::vector<NodeId> interiorNodes(const AstNode& node, NodeId open,
-                                   NodeId close, const Document* document) {
+                                  NodeId close, const Document* document) {
   std::vector<NodeId> interior;
   if (document == nullptr) document = node.getDocument();
   if (document == nullptr) return interior;
@@ -366,8 +365,8 @@ AstNode* ownerOfLeaf(const Cst& cst, NodeId leaf) {
   const auto at =
       std::ranges::lower_bound(owned, leaf, {}, &AstNode::cstNodeId);
   if (at == owned.end()) return nullptr;
-  for (AstNode* node = *at;
-       node != nullptr && node->cstNodeId != kNoNode; node = node->parent)
+  for (AstNode* node = *at; node != nullptr && node->cstNodeId != kNoNode;
+       node = node->parent)
     if (cst.contains(node->cstNodeId, leaf)) return node;
   return nullptr;
 }

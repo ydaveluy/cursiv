@@ -17,8 +17,10 @@
 
 namespace cursiv::engine::gen {
 
-// Writes the members of a bracketed character class, escaping its metacharacters.
-void append_class_ranges(std::string& out, std::span<const unicode::Range> ranges,
+// Writes the members of a bracketed character class, escaping its
+// metacharacters.
+void append_class_ranges(std::string& out,
+                         std::span<const unicode::Range> ranges,
                          std::string_view escaped);
 
 // The printed grammar: each rule's span of `text` and the rules it uses, by
@@ -49,7 +51,9 @@ class GrammarPrinter {
   GrammarDump render() const { return GrammarPrinter(_image).dump(kNoImage); }
   std::string spell(ImageId node);
   // A rule and every rule it reaches, one per line.
-  std::string closure(std::uint32_t rule) const { return GrammarPrinter(_image).dump(rule).text; }
+  std::string closure(std::uint32_t rule) const {
+    return GrammarPrinter(_image).dump(rule).text;
+  }
 
  private:
   // Enough precedence to decide brackets: `(name=X)*` and `name=X*` print

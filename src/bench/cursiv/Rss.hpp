@@ -3,13 +3,10 @@
 // languages of one run.
 #pragma once
 
-#include <cstddef>
+#include <cstdint>
 #include <cstdio>
-
-#ifdef __linux__
-#include <sys/resource.h>
-#include <unistd.h>
-#endif
+#include <cstdlib>
+#include <cstring>
 
 namespace cursiv::bench::detail {
 
@@ -17,10 +14,10 @@ namespace cursiv::bench::detail {
 // zero and invalid where the platform does not answer it; the other columns
 // stay.
 struct RssSample {
-  // Signed, so the stages sum to the total: a phase may give back more than it
-  // took.
-  std::ptrdiff_t current = 0;
-  std::size_t peak = 0;
+  // Signed so the stages sum to the total, as a phase may give back more than
+  // it took; 64-bit because a WASI module reads its 64-bit host process.
+  std::int64_t current = 0;
+  std::uint64_t peak = 0;
   bool valid = false;
   bool peakValid = false;
 };
@@ -28,7 +25,7 @@ struct RssSample {
 // Resets the process's high-water mark by writing `5` to `clear_refs`, once
 // per build. When refused, the peak is the whole process's.
 inline bool rss_reset() noexcept {
-#ifdef __linux__
+#if defined(__linux__) || defined(__wasi__)
   std::FILE* const f = std::fopen("/proc/self/clear_refs", "w");
   if (f == nullptr) return false;
   const bool ok = std::fputs("5\n", f) >= 0;
@@ -38,39 +35,37 @@ inline bool rss_reset() noexcept {
 #endif
 }
 
-// `statm` for the current level and `getrusage` for the peak: both are cheap
-// to read.
+// `VmRSS` is the level and `VmHWM` the peak. A WASI module run by a Linux host
+// reads its host process the same way.
 [[nodiscard]] inline RssSample rss_now() noexcept {
   RssSample s;
-#ifdef __linux__
-  std::FILE* const f = std::fopen("/proc/self/statm", "r");
+#if defined(__linux__) || defined(__wasi__)
+  std::FILE* const f = std::fopen("/proc/self/status", "r");
   if (f == nullptr) return s;
-  unsigned long size = 0;
-  unsigned long resident = 0;
-  const int got = std::fscanf(f, "%lu %lu", &size, &resident);
-  std::fclose(f);
-  if (got != 2) return s;
-  const long page = ::sysconf(_SC_PAGESIZE);
-  if (page <= 0) return s;
-  s.current =
-      static_cast<std::ptrdiff_t>(resident) * static_cast<std::ptrdiff_t>(page);
-  if (rusage r{}; ::getrusage(RUSAGE_SELF, &r) == 0) {
-    s.peak = static_cast<std::size_t>(r.ru_maxrss) * 1024u;
-    s.peakValid = true;
+  char line[256];
+  while (std::fgets(line, sizeof line, f) != nullptr) {
+    if (std::strncmp(line, "VmRSS:", 6) == 0) {
+      s.current = std::strtoll(line + 6, nullptr, 10) * 1024;
+      s.valid = true;
+    } else if (std::strncmp(line, "VmHWM:", 6) == 0) {
+      s.peak = std::strtoull(line + 6, nullptr, 10) * 1024;
+      s.peakValid = true;
+    }
   }
-  s.valid = true;
+  std::fclose(f);
 #endif
   return s;
 }
 
-// What the phase made resident. The peak is the later of the two -- a mark
-// only ever rises.
+// What the phase made resident, and the highest level it reached above its
+// start.
 [[nodiscard]] inline RssSample rss_delta(const RssSample& from,
                                          const RssSample& to) noexcept {
   RssSample s;
   if (!from.valid || !to.valid) return s;
   s.current = to.current - from.current;
-  s.peak = to.peak;
+  const auto start = static_cast<std::uint64_t>(from.current);
+  s.peak = to.peak > start ? to.peak - start : 0;
   s.valid = true;
   s.peakValid = to.peakValid;
   return s;

@@ -80,48 +80,45 @@ struct UniqueUriWorld : support::LspWorkspace {
 };
 
 // Counts the walks over all of a document's references, resolved or failed;
-// forwards the rest.
+// forwards the rest, over the same work list.
 struct CountingReferences final : cursiv::DocumentReferences {
   explicit CountingReferences(std::unique_ptr<cursiv::DocumentReferences> in)
-      : inner(std::move(in)) {}
+      : inner(std::move(in)) {
+    handles = inner->handles;
+  }
   std::unique_ptr<cursiv::DocumentReferences> inner;
   mutable int walks = 0;
 
-  Answer resolve(std::uint32_t rank) const override {
-    return inner->resolve(rank);
-  }
-  cursiv::RefState resolveAll(
-      std::uint32_t rank, cursiv::detail::MultiRefItems& out) const override {
-    return inner->resolveAll(rank, out);
+  cursiv::RefState resolve(
+      const cursiv::detail::RefAccess& ref) const override {
+    return inner->resolve(ref);
   }
   void force(std::span<const cursiv::detail::RefHandle> which,
              const cursiv::CancellationToken& token) override {
     inner->force(which, token);
   }
-  void forceAt(const cursiv::Cst& cst, cursiv::TextOffset offset,
+  void forceAt(cursiv::TextOffset offset,
                const cursiv::CancellationToken& token) override {
-    inner->forceAt(cst, offset, token);
+    inner->forceAt(offset, token);
   }
-  void visitResolved(const cursiv::Cst& cst,
+  void visitResolved(std::span<const cursiv::detail::RefHandle> which,
                      cursiv::ResolvedReferenceVisitor visitor) const override {
     ++walks;
-    inner->visitResolved(cst, visitor);
+    inner->visitResolved(which, visitor);
   }
   void reset() noexcept override { inner->reset(); }
   [[nodiscard]] bool anyUnresolved() const noexcept override {
     return inner->anyUnresolved();
   }
   void visitUnresolved(
-      const cursiv::Cst& cst,
       cursiv::UnresolvedReferenceVisitor visitor) const override {
     ++walks;
-    inner->visitUnresolved(cst, visitor);
+    inner->visitUnresolved(visitor);
   }
-  void visitIn(const cursiv::Cst& cst, cursiv::TextOffset begin,
-               cursiv::TextOffset end,
+  void visitIn(cursiv::TextOffset begin, cursiv::TextOffset end,
                cursiv::ResolvedReferenceVisitor resolved,
                cursiv::UnresolvedReferenceVisitor unresolved) const override {
-    inner->visitIn(cst, begin, end, resolved, unresolved);
+    inner->visitIn(begin, end, resolved, unresolved);
   }
 };
 
@@ -363,15 +360,16 @@ void run() {
 
   const cursiv::NodeId saved = entity->cstNodeId;
   entity->cstNodeId = cursiv::kNoNode;
-  const auto outline = world.ws->documentSymbolProvider->getSymbols(*document);
+  const auto outline = world.ws->documentSymbolProvider->getSymbols(
+      *document, cursiv::kNoCancel);
   entity->cstNodeId = saved;
   CHECK(outline.size() == 1 && outline.front().name == "name");
 
   auto matcher = std::make_unique<QueryMatcher>();
   const QueryMatcher& observed = *matcher;
   world.shared.fuzzyMatcher = std::move(matcher);
-  const auto symbols =
-      world.shared.workspaceSymbolProvider->getSymbols("PeRsOn");
+  const auto symbols = world.shared.workspaceSymbolProvider->getSymbols(
+      "PeRsOn", cursiv::kNoCancel);
   CHECK(symbols.size() == 1 && symbols.front().name == "Person");
   CHECK(!observed.queries.empty());
   CHECK(std::ranges::all_of(observed.queries, [](const std::string& query) {
@@ -379,14 +377,16 @@ void run() {
   }));
 
   world.ws->nameProvider = std::make_unique<UnplacedNames>(*world.ws);
-  CHECK(world.shared.workspaceSymbolProvider->getSymbols("Person").empty());
+  CHECK(world.shared.workspaceSymbolProvider
+            ->getSymbols("Person", cursiv::kNoCancel)
+            .empty());
 
   // The query folds as the matcher does, ASCII alone: a name written exactly
   // is found, whatever its other letters.
   folding_range_provider::World accented;
   (void)accented.built("datatype École\n");
-  const auto exact =
-      accented.shared.workspaceSymbolProvider->getSymbols("École");
+  const auto exact = accented.shared.workspaceSymbolProvider->getSymbols(
+      "École", cursiv::kNoCancel);
   CHECK(exact.size() == 1 && exact.front().name == "École");
 }
 
@@ -405,26 +405,30 @@ namespace {
 void a_selection_grows_from_the_word_to_the_document() {
   const UniqueUriWorld world;
   (void)cursiv::test::expectSelectionRanges(
-      *world.ws, {.text = "<|package p {\n"
-                          "  datatype String\n"
-                          "  <|entity Person {\n"
-                          "    <|<|na<|>me|> : String|>\n"
-                          "  }|>\n"
-                          "}|>\n",
-                  .disposeAfterCheck = true});
+      *world.ws,
+      {.text = "<|package p {\n"
+               "  datatype String\n"
+               "  <|entity Person {\n"
+               "    <|<|na<|>me|> : String|>\n"
+               "  }|>\n"
+               "}|>\n",
+       .disposeAfterCheck = true},
+      cursiv::kNoCancel);
 }
 
 // A caret just past a word is on it, and on every record the word ends.
 void a_caret_past_a_word_grows_through_what_the_word_ends() {
   const UniqueUriWorld world;
   (void)cursiv::test::expectSelectionRanges(
-      *world.ws, {.text = "<|package p {\n"
-                          "  datatype String\n"
-                          "  <|entity Person {\n"
-                          "    <|name : <|String<|>|>|>\n"
-                          "  }|>\n"
-                          "}|>\n",
-                  .disposeAfterCheck = true});
+      *world.ws,
+      {.text = "<|package p {\n"
+               "  datatype String\n"
+               "  <|entity Person {\n"
+               "    <|name : <|String<|>|>|>\n"
+               "  }|>\n"
+               "}|>\n",
+       .disposeAfterCheck = true},
+      cursiv::kNoCancel);
 }
 
 // A caret on nothing still gets an entry, clamped inside the document like
@@ -483,7 +487,8 @@ void a_word_past_ascii_is_read_by_scalar() {
     (void)cursiv::test::expectSelectionRanges(
         *world.ws,
         {.text = "entity E {}\n/* " + std::string(markedComment) + " */\n",
-         .disposeAfterCheck = true});
+         .disposeAfterCheck = true},
+        cursiv::kNoCancel);
   };
   check("<|Ü<|>ber|> x");
   check("<|a<|>lpha|>—beta");
@@ -603,26 +608,30 @@ constexpr std::string_view kModel =
 // it is still a keyword.
 void an_escaped_keyword_is_a_keyword() {
   // `\\u` and four hex digits spell one ASCII letter.
-  const auto escapes = [](std::string_view source,
-                          cursiv::SourceTranslation& out) {
-    for (auto at = source.find("\\u"); at != std::string_view::npos;
-         at = source.find("\\u", at + 6))
-      out.replace(at, at + 6,
-                  std::string(1, static_cast<char>(std::stoi(
-                                     std::string(source.substr(at + 2, 4)),
-                                     nullptr, 16))));
+  class UnicodeEscapeTranslator final : public cursiv::SourceTranslator {
+   public:
+    void translate(std::string_view /*uri*/, std::string_view source,
+                   cursiv::SourceTranslation& out,
+                   const cursiv::CancellationToken& /*stop*/) const override {
+      for (auto at = source.find("\\u"); at != std::string_view::npos;
+           at = source.find("\\u", at + 6))
+        out.replace(at, at + 6,
+                    std::string(1, static_cast<char>(std::stoi(
+                                       std::string(source.substr(at + 2, 4)),
+                                       nullptr, 16))));
+    }
   };
   struct Translated : support::LspWorkspace {
-    explicit Translated(cursiv::SourceTranslator translate)
-        : WorkspaceWorld([translate](cursiv::LspServices& language) {
+    Translated()
+        : WorkspaceWorld([](cursiv::LspServices& language) {
             language.semanticTokenProvider =
                 std::make_unique<const cursiv::GrammarSemanticTokenProvider>(
                     language);
-            language.parser = cursiv::translatingParser(
-                std::move(language.parser), translate);
+            language.sourceTranslator =
+                std::make_unique<UnicodeEscapeTranslator>();
           }) {}
   };
-  const Translated world(escapes);
+  const Translated world;
   const ct::DecodedSemanticTokensWithRanges coloured =
       ct::highlightHelper(*world.ws, "<|\\u0064atatype|> String\n");
   ct::expectSemanticToken(coloured, {.rangeIndex = 0, .tokenType = "keyword"});
@@ -720,7 +729,8 @@ void every_index_names_a_row_of_the_legend() {
   CHECK(full != nullptr && !full->delta.value_or(false));
   CHECK(options.range.has_value());
   // Without `delta`, no answer has a result id.
-  CHECK(!provider.semanticHighlight(*document, whole(*document))
+  CHECK(!provider
+             .semanticHighlight(*document, whole(*document), cursiv::kNoCancel)
              .resultId.has_value());
 }
 
@@ -874,8 +884,8 @@ void a_language_declares_its_own_types_and_modifiers() {
       {1, 0, 8, 0, 0}, {1, 9, 6, 1, 2}, {2, 0, 6, 0, 0},
       {2, 7, 6, 2, 2}, {3, 2, 4, 1, 2},
   };
-  CHECK(decode(provider.semanticHighlight(*document, whole(*document))) ==
-        expected);
+  CHECK(decode(provider.semanticHighlight(*document, whole(*document),
+                                          cursiv::kNoCancel)) == expected);
 }
 
 // The grammar's colours, with `delta` on.
@@ -929,14 +939,16 @@ void a_delta_sends_only_what_changed() {
 
   lsp::SemanticTokensParams full;
   full.textDocument.uri = lsp::Uri::parse(std::string(kA));
-  const lsp::SemanticTokens first = world.server().semanticTokensFull(full);
+  const lsp::SemanticTokens first =
+      world.server().semanticTokensFull(full, cursiv::kNoCancel);
   CHECK(first.resultId.has_value() && !first.data.empty());
   if (!first.resultId.has_value()) return;
 
   lsp::SemanticTokensDeltaParams since;
   since.textDocument = full.textDocument;
   since.previousResultId = *first.resultId;
-  const auto same = world.server().semanticTokensFullDelta(since);
+  const auto same =
+      world.server().semanticTokensFullDelta(since, cursiv::kNoCancel);
   const auto* const unchanged = std::get_if<lsp::SemanticTokensDelta>(&same);
   CHECK(unchanged != nullptr && unchanged->edits.empty() &&
         unchanged->resultId.has_value() &&
@@ -952,18 +964,20 @@ void a_delta_sends_only_what_changed() {
                   "  nick : String\n"
                   "}\n");
   since.previousResultId = *unchanged->resultId;
-  const auto moved = world.server().semanticTokensFullDelta(since);
+  const auto moved =
+      world.server().semanticTokensFullDelta(since, cursiv::kNoCancel);
   const auto* const edited = std::get_if<lsp::SemanticTokensDelta>(&moved);
   CHECK(edited != nullptr && edited->edits.size() == 1);
   if (edited == nullptr || edited->edits.empty()) return;
   const std::vector<lsp::Uint> now =
-      world.server().semanticTokensFull(full).data;
+      world.server().semanticTokensFull(full, cursiv::kNoCancel).data;
   CHECK(applied(first.data, *edited) == now);
   CHECK(edited->edits.front().data.has_value() &&
         edited->edits.front().data->size() < now.size());
 
   // An answer older than the last one is not kept.
-  const auto stale = world.server().semanticTokensFullDelta(since);
+  const auto stale =
+      world.server().semanticTokensFullDelta(since, cursiv::kNoCancel);
   const auto* const replaced = std::get_if<lsp::SemanticTokens>(&stale);
   CHECK(replaced != nullptr && replaced->data == now &&
         replaced->resultId.has_value());
@@ -972,7 +986,9 @@ void a_delta_sends_only_what_changed() {
   lsp::SemanticTokensRangeParams range;
   range.textDocument = full.textDocument;
   range.range = {{0, 0}, {2, 0}};
-  CHECK(!world.server().semanticTokensRange(range).resultId.has_value());
+  CHECK(!world.server()
+             .semanticTokensRange(range, cursiv::kNoCancel)
+             .resultId.has_value());
 
   // Closed, the document leaves, and so does its last answer: reopened, it
   // is coloured whole.
@@ -982,10 +998,11 @@ void a_delta_sends_only_what_changed() {
   support::open(world.server(), kB, "workspace", kModel);
   lsp::SemanticTokensParams other;
   other.textDocument.uri = lsp::Uri::parse(std::string(kB));
-  (void)world.server().semanticTokensFull(other);
+  (void)world.server().semanticTokensFull(other, cursiv::kNoCancel);
   support::open(world.server(), kA, "workspace", kModel);
   since.previousResultId = *replaced->resultId;
-  const auto reopened = world.server().semanticTokensFullDelta(since);
+  const auto reopened =
+      world.server().semanticTokensFullDelta(since, cursiv::kNoCancel);
   CHECK(std::holds_alternative<lsp::SemanticTokens>(reopened));
 
   // A document no tab holds keeps no answer: once opened, it is coloured
@@ -995,14 +1012,15 @@ void a_delta_sends_only_what_changed() {
   lsp::SemanticTokensParams unopened;
   unopened.textDocument.uri = lsp::Uri::parse(std::string(kC));
   const lsp::SemanticTokens kept =
-      world.ws->semanticTokenProvider->semanticHighlight(*closed, unopened);
+      world.ws->semanticTokenProvider->semanticHighlight(*closed, unopened,
+                                                         cursiv::kNoCancel);
   CHECK(!closed->isOpen && kept.resultId.has_value());
   if (!kept.resultId.has_value()) return;
   support::open(world.server(), kC, "workspace", kModel);
   since.textDocument = unopened.textDocument;
   since.previousResultId = *kept.resultId;
   CHECK(std::holds_alternative<lsp::SemanticTokens>(
-      world.server().semanticTokensFullDelta(since)));
+      world.server().semanticTokensFullDelta(since, cursiv::kNoCancel)));
 }
 
 // A request cancelled once its colours are computed keeps nothing, even one
@@ -1205,7 +1223,7 @@ void the_context_reaches_the_provider() {
   const lsp::InitializeParams handshake;
   (void)world.server().initialize(handshake);
   cursiv::test::TestWorkspace fixture(world.shared);
-  fixture.parse({{kUri, "entity <|call>A {\n}\n"}});
+  fixture.parse({{kUri, "entity <|call>A {\n}\n"}}, cursiv::kNoCancel);
   const auto& file = fixture.at(kUri);
   const auto check = [&](std::optional<lsp::SignatureHelpContext> context,
                          std::string_view label) {
@@ -1213,7 +1231,8 @@ void the_context_reaches_the_provider() {
     params.textDocument.uri = lsp::Uri::parse(std::string(kUri));
     params.position = file.lspRange("call").start;
     params.context = context;
-    const auto direct = file.signatureHelp("call", std::move(context));
+    const auto direct =
+        file.signatureHelp("call", cursiv::kNoCancel, std::move(context));
     const auto served = world.server().signatureHelp(params, cursiv::kNoCancel);
     for (const auto* result : {&direct, &served})
       CHECK(*result && !(*result)->signatures.empty() &&
@@ -1423,7 +1442,7 @@ void cancellation_precedes_a_filter_that_excludes_quick_fixes() {
     (void)provider.getCodeActions(document, params, source.get_token());
   }));
   CHECK(!provider.called);
-  CHECK(provider.getCodeActions(document, params).empty());
+  CHECK(provider.getCodeActions(document, params, cursiv::kNoCancel).empty());
   CHECK(provider.called);
 }
 
@@ -1442,7 +1461,7 @@ void a_wide_payload_is_matched_in_one_pass() {
           "replace", {0, 1}, "b", document.buildRevision)};
   for (std::int64_t i = 0; i < 40000; ++i)
     data["k" + std::to_string(i)] = cursiv::JsonValue(i);
-  diagnostic.data = cursiv::JsonValue(std::move(data));
+  diagnostic.details.edit().data.emplace(std::move(data));
   document.diagnostics.push_back(std::move(diagnostic));
 
   const auto start = std::chrono::steady_clock::now();
@@ -1453,10 +1472,12 @@ void a_wide_payload_is_matched_in_one_pass() {
   echo.message = std::string("wide");
   echo.severity = lsp::DiagnosticSeverity::Warning;
   echo.source = "audit";
-  echo.data = cursiv::detail::to_lsp_any(*document.diagnostics.front().data);
+  echo.data = cursiv::detail::to_lsp_any(
+      *document.diagnostics.front().details.read().data);
   params.context.diagnostics.push_back(std::move(echo));
   const cursiv::DefaultCodeActionProvider provider;
-  CHECK(provider.getCodeActions(document, params).size() == 1);
+  CHECK(provider.getCodeActions(document, params, cursiv::kNoCancel).size() ==
+        1);
   CHECK(std::chrono::steady_clock::now() - start <
         std::chrono::seconds(kSlowdown));
 }
@@ -1484,13 +1505,13 @@ void many_echoed_findings_are_matched_in_one_pass() {
                                             document.buildRevision),
             cursiv::detail::make_action_row("replace", {i, i + 1}, "c",
                                             document.buildRevision)};
-    diagnostic.data = cursiv::JsonValue(std::move(data));
+    diagnostic.details.edit().data.emplace(std::move(data));
     lsp::Diagnostic echo;
     echo.range = {{0, i}, {0, i + 1}};
     echo.message = message;
     echo.severity = lsp::DiagnosticSeverity::Warning;
     echo.source = "audit";
-    echo.data = cursiv::detail::to_lsp_any(*diagnostic.data);
+    echo.data = cursiv::detail::to_lsp_any(*diagnostic.details.read().data);
     echo.tags =
         lsp::Array<lsp::DiagnosticTagEnum>{lsp::DiagnosticTag::Unnecessary};
     document.diagnostics.push_back(std::move(diagnostic));
@@ -1502,10 +1523,12 @@ void many_echoed_findings_are_matched_in_one_pass() {
 
   const cursiv::DefaultCodeActionProvider provider;
   const auto start = std::chrono::steady_clock::now();
-  const auto plain = provider.getCodeActions(document, params);
+  const auto plain =
+      provider.getCodeActions(document, params, cursiv::kNoCancel);
   const auto unechoed = std::chrono::steady_clock::now();
   params.context.diagnostics = std::move(echoes);
-  const auto actions = provider.getCodeActions(document, params);
+  const auto actions =
+      provider.getCodeActions(document, params, cursiv::kNoCancel);
   const auto echoed = std::chrono::steady_clock::now();
   CHECK(echoed - unechoed < 10 * (unechoed - start));
   CHECK(plain.size() == 2 * kFindings && actions.size() == 2 * kFindings);
@@ -1536,7 +1559,7 @@ void an_action_preserves_the_matching_diagnostic_and_rejects_stale_payloads() {
   data["numbers"] = cursiv::JsonValue::Array{
       cursiv::JsonValue(1.0), cursiv::JsonValue(cursiv::JsonValue::Object{
                                   {"nested", cursiv::JsonValue(2.0)}})};
-  diagnostic.data = cursiv::JsonValue(std::move(data));
+  diagnostic.details.edit().data.emplace(std::move(data));
   document.diagnostics.push_back(std::move(diagnostic));
 
   lsp::CodeActionParams params;
@@ -1547,7 +1570,8 @@ void an_action_preserves_the_matching_diagnostic_and_rejects_stale_payloads() {
   echo.severity = lsp::DiagnosticSeverity::Warning;
   echo.source = "audit";
   echo.code = std::string("audit.replace");
-  echo.data = cursiv::detail::to_lsp_any(*document.diagnostics.front().data);
+  echo.data = cursiv::detail::to_lsp_any(
+      *document.diagnostics.front().details.read().data);
   echo.tags =
       lsp::Array<lsp::DiagnosticTagEnum>{lsp::DiagnosticTag::Deprecated};
   lsp::CodeDescription description;
@@ -1562,7 +1586,8 @@ void an_action_preserves_the_matching_diagnostic_and_rejects_stale_payloads() {
   params.context.diagnostics.push_back(echo);
 
   const cursiv::DefaultCodeActionProvider provider;
-  const auto actions = provider.getCodeActions(document, params);
+  const auto actions =
+      provider.getCodeActions(document, params, cursiv::kNoCancel);
   CHECK(actions.size() == 1);
   if (actions.size() != 1) return;
   CHECK(actions.front().diagnostics.has_value());
@@ -1585,7 +1610,8 @@ void an_action_preserves_the_matching_diagnostic_and_rejects_stale_payloads() {
   auto& numbers = params.context.diagnostics.front().data->object()["numbers"];
   numbers.array().front() = lsp::LSPAny(1);
   numbers.array().back().object()["nested"] = lsp::LSPAny(2);
-  const auto normalized = provider.getCodeActions(document, params);
+  const auto normalized =
+      provider.getCodeActions(document, params, cursiv::kNoCancel);
   CHECK(normalized.size() == 1);
   if (normalized.size() == 1 && normalized.front().diagnostics.has_value() &&
       !normalized.front().diagnostics->empty()) {
@@ -1597,7 +1623,8 @@ void an_action_preserves_the_matching_diagnostic_and_rejects_stale_payloads() {
   }
 
   numbers.array().front() = lsp::LSPAny(3);
-  const auto changed = provider.getCodeActions(document, params);
+  const auto changed =
+      provider.getCodeActions(document, params, cursiv::kNoCancel);
   CHECK(changed.size() == 1);
   if (changed.size() == 1 && changed.front().diagnostics.has_value() &&
       !changed.front().diagnostics->empty())
@@ -1610,7 +1637,8 @@ void an_action_preserves_the_matching_diagnostic_and_rejects_stale_payloads() {
   duplicate.remove("numbers");
   duplicate.append(std::string(cursiv::detail::kDefaultCodeActionsKey),
                    duplicate.get(cursiv::detail::kDefaultCodeActionsKey));
-  const auto duplicated = provider.getCodeActions(document, params);
+  const auto duplicated =
+      provider.getCodeActions(document, params, cursiv::kNoCancel);
   CHECK(duplicated.size() == 1);
   if (duplicated.size() == 1 && duplicated.front().diagnostics.has_value() &&
       duplicated.front().diagnostics->size() == 1)
@@ -1619,7 +1647,8 @@ void an_action_preserves_the_matching_diagnostic_and_rejects_stale_payloads() {
     CHECK(false);
 
   params.context.diagnostics.front().data = lsp::LSPAny("stale");
-  const auto fresh = provider.getCodeActions(document, params);
+  const auto fresh =
+      provider.getCodeActions(document, params, cursiv::kNoCancel);
   CHECK(fresh.size() == 1);
   if (fresh.size() != 1) return;
   CHECK(fresh.front().diagnostics.has_value());

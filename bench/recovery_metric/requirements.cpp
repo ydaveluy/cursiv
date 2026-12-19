@@ -25,8 +25,10 @@ const metric::Registered kLanguage{{
     .documents =
         [] {
           return std::vector<std::string>{
-              metric::source_file("examples/requirements/tests/recovery/valid.req"),
-              metric::source_file("examples/requirements/example/requirements.req"),
+              metric::source_file(
+                  "examples/requirements/tests/recovery/valid.req"),
+              metric::source_file(
+                  "examples/requirements/example/requirements.req"),
               metric::source_file("examples/requirements/example.req"),
               bench::generateRequirementsSource(3072)};
         },

@@ -5,10 +5,8 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <memory>
-#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -19,7 +17,7 @@
 
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/syntax-tree/MultiRefItems.hpp"
-#include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/text/TextRange.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/utils/TypeName.hpp"
 #include "cursiv/utils/typelist.hpp"
@@ -36,13 +34,7 @@ struct reference;
 template <class... Ts>
 struct multi_reference;
 
-// The site accepts what the member accepts. A site may accept fewer types than
-// the member; the builder then records which of the field's narrowings the
-// reference uses.
-inline constexpr std::uint8_t kNoNarrow = 0xFF;
-
 struct AstNode;
-class Cst;
 
 // One resolved target and the range of its name in the source.
 using ResolvedReferenceVisitor =
@@ -82,9 +74,11 @@ struct AstTypeTag {
   // The declared `name` text member of a node, read without the grammar.
   // Null for a class that declares none.
   std::string_view (*readName)(const AstNode&) noexcept = nullptr;
-  // A single direct base starts the closure. Multiple direct bases follow it in declaration order.
+  // A single direct base starts the closure. Multiple direct bases follow it in
+  // declaration order.
   std::uint32_t directBaseCount = 0;
-  [[nodiscard]] constexpr std::span<const AstTypeTag* const> directBases() const noexcept {
+  [[nodiscard]] constexpr std::span<const AstTypeTag* const> directBases()
+      const noexcept {
     return {directBaseCount > 1 ? bases + baseCount : bases, directBaseCount};
   }
 };
@@ -134,8 +128,11 @@ struct bases_of;
 template <class T>
 inline constexpr AstTypeTag kAstTypeTag{
     static_cast<std::uint32_t>(detail::bases_of<T>::kCount),
-    detail::bases_of<T>::kTags.data(), detail::offsets_of<T>(),
-    detail::type_name<T>(), detail::name_reader<T>(), detail::bases_of<T>::directCount};
+    detail::bases_of<T>::kTags.data(),
+    detail::offsets_of<T>(),
+    detail::type_name<T>(),
+    detail::name_reader<T>(),
+    detail::bases_of<T>::directCount};
 
 namespace detail {
 
@@ -166,12 +163,16 @@ struct bases_of {
       "kAstTypeTag<T> needs the definition of T: include the header "
       "that defines the class");
   using types = typename base_closure<T>::type;
-  static constexpr std::uint32_t directCount = tl_size<typename base_closure<T>::direct>::value;
+  static constexpr std::uint32_t directCount =
+      tl_size<typename base_closure<T>::direct>::value;
   static constexpr std::size_t kCount = tl_size<types>::value;
-  static constexpr auto kTags = []<class... Bs>(TypeList<Bs...>) consteval {
-    return std::array<const AstTypeTag*, sizeof...(Bs) == 0 ? 1 : sizeof...(Bs)>{
-        &kAstTypeTag<Bs>...};
-  }(cond_t<(directCount > 1), tl_cat_t<types, typename base_closure<T>::direct>, types>{});
+  static constexpr auto kTags =
+      []<class... Bs>(TypeList<Bs...>) consteval {
+        return std::array<const AstTypeTag*,
+                          sizeof...(Bs) == 0 ? 1 : sizeof...(Bs)>{
+            &kAstTypeTag<Bs>...};
+      }(cond_t<(directCount > 1),
+               tl_cat_t<types, typename base_closure<T>::direct>, types>{});
   // One per base, then the class's own start.
   static inline constinit std::array<std::ptrdiff_t, kCount + 1> offsets = [] {
     std::array<std::ptrdiff_t, kCount + 1> out{};
@@ -238,8 +239,7 @@ struct AstNode {
 [[nodiscard]] constexpr AstNode* parentOf(const AstNode& node) noexcept {
   return node.parent;
 }
-[[nodiscard]] constexpr const AstTypeTag* typeOf(
-    const AstNode& node) noexcept {
+[[nodiscard]] constexpr const AstTypeTag* typeOf(const AstNode& node) noexcept {
   return node.type;
 }
 [[nodiscard]] constexpr NodeId cstNodeIdOf(const AstNode& node) noexcept {
@@ -299,6 +299,8 @@ void state_offsets(const T& node, std::ptrdiff_t* out) noexcept {
 // the class being built.
 template <class T>
 AstNode* set_type_tag(T& node) noexcept {
+  static_assert(std::is_base_of_v<AstNode, T>,
+                "an AST node type must derive from cursiv::AstNode");
   AstNode* const base = &node;
   base->type = &kAstTypeTag<T>;
   if constexpr (!plain_node<T>) {
@@ -334,8 +336,7 @@ constexpr T* ast_cast_unchecked(
     std::uint32_t at = tag->baseCount;
     if (tag != &kAstTypeTag<Bare>) {
       at = 0;
-      while (at != tag->baseCount && tag->bases[at] != &kAstTypeTag<Bare>)
-        ++at;
+      while (at != tag->baseCount && tag->bases[at] != &kAstTypeTag<Bare>) ++at;
       if (at == tag->baseCount) return nullptr;
     }
     const std::ptrdiff_t offset =
@@ -364,27 +365,22 @@ enum class RefState : std::uint8_t {
 
 constexpr bool hasError(RefState s) { return s >= RefState::ErrorNotFound; }
 
+enum class LinkingErrorKind : std::uint8_t {
+  NotFound = static_cast<std::uint8_t>(RefState::ErrorNotFound),
+  Cycle = static_cast<std::uint8_t>(RefState::ErrorCycle),
+  Thrown = static_cast<std::uint8_t>(RefState::ErrorThrown)
+};
+
 namespace detail {
 
 // Resolution re-enters this protocol when a scope provider reads
 // references. A read that would wait on its own thread, or on a thread that
 // waits on it, answers `ErrorCycle`.
 struct RefResolver {
-  // Untyped, so one non-template hook serves every reference type.
-  struct Answer {
-    AstNode* target = nullptr;
-    RefState state = RefState::ErrorNotFound;
-    std::uint8_t which = 0;
-  };
-
   virtual ~RefResolver() noexcept = default;
-  // Computes the answer; the caller stores it. `Unresolved` is not stored: the
-  // next read asks again. A lookup that threw is `ErrorThrown`, any other
-  // failure `ErrorNotFound`.
-  [[nodiscard]] virtual Answer resolve(std::uint32_t handle) const = 0;
-  // Overload-set form: the targets go into `out`.
-  virtual RefState resolveAll(std::uint32_t handle,
-                              MultiRefItems& out) const = 0;
+  // Write the target and branch or fill the overload set in declaration
+  // order. The caller publishes the returned state.
+  [[nodiscard]] virtual RefState resolve(const RefAccess& ref) const = 0;
 };
 
 // Private control value: an observed computation must publish under the wait
@@ -397,29 +393,15 @@ constexpr RefState public_ref_state(RefState state) noexcept {
   return static_cast<RefState>(static_cast<std::uint8_t>(state) & 0x7f);
 }
 
-// Both slow paths are compiled once. The common read remains a load and a
-// branch in the caller; synchronization headers stay out of generated code.
-RefState resolve_one_slow(RefState& state, const RefResolver* resolver,
-                          std::uint32_t handle, AstNode*& target,
-                          std::uint8_t& which);
-RefState resolve_all_slow(RefState& state, const RefResolver* resolver,
-                          std::uint32_t handle, MultiRefItems& out);
+inline constexpr std::uint8_t kNoBranch = 0xFF;
 
-// Which candidate T is, as the linker counts them: its first occurrence in
-// the pack, as `RefOps::branch` answers.
-template <class T, class... Ts>
+// First declared branch matching a requested class or one of its bases.
+template <class Matches, class... Ts>
 inline constexpr std::uint8_t branch_index = [] {
-  std::uint8_t i = 0, found = 0;
-  bool seen = false;
-  const auto step = [&](bool same) {
-    if (same && !seen) {
-      found = i;
-      seen = true;
-    }
-    ++i;
-  };
-  (step(std::is_same_v<T, Ts>), ...);
-  return found;
+  constexpr bool matches[] = {tl_has<Ts, Matches>::value...};
+  for (std::size_t i = 0; i < sizeof...(Ts); ++i)
+    if (matches[i]) return static_cast<std::uint8_t>(i);
+  return kNoBranch;
 }();
 
 // An rvalue that owns the bytes a view would alias: `r.bind(id,
@@ -444,59 +426,119 @@ void refuse_owning_bind() {
       "document, or text the document keeps (`document.keepText(text)`)");
 }
 
+// All target types share the same binding and publication protocol.
+struct RefAccess {
+  const RefResolver* resolver = nullptr;
+  // Where the name is written, at the offsets of the text the parse read.
+  TextRange span;
+  std::uint32_t handle = 0;
+  mutable RefState state = RefState::Unresolved;
+  mutable std::uint8_t which = 0;
+
+  [[nodiscard]] std::string_view text() const noexcept;
+  [[nodiscard]] bool isMulti() const noexcept { return _multi; }
+
+  static RefAccess& of(auto& ref) noexcept { return ref; }
+  static const RefAccess& of(const auto& ref) noexcept { return ref; }
+
+  [[nodiscard]] AstNode*& node() const noexcept;
+  [[nodiscard]] MultiRefItems& items() const noexcept;
+
+  [[nodiscard]] RefState load() const noexcept {
+    return std::atomic_ref(state).load(std::memory_order_acquire);
+  }
+
+  [[nodiscard]] RefState resolve() const {
+    const auto current = load();
+    if (current == RefState::Resolved) return current;
+    if (resolver && (current == RefState::Unresolved || ref_running(current)))
+      return resolve_slow();
+    return public_ref_state(current);
+  }
+
+  void clear() const noexcept {
+    if (_multi) {
+      items().clear();
+    } else {
+      node() = nullptr;
+      which = 0;
+    }
+  }
+
+  static void bind(auto& ref, TextRange span, std::string_view text) {
+    if constexpr (std::is_same_v<decltype(ref.value), MultiRefItems>)
+      ref.value.clear();
+    ref.span = span;
+    ref.refText = text;
+    ref.state = RefState::Unresolved;
+  }
+
+ protected:
+  explicit RefAccess(bool multi) noexcept : _multi(multi) {}
+  RefAccess(RefAccess&&) noexcept = default;
+  RefAccess& operator=(RefAccess&&) noexcept = default;
+
+ private:
+  bool _multi;
+  RefState resolve_slow() const;
+};
+
+// Keep the public projections accessible through pointers to members.
+struct RefBase : private RefAccess {
+  friend struct RefAccess;
+  std::string_view refText;
+
+  [[nodiscard]] RefState resolve() const { return RefAccess::resolve(); }
+
+ protected:
+  using RefAccess::RefAccess;
+  using RefAccess::which;
+  RefBase(RefBase&&) noexcept = default;
+  RefBase& operator=(RefBase&&) noexcept = default;
+};
+
+inline std::string_view RefAccess::text() const noexcept {
+  return static_cast<const RefBase&>(*this).refText;
+}
+
+template <class Target>
+struct RefStorage : RefBase {
+  friend struct detail::RefAccess;
+
+ protected:
+  RefStorage() noexcept : RefBase(std::is_same_v<Target, MultiRefItems>) {}
+  RefStorage(RefStorage&&) noexcept = default;
+  RefStorage& operator=(RefStorage&&) noexcept = default;
+  mutable Target value{};
+};
+
+using SingleRef = RefStorage<AstNode*>;
+using MultiRef = RefStorage<MultiRefItems>;
+
+inline AstNode*& RefAccess::node() const noexcept {
+  assert(!_multi);
+  return static_cast<const SingleRef&>(*this).value;
+}
+
+inline MultiRefItems& RefAccess::items() const noexcept {
+  assert(_multi);
+  return static_cast<const MultiRef&>(*this).value;
+}
+
 }  // namespace detail
 
-// A cross-reference as an AST field: the name now, one target of Ts... once
-// read; reading resolves. `refText` points into the source text and does not
-// outlive the `ParseResult`; it is not NUL-terminated. A reference is one site
-// of one tree, so it is never copied: read it where it stands.
+// A reference is one site in one tree. Its text lives with the parse
+// result. Reading resolves it on demand unless the tree was built by hand.
 template <class... Ts>
-struct reference {
+struct reference : detail::SingleRef {
+  reference() noexcept = default;
   static_assert(sizeof...(Ts) >= 1);
   static_assert(sizeof...(Ts) <= 255,
                 "a reference has at most 255 candidate types");
-  AstNode::string_view refText;
-
-  reference() = default;
-  reference(const reference&) = delete;
-  reference& operator=(const reference&) = delete;
-  reference(reference&&) noexcept = default;
-  reference& operator=(reference&&) noexcept = default;
-
- private:
-  friend struct detail::RefAccess;
-  // Written by a read (`resolve`), hence mutable.
-  mutable AstNode* _target = nullptr;
-  // Installed once by the document over the build's work list; null on a
-  // hand-built tree, where reading resolves nothing.
-  const detail::RefResolver* _resolver = nullptr;
-  // The CST node the name was read from. Declared after the pointers so it and
-  // the three below share one tail word instead of opening a hole.
-  NodeId _nodeId = kNoNode;
-  std::uint32_t _handle =
-      0;  // index in the document's work list, for `_resolver`
-  mutable RefState _state = RefState::Unresolved;
-  mutable std::uint8_t _which = 0;
-  // The writing site's narrowing, as an index into this field's
-  // `RefOps::narrows`. Written once by the builder before the reference is
-  // reachable, never by a resolution, so it needs no atomic read.
-  std::uint8_t _narrow = kNoNarrow;
-
- public:
-  [[nodiscard]] RefState resolve() const {
-    const RefState current =
-        std::atomic_ref<RefState>(_state).load(std::memory_order_acquire);
-    if (current == RefState::Resolved) return current;
-    if (_resolver != nullptr &&
-        (current == RefState::Unresolved || detail::ref_running(current)))
-      return detail::resolve_one_slow(_state, _resolver, _handle, _target,
-                                      _which);
-    return detail::public_ref_state(current);
-  }
 
   // The node it resolves to, whichever candidate that is; null until it does.
   [[nodiscard]] AstNode* target() const {
-    return resolve() == RefState::Resolved ? _target : nullptr;
+    return resolve() == RefState::Resolved ? value : nullptr;
   }
 
   // One candidate needs no type argument.
@@ -504,8 +546,7 @@ struct reference {
     requires(sizeof...(Ts) == 1)
   {
     return resolve() == RefState::Resolved
-               ? detail::ast_cast_unchecked<detail::pack_at_t<0, Ts...>>(
-                     _target)
+               ? detail::ast_cast_unchecked<detail::pack_at_t<0, Ts...>>(value)
                : nullptr;
   }
 
@@ -513,8 +554,8 @@ struct reference {
     requires((std::is_same_v<T, Ts> || ...))
   T* get() const {
     if (resolve() != RefState::Resolved) return nullptr;
-    constexpr std::uint8_t idx = detail::branch_index<T, Ts...>;
-    return _which == idx ? detail::ast_cast_unchecked<T>(_target) : nullptr;
+    constexpr std::uint8_t idx = detail::branch_index<TypeList<T>, Ts...>;
+    return which == idx ? detail::ast_cast_unchecked<T>(value) : nullptr;
   }
 
   // Offered only for a single candidate; with a pack the caller names the
@@ -530,141 +571,49 @@ struct reference {
     return *get();
   }
   explicit operator bool() const { return resolve() == RefState::Resolved; }
-
- private:
-  // `t` must outlive the tree. `nar` defaults for a caller binding a name by
-  // hand.
-  void bind(NodeId at, AstNode::string_view t, std::uint8_t nar = kNoNarrow) {
-    _nodeId = at;
-    refText = t;
-    _narrow = nar;
-    _state = RefState::Unresolved;
-  }
 };
 
-// One name resolving to several targets. `items` is filled after the build, by
-// a read. Never copied, as `reference`.
+// One name resolving to several targets in declaration order.
 template <class... Ts>
-struct multi_reference {
+struct multi_reference : detail::MultiRef {
+  multi_reference() noexcept = default;
   static_assert(sizeof...(Ts) >= 1);
   static_assert(sizeof...(Ts) <= 255,
                 "a reference has at most 255 candidate types");
-  AstNode::string_view refText;  // not owned, see `reference`
-
- private:
-  friend struct detail::RefAccess;
-  mutable detail::MultiRefItems _items;  // written by a read, see `reference`
-  const detail::RefResolver* _resolver = nullptr;
-  // The CST node of the name, and the tail word it shares -- see `reference`.
-  NodeId _nodeId = kNoNode;
-  std::uint32_t _handle = 0;
-  mutable RefState _state = RefState::Unresolved;
-  // The site's narrowing; see `reference`.
-  std::uint8_t _narrow = kNoNarrow;
-
- public:
-  multi_reference() = default;
-  multi_reference(const multi_reference&) = delete;
-  multi_reference(multi_reference&&) noexcept = default;
-  multi_reference& operator=(const multi_reference&) = delete;
-  multi_reference& operator=(multi_reference&&) noexcept = default;
-
-  // Same rule and same return contract as `reference::resolve`.
-  [[nodiscard]] RefState resolve() const {
-    const RefState current =
-        std::atomic_ref<RefState>(_state).load(std::memory_order_acquire);
-    if (current == RefState::Resolved) return current;
-    if (_resolver == nullptr ||
-        (current != RefState::Unresolved && !detail::ref_running(current)))
-      return detail::public_ref_state(current);
-    return detail::resolve_all_slow(_state, _resolver, _handle, _items);
-  }
 
   // Read items only after acquiring a published result. A cycle or a
   // hand-built unresolved reference has no readable overload set.
   std::size_t size() const {
-    return resolve() == RefState::Resolved ? _items.size() : 0u;
+    return resolve() == RefState::Resolved ? value.size() : 0u;
   }
   bool empty() const { return size() == 0; }
 
   detail::pack_at_t<0, Ts...>* get(std::size_t i) const
     requires(sizeof...(Ts) == 1)
   {
-    if (resolve() != RefState::Resolved || i >= _items.size()) return nullptr;
+    if (resolve() != RefState::Resolved || i >= value.size()) return nullptr;
     return detail::ast_cast_unchecked<detail::pack_at_t<0, Ts...>>(
-        _items[i].target);
+        value[i].target);
   }
 
   // The i-th target if it is a T, as `reference::get<T>` answers.
   template <class T>
     requires((std::is_same_v<T, Ts> || ...))
   T* get(std::size_t i) const {
-    if (resolve() != RefState::Resolved || i >= _items.size()) return nullptr;
-    constexpr std::uint8_t idx = detail::branch_index<T, Ts...>;
-    return _items[i].which == idx
-               ? detail::ast_cast_unchecked<T>(_items[i].target)
+    if (resolve() != RefState::Resolved || i >= value.size()) return nullptr;
+    constexpr std::uint8_t idx = detail::branch_index<TypeList<T>, Ts...>;
+    return value[i].which == idx
+               ? detail::ast_cast_unchecked<T>(value[i].target)
                : nullptr;
-  }
-
- private:
-  void bind(NodeId at, AstNode::string_view t, std::uint8_t nar = kNoNarrow) {
-    _items.clear();
-    _nodeId = at;
-    refText = t;
-    _narrow = nar;
-    _state = RefState::Unresolved;
   }
 };
 
-// `_nodeId`, `_handle`, `_state`, `_which` and `_narrow` share one tail word;
-// these checks catch a new member that does not fit in it.
+// Keep the reference layout compact.
 namespace detail {
 struct ref_size_probe : AstNode {};
 static_assert(sizeof(void*) != 8 || sizeof(reference<ref_size_probe>) == 48);
 static_assert(sizeof(void*) != 8 ||
               sizeof(multi_reference<ref_size_probe>) == 64);
-
-// The private parts of a reference that the builder and the linker read and
-// write.
-struct RefAccess {
-  template <class R>
-  static auto& target(R& ref) noexcept {
-    return ref._target;
-  }
-  template <class R>
-  static auto& resolver(R& ref) noexcept {
-    return ref._resolver;
-  }
-  template <class R>
-  static auto& node_id(R& ref) noexcept {
-    return ref._nodeId;
-  }
-  template <class R>
-  static auto& handle(R& ref) noexcept {
-    return ref._handle;
-  }
-  template <class R>
-  static auto& state(R& ref) noexcept {
-    return ref._state;
-  }
-  template <class R>
-  static auto& which(R& ref) noexcept {
-    return ref._which;
-  }
-  template <class R>
-  static auto& narrow(R& ref) noexcept {
-    return ref._narrow;
-  }
-  template <class R>
-  static auto& items(R& ref) noexcept {
-    return ref._items;
-  }
-  template <class R>
-  static void bind(R& ref, NodeId at, AstNode::string_view text,
-                   std::uint8_t narrowing = kNoNarrow) {
-    ref.bind(at, text, narrowing);
-  }
-};
 
 // The linker's work list entry. Never a direct pointer to the reference object:
 // a vector<reference<T>> relocates its elements as it grows, while the owner
@@ -672,69 +621,11 @@ struct RefAccess {
 struct RefHandle {
   // Null for a site pruned from the tree: the entry stays so ranks hold.
   AstNode* owner = nullptr;
-  std::uint16_t field = 0;  // index into the grammar's field registry
-  std::uint32_t index = 0;  // position when the member is a vector of refs
+  std::uint16_t field = 0;   // index into the grammar's field registry
+  std::uint16_t action = 0;  // identifies the writing site within the grammar
+  std::uint32_t index = 0;   // position when the member is a vector of refs
 };
 static_assert(sizeof(void*) != 8 || sizeof(RefHandle) == 16);
-
-inline constexpr std::uint8_t kNoBranch = 0xFF;
-
-// The one shape a type filter has: a tag in, the candidate index it satisfies
-// out, `kNoBranch` for none.
-using RefBranchFn = std::uint8_t (*)(const AstTypeTag*) noexcept;
-
-// What a linker can do to a reference it only knows by `RefHandle`. One entry
-// per field, indexed by `RefHandle::field`; a non-reference field is null.
-struct RefOps {
-  bool multi = false;
-  // The index in `Ts...` a candidate satisfies, or `kNoBranch`. A subtype
-  // answers the first branch that accepts it.
-  detail::RefBranchFn branch = nullptr;
-
-  // One entry per narrow type declared on this member, in first-occurrence
-  // order; the reference carries the index.
-  const detail::RefBranchFn* narrows = nullptr;
-  std::uint8_t narrow_count = 0;
-  // The narrow types themselves, same order: what a failed lookup names as
-  // "expected".
-  const AstTypeTag* const* narrow_tags = nullptr;
-  // The narrowing index the builder wrote on one reference, read through the
-  // handle without the type.
-  std::uint8_t (*narrow_of)(const AstNode& owner,
-                            std::uint32_t index) noexcept = nullptr;
-
-  // Resolves the reference as an ordinary read does; the linker calls it over
-  // its work list. Not `noexcept`: the scope provider may throw.
-  RefState (*force)(const AstNode& owner, std::uint32_t index) = nullptr;
-
-  // Reading. `index` selects the element when the member is a vector of
-  // references; it is ignored otherwise.
-  std::string_view (*text)(const AstNode& owner,
-                           std::uint32_t index) noexcept = nullptr;
-  NodeId (*name_id)(const AstNode& owner,
-                    std::uint32_t index) noexcept = nullptr;
-  RefState (*state)(const AstNode& owner,
-                    std::uint32_t index) noexcept = nullptr;
-  void (*visit)(const AstNode& owner, std::uint32_t index, const Cst& cst,
-                const ResolvedReferenceVisitor& visitor) = nullptr;
-
-  void (*reset)(AstNode& owner, std::uint32_t index) noexcept = nullptr;
-};
-
-// One reference site's type filter: the field's row plus the site's declared
-// narrowing.
-struct RefFilter {
-  const RefOps* ops = nullptr;
-  std::uint8_t narrow = kNoNarrow;
-
-  // Which candidate a target satisfies, or `kNoBranch`: one indexed load when
-  // the site narrowed, the member's own row when it did not.
-  // Precondition: `ops` names a reference field.
-  [[nodiscard]] std::uint8_t branch(const AstTypeTag* t) const noexcept {
-    return narrow < ops->narrow_count ? ops->narrows[narrow](t)
-                                      : ops->branch(t);
-  }
-};
 
 }  // namespace detail
 

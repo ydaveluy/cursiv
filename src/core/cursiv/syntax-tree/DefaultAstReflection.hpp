@@ -18,6 +18,9 @@
 
 namespace cursiv {
 
+// A type this language does not know.
+inline constexpr std::uint16_t kNoType = 0xFFFFu;
+
 struct DefaultAstReflection : AstReflection {
   explicit DefaultAstReflection(const detail::AstMetaData& meta);
 
@@ -60,7 +63,7 @@ struct DefaultAstReflection : AstReflection {
     for (std::size_t at = 0; at < bases.size(); ++at) {
       if (!nearest(bases[at])) continue;
       for (const std::uint16_t member : _f.nodeRows[typeIndexOf(bases[at])]) {
-        const AstTypeTag* const owner = _f.types[_f.fields[member].owner];
+        const AstTypeTag* const owner = _f.fields[member].owner;
         if (std::ranges::none_of(bases.first(at), [&](const AstTypeTag* seen) {
               return seen->derivesFrom(owner) && nearest(seen);
             }))
@@ -83,53 +86,16 @@ struct DefaultAstReflection : AstReflection {
     return isSubtype(node.type, type);
   }
 
-  // A hash probe keyed by the tag's address: a scope computation asks this
-  // once per named node.
+  // The type index of a tag in this grammar. A tag is process-wide; an index
+  // belongs to the language.
   [[nodiscard]] std::uint16_t typeIndexOf(
-      const AstTypeTag* type) const noexcept override {
+      const AstTypeTag* type) const noexcept {
     if (type == nullptr) return kNoType;
     for (std::size_t at = slot(type);; at = (at + 1) & _mask) {
       if (_byTag[at].tag == type) return _byTag[at].index;
       if (_byTag[at].tag == nullptr) return kNoType;
     }
   }
-
-  [[nodiscard]] const AstTypeTag* typeTagOf(
-      std::uint16_t type) const noexcept override;
-
-  [[nodiscard]] std::uint16_t referenceIndexOf(
-      const AstTypeTag* container,
-      std::string_view property) const noexcept override;
-
-  // The index protocol of the generated tables, which no service reads
-  // through the interface. `propertyName` maps a property index to its name;
-  // the one-argument `referenceIndexOf` gives the row of a reference type.
-  [[nodiscard]] std::string_view propertyName(
-      std::uint16_t propertyIndex) const noexcept;
-  [[nodiscard]] std::uint16_t referenceIndexOf(
-      const AstTypeTag* referenceType) const noexcept;
-  [[nodiscard]] bool isMultiReference(std::uint16_t reference) const noexcept;
-  [[nodiscard]] bool hasMultiReference() const noexcept;
-
-  [[nodiscard]] std::span<const std::uint16_t> referenceTargets(
-      std::uint16_t reference) const noexcept override;
-
-  [[nodiscard]] const AstTypeTag* referenceNarrowTarget(
-      std::uint16_t reference, std::uint8_t narrow) const noexcept override;
-
-  [[nodiscard]] const AstTypeTag* referenceOwner(
-      std::uint16_t reference) const noexcept override;
-
-  [[nodiscard]] std::string_view referenceProperty(
-      std::uint16_t reference) const noexcept override;
-
-  [[nodiscard]] AcceptSet referenceAccepts(
-      std::uint16_t reference) const noexcept override;
-
-  // One work-list entry, described. `text` is what the site spells, if read;
-  // `document` stays null.
-  [[nodiscard]] ReferenceInfo referenceInfo(const detail::RefHandle& handle,
-                                            std::string_view text = {}) const;
 
   [[nodiscard]] const detail::AstMetaData& metaData() const noexcept {
     return _f;

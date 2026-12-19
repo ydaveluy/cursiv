@@ -17,7 +17,7 @@ These helpers resolve references and run validation by default. Set
 `options.validation = false` to skip validation. Set
 `failOnParsingErrors = true` on `validationHelper` to fail the test if parsing
 fails or needs recovery, even with validation disabled. To parse only, call
-`services.parser->parse(text)`.
+`services.parser->parse(text, cursiv::kNoCancel)`.
 
 ## Test several files together
 
@@ -36,19 +36,19 @@ ct::TestWorkspace workspace(shared);
 workspace.parse({
     {"file:///uses.ws", "entity E { field: <|definition><|uses:String|> }"},
     {"file:///types.ws", "datatype <|uses><|rename><|definition:String|>"}
-});
-workspace.expectDefinition("file:///uses.ws", "definition");
-workspace.expectReferences("file:///types.ws", "uses");
-workspace.rename("file:///types.ws", "rename", "Text");
-workspace.expectDefinition("file:///uses.ws", "definition");
+}, cursiv::kNoCancel);
+workspace.expectDefinition("file:///uses.ws", "definition", cursiv::kNoCancel);
+workspace.expectReferences("file:///types.ws", "uses", cursiv::kNoCancel);
+workspace.rename("file:///types.ws", "rename", "Text", cursiv::kNoCancel);
+workspace.expectDefinition("file:///uses.ws", "definition", cursiv::kNoCancel);
 workspace.clear();
 ```
 
 Use `expectDefinition`, `expectDeclaration`, `expectImplementation` or
 `expectTypeDefinition` with one caret in the queried file. Mark every expected
 target with the same label, in any file. The check compares the URI and the
-selected name for each target. Pass `true` to compare the full target range.
-With `expectReferences`, pass `true` to include the declaration. A rename
+selected name for each target. Pass `true` after the token to compare the
+full target range, or with `expectReferences` to include the declaration. A rename
 checks document versions, applies the provider's text edits in either LSP form,
 updates the named ranges and rebuilds affected documents.
 
@@ -57,16 +57,17 @@ returns a byte span and `lspRange(label)` returns its UTF-16 range. Use
 `completion`, `hover` and `signatureHelp` at a marker. Read the active
 parameter from the signature result, or pass an `lsp::SignatureHelpContext`
 to reproduce a retrigger.
-`inlayHints(label)` returns the hints for the marked range. `symbol` searches
+`inlayHints(label, token)` returns the hints for the marked range. `symbol` searches
 children by their full range. `expectHighlights` and `expectFolding` check
-marked occurrences and folds. `file.semanticTokens("uses").expectAll("variable", 0)` checks the type
+marked occurrences and folds. `file.semanticTokens("uses", token).expectAll("variable", 0)` checks the type
 and modifier mask at every range labelled `uses`. The decoded snapshot survives
 a subsequent rename.
 
 Use `erase(uri)` to remove one file or `clear()` to remove the fixture's files.
 `attach({document, markers})` gives the fixture the same responsibility for
-an already registered document. Build and editor operations accept a
-`CancellationToken`.
+an already registered document. Build and editor operations take a
+`CancellationToken` right after their required arguments: pass
+`cursiv::kNoCancel` when nothing cancels them.
 
 ## Inspect trees and linking
 
@@ -127,8 +128,8 @@ file.lspRange("site")})`.
 `testCodeAction(services, text, code, fixed)`, from
 `cursiv/CodeActionResult.hpp`, requires exactly one diagnostic with that code.
 It passes the diagnostic to the provider in an explicit code-action request,
-applies the single expected fix and checks both the resulting text and the
-removal of the diagnostic. Pass `std::nullopt` as `fixed` when the provider
+resolves the single expected fix if it comes without its edit, applies it and
+checks both the resulting text and the removal of the diagnostic. Pass `std::nullopt` as `fixed` when the provider
 should offer no action. Call `dispose()` on the result to remove its document.
 
 ## Check editor features
@@ -160,7 +161,8 @@ step, as in this test for a language with `datatype` declarations.
 
 ```cpp
 (void)ct::expectSelectionRanges(services,
-    {.text = "<|datatype <|Na<|>me|>|>", .disposeAfterCheck = true});
+    {.text = "<|datatype <|Na<|>me|>|>", .disposeAfterCheck = true},
+    cursiv::kNoCancel);
 ```
 
 `expectSemanticToken` reads the tokens that `highlightHelper` returns. Use

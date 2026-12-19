@@ -45,7 +45,8 @@ struct FaultPairing {
       const FaultWindow& w = windows[f];
       std::vector<std::pair<std::uint32_t, std::uint32_t>> near;
       for (std::size_t d = 0; d < diagnostics.size(); ++d) {
-        const std::uint32_t gap = reach(diagnostics[d], w.lo, w.hi, w.at, w.end);
+        const std::uint32_t gap =
+            reach(diagnostics[d], w.lo, w.hi, w.at, w.end);
         if (gap != kNone) near.emplace_back(gap, static_cast<std::uint32_t>(d));
       }
       std::sort(near.begin(), near.end());

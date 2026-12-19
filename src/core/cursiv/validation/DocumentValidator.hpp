@@ -18,8 +18,8 @@ namespace cursiv {
 // A reference nothing in scope answers, or one whose resolution cycles.
 inline constexpr std::string_view kLinkingError = "linking-error";
 
-// What a linking diagnostic carries besides its sentence, for a "did you mean"
-// fix: the failed name, the declaring class and the member's name.
+// A linking diagnostic identifies the failed name, the concrete container
+// type and the reference property for code actions.
 inline constexpr std::string_view kLinkingRefText = "refText";
 inline constexpr std::string_view kLinkingContainerType = "containerType";
 inline constexpr std::string_view kLinkingProperty = "property";
@@ -47,8 +47,8 @@ class DocumentValidator {
  public:
   virtual ~DocumentValidator() noexcept = default;
   virtual void validateDocument(const Document&, std::vector<Diagnostic>&,
-                                const ValidationOptions& = {},
-                                const CancellationToken& = {}) const = 0;
+                                const CancellationToken&,
+                                const ValidationOptions& = {}) const = 0;
 };
 
 }  // namespace cursiv

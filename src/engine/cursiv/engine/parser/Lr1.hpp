@@ -7,8 +7,8 @@
 #include <utility>
 #include <vector>
 
-#include "cursiv/engine/parser/Bits.hpp"
 #include "cursiv/engine/grammar/Cfg.hpp"
+#include "cursiv/engine/parser/Bits.hpp"
 
 namespace cursiv::engine::gen {
 
@@ -52,9 +52,11 @@ struct LrAutomaton {
   std::vector<std::uint32_t> conditions;
 };
 
-// The left-corner component of each nonterminal, past any given leading conditions.
-std::vector<std::uint32_t> left_components(const Cfg& cfg, std::span<const std::uint32_t> prefix = {},
-                                           const std::vector<bool>& nullable = {});
+// The left-corner component of each nonterminal, past any given leading
+// conditions.
+std::vector<std::uint32_t> left_components(
+    const Cfg& cfg, std::span<const std::uint32_t> prefix = {},
+    const std::vector<bool>& nullable = {});
 
 // Where a production's first token may come after symbols that may read
 // nothing, and its caller reads otherwise, each of them is told apart as it
@@ -74,10 +76,11 @@ Bits trivia_shadows(const Cfg& cfg, const Bits& scopes);
 // that reads nothing waits for the token, to stand where it begins.
 std::uint32_t reduced_alone(const Cfg& cfg, const LrState& state);
 
-// Normalizes guarded prefixes, recursive omissions and token bars before building.
-// `takes` comes from `lex_rivals`; `always` names the trivia every state reads.
-// Rebuilding is stable; nonzero `maxStates` limits refinement to the hottest cells.
-LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, const Bits& always,
-                      std::uint32_t maxStates = 0);
+// Normalizes guarded prefixes, recursive omissions and token bars before
+// building. `takes` comes from `lex_rivals`; `always` names the trivia every
+// state reads. Rebuilding is stable; nonzero `maxStates` limits refinement to
+// the hottest cells.
+LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes,
+                      const Bits& always, std::uint32_t maxStates = 0);
 
 }  // namespace cursiv::engine::gen

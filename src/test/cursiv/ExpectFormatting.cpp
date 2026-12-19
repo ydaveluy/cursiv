@@ -7,20 +7,20 @@
 #include <string_view>
 #include <vector>
 
-#include "cursiv/utils/Cancellation.hpp"
-#include "cursiv/workspace/Document.hpp"
-#include "cursiv/workspace/TextDocument.hpp"
-#include "cursiv/formatting/Formatter.hpp"
-#include "cursiv/services/LspServices.hpp"
-#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/Disposable.hpp"
 #include "cursiv/DocumentDisposable.hpp"
 #include "cursiv/ExpectFunction.hpp"
 #include "cursiv/ExpectationError.hpp"
-#include "cursiv/ParseHelper.hpp"
 #include "cursiv/ExpectedBase.hpp"
+#include "cursiv/ParseHelper.hpp"
 #include "cursiv/ReplacedIndices.hpp"
 #include "cursiv/TextDocumentParams.hpp"
+#include "cursiv/formatting/Formatter.hpp"
+#include "cursiv/services/LspServices.hpp"
+#include "cursiv/text/LspPosition.hpp"
+#include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/workspace/Document.hpp"
+#include "cursiv/workspace/TextDocument.hpp"
 
 namespace cursiv::test {
 

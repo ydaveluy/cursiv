@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 
+#include "cursiv/Check.hpp"
 #include "cursiv/engine/parser/Machine.hpp"
 #include "cursiv/engine/recovery/ModeLexer.hpp"
 #include "cursiv/engine/recovery/Typos.hpp"
@@ -15,7 +16,6 @@
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstBuilder.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
-#include "cursiv/Check.hpp"
 #include "optionals/generated/OptionalsG/Module.hpp"
 #include "optionals/generated/OptionalsG/Table.hpp"
 
@@ -26,7 +26,7 @@ namespace {
 // How many diagnostics of `kind` the parse reported.
 std::size_t said(std::string_view text, cursiv::DiagnosticKind kind) {
   static const std::unique_ptr<cursiv::Parser> parser = g::createParser();
-  const cursiv::ParseResult result = parser->parse(text);
+  const cursiv::ParseResult result = parser->parse(text, cursiv::kNoCancel);
   std::size_t n = 0;
   for (const cursiv::ParseDiagnostic& d : result.cst().diagnostics())
     n += d.kind == kind ? 1u : 0u;
@@ -42,18 +42,20 @@ void generic_typo_runs_keep_the_terminal_guard() {
     cursiv::engine::Machine m(g::kTables, cst.text(), builder.stream(),
                               cursiv::kNoCancel);
     const cursiv::engine::ModeLexer lexer(m, 0, m.indented);
-    const cursiv::engine::Token whole = m.walk(m.src, lexer.fault().mode, 1, m.src);
-    const auto plain =
-        whole.terminal() != g::kTables.terminalCount
-            ? static_cast<cursiv::TextOffset>(whole.end - m.src)
-            : cursiv::TextOffset{0};
+    const cursiv::engine::Token whole =
+        m.walk(m.src, lexer.fault().mode, 1, m.src);
+    const auto plain = whole.terminal() != g::kTables.terminalCount
+                           ? static_cast<cursiv::TextOffset>(whole.end - m.src)
+                           : cursiv::TextOffset{0};
     cursiv::engine::LexWork work{~std::uint64_t{0}};
     const auto* follow = g::kTables.setOf(lexer.followSet);
-    return cursiv::engine::typos(lexer, {follow, follow + g::kTables.followWords}, 0, plain, work);
+    return cursiv::engine::typos(
+        lexer, {follow, follow + g::kTables.followWords}, 0, plain, work);
   };
   const auto rereads = [&](std::string_view text, cursiv::TextOffset end) {
     const auto found = rescan(text);
-    return !found.empty() && found.front().cost == cursiv::engine::kRereadCost &&
+    return !found.empty() &&
+           found.front().cost == cursiv::engine::kRereadCost &&
            found.front().end == end;
   };
   for (const auto text : {"he llo x", "he\tllo x", "he\nllo x", "he\rllo x",
@@ -68,8 +70,7 @@ void generic_typo_runs_keep_the_terminal_guard() {
   // More than four invalid bytes, two separated faults or a missing real
   // suffix exceed the same bounds, regardless of which bytes form the fault.
   for (const auto text : {"he     llo x", "he@@@@@llo x", "he/*x*/llo x",
-                          "he l lo x", "he@l@lo x", "he ", "he@",
-                          "he llo; x"})
+                          "he l lo x", "he@l@lo x", "he ", "he@", "he llo; x"})
     CHECK(rescan(text).empty());
   // This literal's explicit guard refuses ';', but permits 'E'. A typo must
   // follow that same guard, rather than imposing an extra word boundary.
@@ -79,8 +80,8 @@ void generic_typo_runs_keep_the_terminal_guard() {
   for (const std::string_view text : {"hell", "hell ", "hell;"}) {
     const auto found = rescan(text);
     CHECK(std::ranges::any_of(found, [](const auto& t) {
-      return t.end == 4 && t.cost == cursiv::engine::kRereadCost;
-    }) == (text != "hell;"));
+            return t.end == 4 && t.cost == cursiv::engine::kRereadCost;
+          }) == (text != "hell;"));
   }
   CHECK(rereads("xello", 5));
   CHECK(rereads("xello x", 5));
@@ -88,9 +89,11 @@ void generic_typo_runs_keep_the_terminal_guard() {
   // The byte read to settle the guard contributes neither a match nor a cost.
   for (const std::string_view suffix : {"", " "}) {
     const auto found = rescan(std::string("hezllx") + std::string(suffix));
-    CHECK(std::ranges::any_of(found, [](const auto& t) { return t.end == 6 && t.cost == 12; }));
+    CHECK(std::ranges::any_of(
+        found, [](const auto& t) { return t.end == 6 && t.cost == 12; }));
     const auto shortWord = rescan(std::string("hxlxo") + std::string(suffix));
-    CHECK(std::ranges::none_of(shortWord, [](const auto& t) { return t.end == 5; }));
+    CHECK(std::ranges::none_of(shortWord,
+                               [](const auto& t) { return t.end == 5; }));
   }
   // A normal separator between already valid tokens is left alone.
   CHECK(said("hello world", cursiv::DiagnosticKind::Replaced) == 0);

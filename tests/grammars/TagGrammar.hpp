@@ -9,7 +9,7 @@
 
 namespace detail {
 struct CursivTag {};
-}
+}  // namespace detail
 
 namespace ttag {
 
@@ -39,16 +39,18 @@ struct Base : cursiv::GrammarSpec {
             assign<&ast::Tag<"99999999999999999999">::name>(ref<ID>))> {};
   template <auto Value, cursiv::str Word>
   struct Number : rule<create<ast::Numeric<Value, ::detail::CursivTag>>(
-      assign<&ast::Numeric<Value, ::detail::CursivTag>::name>(lit<Word>))> {};
+                      assign<&ast::Numeric<Value, ::detail::CursivTag>::name>(
+                          lit<Word>))> {};
   struct Root : rule<create<ast::Holder>(
                     assign<&ast::Holder::first>(ref<First>) + lit<","> +
                     assign<&ast::Holder::second>(ref<Second>) +
-                    many(lit<","> + append<&ast::Holder::numbers>(
-                        ref<Number<1, "i">> | ref<Number<1L, "l">> |
-                        ref<Number<1U, "u">> | ref<Number<1UL, "z">>)))> {};
+                    many(lit<","> +
+                         append<&ast::Holder::numbers>(
+                             ref<Number<1, "i">> | ref<Number<1L, "l">> |
+                             ref<Number<1U, "u">> | ref<Number<1UL, "z">>)))> {
+  };
   using entry = Root;
   using ignored = WS;
 };
-
 
 }  // namespace ttag

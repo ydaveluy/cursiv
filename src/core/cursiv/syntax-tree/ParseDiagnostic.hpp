@@ -49,7 +49,8 @@ struct ParseDiagnostic {
 
   // Whether the parser found a syntax error in the input.
   [[nodiscard]] constexpr bool isSyntax() const noexcept {
-    return kind != DiagnosticKind::ConversionError && kind != DiagnosticKind::Bounded;
+    return kind != DiagnosticKind::ConversionError &&
+           kind != DiagnosticKind::Bounded;
   }
 };
 

@@ -18,6 +18,6 @@ namespace cursiv::detail {
 // first sites of the request: `spelt` counts them over all its calls.
 [[nodiscard]] std::vector<JsonValue::Array> spelling_actions(
     const Document& document, std::span<const Diagnostic* const> diagnostics,
-    unsigned& spelt, const CancellationToken& token = {});
+    unsigned& spelt, const CancellationToken& token);
 
 }  // namespace cursiv::detail

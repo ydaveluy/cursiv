@@ -18,6 +18,8 @@ class LspDocumentBuilder : public DefaultDocumentBuilder {
   explicit LspDocumentBuilder(SharedLspServices& shared);
 
  protected:
+  [[nodiscard]] bool validationIsLanguageWide() const noexcept override;
+
   // The client's `validation` setting of the language, when it has one.
   [[nodiscard]] BuildOptions updateBuildOptionsFor(
       const CoreServices& language) const override;

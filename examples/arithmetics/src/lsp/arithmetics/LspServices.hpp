@@ -14,7 +14,8 @@ struct ArithmeticsSharedServices : ArithmeticsSharedCoreServices,
                                    cursiv::SharedLspServices {};
 
 struct ArithmeticsServices final
-    : cursiv::LspServicesFor<ArithmeticsCoreServices, ArithmeticsSharedServices> {
+    : cursiv::LspServicesFor<ArithmeticsCoreServices,
+                             ArithmeticsSharedServices> {
   using LspServicesFor::LspServicesFor;
 };
 

@@ -11,7 +11,24 @@
 
 namespace tdual {
 
-enum class Mode { unset, enable, off, signal, slow, v1, c1, b1, bx, k1e1, q1z, v東, vÉ, d1, f1, g1 };
+enum class Mode {
+  unset,
+  enable,
+  off,
+  signal,
+  slow,
+  v1,
+  c1,
+  b1,
+  bx,
+  k1e1,
+  q1z,
+  v東,
+  vÉ,
+  d1,
+  f1,
+  g1
+};
 struct Tag {};
 
 struct Word : cursiv::Extends<cursiv::AstNode> {
@@ -62,11 +79,13 @@ struct Function : cursiv::Extends<Decl> {};
 struct Spelled : cursiv::GrammarSpec {
   static constexpr bool case_insensitive = true;
   struct WS : terminal<some(s)> {};
-  struct Split : terminal<(lit<"sl"> + (lit<"ow"> | some(cr<"0-9">))) |
-                          (lit<"o"> + !lit<"x"> + lit<"ff">) |
-                          (lit<"s"> + some(lit<"i">) + (lit<"gnal"> | lit<"gn">)) |
-                          (((lit<"en"> + many(cr<"0-9">) + lit<"able">) | lit<"on">) + &lit<"]">) |
-                          some(cr<"A-Z">)> {};
+  struct Split
+      : terminal<(lit<"sl"> + (lit<"ow"> | some(cr<"0-9">))) |
+                 (lit<"o"> + !lit<"x"> + lit<"ff">) |
+                 (lit<"s"> + some(lit<"i">) + (lit<"gnal"> | lit<"gn">)) |
+                 (((lit<"en"> + many(cr<"0-9">) + lit<"able">) |
+                   lit<"on">)+&lit<"]">) |
+                 some(cr<"A-Z">)> {};
   struct Root : rule<create<Word>(assign<&Word::mode>(ref<Split>))> {};
   using entry = Root;
   using ignored = WS;
@@ -83,23 +102,25 @@ struct Versioned : cursiv::GrammarSpec {
   struct Classed : terminal<lit<"c"> + cr<"a-z0-9">> {};
   struct Anything : terminal<lit<"v"> + any> {};
   struct Byte : terminal<lit<"b"> + byte> {};
-  struct Echoed : terminal<lit<"k"> + mark<Tag>(cr<"0-9">) + lit<"e"> + same<Tag>> {};
+  struct Echoed
+      : terminal<lit<"k"> + mark<Tag>(cr<"0-9">) + lit<"e"> + same<Tag>> {};
   struct Through : terminal<through(lit<"q">, lit<"z">)> {};
   struct Named : terminal<lit<"n"> + cr<"a-z0-9">> {};
   struct DTok : terminal<lit<"d"> + cr<"0-9">> {};
   struct DWrap : rule<ref<DTok>> {};
   struct FTok : terminal<lit<"f"> + cr<"0-9">> {};
   struct GTok : terminal<as<Mode>(lit<"g"> + cr<"0-9">)> {};
-  struct Root : rule<create<Word>(assign<&Word::mode>(ref<Version>) |
-                                  (lit<"t"> + assign<&Word::mode>(ref<Classed>)) |
-                                  (lit<"a"> + assign<&Word::mode>(ref<Anything>)) |
-                                  (lit<"y"> + assign<&Word::mode>(ref<Byte>)) |
-                                  (lit<"e"> + assign<&Word::mode>(ref<Echoed>)) |
-                                  assign<&Word::mode>(ref<Through>) |
-                                  (lit<"o"> + assign<&Word::name>(ref<Named>)) |
-                                  (lit<"w"> + assign<&Word::mode>(ref<DWrap>)) |
-                                  (lit<"x"> + assign<&Word::mode>(as<Mode>(ref<FTok>))) |
-                                  (lit<"u"> + assign<&Word::mode>(ref<GTok>)))> {};
+  struct Root : rule<create<Word>(
+                    assign<&Word::mode>(ref<Version>) |
+                    (lit<"t"> + assign<&Word::mode>(ref<Classed>)) |
+                    (lit<"a"> + assign<&Word::mode>(ref<Anything>)) |
+                    (lit<"y"> + assign<&Word::mode>(ref<Byte>)) |
+                    (lit<"e"> + assign<&Word::mode>(ref<Echoed>)) |
+                    assign<&Word::mode>(ref<Through>) |
+                    (lit<"o"> + assign<&Word::name>(ref<Named>)) |
+                    (lit<"w"> + assign<&Word::mode>(ref<DWrap>)) |
+                    (lit<"x"> + assign<&Word::mode>(as<Mode>(ref<FTok>))) |
+                    (lit<"u"> + assign<&Word::mode>(ref<GTok>)))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -123,33 +144,37 @@ struct G : cursiv::GrammarSpec {
   struct DEC : terminal<as<hex_conv>(lit<"0x"> + some(cr<"0-9a-fA-F">))> {};
   struct TEN : terminal<as<hex_conv>(lit<"0x"> + some(cr<"0-9a-fA-F">))> {};
 
-  struct Register : terminal<ikw<"enable">.doc<"Turns it on.">() |
-                             kw<"enable">.doc<"Exact spelling.">() | kw<"off"> |
-                             kw<"off">.doc<"Turns it off.">() |
-                             kw<"signal">.doc<"First.">() | kw<"signal">.doc<"Second.">() |
-                             kw<"signal">.doc<"Third.">() | kw<"SLOW">> {};
+  struct Register
+      : terminal<ikw<"enable">.doc<"Turns it on.">() |
+                 kw<"enable">.doc<"Exact spelling.">() | kw<"off"> |
+                 kw<"off">.doc<"Turns it off.">() |
+                 kw<"signal">.doc<"First.">() | kw<"signal">.doc<"Second.">() |
+                 kw<"signal">.doc<"Third.">() | kw<"SLOW">> {};
   // Tokens read by folded words only: a word and a lookahead, and a word
   // converted explicitly. Then folded words beside an exact one, tested in
   // their branch or around the choice.
   struct Signal : terminal<ikw<"signal"> + &lit<" ">> {};
   struct Slow : terminal<as<Mode>(ikw<"slow">)> {};
   struct Paced : terminal<(ikw<"signal"> + &lit<" ">) | kw<"off">> {};
-  struct Gated : terminal<(ikw<"slow"> | kw<"off">) + &lit<" ">> {};
+  struct Gated : terminal<(ikw<"slow"> | kw<"off">)+&lit<" ">> {};
   // A token that reads itself again through several tests.
-  struct Looped : terminal<(ikw<"slow"> + &lit<" ">) | kw<"off"> | (!lit<"x1"> + ref<Looped>) |
-                           (!lit<"x2"> + ref<Looped>) | (!lit<"x3"> + ref<Looped>) |
-                           (!lit<"x4"> + ref<Looped>) | (!lit<"x5"> + ref<Looped>) |
-                           (!lit<"x6"> + ref<Looped>) | (!lit<"x7"> + ref<Looped>) |
-                           (!lit<"x8"> + ref<Looped>)> {};
+  struct Looped
+      : terminal<(ikw<"slow"> + &lit<" ">) | kw<"off"> |
+                 (!lit<"x1"> + ref<Looped>) | (!lit<"x2"> + ref<Looped>) |
+                 (!lit<"x3"> + ref<Looped>) | (!lit<"x4"> + ref<Looped>) |
+                 (!lit<"x5"> + ref<Looped>) | (!lit<"x6"> + ref<Looped>) |
+                 (!lit<"x7"> + ref<Looped>) | (!lit<"x8"> + ref<Looped>)> {};
   // Two tokens that read each other, the first entered from the other's arm.
   struct Cycled;
   struct Recycled : terminal<!lit<"z"> + ref<Cycled>> {};
   struct Cycled : terminal<(ikw<"slow"> + &lit<" ">) | ref<Recycled>> {};
-  struct Crossed : terminal<ref<Recycled> | (!lit<"S"> + ref<Cycled>) | kw<"off">> {};
+  struct Crossed
+      : terminal<ref<Recycled> | (!lit<"S"> + ref<Cycled>) | kw<"off">> {};
   // A folded word read only through a cycle that also reads an exact word,
   // beside another folded word read directly.
   struct Bounced;
-  struct Bouncing : terminal<ikw<"signal"> | kw<"SLOW"> | (!lit<"S"> + ref<Bounced>)> {};
+  struct Bouncing
+      : terminal<ikw<"signal"> | kw<"SLOW"> | (!lit<"S"> + ref<Bounced>)> {};
   struct Bounced : terminal<ikw<"slow"> | (!lit<"b"> + ref<Bouncing>)> {};
   // A repeated folded word, beside a word whose exact part keeps its case.
   struct Mixed : terminal<some(ikw<"slow">) | (lit<"o"> + ikw<"ff">)> {};
@@ -158,7 +183,8 @@ struct G : cursiv::GrammarSpec {
   struct Documented
       : rule<create<Word>((ikw<"events">.doc<"Opens the events.">() |
                            kw<"state">.doc<"Names a state.">() |
-                           lit<"a\0b">.doc<"binary\0literal">() | assign<&Word::mode>(ref<Register>) |
+                           lit<"a\0b">.doc<"binary\0literal">() |
+                           assign<&Word::mode>(ref<Register>) |
                            (kw<"mode"> + (assign<&Word::mode>(ref<Signal>) |
                                           assign<&Word::mode>(ref<Slow>))) |
                            (kw<"pace"> + assign<&Word::mode>(ref<Paced>)) |
@@ -170,9 +196,9 @@ struct G : cursiv::GrammarSpec {
                            (kw<"marked"> + assign<&Word::mode>(ref<Marked>))) +
                           assign<&Word::name>(ref<ID>))> {};
 
-  // Words with a text per use: two rules that part only after the name, two uses
-  // in one rule, the arms of a data rule, a use that writes a member, an optional
-  // use and a repeated one, and a use with no text.
+  // Words with a text per use: two rules that part only after the name, two
+  // uses in one rule, the arms of a data rule, a use that writes a member, an
+  // optional use and a repeated one, and a use with no text.
   struct TwinA : rule<create<Word>(kw<"twin">.doc<"First twin.">() +
                                    assign<&Word::name>(ref<ID>) + lit<"!">)> {};
   struct TwinB : rule<create<Word>(kw<"twin">.doc<"Second twin.">() +
@@ -188,20 +214,20 @@ struct G : cursiv::GrammarSpec {
                           (assign<&Word::name>(ref<Level>) |
                            assign<&Word::name>(kw<"named">.doc<"Named.">())))> {
   };
-  struct Others : rule<create<Word>(kw<"other"> +
-                                    option(kw<"enable">.doc<"Allows this declaration.">()) +
-                                    option(kw<"opt">.doc<"Perhaps.">()) +
-                                    option(kw<"rep">.doc<"Once more.">()) +
-                                    ikw<"HIGH">.doc<"Tall.">() +
-                                    kw<"low">.doc<"Short.">() +
-                                    assign<&Word::name>(
-                                        kw<"named">.doc<"Called.">()))> {};
+  struct Others : rule<create<Word>(
+                      kw<"other"> +
+                      option(kw<"enable">.doc<"Allows this declaration.">()) +
+                      option(kw<"opt">.doc<"Perhaps.">()) +
+                      option(kw<"rep">.doc<"Once more.">()) +
+                      ikw<"HIGH">.doc<"Tall.">() + kw<"low">.doc<"Short.">() +
+                      assign<&Word::name>(kw<"named">.doc<"Called.">()))> {};
 
   // A repeated use that a condition reads before the rule does.
   struct Ahead
-      : rule<create<Word>(kw<"ahead"> +
-                          option(&(some(kw<"rep">.doc<"Ahead.">()) + lit<"!">) + lit<"?">) +
-                          some(kw<"rep">.doc<"Ahead.">()) + assign<&Word::name>(ref<ID>))> {};
+      : rule<create<Word>(
+            kw<"ahead"> +
+            option(&(some(kw<"rep">.doc<"Ahead.">()) + lit<"!">)+lit<"?">) +
+            some(kw<"rep">.doc<"Ahead.">()) + assign<&Word::name>(ref<ID>))> {};
 
   struct ChildR : rule<kw<"child"> + assign<&Child::name>(ref<ID>)> {};
   struct Reflected
@@ -231,9 +257,9 @@ struct G : cursiv::GrammarSpec {
   struct Declared : rule<kw<"fn"> + assign<&Decl::name>(ref<ID>) +
                          create<Function>(lit<"("> + lit<")">)> {};
 
-  struct Converted : rule<assign<&N::n>(ref<HEX>) |
-                          (kw<"dec"> + assign<&N::n>(ref<DEC>)) |
-                          (kw<"ten"> + assign<&N::n>(ref<TEN>))> {};
+  struct Converted
+      : rule<assign<&N::n>(ref<HEX>) | (kw<"dec"> + assign<&N::n>(ref<DEC>)) |
+             (kw<"ten"> + assign<&N::n>(ref<TEN>))> {};
 
   struct Root
       : rule<ref<Documented> | ref<Reflected> | ref<Quoted> | ref<Owner> |

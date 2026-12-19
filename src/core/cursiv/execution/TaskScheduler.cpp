@@ -24,10 +24,6 @@ TaskScheduler::TaskScheduler(std::size_t workerCount) {
 
 TaskScheduler::~TaskScheduler() noexcept = default;
 
-bool TaskScheduler::onWorkerThread() const noexcept {
-  return _pool != nullptr && _pool->onWorkerThread();
-}
-
 std::size_t TaskScheduler::workerCount() const noexcept {
   return _pool != nullptr ? _pool->workerCount() : 0;
 }

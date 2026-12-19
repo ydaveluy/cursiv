@@ -126,38 +126,37 @@ struct InfixEntryG : cursiv::GrammarSpec {
   struct Sum;
   struct Cmp;
   struct Primary
-      : rule<create<ast::Num>(assign<&ast::Num::text>(ref<NUM>)) |
-             create<ast::Held>(
-                 kw<"held"> + assign<&ast::Held::only>(ref<IDENT>) +
-                 option(assign<&ast::Held::first>(ref<IDENT>)) +
-                 many(append<&ast::Held::constTexts>(ref<CONST_TEXT>)) +
-                 option(assign<&ast::Held::answer>(ref<ANSWER>)) +
-                 option(kw<"wide"> + assign<&ast::Held::wide>(ref<SMALL>))) |
-             create<ast::Text>(assign<&ast::Text::value>(ref<Joined>)) |
-             create<ast::Text>(assign<&ast::Text::value>(ref<PartedJoined>)) |
-             create<ast::Words>(
-                 assign<&ast::Words::items>(ref<CHECKED_WORDS>)) |
-             create<ast::Text>(assign<&ast::Text::value>(ref<CheckedJoined>)) |
-             create<ast::Text>(assign<&ast::Text::value>(ref<Banged>)) |
-             create<ast::Words>(assign<&ast::Words::items>(ref<WORDS>)) |
-             // A run read as one token, a table whose operand is another
-             // table, and regions whose own trivia differ from their edges',
-             // one of them led by a line comment.
-             create<ast::Text>(kw<"block"> + assign<&ast::Text::value>(through(
-                                                 lit<"[[">, lit<"]]">))) |
-             (kw<"cmp"> + lit<"("> + ref<Cmp> + lit<")">) |
-             create<ast::Num>(
-                 kw<"pair"> +
-                 tight(lit<"`"> +
-                       skip(ignore<WS>, hide<>,
-                            ref<NUM> + assign<&ast::Num::text>(ref<NUM>)) +
-                       lit<"`">)) |
-             create<ast::Num>(
-                 kw<"note"> +
-                 skip(ignore<>, hide<NOTE, WS>,
-                      lit<"<"> + assign<&ast::Num::text>(ref<NUM>) +
-                      lit<">">)) |
-             (lit<"("> + ref<Sum> + lit<")">)> {};
+      : rule<
+            create<ast::Num>(assign<&ast::Num::text>(ref<NUM>)) |
+            create<ast::Held>(
+                kw<"held"> + assign<&ast::Held::only>(ref<IDENT>) +
+                option(assign<&ast::Held::first>(ref<IDENT>)) +
+                many(append<&ast::Held::constTexts>(ref<CONST_TEXT>)) +
+                option(assign<&ast::Held::answer>(ref<ANSWER>)) +
+                option(kw<"wide"> + assign<&ast::Held::wide>(ref<SMALL>))) |
+            create<ast::Text>(assign<&ast::Text::value>(ref<Joined>)) |
+            create<ast::Text>(assign<&ast::Text::value>(ref<PartedJoined>)) |
+            create<ast::Words>(assign<&ast::Words::items>(ref<CHECKED_WORDS>)) |
+            create<ast::Text>(assign<&ast::Text::value>(ref<CheckedJoined>)) |
+            create<ast::Text>(assign<&ast::Text::value>(ref<Banged>)) |
+            create<ast::Words>(assign<&ast::Words::items>(ref<WORDS>)) |
+            // A run read as one token, a table whose operand is another
+            // table, and regions whose own trivia differ from their edges',
+            // one of them led by a line comment.
+            create<ast::Text>(kw<"block"> + assign<&ast::Text::value>(through(
+                                                lit<"[[">, lit<"]]">))) |
+            (kw<"cmp"> + lit<"("> + ref<Cmp> + lit<")">) |
+            create<ast::Num>(
+                kw<"pair"> +
+                tight(lit<"`"> +
+                      skip(ignore<WS>, hide<>,
+                           ref<NUM> + assign<&ast::Num::text>(ref<NUM>)) +
+                      lit<"`">)) |
+            create<ast::Num>(
+                kw<"note"> +
+                skip(ignore<>, hide<NOTE, WS>,
+                     lit<"<"> + assign<&ast::Num::text>(ref<NUM>) + lit<">">)) |
+            (lit<"("> + ref<Sum> + lit<")">)> {};
   struct Sum : infix<Primary, ast::Bin,
                      (left(lit<"+"> | lit<"-"> | (kw<"NOT"> + kw<"EQUAL">)))> {
   };

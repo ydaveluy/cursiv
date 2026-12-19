@@ -11,8 +11,8 @@ struct LspServices;
 namespace cursiv::test {
 
 // One caret and one marked range per step, including the outermost selection.
-[[nodiscard]] Disposable expectSelectionRanges(
-    const LspServices& services, const ExpectedBase& input,
-    const CancellationToken& cancel = {});
+[[nodiscard]] Disposable expectSelectionRanges(const LspServices& services,
+                                               const ExpectedBase& input,
+                                               const CancellationToken& cancel);
 
 }  // namespace cursiv::test

@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <initializer_list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -45,7 +44,7 @@ namespace {
   if (references == nullptr) return found;
   std::optional<TextRange> failed;
   references->visitIn(
-      document.parseResult.cst(), offset, offset,
+      offset, offset,
       [&](TextOffset begin, TextOffset end, const AstNode& target, bool) {
         if (offset < begin || offset >= end) return;
         if (found && found.span.end - found.span.begin <= end - begin) {
@@ -58,13 +57,14 @@ namespace {
         found.targets.clear();
         found.targets.push_back(&target);
       },
-      [&](RefState, TextOffset begin, TextOffset end, const ReferenceInfo&) {
+      [&](LinkingErrorKind, TextOffset begin, TextOffset end,
+          const ReferenceInfo&) {
         if (begin == end || offset < begin || offset >= end) return;
         if (failed && failed->end - failed->begin <= end - begin) return;
         failed = TextRange{begin, end};
       });
   if (failed && (!found || failed->end - failed->begin <
-                              found.span.end - found.span.begin)) {
+                               found.span.end - found.span.begin)) {
     found.span = *failed;
     found.targets.clear();
   }
@@ -92,12 +92,12 @@ void visit_row_targets(const Documents& store, const ReferenceDescription& row,
       store.getDocument(row.sourceDocumentId);
   if (source == nullptr || source->parseResult.references == nullptr) return;
   source->parseResult.references->visitIn(
-      source->parseResult.cst(), row.sourceBegin, row.sourceBegin,
+      row.sourceBegin, row.sourceBegin,
       [&](TextOffset begin, TextOffset end, const AstNode& target, bool multi) {
         if (begin == row.sourceBegin && end == row.sourceEnd)
           visit(target, multi);
       },
-      [](RefState, TextOffset, TextOffset, const ReferenceInfo&) {});
+      [](LinkingErrorKind, TextOffset, TextOffset, const ReferenceInfo&) {});
 }
 
 // Whether another node is built on `node`'s CST record: the index then keys
@@ -145,17 +145,6 @@ void visit_row_targets(const Documents& store, const ReferenceDescription& row,
       });
   return group;
 }
-
-// A row of one group: its document, site and symbol tell two apart.
-struct RowHash {
-  std::size_t operator()(const ReferenceDescription& row) const noexcept {
-    auto h = static_cast<std::size_t>(row.sourceDocumentId);
-    for (const std::size_t part :
-         {std::size_t{row.sourceBegin}, std::size_t{row.targetSymbolId}})
-      h ^= part + 0x9e3779b9u + (h << 6u) + (h >> 2u);
-    return h;
-  }
-};
 
 // Where a declaration is written: its name when it has one, its own record
 // otherwise. A node declaring no name still has a site, and
@@ -216,8 +205,6 @@ std::vector<const AstNode*> DefaultReferences::getSelfNodes(
 std::vector<ReferenceDescription> DefaultReferences::getSelfReferences(
     const AstNode& node, const CancellationToken& cancelToken) const {
   std::vector<ReferenceDescription> rows;
-  // Hashed, not scanned: a group may hold thousands of members.
-  std::unordered_set<ReferenceDescription, RowHash> drawn;
   for (const AstNode* const member : getSelfNodes(node, cancelToken)) {
     throwIfCancelled(cancelToken);
     const Document* const declaringDocument = member->getDocument();
@@ -230,15 +217,12 @@ std::vector<ReferenceDescription> DefaultReferences::getSelfReferences(
     const CstNodeView site =
         declaration_site(*member, *declaringDocument, names);
     if (!site) continue;
-    const ReferenceDescription row{.sourceDocumentId = declaringDocument->id,
-                                   .sourceBegin = site.begin(),
-                                   .sourceEnd = site.end(),
-                                   .targetDocumentId = declaringDocument->id,
-                                   .targetSymbolId = member->cstNodeId,
-                                   .local = true,
-                                   .multiReference = false};
-    // Two members built on one CST record are declared by one site.
-    if (drawn.insert(row).second) rows.push_back(row);
+    rows.push_back({.sourceDocumentId = declaringDocument->id,
+                    .sourceBegin = site.begin(),
+                    .sourceEnd = site.end(),
+                    .targetDocumentId = declaringDocument->id,
+                    .targetSymbolId = member->cstNodeId,
+                    .local = true});
   }
   return rows;
 }
@@ -251,8 +235,7 @@ Declaration DefaultReferences::findDeclarations(
   if (const DocumentState state = document.state.load();
       document.parseResult.references != nullptr &&
       state >= DocumentState::ComputedScopes && state < DocumentState::Linked)
-    document.parseResult.references->forceAt(document.parseResult.cst(), offset,
-                                             cancelToken);
+    document.parseResult.references->forceAt(offset, cancelToken);
   Declaration found = at(document, offset, cancelToken);
   // One retry one byte back, only when nothing contained the offset: a click at
   // the end of a name falls one past it, as a CST span is half-open.

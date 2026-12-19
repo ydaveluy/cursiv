@@ -5,9 +5,9 @@
 
 #include <cstdint>
 
+#include "cursiv/FuzzRun.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/AstReflection.hpp"
-#include "cursiv/FuzzRun.hpp"
 
 namespace cursiv::fuzzer {
 

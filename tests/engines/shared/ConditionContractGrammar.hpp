@@ -58,9 +58,9 @@ struct Main : cursiv::GrammarSpec {
                  (kw<"spec4"> + !lit<"<"> + lit<"<<">) |
                  (kw<"tokand"> + &lit<"<"> + lit<"<<">) |
                  (kw<"tokandnot"> + &!lit<"<"> + lit<"<<">) |
-                 (kw<"tokphrase"> + &(lit<"<"> + lit<"<">) + lit<"<<">) |
+                 (kw<"tokphrase"> + &(lit<"<"> + lit<"<">)+lit<"<<">) |
                  (kw<"tokwhole"> + &lit<"<<"> + lit<"<<">) |
-                 (kw<"tokchoice"> + !(lit<"<"> | lit<"x">) + lit<"<<">) |
+                 (kw<"tokchoice"> + !(lit<"<"> | lit<"x">)+lit<"<<">) |
                  (kw<"condskip"> +
                   &skip(ignore<USCORE>, hide<>, lit<"x"> + lit<"y">) +
                   lit<"x"> + many(lit<"_">) + lit<"y">) |
@@ -103,8 +103,8 @@ struct Main : cursiv::GrammarSpec {
                   kw<"end">) |
                  (kw<"paren"> + many(commit(cr<"(">, lit<"x">)) + lit<"(">) |
                  (kw<"sepend"> +
-                  many(commit(ref<ID>, lit<":"> + any), lit<",">) +
-                  lit<","> + kw<"end">) |
+                  many(commit(ref<ID>, lit<":"> + any), lit<",">) + lit<","> +
+                  kw<"end">) |
                  (kw<"seplist"> +
                   many(commit(ref<ID>, lit<":"> + any), lit<",">) +
                   option(lit<","> + kw<"end">)) |
@@ -112,7 +112,8 @@ struct Main : cursiv::GrammarSpec {
                   lit<"x"> + lit<"ab">) |
                  (kw<"stope"> + many(lit<"x"> + lit<"a"> + lit<"!">) +
                   !(lit<"x"> + lit<"a">)+lit<"x"> + lit<"ab">) |
-                 (kw<"nullableprefix"> + option(commit(many(lit<"~">) + lit<"{">, lit<"}">)) +
+                 (kw<"nullableprefix"> +
+                  option(commit(many(lit<"~">) + lit<"{">, lit<"}">)) +
                   lit<"x">) |
                  (kw<"pair"> + &ref<Pair> + lit<"a"> + lit<"b">) |
                  (kw<"notpair"> + !ref<Pair> +
@@ -202,18 +203,18 @@ struct Named : cursiv::GrammarSpec {
   // another alternative reads before the pattern.
   struct Pair : rule<create<Doc>(lit<"x"> + lit<"y">)> {};
   struct Kept : rule<lit<"k"> + ref<Pair> + &lit<"-", !cr<"=">>> {};
-  struct Held
-      : rule<((ref<Kept> + ref<RUN> + lit<"b">) |
-              create<Doc>(lit<"k"> + lit<"x"> + lit<"y"> + ref<RUN> + lit<"c">)) +
-             eof> {};
+  struct Held : rule<((ref<Kept> + ref<RUN> + lit<"b">) |
+                      create<Doc>(lit<"k"> + lit<"x"> + lit<"y"> + ref<RUN> +
+                                  lit<"c">)) +
+                     eof> {};
   // The two words behind a rule that may read one more: the state between
   // reads no pattern.
   struct Wrapped : rule<ref<Pair> + option(lit<"q">)> {};
   struct KeptWrapped : rule<lit<"k"> + ref<Wrapped> + &lit<"-", !cr<"=">>> {};
-  struct HeldWrapped
-      : rule<((ref<KeptWrapped> + ref<RUN> + lit<"b">) |
-              create<Doc>(lit<"k"> + lit<"x"> + lit<"y"> + ref<RUN> + lit<"c">)) +
-             eof> {};
+  struct HeldWrapped : rule<((ref<KeptWrapped> + ref<RUN> + lit<"b">) |
+                             create<Doc>(lit<"k"> + lit<"x"> + lit<"y"> +
+                                         ref<RUN> + lit<"c">)) +
+                            eof> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -224,7 +225,7 @@ struct Quote : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct STR : terminal<lit<"'"> + many(cr<R"(^'\r\n)">) + lit<"'">> {};
-  struct Expr : rule<(ref<ID> | ref<STR>) + many(lit<"'">)> {};
+  struct Expr : rule<(ref<ID> | ref<STR>)+many(lit<"'">)> {};
   struct Stmt : rule<(ref<Expr> + lit<";">) | (ref<Expr> + eof)> {};
   struct Root : rule<create<Doc>(many(ref<Stmt>))> {};
   using entry = Root;
@@ -240,12 +241,14 @@ struct Doing : cursiv::GrammarSpec {
   static constexpr auto ends = some(lit<";">);
   static constexpr auto sep = ends | &lit<"}">;
   struct NUM : terminal<some(d)> {};
-  struct Primary : rule<ref<ID> | ref<NUM> | (lit<"("> + ref<Expr> + lit<")">)> {};
-  struct Expr : rule<ref<Primary> + many((lit<"+"> | lit<"-"> | lit<"*"> | lit<"/"> | lit<"<"> |
-                                          lit<">"> | lit<"=">) + ref<Primary>)> {};
+  struct Primary
+      : rule<ref<ID> | ref<NUM> | (lit<"("> + ref<Expr> + lit<")">)> {};
+  struct Expr : rule<ref<Primary> +
+                     many((lit<"+"> | lit<"-"> | lit<"*"> | lit<"/"> |
+                           lit<"<"> | lit<">"> | lit<"=">)+ref<Primary>)> {};
   struct Stmt : rule<(lit<"{"> + many(ref<Stmt>) + lit<"}">) |
-                     (kw<"do"> + ref<Stmt> + option(ends) + kw<"while"> + lit<"("> +
-                      ref<Expr> + lit<")"> + sep) |
+                     (kw<"do"> + ref<Stmt> + option(ends) + kw<"while"> +
+                      lit<"("> + ref<Expr> + lit<")"> + sep) |
                      (ref<Expr> + sep)> {};
   struct Root : rule<create<Doc>(many(ref<Stmt>))> {};
   using entry = Root;
@@ -257,7 +260,8 @@ struct Worded : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Word : rule<&lit<"record"> + ref<ID>> {};
-  struct Decl : rule<kw<"local"> + ref<ID> + lit<"="> + ref<Word> + lit<"{"> + lit<"}">> {};
+  struct Decl : rule<kw<"local"> + ref<ID> + lit<"="> + ref<Word> + lit<"{"> +
+                     lit<"}">> {};
   struct Root : rule<create<Doc>(many(ref<Decl>))> {};
   using entry = Root;
   using ignored = WS;
@@ -269,7 +273,8 @@ struct Listed : cursiv::GrammarSpec {
   struct ID : terminal<some(cr<"a-z">)> {};
   static constexpr auto close = lit<"<"> + lit<"/">;
   struct Item : rule<lit<"*"> + many(ref<ID>) + &(lit<"*"> | close)> {};
-  struct List : rule<lit<"<"> + ref<ID> + lit<">"> + many(ref<Item>) + close + ref<ID> + lit<">">> {};
+  struct List : rule<lit<"<"> + ref<ID> + lit<">"> + many(ref<Item>) + close +
+                     ref<ID> + lit<">">> {};
   struct Root : rule<create<Doc>(many(ref<List>))> {};
   using entry = Root;
   using ignored = WS;
@@ -281,9 +286,11 @@ struct Trailing : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Name : rule<lit<"<"> + ref<ID> + lit<">"> + !(lit<"("> + ref<ID>)> {};
-  struct Root : rule<create<Doc>(many((lit<"a:"> + ref<Name> + kw<"is">) |
-                                      (lit<"b:"> + ref<Name> + ref<ID>) |
-                                      (lit<"c:"> + ref<Name> + lit<"("> + lit<")">)))> {};
+  struct Root
+      : rule<create<Doc>(many((lit<"a:"> + ref<Name> + kw<"is">) |
+                              (lit<"b:"> + ref<Name> + ref<ID>) |
+                              (lit<"c:"> + ref<Name> + lit<"("> + lit<")">)))> {
+  };
   using entry = Root;
   using ignored = WS;
 };
@@ -335,24 +342,25 @@ struct Base : cursiv::GrammarSpec {
 namespace tcondcontract {
 struct Suite : Main {
   // These three forms keep their original start-of-input and gap conditions.
-  struct Root : rule<ref<Main::Root> | ref<Own::Root> |
-                     ref<ttemplatetail::Base::Root> |
-                     (lit<"spelled:"> + ref<Spelled::Root>) |
-                     (lit<"classed:"> + ref<Classed::Root>) |
-                     (lit<"tie:"> + ref<Tie::Root>) |
-                     (lit<"named:"> + ref<Named::Root>) |
-                     (lit<"led:"> + ref<Named::Led>) |
-                     (lit<"held:"> + ref<Named::Held>) |
-                     (lit<"wrapped:"> + ref<Named::HeldWrapped>) |
-                     (lit<"quote:"> + ref<Quote::Root>) |
-                     (lit<"doing:"> + ref<Doing::Root>) |
-                     (lit<"worded:"> + ref<Worded::Root>) |
-                     (lit<"listed:"> + ref<Listed::Root>) |
-                     (lit<"trailing:"> + ref<Trailing::Root>) |
-                     (lit<"stranded:"> + skip(ignore<Stranded::WS>, hide<Stranded::NOTE>,
-                                              ref<Stranded::Root> + eof)) |
-                     skip(ignore<Remark::WS>, hide<Remark::REMARK>,
-                          ref<Remark::Root> + eof)> {};
+  struct Root
+      : rule<ref<Main::Root> | ref<Own::Root> | ref<ttemplatetail::Base::Root> |
+             (lit<"spelled:"> + ref<Spelled::Root>) |
+             (lit<"classed:"> + ref<Classed::Root>) |
+             (lit<"tie:"> + ref<Tie::Root>) |
+             (lit<"named:"> + ref<Named::Root>) |
+             (lit<"led:"> + ref<Named::Led>) |
+             (lit<"held:"> + ref<Named::Held>) |
+             (lit<"wrapped:"> + ref<Named::HeldWrapped>) |
+             (lit<"quote:"> + ref<Quote::Root>) |
+             (lit<"doing:"> + ref<Doing::Root>) |
+             (lit<"worded:"> + ref<Worded::Root>) |
+             (lit<"listed:"> + ref<Listed::Root>) |
+             (lit<"trailing:"> + ref<Trailing::Root>) |
+             (lit<"stranded:"> + skip(ignore<Stranded::WS>,
+                                      hide<Stranded::NOTE>,
+                                      ref<Stranded::Root> + eof)) |
+             skip(ignore<Remark::WS>, hide<Remark::REMARK>,
+                  ref<Remark::Root> + eof)> {};
   using entry = Root;
 };
 }  // namespace tcondcontract

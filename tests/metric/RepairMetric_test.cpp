@@ -115,7 +115,8 @@ void a_diagnostic_never_buys_back_a_spurious_one() {
     for (int k = 0; k < 8; ++k) {
       const auto b = static_cast<cursiv::TextOffset>(rng.next() % 110);
       const auto kind = static_cast<Kind>(rng.next() % 4);
-      d.push_back(said(kind, b, b + static_cast<cursiv::TextOffset>(rng.next() % 30)));
+      d.push_back(
+          said(kind, b, b + static_cast<cursiv::TextOffset>(rng.next() % 30)));
       const auto after = metric::FaultPairing::pair(w, d);
       CHECK(after.found >= before.found);
       CHECK(after.spurious >= before.spurious);
@@ -143,8 +144,7 @@ void a_wide_abandonment_answers_by_its_ends() {
 
 void a_case_maps_the_twin() {
   metric::RepairCase c;
-  CHECK(metric::RepairCase::make(
-      "abcdef", {{1, 2, "XY Z"}, {4, 0, "!"}}, c));
+  CHECK(metric::RepairCase::make("abcdef", {{1, 2, "XY Z"}, {4, 0, "!"}}, c));
   CHECK(c.text == "aXY Zd!ef");
   CHECK(c.place(0, true) == 0);
   CHECK(c.place(1, true) == 1 && c.place(1, false) == 5);
@@ -184,9 +184,9 @@ void an_insertion_that_restores_is_no_invention() {
   CHECK(metric::RepairCase::make(valid, {{6, 1, ""}}, c));
   const auto windows = metric::FaultWindow::of(twin, {}, c);
   CHECK(windows[0].coreFirst == 3 && windows[0].coreLast == 4);
-  const std::vector<cursiv::CstLeaf> got{leaf(0, 1), leaf(2, 3), leaf(4, 5),
-                                         leaf(6, 6, true), leaf(7, 8),
-                                         leaf(9, 10)};
+  const std::vector<cursiv::CstLeaf> got{leaf(0, 1), leaf(2, 3),
+                                         leaf(4, 5), leaf(6, 6, true),
+                                         leaf(7, 8), leaf(9, 10)};
   constexpr cursiv::ElementId kComma = 7, kPlus = 8;
   const auto comma = [&](std::size_t token, cursiv::ElementId expected) {
     return expected == kComma && token == 3;
@@ -199,9 +199,8 @@ void an_insertion_that_restores_is_no_invention() {
                            {{said(Kind::Inserted, 6, 6, kPlus)}}, comma);
   CHECK(t.restored == 0 && t.invented == 1);
   // The `x` dropped where the comma was missing: a value lost, not kept.
-  const std::vector<cursiv::CstLeaf> lost{leaf(0, 1), leaf(2, 3),
-                                          leaf(4, 5, true), leaf(7, 8),
-                                          leaf(9, 10)};
+  const std::vector<cursiv::CstLeaf> lost{
+      leaf(0, 1), leaf(2, 3), leaf(4, 5, true), leaf(7, 8), leaf(9, 10)};
   t = metric::TextKept::of(twin, c, windows, lost,
                            {{said(Kind::Deleted, 4, 5)}}, comma);
   CHECK(t.kept == 4 && t.deleted == 1);
@@ -225,8 +224,8 @@ void the_tree_is_aligned_per_member() {
   const std::string a =
       "package p { entity A {} entity B { x: A } entity C { y: A } }";
   const std::string b = "package p { entity A {} entity C { y: A } }";
-  const auto ra = parser->parse(a);
-  const auto rb = parser->parse(b);
+  const auto ra = parser->parse(a, cursiv::kNoCancel);
+  const auto rb = parser->parse(b, cursiv::kNoCancel);
   CHECK(ra.value != nullptr && rb.value != nullptr);
   if (ra.value == nullptr || rb.value == nullptr) return;
   const metric::AstOverlap overlap{*reflection, kDmActions};
@@ -249,8 +248,8 @@ void the_tree_is_aligned_per_member() {
   // A package renamed in place is not kept; what it holds still is.
   const std::string c = "package a { entity X { x: T } }";
   const std::string d = "package b { entity X { x: T } }";
-  const auto rc = parser->parse(c);
-  const auto rd = parser->parse(d);
+  const auto rc = parser->parse(c, cursiv::kNoCancel);
+  const auto rd = parser->parse(d, cursiv::kNoCancel);
   const auto renamed = overlap.run(*rc.value, rd.value, none);
   CHECK(renamed.total == 4 && renamed.kept == 3);
 }
@@ -300,7 +299,7 @@ struct SaidValues final : cursiv::fuzzer::GrammarActions {
   void visitValues(
       const cursiv::AstNode& n,
       cursiv::FunctionRef<void(std::string_view, std::uint32_t,
-                                cursiv::fuzzer::ValueKind, std::string_view)>
+                               cursiv::fuzzer::ValueKind, std::string_view)>
           yield) const override {
     const auto it = values.find(&n);
     if (it == values.end()) return kDmActions.visitValues(n, yield);
@@ -315,8 +314,8 @@ void a_node_is_kept_by_values_read_whole() {
   const auto parser = dm_parser();
   const auto reflection = dm::generated::DomainModel::createAstReflection();
   const std::string text = "package p { entity A {} }";
-  const auto ra = parser->parse(text);
-  const auto rb = parser->parse(text);
+  const auto ra = parser->parse(text, cursiv::kNoCancel);
+  const auto rb = parser->parse(text, cursiv::kNoCancel);
   CHECK(ra.value != nullptr && rb.value != nullptr);
   if (ra.value == nullptr || rb.value == nullptr) return;
   const auto entity =

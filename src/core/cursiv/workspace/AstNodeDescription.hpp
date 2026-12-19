@@ -16,9 +16,8 @@ struct AstNodeDescription {
   // A view into the parse result: the document's text, or a node's `string`.
   // Every route that frees a parse purges the index rows first.
   std::string_view name;
-  // The type of `node`, always: scopes filter on it and the linker picks a
-  // reference's branch from it, without reading the node. The tag's address,
-  // so a filter is one bit test per candidate.
+  // The type of `node`. Scopes and the linker use its tag to match a
+  // reference without reading the node.
   const AstTypeTag* type = nullptr;
 
   DocumentId documentId = kNoDocument;

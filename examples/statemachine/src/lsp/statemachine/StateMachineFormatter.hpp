@@ -2,8 +2,8 @@
 // should look is the language's choice, not the framework's.
 #pragma once
 
-#include "cursiv/services/CoreServices.hpp"
 #include "cursiv/formatting/AbstractFormatter.hpp"
+#include "cursiv/services/CoreServices.hpp"
 #include "statemachine/ast.hpp"
 
 namespace sm {

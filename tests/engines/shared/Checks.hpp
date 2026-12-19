@@ -7,9 +7,9 @@
 #include <string_view>
 #include <vector>
 
+#include "cursiv/Check.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
 
 inline void same_text(const char* engine, std::string_view input,
                       std::string_view got, std::string_view expected) {
@@ -32,6 +32,7 @@ const T* exactly(const cursiv::ParseResult& r) {
 inline std::vector<cursiv::NodeId> hidden_leaves(const cursiv::ParseResult& r) {
   std::vector<cursiv::NodeId> leaves;
   for (cursiv::NodeId id = 0; id < r.cst().size(); ++id)
-    if (r.cst()[id].isHidden() && r.cst()[id].subtreeSize == 1) leaves.push_back(id);
+    if (r.cst()[id].isHidden() && r.cst()[id].subtreeSize == 1)
+      leaves.push_back(id);
   return leaves;
 }

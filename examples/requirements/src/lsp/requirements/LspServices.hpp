@@ -10,7 +10,8 @@ struct RequirementsSharedServices : RequirementsSharedCoreServices,
                                     cursiv::SharedLspServices {};
 
 struct RequirementsServices final
-    : cursiv::LspServicesFor<RequirementsCoreServices, RequirementsSharedServices> {
+    : cursiv::LspServicesFor<RequirementsCoreServices,
+                             RequirementsSharedServices> {
   using LspServicesFor::LspServicesFor;
 };
 

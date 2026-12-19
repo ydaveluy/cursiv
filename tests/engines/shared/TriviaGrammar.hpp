@@ -2,8 +2,8 @@
 
 #include "cursiv/grammar/GrammarSpec.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
-#include "grammars/BracketCaretGrammar.hpp"
 #include "engines/shared/UnaryLevelsGrammar.hpp"
+#include "grammars/BracketCaretGrammar.hpp"
 // What a terminal read as trivia is: two ignored terminals may read the same
 // text, a literal outranks a tied pattern, one is no bracket of the
 // indentation, and a newline token is trivia to a caller that reads none.
@@ -84,15 +84,17 @@ struct Ending : cursiv::GrammarSpec {
   using ignored = WS;
 };
 
-// Empty rules give back a lookahead across hidden trivia before it is read again.
+// Empty rules give back a lookahead across hidden trivia before it is read
+// again.
 struct NullableTrivia : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct E : rule<create<ast::Node>(&lit<"b">)> {};
   struct F : rule<create<ast::Node>(!lit<"x">)> {};
   struct A : rule<create<ast::Node>(append<&ast::Node::body>(ref<E>) +
-                                  append<&ast::Node::body>(ref<F>))> {};
-  struct Root : rule<create<ast::Node>(lit<"a"> + append<&ast::Node::body>(ref<A>) +
-                                     &lit<"b"> + lit<"b">)> {};
+                                    append<&ast::Node::body>(ref<F>))> {};
+  struct Root
+      : rule<create<ast::Node>(lit<"a"> + append<&ast::Node::body>(ref<A>) +
+                               &lit<"b"> + lit<"b">)> {};
   using entry = Root;
   using hidden = WS;
 };
@@ -151,8 +153,7 @@ struct Apart : Spelled {
 };
 
 struct Suite : Spelled {
-  struct Root : rule<ref<Spelled::Doc> |
-                     (lit<"named:"> + ref<Named::Doc>) |
+  struct Root : rule<ref<Spelled::Doc> | (lit<"named:"> + ref<Named::Doc>) |
                      (lit<"apart:"> + ref<Apart::Doc>)> {};
   using entry = Root;
 };
@@ -195,10 +196,9 @@ struct Base : cursiv::GrammarSpec {
   struct Word : rule<skip(ignore<HWS>, hide<>,
                           assign<&ast::Pair::key>(ref<ID>) + lit<"="> +
                               assign<&ast::Pair::value>(ref<ID>))> {};
-  struct List
-      : rule<create<ast::Group>(assign<&ast::Group::kind>(lit<"[">) +
-                                many(append<&ast::Group::items>(ref<Word>)) +
-                                lit<"]">)> {};
+  struct List : rule<create<ast::Group>(
+                    assign<&ast::Group::kind>(lit<"[">) +
+                    many(append<&ast::Group::items>(ref<Word>)) + lit<"]">)> {};
   struct Line : rule<create<ast::Group>(append<&ast::Group::items>(ref<Word>) +
                                         assign<&ast::Group::kind>(lit<";">))> {
   };
@@ -206,24 +206,24 @@ struct Base : cursiv::GrammarSpec {
   struct Duo : rule<skip(ignore<HWS>, hide<>,
                          assign<&ast::Pair::key>(ref<ID>) +
                              assign<&ast::Pair::value>(ref<NUM>))> {};
-  struct Pick : rule<create<ast::Group>(
-                    assign<&ast::Group::kind>(lit<"?">) +
-                    (append<&ast::Group::items>(ref<Duo>) |
-                     append<&ast::Group::items>(ref<Block>)))> {};
+  struct Pick
+      : rule<create<ast::Group>(assign<&ast::Group::kind>(lit<"?">) +
+                                (append<&ast::Group::items>(ref<Duo>) |
+                                 append<&ast::Group::items>(ref<Block>)))> {};
   // A region that opens on a loop: the gap in front of its first item, or of
   // its `>` where it has none, is the caller's; the others are its own.
   struct Atom : rule<create<ast::Pair>(assign<&ast::Pair::key>(ref<ID>))> {};
-  struct Run : rule<create<ast::Group>(
-                   assign<&ast::Group::kind>(lit<"<">) +
-                   skip(ignore<HWS>, hide<>,
-                        many(append<&ast::Group::items>(ref<Atom>)) +
-                            lit<">">))> {};
-  struct Root : rule<create<ast::Group>(
-                    many(append<&ast::Group::items>(ref<Block>) |
-                         append<&ast::Group::items>(ref<List>) |
-                         append<&ast::Group::items>(ref<Line>) |
-                         append<&ast::Group::items>(ref<Pick>) |
-                         append<&ast::Group::items>(ref<Run>)))> {};
+  struct Run
+      : rule<create<ast::Group>(
+            assign<&ast::Group::kind>(lit<"<">) +
+            skip(ignore<HWS>, hide<>,
+                 many(append<&ast::Group::items>(ref<Atom>)) + lit<">">))> {};
+  struct Root
+      : rule<create<ast::Group>(many(append<&ast::Group::items>(ref<Block>) |
+                                     append<&ast::Group::items>(ref<List>) |
+                                     append<&ast::Group::items>(ref<Line>) |
+                                     append<&ast::Group::items>(ref<Pick>) |
+                                     append<&ast::Group::items>(ref<Run>)))> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -259,25 +259,24 @@ struct Base : cursiv::GrammarSpec {
   struct HWS : terminal<some(cr<R"(\x01-\x09\x0b-\x20)">)> {};
   struct COMMENT : terminal<lit<"//"> + many(cr<"^\n">)> {};
   static constexpr auto token_end = &(cr<R"(\x01-\x20)"> | eof);
-  struct TEXT
-      : terminal<!lit<"//"> + !lit<"\""> + some(cr<R"(^\x00-\x20)">)> {};
-  struct STRING : terminal<as<unquote>(lit<"\""> + many(cr<R"(^")">) +
-                                       lit<"\"">)> {};
+  struct TEXT : terminal<!lit<"//"> + !lit<"\""> + some(cr<R"(^\x00-\x20)">)> {
+  };
+  struct STRING
+      : terminal<as<unquote>(lit<"\""> + many(cr<R"(^")">) + lit<"\"">)> {};
   struct KeyValue
       : rule<skip(ignore<HWS>, hide<>,
                   assign<&ast::KeyValue::key>(ref<STRING> | ref<TEXT>) +
-                      assign<&ast::KeyValue::value>(ref<STRING> |
-                                                    ref<TEXT>))> {};
-  struct Brush : rule<create<ast::Brush> + lit<"{", token_end> +
-                      lit<"}", token_end>> {};
-  struct Entity
-      : rule<lit<"{", token_end> +
-             many(append<&ast::Entity::keyvalues>(ref<KeyValue>) |
-                  append<&ast::Entity::brushes>(ref<Brush>)) +
-             lit<"}", token_end>> {};
-  struct Document
-      : rule<create<ast::Document> +
-             many(append<&ast::Document::entities>(ref<Entity>))> {};
+                      assign<&ast::KeyValue::value>(ref<STRING> | ref<TEXT>))> {
+  };
+  struct Brush
+      : rule<create<ast::Brush> + lit<"{", token_end> + lit<"}", token_end>> {};
+  struct Entity : rule<lit<"{", token_end> +
+                       many(append<&ast::Entity::keyvalues>(ref<KeyValue>) |
+                            append<&ast::Entity::brushes>(ref<Brush>)) +
+                       lit<"}", token_end>> {};
+  struct Document : rule<create<ast::Document> +
+                         many(append<&ast::Document::entities>(ref<Entity>))> {
+  };
   using entry = Document;
   using ignored = WS;
   using hidden = list<COMMENT>;
@@ -311,8 +310,8 @@ struct TightOrImplied : cursiv::GrammarSpec {
   struct Swapped : rule<create<ast::Node>(spacedPair | tightPair)> {};
   // The tight pair as a rule of its own: its `y` is shifted beside the `;`.
   struct TightRule : rule<tight(lit<"x"> + lit<"y">)> {};
-  struct Rules
-      : rule<create<ast::Node>(assign<&ast::Node::name>(ref<TightRule>) | spacedPair)> {};
+  struct Rules : rule<create<ast::Node>(
+                     assign<&ast::Node::name>(ref<TightRule>) | spacedPair)> {};
   // A choice the last token makes, read ahead across the pair.
   struct One : rule<lit<"a">> {};
   struct Two : rule<lit<"a">> {};
@@ -326,8 +325,8 @@ struct TightOrImplied : cursiv::GrammarSpec {
       : rule<create<ast::Node>(
             tight(lit<"q"> + ref<Head> + assign<&ast::Node::name>(lit<"y">)) |
             (tight(lit<"q"> + ref<Head>) + assign<&ast::Node::name>(lit<"z">)) |
-            tight(lit<"q"> + lit<"x"> + implied(lit<";">, &lit<"y">) + lit<"y"> +
-                  assign<&ast::Node::name>(lit<"!">)))> {};
+            tight(lit<"q"> + lit<"x"> + implied(lit<";">, &lit<"y">) +
+                  lit<"y"> + assign<&ast::Node::name>(lit<"!">)))> {};
   // The spaced pair written before two tight readings: one that takes `y`
   // blocks the `;`.
   struct Twin : rule<lit<"x">> {};
@@ -335,31 +334,35 @@ struct TightOrImplied : cursiv::GrammarSpec {
   struct Twins
       : rule<create<ast::Node>(
             spacedPair | tight(assign<&ast::Node::name>(ref<Twin>) + lit<"y">) |
-            (tight(ref<Other> + lit<"y">) + assign<&ast::Node::name>(lit<"?">)))> {};
-  // Two implied tokens beside the tight pair: the text after `y` tells them apart.
-  struct Implieds
-      : rule<create<ast::Node>(tightPair | spacedPair |
-                               (lit<"x"> + implied(lit<",">, &lit<"y">) + lit<"y"> +
-                                assign<&ast::Node::name>(lit<"!">)))> {};
+            (tight(ref<Other> + lit<"y">) +
+             assign<&ast::Node::name>(lit<"?">)))> {};
+  // Two implied tokens beside the tight pair: the text after `y` tells them
+  // apart.
+  struct Implieds : rule<create<ast::Node>(
+                        tightPair | spacedPair |
+                        (lit<"x"> + implied(lit<",">, &lit<"y">) + lit<"y"> +
+                         assign<&ast::Node::name>(lit<"!">)))> {};
   // Blanks inside the pair, and a `;` implied at a line end.
   struct HWS : terminal<some(cr<" \t">)> {};
-  struct Lines
-      : rule<create<ast::Node>(
-            skip(ignore<HWS>, hide<>, assign<&ast::Node::name>(lit<"x">) + lit<"y">) |
-            (lit<"x"> + implied(lit<";">, gap::line) + assign<&ast::Node::name>(lit<"y">)))> {};
+  struct Lines : rule<create<ast::Node>(
+                     skip(ignore<HWS>, hide<>,
+                          assign<&ast::Node::name>(lit<"x">) + lit<"y">) |
+                     (lit<"x"> + implied(lit<";">, gap::line) +
+                      assign<&ast::Node::name>(lit<"y">)))> {};
   using entry = Root;
   using ignored = WS;
 };
 
 // Blanks that read on: a line splice inside the run, whose first byte is also a
-// token of its own, and a continuation that begins as a run and ends in a word's
-// first byte. `Forked` asks across such a gap before it reduces.
+// token of its own, and a continuation that begins as a run and ends in a
+// word's first byte. `Forked` asks across such a gap before it reduces.
 struct Spliced : cursiv::GrammarSpec {
   struct WS : terminal<some(s | (lit<"\\"> + lit<"\n">))> {};
   struct MORE : terminal<some(cr<R"( \t)">) + lit<"_"> + lit<"\n">> {};
   struct ID : terminal<some(cr<"a-z_">)> {};
-  struct Item : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) |
-                                       lit<"\\">)> {};
+  struct Item
+      : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) | lit<"\\">)> {
+  };
   struct Root
       : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Item>)))> {};
   struct One : rule<ref<ID>> {};
@@ -375,8 +378,9 @@ struct Spliced : cursiv::GrammarSpec {
 struct Doubled : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z"> | lit<"\xef\xbb\xbf">)> {};
-  struct Item : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) +
-                                       lit<";">)> {};
+  struct Item
+      : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) + lit<";">)> {
+  };
   struct Root
       : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Item>)))> {};
   using entry = Root;
@@ -391,11 +395,11 @@ struct Both : cursiv::GrammarSpec {
   struct WON : terminal<cr<"\n">> {};
   struct NL : terminal<cr<"\n">> {};
   struct ID : terminal<some(cr<"a-z">)> {};
-  struct Lines : rule<create<ast::Node>(
-                     assign<&ast::Node::name>(ref<ID>) + ref<ID>)> {};
-  struct Taken : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) +
-                                        ((ref<WON> + lit<"?">) |
-                                         (ref<NL> + lit<"!">)))> {};
+  struct Lines
+      : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) + ref<ID>)> {};
+  struct Taken : rule<create<ast::Node>(
+                     assign<&ast::Node::name>(ref<ID>) +
+                     ((ref<WON> + lit<"?">) | (ref<NL> + lit<"!">)))> {};
   using entry = Taken;
   using ignored = list<WS>;
 };
@@ -405,7 +409,8 @@ struct Both : cursiv::GrammarSpec {
 struct Noted : cursiv::GrammarSpec {
   struct WS : terminal<some(s | lit<"''">)> {};
   struct NOTE : terminal<lit<"#"> + many(cr<"a-z">)> {};
-  struct TALLY : terminal<(lit<"%"> + many(d)) | (lit<"@"> + many(cr<"é𐐀">))> {};
+  struct TALLY : terminal<(lit<"%"> + many(d)) | (lit<"@"> + many(cr<"é𐐀">))> {
+  };
   struct LATER : terminal<lit<" "> + kw<"later">> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Item : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) |
@@ -416,15 +421,16 @@ struct Noted : cursiv::GrammarSpec {
   using ignored = list<WS, NOTE, TALLY, LATER>;
 };
 
-// A line of blanks is a trivia, where a line end alone is a token: a word typed in
-// those blanks leaves them plain, whatever a line end would make of them.
+// A line of blanks is a trivia, where a line end alone is a token: a word typed
+// in those blanks leaves them plain, whatever a line end would make of them.
 struct Lined : cursiv::GrammarSpec {
   struct WS : terminal<some(lit<" ">)> {};
   struct BLANKS : terminal<some(lit<" ">) + lit<"\n">> {};
   struct END : terminal<lit<"\n">> {};
   struct ID : terminal<some(cr<"a-z">)> {};
-  struct Item : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) +
-                                       ref<END>)> {};
+  struct Item
+      : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) + ref<END>)> {
+  };
   struct Root
       : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Item>)))> {};
   using entry = Root;
@@ -438,9 +444,9 @@ struct Paired : cursiv::GrammarSpec {
   struct HWS : terminal<some(cr<" \t">)> {};
   struct REMARK : terminal<lit<"/*"> + many(cr<"^*">) + lit<"*/">> {};
   struct ID : terminal<some(cr<"a-z">)> {};
-  struct Item : rule<create<ast::Node>(skip(
-                    ignore<HWS>, hide<REMARK>,
-                    assign<&ast::Node::name>(ref<ID>) + lit<"="> + ref<ID>))> {};
+  struct Item : rule<create<ast::Node>(skip(ignore<HWS>, hide<REMARK>,
+                                            assign<&ast::Node::name>(ref<ID>) +
+                                                lit<"="> + ref<ID>))> {};
   struct Root
       : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Item>)))> {};
   using entry = Root;
@@ -450,17 +456,17 @@ struct Paired : cursiv::GrammarSpec {
 
 struct Suite : cursiv::GrammarSpec {
   struct Entry
-      : rule<(lit<"both:"> + skip(ignore<Both::WS>, hide<>,
-                                  ref<Both::Taken> + eof)) |
+      : rule<(lit<"both:"> +
+              skip(ignore<Both::WS>, hide<>, ref<Both::Taken> + eof)) |
              (lit<"bothlines:"> + skip(ignore<Both::WS, Both::NL>, hide<>,
                                        ref<Both::Lines> + eof)) |
-             (lit<"doubled:"> + skip(ignore<Doubled::WS>, hide<>,
-                                     ref<Doubled::Root> + eof)) |
+             (lit<"doubled:"> +
+              skip(ignore<Doubled::WS>, hide<>, ref<Doubled::Root> + eof)) |
              (lit<"spliced:"> + skip(ignore<Spliced::WS, Spliced::MORE>, hide<>,
                                      ref<Spliced::Root> + eof)) |
-             (lit<"noted:"> + skip(ignore<Noted::WS, Noted::NOTE, Noted::TALLY,
-                                          Noted::LATER>,
-                                   hide<>, ref<Noted::Root> + eof)) |
+             (lit<"noted:"> +
+              skip(ignore<Noted::WS, Noted::NOTE, Noted::TALLY, Noted::LATER>,
+                   hide<>, ref<Noted::Root> + eof)) |
              (section<Noted>(lit<"inside:">, lit<"!">) + eof) |
              (lit<"lined:"> + skip(ignore<Lined::WS, Lined::BLANKS>, hide<>,
                                    ref<Lined::Root> + eof)) |
@@ -472,15 +478,15 @@ struct Suite : cursiv::GrammarSpec {
                                   ref<Tied::Root> + eof)) |
              (lit<"ranked:"> + skip(ignore<Ranked::WS>, hide<Ranked::NOTE>,
                                     ref<Ranked::Root> + eof)) |
-             (lit<"ending:"> + skip(ignore<Ending::WS>, hide<>,
-                                    ref<Ending::Root> + eof)) |
+             (lit<"ending:"> +
+              skip(ignore<Ending::WS>, hide<>, ref<Ending::Root> + eof)) |
              (lit<"nullabletrivia:"> + skip(ignore<>, hide<NullableTrivia::WS>,
                                             ref<NullableTrivia::Root> + eof)) |
              (lit<"bracketed:"> + skip(ignore<Bracketed::WS>,
                                        hide<Bracketed::NOTE>,
                                        ref<Bracketed::Root> + eof)) |
-             (lit<"refusing:"> + skip(ignore<Refusing::WS>, hide<>,
-                                      ref<Refusing::Root> + eof)) |
+             (lit<"refusing:"> +
+              skip(ignore<Refusing::WS>, hide<>, ref<Refusing::Root> + eof)) |
              (lit<"implied:"> + skip(ignore<timpliedtag::Spelled::WS>, hide<>,
                                      ref<timpliedtag::Suite::Root> + eof)) |
              skip(ignore<tregion::Base::WS>, hide<>,

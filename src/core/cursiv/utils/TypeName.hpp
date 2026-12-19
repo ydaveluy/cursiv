@@ -277,11 +277,13 @@ constexpr std::string_view probed_name() {
 template <class M, int... I>
 constexpr bool find_enumerator(std::string_view text, M& out,
                                std::integer_sequence<int, I...>,
-                               bool (*same)(std::string_view, std::string_view) = nullptr) {
+                               bool (*same)(std::string_view,
+                                            std::string_view) = nullptr) {
   bool found = false;
   bool twice = false;
   const auto take = [&](int value, std::string_view name) {
-    if (name.empty() || !(same == nullptr ? name == text : same(name, text))) return;
+    if (name.empty() || !(same == nullptr ? name == text : same(name, text)))
+      return;
     twice = twice || (found && static_cast<M>(value) != out);
     out = static_cast<M>(value);
     found = true;

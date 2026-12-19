@@ -186,9 +186,8 @@ void RecipeValidator::checkNoDuplicateUse(
 void register_validation_checks(RecipeCoreServices& services) {
   using V = RecipeValidator;
   services.validator = std::make_unique<const V>(services);
-  services.validationRegistry->registerChecks(
-      {cursiv::ValidationRegistry::makeValidationCheck<&V::checkNoDuplicateUse>(
-          *services.validator)});
+  services.validationRegistry->registerChecks<&V::checkNoDuplicateUse>(
+      *services.validator);
 }
 
 }  // namespace recipe

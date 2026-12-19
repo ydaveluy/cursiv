@@ -84,7 +84,8 @@ framework, the module generated from your grammar, or nothing.
 | Service | Purpose | Default |
 |---|---|---|
 | `languageMetaData` | Give the language ID, file extensions and exact file names | Generated |
-| `parser` | Parse a document's text | Generated |
+| `parser` | Parse a text into its CST and AST | Generated |
+| `sourceTranslator` | Rewrite a document's text before it is parsed, see [Translate the text before parsing](#translate-the-text-before-parsing) | None |
 | `astReflection` | Describe the AST types | Generated |
 | `grammarSource` | Give the grammar's text to tools such as MCP | Generated |
 | `nameProvider` | Give the name of an AST node | Framework |
@@ -93,7 +94,7 @@ framework, the module generated from your grammar, or nothing.
 | `linker` | Resolve references | Framework |
 | `references` | Find the references to a declaration | Framework |
 | `astNodeLocator` | Give a node's path in its document, and the node at a path | Framework |
-| `astNodeDescriptionProvider` | Describe an exported node for the index | Framework |
+| `astNodeDescriptionProvider` | Describe a named node for scopes and the index | Framework |
 | `referenceDescriptionProvider` | Describe a reference for the index | Framework |
 | `documentationProvider` | Give the documentation shown by hover and completion | Framework |
 | `commentProvider` | Find the comment written above a node, by default in a hidden terminal named `ML_COMMENT` | Framework |
@@ -160,11 +161,27 @@ A request sees edits sent before it. A provider that uses diagnostics needs
 | `documentLinkProvider` | Document links | `Parsed` | None |
 | `codeLensProvider` | Code lenses | `IndexedReferences` | None |
 
+### Resolve code actions and code lenses on demand
+
+An editor asks for code actions each time the caret moves, and for the code
+lenses of the whole document. When an action's edit or a lens's command is
+costly, leave it out and compute it only when the user picks the action or
+the editor shows the lens:
+
+| Provider | Override | Fills in |
+|---|---|---|
+| `CodeActionProvider` | `resolvesCodeActions()` returns true, and `resolveCodeAction` | The `edit` of an action returned without one |
+| `CodeLensProvider` | `resolvesCodeLenses()` returns true, and `resolveCodeLens` | The `command` of a lens returned without one |
+
+The resolve method gets the same document and the item's own `data`. If the
+document changed in between, the item comes back unresolved. A client that
+cannot resolve the item gets it filled in with the first answer.
+
 ## Customize references
 
 Find references, document highlight, rename and the MCP tools ask the
 `references` service about every declaration under the caret at once, with
-`findReferences(targets, options)`. For one declaration, pass a span of one.
+`findReferences(targets, options, token)`. For one declaration, pass a span of one.
 Each place comes once, in document order. Derive from `DefaultReferences` and
 override:
 
@@ -175,10 +192,20 @@ override:
 | `getSelfNodes` | The group a declaration stands for: by default, all the targets of a `multi_reference<T>` that names it |
 | `getSelfReferences` | Where the declarations of that group are written |
 
-With `includeDeclaration`, the default `findReferences` draws each group's
-declarations once per call, so `getSelfNodes` and `getSelfReferences` must
-answer alike for every member of a group. An override of `findReferences` that
-adds places keeps the document order and gives each place once.
+With `includeDeclaration`, the default `findReferences` asks once per group.
+`getSelfNodes` and `getSelfReferences` must agree for all its members.
+Several members can contribute the same site. `findReferences` keeps the
+first row for each site and returns the rows in document order. Overrides
+must do the same.
+
+## Customize rename
+
+`DefaultRenameProvider` writes the new name at the declaration and at every
+reference, then reads each edited document back and refuses the rename when an
+edit no longer reads as the name it replaces. To write another text at some
+places, such as a qualified name, override `renameSites`: call the default and
+add a site with its own text. Of two sites over the same span, the later one is
+written.
 
 ## Customize completion
 
@@ -331,28 +358,38 @@ To follow workspace folders, derive from `DefaultLanguageServer`, override
 
 Some languages rewrite their text before reading tokens: Java decodes
 `\u0061` escapes, C joins a line ending in a backslash to the next. Write a
-translator and wrap the parser with it:
+translator and install it as the language's `sourceTranslator`:
 
 ```cpp title="core/CoreModule.cpp"
 // A backslash before a line break joins the two lines.
-void join_lines(std::string_view source, cursiv::SourceTranslation& out) {
-  for (auto at = source.find("\\\n"); at != std::string_view::npos;
-       at = source.find("\\\n", at + 2))
-    out.replace(at, at + 2, "");
-}
+class LineSpliceTranslator final : public cursiv::SourceTranslator {
+ public:
+  void translate(std::string_view /*uri*/, std::string_view source,
+                 cursiv::SourceTranslation& out,
+                 const cursiv::CancellationToken& /*cancelToken*/)
+      const override {
+    for (auto at = source.find("\\\n"); at != std::string_view::npos;
+         at = source.find("\\\n", at + 2))
+      out.replace(at, at + 2, "");
+  }
+};
 
 void install_core_module(MyLangCoreServices& services) {
   mylang::generated::MyLang::installGeneratedModule(services);
-  services.parser =
-      cursiv::translatingParser(std::move(services.parser), join_lines);
+  services.sourceTranslator = std::make_unique<LineSpliceTranslator>();
 }
 ```
 
 Call `replace(begin, end, spelling)` in source order, without overlaps; the
 text between calls is kept. `out.error(begin, end, message)` reports a
 malformed piece. A document the translator leaves untouched is parsed as it
-is. Put all the rewrites in one translator: `translatingParser` throws
-`std::invalid_argument` for a parser that already translates.
+is. `uri` names the document being read. A translator that depends on
+settings or on other files takes the services in its constructor. It runs on
+several documents at once.
+
+Documents are read through the translator. `parser->parse(text)` reads the
+text as it is, and `parseDocumentText(services, uri, text, token)` reads it as
+the document at `uri`.
 
 The parser reads the translated text, so AST values hold the decoded text
 (`f\u006fo` gives `foo`). Positions in the syntax tree, diagnostics,
@@ -394,27 +431,75 @@ through these states, in order:
 | `IndexedReferences` | Reference information for navigation and dependency tracking |
 | `Validated` | Diagnostics for the validation categories selected for this build |
 
-With validation disabled, a successful build ends at `IndexedReferences`.
-If a language service throws, the document keeps its last completed state and
-reports a `language-service-error` diagnostic. Documents that can finish continue
-through the build. A wait for a later state of the failed document returns
-`WaitOutcome::BuildFailed`. An explicit build retries the failed service. Editing
-the document replaces its tree, preserves its identity, and rebuilds its
-dependants. Cancellation and failures in shared workspace infrastructure propagate
-to the caller.
+Editing a document preserves its identity and replaces its tree. The builder
+returns dependants to `ComputedScopes` before dropping the old tree. A targeted
+`build` resumes these links once every document outside the build has reached
+`IndexedContent` or failed.
 
-To customize scopes, override `collectExportedSymbols` (symbols other
-documents can see) and `collectLocalSymbols` (symbols visible inside the
-document) in a custom `scopeComputation`. They run when the document is parsed,
-not when a document it depends on changes, so read only the document itself and
-do not resolve references: the scopes of other documents may not be ready yet.
-The default `scopeProvider` then looks for a reference's candidates from the
-nearest enclosing container outward, then in the global index. The linker and
-completion both use these candidates. A custom provider returns descriptions
-of the nodes of the current build: one without a `node` resolves nothing.
-A reference with none is reported with the message of the linker's
-`createLinkingError`, which gets the reference and how it failed: override it
-to reword the message, as in [Reword the framework's errors](../recipes/validation.md#reword-the-frameworks-errors).
+Override `IndexManager::affectedDocuments` to add source IDs to the default
+set of dependants. The index tracks both resolved targets and names looked
+up in global scope, including names with no match. Override `remove` to
+release data that survives a reset on deletion.
+
+On update, `IndexManager::collectUnresolved(changed, sources)` selects which
+other sources to retry. The builder supplies unindexed documents with broken
+links. The default index adds indexed documents with broken links. An override
+can adjust this set without affecting the dependants of changed targets.
+
+A custom builder checks the validation request of every document on update.
+Override `validationIsLanguageWide()` to return true only if language options
+and registered categories fully determine the request. The builder can then
+skip unchanged documents that already satisfy it.
+
+A targeted build applies its options to the named documents. Relinking
+resumes interrupted requests. The next update checks the current categories.
+
+With validation disabled, a successful build ends at `IndexedReferences`.
+If a language service throws, the document stays at its last completed state
+with a `language-service-error` diagnostic. Other documents continue. A wait
+for a later state of the failed document returns `WaitOutcome::BuildFailed`.
+An explicit build retries the failed service. Cancellation and shared workspace
+failures propagate to the caller.
+
+Override `collectExportedSymbols` to choose the exports of a document.
+`addLocalSymbol(node, document, symbols)` chooses the local declarations: it
+runs for every node, and `symbols.add(container, description)` makes a
+declaration visible in one container. Keep a computed name alive with
+`symbols.keepText`. In a large document several nodes run at once, so the
+hook reads the document and writes only to `symbols`. To walk the tree
+yourself, override `collectLocalSymbols`, fill a `LocalSymbols::Builder` and
+return `symbols.build()`. Read only that document's tree and leave references
+unresolved until the other scopes are ready.
+
+`astNodeDescriptionProvider->createDescription(node, {}, &document)` asks
+`nameProvider` for the name. An unnamed node gives `std::nullopt`. Supply
+a nonempty name to publish an alias or a qualified name.
+
+`DefaultScopeProvider` searches enclosing containers from the inside out,
+then the global scope. Override `isVisible` to filter type-compatible
+candidates for linking and completion. Override `visitGlobalScope` to
+change the source of global entries. An empty `query.name` requests all
+entries. Delegate each indexed spelling to the base implementation so a
+change to that name also updates references using an alias.
+
+`context.propertyName()` returns the declared property name or an empty
+view, just as on `NextFeature`. `context.getDocument()` finds the site's
+document even when only the container is available.
+
+In a custom provider, read `auto filter = context.filter()` once per lookup.
+It lists the property's target types in declaration order or the single
+type requested at a narrowed site. Check `filter.accepts(entry.type)` for
+local entries and in the visitor passed to `index.visitByName(query, visitor)`.
+Use `index.findByName(query)` when the first matching name suffices.
+
+Reuse one `NameQuery{name, caseSensitive}` across `LocalSymbols::firstNamed`,
+`LocalSymbols::visitNamed` and the index. Keep the name text alive for the
+lookup. `firstNamed` returns the first entry its predicate accepts. Visitors
+return `false` to stop. Return descriptions with a `node` from the current build.
+
+`createLinkingError` receives the site and a `LinkingErrorKind` value
+(`NotFound`, `Cycle` or `Thrown`).
+Override it to [reword the diagnostic](../recipes/validation.md#reword-the-frameworks-errors).
 
 ## Advanced: add a service
 

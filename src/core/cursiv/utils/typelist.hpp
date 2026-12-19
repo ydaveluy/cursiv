@@ -143,7 +143,8 @@ struct dedupe_pack {
   // Where `T` first occurs in the pack: an alias, which no compiler names
   // as a symbol.
   template <class T>
-  using first = std::integral_constant<std::size_t, first_marked({__is_same(T, Ts)...})>;
+  using first =
+      std::integral_constant<std::size_t, first_marked({__is_same(T, Ts)...})>;
   static constexpr Kept kept = [] {
     Kept k;
     if constexpr (n != 0) {

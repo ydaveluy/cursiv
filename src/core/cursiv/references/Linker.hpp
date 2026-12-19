@@ -16,14 +16,6 @@ namespace cursiv {
 
 struct Document;
 
-// How a reference failed, as its diagnostic tells it.
-enum class LinkingFailure : std::uint8_t {
-  NotFound,
-  Cycle,
-  // The lookup itself failed: a provider threw.
-  Threw,
-};
-
 class Linker {
  public:
   virtual ~Linker() noexcept = default;
@@ -31,7 +23,7 @@ class Linker {
   // Resolves every reference of the document, checking cancellation inside the
   // loop.
   virtual void link(Document& document,
-                    const CancellationToken& cancelToken = kNoCancel) const = 0;
+                    const CancellationToken& cancelToken) const = 0;
 
   // Clears every resolution, errors included, of a tree that stays: a tree
   // that is dropped takes its resolutions with it.
@@ -47,12 +39,11 @@ class Linker {
   [[nodiscard]] virtual std::vector<const AstNodeDescription*> getCandidates(
       const ReferenceInfo& reference) const = 0;
 
-  // The error for a failed reference: `why` says how it failed,
-  // `targetDescription` what the name did reach, when the caller has one.
-  // Every message comes from here: override it for a custom one.
+  // Override to customize linking diagnostics. When available,
+  // `targetDescription` describes the candidate the lookup reached.
   [[nodiscard]] virtual LinkingError createLinkingError(
       const ReferenceInfo& reference,
-      LinkingFailure why = LinkingFailure::NotFound,
+      LinkingErrorKind why = LinkingErrorKind::NotFound,
       const AstNodeDescription* targetDescription = nullptr) const = 0;
 };
 

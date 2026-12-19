@@ -65,12 +65,12 @@ class McpServer {
   // Handles a message after registration. A transport sharing this server
   // between clients can supply the version of this request.
   [[nodiscard]] std::optional<lsp::json::Value> handle(
-      lsp::json::Value message, const CancellationToken& = {},
+      lsp::json::Value message, const CancellationToken&,
       std::string_view transportVersion = {}) const;
   // `handle` over serialized text; a parse failure answers as JSON-RPC
   // requires.
   [[nodiscard]] std::optional<std::string> handleText(
-      std::string_view text, const CancellationToken& = {}) const;
+      std::string_view text, const CancellationToken&) const;
 
   // Serves newline-delimited JSON until EOF, draining accepted requests.
   // Returns false when a response could not be written.

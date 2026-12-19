@@ -26,18 +26,18 @@ struct Doc : cursiv::Extends<cursiv::AstNode> {
 namespace dot {
 struct G : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
-  struct ID : terminal<(uc::XID_Start | cr<"_">) + many(uc::XID_Continue)> {};
+  struct ID : terminal<(uc::XID_Start | cr<"_">)+many(uc::XID_Continue)> {};
   struct NUM
-      : terminal<some(cr<"0-9">) +
-                 option(lit<".", !(cr<"."> | uc::XID_Start)> |
-                        (lit<"."> + some(cr<"0-9">)))> {};
+      : terminal<some(cr<"0-9">) + option(lit<".", !(cr<"."> | uc::XID_Start)> |
+                                          (lit<"."> + some(cr<"0-9">)))> {};
   struct DOT : terminal<lit<".">> {};
   struct DOTS : terminal<lit<"..">> {};
   struct HASH : terminal<(lit<"#"> + !uc::XID_Start) | lit<"#_">> {};
   struct Item : rule<create<ast::Item> +
                      assign<&ast::Item::name>(ref<ID> | ref<NUM> | ref<DOT> |
                                               ref<DOTS> | ref<HASH>)> {};
-  struct Doc : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
+  struct Doc
+      : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
   using entry = Doc;
   using ignored = WS;
 };
@@ -56,7 +56,8 @@ struct G : cursiv::GrammarSpec {
                      (flag<&ast::Item::cond>(ref<LOW>) |
                       flag<&ast::Item::where>(ref<UP>) |
                       assign<&ast::Item::name>(ref<BIG> | ref<ACUTE>))> {};
-  struct Doc : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
+  struct Doc
+      : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
   using entry = Doc;
   using ignored = WS;
 };
@@ -68,7 +69,8 @@ namespace inside {
 struct G : cursiv::GrammarSpec {
   struct T : terminal<kw<"if"> + lit<"¬">> {};
   struct Item : rule<create<ast::Item> + assign<&ast::Item::name>(ref<T>)> {};
-  struct Doc : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
+  struct Doc
+      : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
 };
 }  // namespace inside
 // A keyword's boundary joined by a class of bytes: the union keeps the
@@ -77,9 +79,11 @@ namespace trailing {
 struct G : cursiv::GrammarSpec {
   struct T : terminal<kw<"if"> + !cr<"!">> {};
   struct SYM : terminal<some(~(uc::L | uc::Zs | uc::Cc))> {};
-  struct Item : rule<create<ast::Item> +
-                     assign<&ast::Item::name>(ref<T> | ref<SYM>)> {};
-  struct Doc : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
+  struct Item
+      : rule<create<ast::Item> + assign<&ast::Item::name>(ref<T> | ref<SYM>)> {
+  };
+  struct Doc
+      : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
 };
 }  // namespace trailing
 // Two reservations of one word, a boundary of code points and a guard of one
@@ -93,7 +97,8 @@ struct G : cursiv::GrammarSpec {
                      !(kw<"if"> |
                        lit<"if", !cr<"é">>)+assign<&ast::Item::name>(ref<ID>) +
                      lit<"é">> {};
-  struct Doc : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
+  struct Doc
+      : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
   using entry = Doc;
   using ignored = WS;
   static constexpr auto word_boundary = uc::XID_Continue | cr<"$">;
@@ -112,7 +117,8 @@ struct G : cursiv::GrammarSpec {
   struct Item : rule<create<ast::Item> +
                      (assign<&ast::Item::name>(ref<P> | ref<ID> | ref<SYM>) |
                       flag<&ast::Item::cond>(ref<K>))> {};
-  struct Doc : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
+  struct Doc
+      : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
 };
 }  // namespace rawlead
 
@@ -121,9 +127,10 @@ namespace escape {
 struct G : cursiv::GrammarSpec {
   struct B : terminal<lit<"b:"> + some(cr<R"(\x41-\x43)">)> {};
   struct U : terminal<lit<"u:"> + some(cr<R"(\x41-\x43é)">)> {};
-  struct Item : rule<create<ast::Item> +
-                     assign<&ast::Item::name>(ref<B> | ref<U>)> {};
-  struct Doc : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
+  struct Item
+      : rule<create<ast::Item> + assign<&ast::Item::name>(ref<B> | ref<U>)> {};
+  struct Doc
+      : rule<create<ast::Doc> + many(append<&ast::Doc::items>(ref<Item>))> {};
 };
 }  // namespace escape
 

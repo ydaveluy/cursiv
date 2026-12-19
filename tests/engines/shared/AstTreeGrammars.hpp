@@ -1,11 +1,12 @@
 #pragma once
 
-#include "cursiv/grammar/GrammarSpec.hpp"
-#include "cursiv/syntax-tree/AstNode.hpp"
-#include "AstMaterialiseGrammars.hpp"
-#include "DirectiveSequenceGrammar.hpp"
 #include <cstdint>
 #include <string_view>
+
+#include "AstMaterialiseGrammars.hpp"
+#include "DirectiveSequenceGrammar.hpp"
+#include "cursiv/grammar/GrammarSpec.hpp"
+#include "cursiv/syntax-tree/AstNode.hpp"
 // The tree grammar.md states: the node a rule returns, the
 // operand of a directive building its value apart, an adopted node taking the
 // writes made before it.
@@ -129,7 +130,8 @@ struct Indexed : Base {
 };
 
 struct UnorderedPostfix : Base {
-  static constexpr auto wrap = nest<&ast::Postfix::child>(lit<"!">.doc<"Wraps the preceding expression.">());
+  static constexpr auto wrap = nest<&ast::Postfix::child>(
+      lit<"!">.doc<"Wraps the preceding expression.">());
   static constexpr auto mark = flag<&ast::Postfix::marked>(lit<"?">);
   struct Root : rule<create<ast::Postfix>(lit<"x">) +
                      tight(unordered(wrap, option(mark)))> {};
@@ -137,11 +139,13 @@ struct UnorderedPostfix : Base {
                      unordered(nest<&ast::Postfix::child>(
                                    flag<&ast::Postfix::marked>(lit<"!">)),
                                wrap)> {};
-  struct ShortFirst : rule<create<ast::Postfix>(lit<"x">) +
-                           unordered(option(nest<&ast::Postfix::child>(
-                                         flag<&ast::Postfix::marked>(lit<"!">))),
-                                     option(nest<&ast::Postfix::child>(lit<"!"> + lit<"!">))) +
-                           option(lit<"!">)> {};
+  struct ShortFirst
+      : rule<create<ast::Postfix>(lit<"x">) +
+             unordered(
+                 option(nest<&ast::Postfix::child>(
+                     flag<&ast::Postfix::marked>(lit<"!">))),
+                 option(nest<&ast::Postfix::child>(lit<"!"> + lit<"!">))) +
+             option(lit<"!">)> {};
 };
 
 struct Apart : Base {
@@ -176,19 +180,25 @@ struct Adopted : Base {
 
 // The rule closes `Decl`; the `Var` it adopts takes a member of its own.
 struct Subclassed : Base {
-  struct VarRule : rule<create<ast::Var>(kw<"var"> + assign<&ast::Decl::name>(ref<ID>))> {};
-  struct FnRule : rule<create<ast::Fn>(kw<"fn"> + assign<&ast::Decl::name>(ref<ID>))> {};
-  struct Root : rule<(ref<VarRule> + lit<"="> + assign<&ast::Var::value>(ref<NUM>)) |
-                     ref<FnRule>> {};
+  struct VarRule
+      : rule<create<ast::Var>(kw<"var"> + assign<&ast::Decl::name>(ref<ID>))> {
+  };
+  struct FnRule
+      : rule<create<ast::Fn>(kw<"fn"> + assign<&ast::Decl::name>(ref<ID>))> {};
+  struct Root
+      : rule<(ref<VarRule> + lit<"="> + assign<&ast::Var::value>(ref<NUM>)) |
+             ref<FnRule>> {};
 };
 
 // The `Variable` a nest wraps takes the value written between its rule and
 // the nest.
 struct Wrapped : Base {
   struct VariableRule
-      : rule<create<ast::Variable>(kw<"let"> + assign<&ast::Variable::name>(ref<ID>))> {};
+      : rule<create<ast::Variable>(kw<"let"> +
+                                   assign<&ast::Variable::name>(ref<ID>))> {};
   struct Root
-      : rule<ref<VariableRule> + option(lit<"="> + assign<&ast::Variable::value>(ref<NUM>)) +
+      : rule<ref<VariableRule> +
+             option(lit<"="> + assign<&ast::Variable::value>(ref<NUM>)) +
              nest<&ast::Module::variables>(lit<";">)> {};
 };
 
@@ -271,7 +281,6 @@ struct Backward : Parts {
   using ignored = WS;
 };
 
-
 }  // namespace tmember
 
 namespace tcyclicadopt {
@@ -319,7 +328,8 @@ struct Grammar : cursiv::GrammarSpec {
   struct ParentContent
       : rule<create<Alternatives>(
                  append<&Alternatives::elements>(ref<Sequence>) +
-                 some(lit<"|"> + append<&Alternatives::elements>(ref<Sequence>))) |
+                 some(lit<"|"> +
+                      append<&Alternatives::elements>(ref<Sequence>))) |
              create<Group>(append<&Group::elements>(ref<Token>) +
                            some(append<&Group::elements>(ref<Token>))) |
              create<Counted>(assign<&Counted::element>(ref<Primary>) +
@@ -354,34 +364,33 @@ struct Base : cursiv::GrammarSpec {
 };
 
 struct Plain : Base {
-  struct Root
-      : rule<many(some(append<&ast::Groups::items>(ref<ItemRule>)))> {};
+  struct Root : rule<many(some(append<&ast::Groups::items>(ref<ItemRule>)))> {};
   using entry = Root;
 };
 
 struct InPlace : Base {
-  struct Root
-      : rule<many(append<&ast::Groups::groups>(create<ast::Group>(
-            some(append<&ast::Group::xs>(ref<ItemRule>)) +
-            option(lit<";">))))> {};
+  struct Root : rule<many(append<&ast::Groups::groups>(create<ast::Group>(
+                    some(append<&ast::Group::xs>(ref<ItemRule>)) +
+                    option(lit<";">))))> {};
   using entry = Root;
 };
 
 struct BehindRule : Base {
-  struct GroupRule : rule<create<ast::Group>(
-                         some(append<&ast::Group::xs>(ref<ItemRule>)) +
-                         option(lit<";">))> {};
+  struct GroupRule
+      : rule<create<ast::Group>(some(append<&ast::Group::xs>(ref<ItemRule>)) +
+                                option(lit<";">))> {};
   struct Root : rule<many(append<&ast::Groups::groups>(ref<GroupRule>))> {};
   using entry = Root;
 };
 
 struct Suite : Base {
   // Plain remains nullable; the tagged host tests the empty rule as well.
-  struct Root : rule<ref<Plain::Root> |
-                     (lit<"inplace:"> + ref<InPlace::Root>) |
+  struct Root : rule<ref<Plain::Root> | (lit<"inplace:"> + ref<InPlace::Root>) |
                      (lit<"behind:"> + ref<BehindRule::Root>) |
-                     (lit<"wrap:"> + ref<ItemRule> + nest<&ast::Groups::items>(
-                         some(append<&ast::Groups::items>(ref<ItemRule>))))> {};
+                     (lit<"wrap:"> + ref<ItemRule> +
+                      nest<&ast::Groups::items>(
+                          some(append<&ast::Groups::items>(ref<ItemRule>))))> {
+  };
   using entry = Root;
 };
 }  // namespace tnestedrun
@@ -389,25 +398,23 @@ struct Suite : Base {
 namespace ttree {
 
 struct Combined : Base {
-  struct Entry
-      : rule<ref<Suite::Root> |
-             (lit<"cyclic:"> +
-              skip(ignore<>, hide<>,
-                   ref<tcyclicadopt::Grammar::Expression> + eof)) |
-             (lit<"run:"> + ref<tnestedrun::Suite::Root>) |
-             (lit<"members:"> + ref<tmember::Forward::Root>) |
-             section<QuickStart>(lit<"quick:">, lit<"@END@">) |
-             (lit<"mat:"> + ref<tmaterialise::Combined::Entry>) |
-             (lit<"dir:"> + ref<tdirseq::Combined::Entry>)> {};
+  struct Entry : rule<ref<Suite::Root> |
+                      (lit<"cyclic:"> +
+                       skip(ignore<>, hide<>,
+                            ref<tcyclicadopt::Grammar::Expression> + eof)) |
+                      (lit<"run:"> + ref<tnestedrun::Suite::Root>) |
+                      (lit<"members:"> + ref<tmember::Forward::Root>) |
+                      section<QuickStart>(lit<"quick:">, lit<"@END@">) |
+                      (lit<"mat:"> + ref<tmaterialise::Combined::Entry>) |
+                      (lit<"dir:"> + ref<tdirseq::Combined::Entry>)> {};
   using entry = Entry;
 };
 // Only cyclic adoption needs forced auxiliary optionals. Keep that lowering
 // independent without regenerating the unrelated tree/directive families.
 struct Aux : Base {
-  struct Entry
-      : rule<lit<"cyclic:"> +
-             skip(ignore<>, hide<>,
-                  ref<tcyclicadopt::Grammar::Expression> + eof)> {};
+  struct Entry : rule<lit<"cyclic:"> +
+                      skip(ignore<>, hide<>,
+                           ref<tcyclicadopt::Grammar::Expression> + eof)> {};
   using entry = Entry;
 };
 

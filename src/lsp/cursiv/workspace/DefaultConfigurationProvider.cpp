@@ -191,9 +191,8 @@ void DefaultConfigurationProvider::pullConfiguration(
   // `this` outlives the answer: the provider is a slot of the shared container
   // and the container outlives the session that installed the client.
   _client->configuration(
-      std::move(request),
-      [this, names = std::move(names), revision,
-       generation](std::vector<lsp::LSPAny> values) {
+      std::move(request), [this, names = std::move(names), revision,
+                           generation](std::vector<lsp::LSPAny> values) {
         // Matched by position, clamped by length. The protocol answers one
         // value per item in the order asked; a client that answers short is
         // wrong, and reading past its array would be worse than believing it.
@@ -251,7 +250,8 @@ std::optional<lsp::LSPAny> DefaultConfigurationProvider::getConfiguration(
     std::string_view language, std::string_view configuration) const {
   const std::scoped_lock lock(_mutex);
   const auto it = _bySection.find(language);
-  if (it == _bySection.end() || !it->second.value.isObject()) return std::nullopt;
+  if (it == _bySection.end() || !it->second.value.isObject())
+    return std::nullopt;
   const lsp::LSPAny* value = it->second.value.object().find(configuration);
   if (value == nullptr) return std::nullopt;
   return *value;

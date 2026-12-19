@@ -42,10 +42,6 @@
 #include "conv/generated/G/Module.hpp"
 #include "conv/generated/G/Table.hpp"
 #include "core/syntax-tree/AstBuilderGrammars.hpp"
-#include "cursiv/engine/ast/Actions.hpp"
-#include "cursiv/engine/parser/Language.hpp"
-#include "cursiv/engine/parser/Parse.hpp"
-#include "cursiv/engine/parser/Repairer.hpp"
 #include "core/syntax-tree/ConvertGrammars.hpp"
 #include "core/syntax-tree/CstNodeGrammars.hpp"
 #include "core/syntax-tree/DualGrammar.hpp"
@@ -54,6 +50,10 @@
 #include "cstlex/generated/LexG/Module.hpp"
 #include "cstlex/generated/LexG/Table.hpp"
 #include "cursiv/Check.hpp"
+#include "cursiv/engine/ast/Actions.hpp"
+#include "cursiv/engine/parser/Language.hpp"
+#include "cursiv/engine/parser/Parse.hpp"
+#include "cursiv/engine/parser/Repairer.hpp"
 #include "cursiv/grammar/Conversion.hpp"
 #include "cursiv/grammar/ElementId.hpp"
 #include "cursiv/grammar/Grammar.hpp"
@@ -64,7 +64,6 @@
 #include "cursiv/ranges/DefaultSelectionRangeProvider.hpp"
 #include "cursiv/references/NameProvider.hpp"
 #include "cursiv/symbols/NamedNodes.hpp"
-#include "cursiv/syntax-tree/AstArena.hpp"
 #include "cursiv/syntax-tree/AstBuildError.hpp"
 #include "cursiv/syntax-tree/AstMetaData.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
@@ -125,18 +124,17 @@ inline constexpr const cursiv::AstTypeTag* kTag = &cursiv::kAstTypeTag<T>;
 std::uint16_t field_of(const cursiv::DefaultAstReflection& refl,
                        const cursiv::AstTypeTag* owner, std::string_view name) {
   const cursiv::detail::AstMetaData& m = refl.metaData();
-  const std::uint16_t at = refl.typeIndexOf(owner);
   for (std::uint16_t f = 0; f < m.fieldCount; ++f)
-    if (m.fields[f].owner == at && m.fields[f].name == name) return f;
+    if (m.fields[f].owner == owner && m.fields[f].name == name) return f;
   return cursiv::detail::kNoIndex;
 }
 
 // A member this grammar does not declare answers a neutral descriptor rather
 // than reading past the table.
-const cursiv::detail::FieldDesc& desc_of(
+const cursiv::PropertyMetaData& desc_of(
     const cursiv::DefaultAstReflection& refl, const cursiv::AstTypeTag* owner,
     std::string_view name) {
-  static constexpr cursiv::detail::FieldDesc kNone{};
+  static constexpr cursiv::PropertyMetaData kNone{};
   const std::uint16_t f = field_of(refl, owner, name);
   return f == cursiv::detail::kNoIndex ? kNone : refl.metaData().fields[f];
 }
@@ -145,10 +143,10 @@ const cursiv::detail::FieldDesc& desc_of(
 bool fields_are_coherent(const cursiv::DefaultAstReflection& refl) {
   const cursiv::detail::AstMetaData& m = refl.metaData();
   for (std::uint16_t f = 0; f < m.fieldCount; ++f) {
-    const cursiv::detail::FieldDesc& d = m.fields[f];
-    if (d.owner >= m.typeCount) return false;
-    for (std::uint16_t i = 0; i < d.target_count; ++i)
-      if (d.targets[i] >= m.typeCount) return false;
+    const cursiv::PropertyMetaData& d = m.fields[f];
+    if (refl.typeIndexOf(d.owner) == cursiv::kNoType) return false;
+    for (const auto* target : d.targets)
+      if (refl.typeIndexOf(target) == cursiv::kNoType) return false;
   }
   return true;
 }
@@ -159,8 +157,7 @@ bool folds_agree(const cursiv::DefaultAstReflection& refl) {
   const cursiv::detail::AstMetaData& m = refl.metaData();
   for (std::uint16_t b = 0; b < m.typeCount; ++b)
     for (std::uint16_t s = 0; s < m.typeCount; ++s) {
-      const std::span<const cursiv::AstTypeTag* const> listed(
-          m.subtypes[b].tags, m.subtypes[b].count);
+      const auto listed = m.subtypes[b];
       const bool in = std::ranges::find(listed, m.tag_of(s)) != listed.end();
       if (in != m.tag_of(s)->derivesFrom(m.tag_of(b))) return false;
     }
@@ -215,17 +212,17 @@ void the_tables_read_back() {
   // The two rules that write `name` share one entry: the action they name is
   // the same action, so the list holds it once.
   CHECK(std::count_if(m.fields, m.fields + m.fieldCount, [&](const auto& f) {
-    const auto* owner = r.typeTagOf(f.owner);
-    return owner == kTag<Base> || owner == kTag<Mid> || owner == kTag<Leaf> ||
-           owner == kTag<Holder>;
-  }) == 6);
+          const auto* owner = f.owner;
+          return owner == kTag<Base> || owner == kTag<Mid> ||
+                 owner == kTag<Leaf> || owner == kTag<Holder>;
+        }) == 6);
 
   // Decoded kinds and storages.
-  const cursiv::detail::FieldDesc& name = desc_of(r, kTag<Base>, "name");
-  const cursiv::detail::FieldDesc& items = desc_of(r, kTag<Holder>, "items");
-  const cursiv::detail::FieldDesc& level = desc_of(r, kTag<Holder>, "level");
-  const cursiv::detail::FieldDesc& tag = desc_of(r, kTag<Holder>, "tag");
-  const cursiv::detail::FieldDesc& target = desc_of(r, kTag<Holder>, "target");
+  const cursiv::PropertyMetaData& name = desc_of(r, kTag<Base>, "name");
+  const cursiv::PropertyMetaData& items = desc_of(r, kTag<Holder>, "items");
+  const cursiv::PropertyMetaData& level = desc_of(r, kTag<Holder>, "level");
+  const cursiv::PropertyMetaData& tag = desc_of(r, kTag<Holder>, "tag");
+  const cursiv::PropertyMetaData& target = desc_of(r, kTag<Holder>, "target");
   CHECK(name.content == FieldContent::value);
   CHECK(name.storage == FieldStorage::direct);
   CHECK(items.content == FieldContent::node);
@@ -239,19 +236,20 @@ void the_tables_read_back() {
   CHECK(target.name == "target");
 
   // A member records its target types and the class that declares it.
-  CHECK(items.target_count == 1 && items.targets[0] == r.typeIndexOf(kTag<Base>));
-  CHECK(items.owner == r.typeIndexOf(kTag<Holder>));
-  CHECK(target.target_count == 1 && target.targets[0] == r.typeIndexOf(kTag<Mid>));
+  CHECK(items.targets.size() == 1 && items.targets[0] == kTag<Base>);
+  CHECK(items.owner == kTag<Holder>);
+  CHECK(target.targets.size() == 1 && target.targets[0] == kTag<Mid>);
   // A value member points at nothing; its owner is a class the grammar never
   // builds and never points at, which is why owners are a type source of their
   // own.
-  CHECK(name.target_count == 0);
-  CHECK(name.owner == r.typeIndexOf(kTag<Base>));
+  CHECK(name.targets.empty());
+  CHECK(name.owner == kTag<Base>);
 
   // Built types and the pointee of a node member, each once.
   CHECK(std::count_if(m.types, m.types + m.typeCount, [](const auto* t) {
-    return t == kTag<Base> || t == kTag<Mid> || t == kTag<Leaf> || t == kTag<Holder>;
-  }) == 4);
+          return t == kTag<Base> || t == kTag<Mid> || t == kTag<Leaf> ||
+                 t == kTag<Holder>;
+        }) == 4);
   CHECK(r.typeIndexOf(kTag<Base>) != r.typeIndexOf(kTag<Mid>));
 
   // Self first: a type's own tag is rank 0 of its family, so the exact-type
@@ -263,29 +261,17 @@ void the_tables_read_back() {
   CHECK(folds_agree(r));
   CHECK(fields_are_coherent(r));
 
-  // Bounds-checked, like every other index-keyed query here.
-  CHECK(r.propertyName(m.fieldCount).empty());
-  CHECK(r.referenceOwner(m.fieldCount) == nullptr);
-  CHECK(r.referenceTargets(m.fieldCount).empty());
-  CHECK(r.referenceAccepts(m.fieldCount).empty());
-
-  // The admissible tags of a reference field -- the linker's entry point:
-  // `reference<Mid>` accepts a Mid and everything under it, {Mid, Leaf}.
-  const std::uint16_t targetAt = field_of(r, kTag<Holder>, "target");
-  const cursiv::AcceptSet admits = r.referenceAccepts(targetAt);
-  CHECK(cursiv::AstReflection::accepts(admits, r.typeIndexOf(kTag<Mid>)));
-  CHECK(cursiv::AstReflection::accepts(admits, r.typeIndexOf(kTag<Leaf>)));
-  CHECK(!cursiv::AstReflection::accepts(admits, r.typeIndexOf(kTag<Base>)));
-  CHECK(!cursiv::AstReflection::accepts(admits, r.typeIndexOf(kTag<Holder>)));
-  // A value field points at nothing.
-  CHECK(r.referenceTargets(field_of(r, kTag<Base>, "name")).empty());
-  // The field key is the table's index, and the identifier reads back.
-  CHECK(r.propertyName(targetAt) == "target");
-
-  // The keyed lookup a caller holding only a container and a name goes
-  // through -- the completion and MCP path into the same table.
-  CHECK(r.referenceIndexOf(kTag<Holder>, "target") == targetAt);
-  CHECK(r.referenceIndexOf(kTag<Holder>, "missing") == cursiv::kNoReference);
+  cursiv::ReferenceInfo site;
+  CHECK(site.filter().types.empty());
+  CHECK(r.referenceProperty(kTag<Base>, "name") == nullptr);
+  CHECK(r.referenceProperty(kTag<Holder>, "missing") == nullptr);
+  site.property = r.referenceProperty(kTag<Holder>, "target");
+  CHECK(site.property == &target);
+  const auto admits = site.filter();
+  CHECK(admits.accepts(kTag<Mid>));
+  CHECK(admits.accepts(kTag<Leaf>));
+  CHECK(!admits.accepts(kTag<Base>));
+  CHECK(!admits.accepts(kTag<Holder>));
 }
 
 }  // namespace hier
@@ -324,7 +310,8 @@ namespace climbs {
 using namespace tab::climbs;
 
 void two_climbs_over_one_class_keep_their_own_members() {
-  cursiv::ParseResult r = engine().parse("$twoclimbs 1+2 3@4");
+  cursiv::ParseResult r =
+      engine().parse("$twoclimbs 1+2 3@4", cursiv::kNoCancel);
   CHECK(r.accepted);
   auto* const h = r.valueAs<Holder2>();
   CHECK(r.error == cursiv::AstBuildError::None);
@@ -353,21 +340,22 @@ void the_nest_names_a_node_member() {
   CHECK(desc_of(r, kTag<Wrap>, "inner").content ==
         cursiv::detail::FieldContent::node);
   const auto& inner = desc_of(r, kTag<Wrap>, "inner");
-  CHECK(inner.target_count == 1 && inner.targets[0] == r.typeIndexOf(kTag<Node>));
+  CHECK(inner.targets.size() == 1 && inner.targets[0] == kTag<Node>);
 }
 
 // Adoption: `Root` names no type, its head is the node `Inner`'s region
 // built, and each `*` wraps what is current.
 void adopts_and_wraps() {
   {
-    cursiv::ParseResult r = engine().parse("$region abc");
+    cursiv::ParseResult r = engine().parse("$region abc", cursiv::kNoCancel);
     CHECK(r.accepted && static_cast<bool>(r));
     Node* const n = r.valueAs<Node>();
     CHECK(n != nullptr && n->name == "abc");
     CHECK(cursiv::ast_cast<Wrap>(n) == nullptr);
   }
   {
-    cursiv::ParseResult r = engine().parse("$region abc * *");
+    cursiv::ParseResult r =
+        engine().parse("$region abc * *", cursiv::kNoCancel);
     CHECK(r.accepted && static_cast<bool>(r));
     Node* const outer = r.valueAs<Node>();
     CHECK(outer != nullptr);
@@ -406,12 +394,15 @@ void an_enum_is_a_plain_value_member() {
 void an_alias_of_a_folded_word_converts_in_any_case() {
   for (const std::string_view word : {"priv", "PRIV", "Priv"}) {
     const std::string text = "$enum alias " + std::string(word);
-    const cursiv::ParseResult r = engine().parse(text);
+    const cursiv::ParseResult r = engine().parse(text, cursiv::kNoCancel);
     const auto* const d = r.valueAs<Decl>();
-    const bool ok = r.diagnostics.empty() && d != nullptr && d->vis == Vis::priv;
+    const bool ok =
+        r.diagnostics.empty() && d != nullptr && d->vis == Vis::priv;
     if (!ok)
-      std::printf("alias %.*s: %zu diagnostics%s\n", static_cast<int>(word.size()), word.data(),
-                  r.diagnostics.size(), d != nullptr && d->vis == Vis::priv ? "" : ", not priv");
+      std::printf("alias %.*s: %zu diagnostics%s\n",
+                  static_cast<int>(word.size()), word.data(),
+                  r.diagnostics.size(),
+                  d != nullptr && d->vis == Vis::priv ? "" : ", not priv");
     CHECK(ok);
   }
 }
@@ -440,7 +431,8 @@ using namespace tab::wiring;
 
 // Collapsing a rule must keep the creation its parent appends.
 void builds_doc() {
-  cursiv::ParseResult r = engine().parse("doc item a item b");
+  cursiv::ParseResult r =
+      engine().parse("doc item a item b", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   auto* doc = r.valueAs<Doc>();
   CHECK(doc && doc->items.size() == 2);
@@ -468,7 +460,9 @@ void builds_doc() {
   CHECK(!r.nodes().empty() && r.nodes().back() == doc);
 }
 
-struct CancelledWrites { using rows = cursiv::TypeList<std::type_identity<Doc>>; };
+struct CancelledWrites {
+  using rows = cursiv::TypeList<std::type_identity<Doc>>;
+};
 
 void a_large_reduction_stops_between_values() {
   using namespace cursiv;
@@ -480,29 +474,39 @@ void a_large_reduction_stops_between_values() {
   static constexpr auto visit = [] {
     if (++calls == 1) stop.request_stop();
   };
-  const AstRecord fill{[](AstBuilder& b, NodeId id, const CstNode& n, DeferredWrite) {
-    fill_class<CancelledWrites, 0>(b, b.out.createNode<Doc>(id), b.inside(id, n));
-  }, {}};
-  const AstRecord gather{[](AstBuilder& b, NodeId id, const CstNode&, DeferredWrite) {
-    std::span<const std::string_view> parts;
-    (void)b.parts(id, parts);
-  }, {}};
-  const AstRecord fold{[](AstBuilder& b, NodeId id, const CstNode&, DeferredWrite) {
-    visit();
-    (void)b.folds(id);
-    CHECK(false);
-  }, {}};
-  const AstWrite write = [](AstBuilder&, AstNode*, const Pending&) { visit(); return true; };
-  const AstText convert[] = {{[](AstBuilder&, NodeId, std::span<const std::string_view>, std::string_view& out) {
-    visit();
-    out = "x";
-    return true;
-  }}};
+  const AstRecord fill{
+      [](AstBuilder& b, NodeId id, const CstNode& n, DeferredWrite) {
+        fill_class<CancelledWrites, 0>(b, b.out.createNode<Doc>(id),
+                                       b.inside(id, n));
+      },
+      {}};
+  const AstRecord gather{
+      [](AstBuilder& b, NodeId id, const CstNode&, DeferredWrite) {
+        std::span<const std::string_view> parts;
+        (void)b.parts(id, parts);
+      },
+      {}};
+  const AstRecord fold{
+      [](AstBuilder& b, NodeId id, const CstNode&, DeferredWrite) {
+        visit();
+        (void)b.folds(id);
+        CHECK(false);
+      },
+      {}};
+  const AstWrite write = [](AstBuilder&, AstNode*, const Pending&) { visit(); };
+  const AstText convert[] = {
+      {[](AstBuilder&, NodeId, std::span<const std::string_view>,
+          std::string_view& out) {
+        visit();
+        out = "x";
+        return true;
+      }}};
   const AstText* block = convert;
   const DeferredWrite deferred{0, 0};
   const ElementFacts word{.fold = 1, .doc = {}};
   const std::uint16_t row = 0;
-  const GrammarFacts grammar{.elements = &word, .elementOf = &row, .elementCount = 1, .words = {}};
+  const GrammarFacts grammar{
+      .elements = &word, .elementOf = &row, .elementCount = 1, .words = {}};
   AstTables tables{};
   tables.grammar = &grammar;
   tables.meta = tab::generated::All::kAst.meta;
@@ -537,14 +541,15 @@ void structural_errors() {
   // A tree that never parsed: nothing to materialise.
   cursiv::Cst empty;
   cursiv::ParseResult none = cursiv::engine::AstBuilder::build(
-      tab::generated::All::kAst, std::move(empty));
+      tab::generated::All::kAst, std::move(empty), cursiv::kNoCancel);
   CHECK(!none && none.error == cursiv::AstBuildError::NoEntry);
   CHECK(none.value == nullptr);
 
   // Trailing garbage does not reject: the recovery reads past it and the
   // verdict lives in `recovered()` -- the AST is built anyway, since
   // completion works on broken documents.
-  cursiv::ParseResult tail = engine().parse("doc item a %%%");
+  cursiv::ParseResult tail =
+      engine().parse("doc item a %%%", cursiv::kNoCancel);
   CHECK(tail.cst().hasEntry() && tail.cst().accepted() &&
         tail.cst().recovered());
   auto* doc = tail.valueAs<Doc>();
@@ -569,8 +574,8 @@ void a_hand_built_entry_is_answered_not_trusted() {
       b.finish(5000000, true);
     }
     CHECK(!cst.hasEntry());
-    cursiv::ParseResult r =
-        cursiv::engine::AstBuilder::build(tables, std::move(cst));
+    cursiv::ParseResult r = cursiv::engine::AstBuilder::build(
+        tables, std::move(cst), cursiv::kNoCancel);
     CHECK(!r && r.error == cursiv::AstBuildError::NoEntry);
     CHECK(r.value == nullptr);
     CHECK(r.diagnostics.size() == 1 &&
@@ -588,8 +593,8 @@ void a_hand_built_entry_is_answered_not_trusted() {
       b.noteRepair(cursiv::DiagnosticKind::Deleted, cursiv::kNoElement, 0, 3);
       b.finish(cursiv::kNoNode, false);
     }
-    cursiv::ParseResult r =
-        cursiv::engine::AstBuilder::build(tables, std::move(cst));
+    cursiv::ParseResult r = cursiv::engine::AstBuilder::build(
+        tables, std::move(cst), cursiv::kNoCancel);
     CHECK(!r && r.error == cursiv::AstBuildError::NoEntry);
     CHECK(r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Deleted);
@@ -607,8 +612,8 @@ void a_hand_built_entry_is_answered_not_trusted() {
       b.finish(0, true);
     }
     CHECK(cst.hasEntry());
-    cursiv::ParseResult r =
-        cursiv::engine::AstBuilder::build(tables, std::move(cst));
+    cursiv::ParseResult r = cursiv::engine::AstBuilder::build(
+        tables, std::move(cst), cursiv::kNoCancel);
     CHECK(!r && r.error == cursiv::AstBuildError::MalformedCst);
     CHECK(r.value == nullptr);
   }
@@ -623,8 +628,8 @@ void a_hand_built_entry_is_answered_not_trusted() {
       b.finish(0, true);
     }
     CHECK(cst.hasEntry());
-    cursiv::ParseResult r =
-        cursiv::engine::AstBuilder::build(tables, std::move(cst));
+    cursiv::ParseResult r = cursiv::engine::AstBuilder::build(
+        tables, std::move(cst), cursiv::kNoCancel);
     CHECK(!r && r.error == cursiv::AstBuildError::MalformedCst);
     CHECK(r.value == nullptr);
   }
@@ -636,14 +641,14 @@ namespace vocab {
 
 using namespace tab::vocab;
 
-
 // The document that exercises every member form at once; the move tests
 // reuse it, because a result carrying references is what a move must keep
 // readable.
 cursiv::ParseResult parse_full() {
   cursiv::ParseResult r = engine().parse(
       "target aa target bb ! level 7 small 5 tag 42 see aa maybe bb "
-      "also aa also bb");
+      "also aa also bb",
+      cursiv::kNoCancel);
   CHECK(r.accepted);
   return r;
 }
@@ -684,13 +689,13 @@ void whole_vocabulary() {
   CHECK(desc_of(tables, kTag<Rec>, "also").storage ==
         cursiv::detail::FieldStorage::vector);
 
-  // The name is a view, the source node's ID kept beside it.
+  // The name is a view, the span of its source kept beside it.
+  const auto span = cursiv::detail::RefAccess::of(rec->one).span;
   CHECK(rec->one.refText == "aa" &&
-        r.cst().text(cursiv::detail::RefAccess::node_id(rec->one)) == "aa");
-  // Reading resolves: the build sets up the reference but no linker, so a read
-  // before a linker exists fails and caches the failure.
-  CHECK(rec->one.resolve() == cursiv::RefState::ErrorNotFound &&
-        rec->one.get() == nullptr);
+        r.cst().text().substr(span.begin, span.end - span.begin) == "aa");
+  CHECK(rec->one.get() == nullptr);
+  CHECK(rec->one.resolve() == cursiv::RefState::Unresolved);
+  CHECK(!r.references->anyUnresolved());
   // The converted one carries its converter's answer, not the spelling --
   // bytes that live in the tree's own resource, nowhere in the document.
   CHECK(rec->maybe.has_value() && rec->maybe->refText == "BB");
@@ -702,7 +707,7 @@ void whole_vocabulary() {
 }
 
 void minimal_document() {
-  cursiv::ParseResult r = engine().parse("see aa");
+  cursiv::ParseResult r = engine().parse("see aa", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   auto* rec = r.valueAs<Rec>();
   CHECK(rec != nullptr);
@@ -716,7 +721,7 @@ void minimal_document() {
 }
 
 void other_variant_branch() {
-  cursiv::ParseResult r = engine().parse("tag abc see aa");
+  cursiv::ParseResult r = engine().parse("tag abc see aa", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   auto* rec = r.valueAs<Rec>();
   CHECK(rec != nullptr && rec->tag.index() == 1);
@@ -726,7 +731,8 @@ void other_variant_branch() {
 // Collect and continue: the converter refuses, the member keeps its default,
 // the diagnostic is positioned, and everything after it is still built.
 void conversion_failure_continues() {
-  cursiv::ParseResult r = engine().parse("small 5000 see aa also bb");
+  cursiv::ParseResult r =
+      engine().parse("small 5000 see aa also bb", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   auto* rec = r.valueAs<Rec>();
   CHECK(rec != nullptr);
@@ -741,33 +747,39 @@ void conversion_failure_continues() {
 }
 
 void assigning_again_keeps_one_reference_site() {
-  auto r = engine().parse("$rebind aa cc ee ff");
+  support::World<> world;
+  auto& language = support::add_language<cursiv::CoreServices>(
+      world.shared, {"all", {".all"}, {}}, tab::generated::All::createParser(),
+      tab::generated::All::createAstReflection());
+  auto r = engine().parse("$rebind aa cc ee ff", cursiv::kNoCancel);
   auto* rec = r.valueAs<Rec>();
   CHECK(r.accepted && rec && r.diagnostics.empty());
   if (!rec || !rec->maybe || rec->also.size() != 2) return;
   CHECK(rec->one.refText == "aa" && rec->maybe->refText == "cc");
   CHECK(r.references->handles.size() == 4);
-  CHECK(cursiv::detail::RefAccess::handle(rec->one) == 0 &&
-        cursiv::detail::RefAccess::handle(*rec->maybe) == 1);
-  CHECK(cursiv::detail::RefAccess::handle(rec->also[0]) == 2 &&
-        cursiv::detail::RefAccess::handle(rec->also[1]) == 3);
-  CHECK(cursiv::detail::RefAccess::resolver(rec->one) == r.references.get() &&
-        cursiv::detail::RefAccess::resolver(*rec->maybe) == r.references.get());
+  rec->also.reserve(rec->also.capacity() + 1);
+  std::uint32_t rank = 0;
+  for (auto* slot : {&rec->one, &*rec->maybe, &rec->also[0], &rec->also[1]}) {
+    const auto& ref = cursiv::detail::RefAccess::of(*slot);
+    CHECK(ref.handle == rank && ref.resolver == r.references.get());
+    CHECK(&refl().metaData().reference(r.references->handles[rank]) == &ref);
+    ++rank;
+  }
 
-  // Both public visitors see the four surviving slots exactly once. Before
-  // linking, forcing gives each slot the ordinary ErrorNotFound answer.
+  // Both visitors see each surviving site once. The linker finds no target
+  // for any of the four names in this detached tree.
+  r.references->linker = language.linker.get();
   r.references->force(r.references->handles, cursiv::kNoCancel);
   std::vector<cursiv::TextOffset> unresolved;
   std::vector<std::uint32_t> listed;
-  r.references->visitUnresolved(
-      r.cst(), [&](cursiv::RefState why, auto begin, auto,
-                   const cursiv::ReferenceInfo& site) {
-        CHECK(why == cursiv::RefState::ErrorNotFound);
-        unresolved.push_back(begin);
-        // A position exists for a list element only.
-        CHECK(site.index.has_value() == (site.property == "also"));
-        if (site.index) listed.push_back(*site.index);
-      });
+  r.references->visitUnresolved([&](cursiv::LinkingErrorKind why, auto begin,
+                                    auto, const cursiv::ReferenceInfo& site) {
+    CHECK(why == cursiv::LinkingErrorKind::NotFound);
+    unresolved.push_back(begin);
+    // A position exists for a list element only.
+    CHECK(site.index.has_value() == (site.property->name == "also"));
+    if (site.index) listed.push_back(*site.index);
+  });
   CHECK(unresolved.size() == 4);
   std::sort(listed.begin(), listed.end());
   CHECK((listed == std::vector<std::uint32_t>{0, 1}));
@@ -777,18 +789,18 @@ void assigning_again_keeps_one_reference_site() {
 
   Target target;
   for (auto* ref : {&rec->one, &*rec->maybe, &rec->also[0], &rec->also[1]}) {
-    cursiv::detail::RefAccess::target(*ref) = &target;
-    cursiv::detail::RefAccess::state(*ref) = cursiv::RefState::Resolved;
+    cursiv::detail::RefAccess::of(*ref).node() = &target;
+    cursiv::detail::RefAccess::of(*ref).state = cursiv::RefState::Resolved;
   }
   std::vector<cursiv::TextOffset> resolved;
   r.references->visitResolved(
-      r.cst(), [&](auto begin, auto, const cursiv::AstNode& node, bool multi) {
+      r.references->handles,
+      [&](auto begin, auto, const cursiv::AstNode& node, bool multi) {
         CHECK(&node == &target && !multi);
         resolved.push_back(begin);
       });
   std::sort(resolved.begin(), resolved.end());
   CHECK(resolved == unresolved);
-
 }
 
 // A reference is one site of one tree: never copied, only moved into place.
@@ -840,28 +852,28 @@ void every_alternative_is_kept() {
 
 void each_payload_goes_to_its_own_slot() {
   const cursiv::Parser& engine = ast_builder::engine();
-  cursiv::ParseResult rb = engine.parse("$exact true");
+  cursiv::ParseResult rb = engine.parse("$exact true", cursiv::kNoCancel);
   auto* b = rb.valueAs<Val>();
   CHECK(rb.accepted);
   CHECK(b != nullptr && std::holds_alternative<bool>(b->v));
   CHECK(b != nullptr && std::get<bool>(b->v));
 
-  cursiv::ParseResult rf = engine.parse("$exact false");
+  cursiv::ParseResult rf = engine.parse("$exact false", cursiv::kNoCancel);
   auto* f = rf.valueAs<Val>();
   CHECK(f != nullptr && std::holds_alternative<bool>(f->v));
   CHECK(f != nullptr && !std::get<bool>(f->v));
 
-  cursiv::ParseResult rn = engine.parse("$exact 42");
+  cursiv::ParseResult rn = engine.parse("$exact 42", cursiv::kNoCancel);
   auto* n = rn.valueAs<Val>();
   CHECK(n != nullptr && std::holds_alternative<double>(n->v));
   CHECK(n != nullptr && std::get<double>(n->v) == 42.0);
 
-  cursiv::ParseResult rp = engine.parse("$exact 50%");
+  cursiv::ParseResult rp = engine.parse("$exact 50%", cursiv::kNoCancel);
   auto* p = rp.valueAs<Val>();
   CHECK(p != nullptr && std::holds_alternative<double>(p->v));
   CHECK(p != nullptr && std::get<double>(p->v) == 0.5);
 
-  cursiv::ParseResult rs = engine.parse("$exact abc");
+  cursiv::ParseResult rs = engine.parse("$exact abc", cursiv::kNoCancel);
   auto* s = rs.valueAs<Val>();
   CHECK(s != nullptr && std::holds_alternative<std::string_view>(s->v));
   CHECK(s != nullptr && std::get<std::string_view>(s->v) == "abc");
@@ -877,13 +889,13 @@ using namespace tab::annot;
 
 void annotated_terminal_goes_to_its_annotated_slot() {
   const cursiv::Parser& engine = ast_builder::engine();
-  cursiv::ParseResult rn = engine.parse("$annot 42");
+  cursiv::ParseResult rn = engine.parse("$annot 42", cursiv::kNoCancel);
   auto* const n = rn.valueAs<Val>();
   CHECK(rn.error == cursiv::AstBuildError::None && rn.diagnostics.empty());
   CHECK(n != nullptr && std::holds_alternative<std::int64_t>(n->v));
   CHECK(n != nullptr && std::get<std::int64_t>(n->v) == 42);
 
-  cursiv::ParseResult rw = engine.parse("$annot abc");
+  cursiv::ParseResult rw = engine.parse("$annot abc", cursiv::kNoCancel);
   auto* const w = rw.valueAs<Val>();
   CHECK(w != nullptr && std::holds_alternative<std::string_view>(w->v));
   CHECK(w != nullptr && std::get<std::string_view>(w->v) == "abc");
@@ -899,7 +911,7 @@ namespace annot2 {
 using namespace tab::annot2;
 
 void the_validated_alternative_is_the_written_one() {
-  cursiv::ParseResult r = engine().parse("$annot2 42");
+  cursiv::ParseResult r = engine().parse("$annot2 42", cursiv::kNoCancel);
   auto* const v = r.valueAs<Num>();
   CHECK(r.error == cursiv::AstBuildError::None);
   CHECK(v != nullptr && std::holds_alternative<std::int32_t>(v->n));
@@ -936,7 +948,7 @@ static_assert(
         cursiv::detail::text_payload<DerivedHex>>);
 
 void an_override_runs_the_converter_it_inherited(const cursiv::Parser& parser) {
-  cursiv::ParseResult r = parser.parse("0X1f");
+  cursiv::ParseResult r = parser.parse("0X1f", cursiv::kNoCancel);
   CHECK(r.error == cursiv::AstBuildError::None && r.diagnostics.empty());
   const N* n = r.valueAs<N>();
   if (n == nullptr || n->n != 4000) {
@@ -956,7 +968,7 @@ static_assert(std::is_same_v<cursiv::detail::converter_rule_t<DecimalHex>,
                              cursiv::default_converter<std::uint64_t>>);
 
 void an_override_naming_a_target_converts_to_it(const cursiv::Parser& parser) {
-  cursiv::ParseResult r = parser.parse("dec 10");
+  cursiv::ParseResult r = parser.parse("dec 10", cursiv::kNoCancel);
   CHECK(r.error == cursiv::AstBuildError::None && r.diagnostics.empty());
   const N* n = r.valueAs<N>();
   if (n == nullptr || n->n != 10) {
@@ -976,7 +988,7 @@ static_assert(std::is_same_v<cursiv::detail::converter_rule_t<ChainHex>,
                              cursiv::detail::text_conv<tdual::D1::tens_conv>>);
 
 void an_override_keeps_the_converter_it_replaced(const cursiv::Parser& parser) {
-  cursiv::ParseResult r = parser.parse("ten 0Y1f");
+  cursiv::ParseResult r = parser.parse("ten 0Y1f", cursiv::kNoCancel);
   CHECK(r.error == cursiv::AstBuildError::None && r.diagnostics.empty());
   const N* n = r.valueAs<N>();
   if (n == nullptr || n->n != 40) {
@@ -993,7 +1005,7 @@ void an_override_keeps_the_converter_it_replaced(const cursiv::Parser& parser) {
 namespace precreate {
 
 void a_create_keeps_the_writes_before_it(const cursiv::Parser& parser) {
-  cursiv::ParseResult r = parser.parse("fn run ()");
+  cursiv::ParseResult r = parser.parse("fn run ()", cursiv::kNoCancel);
   CHECK(r.error == cursiv::AstBuildError::None && r.diagnostics.empty());
   const auto* f = r.valueAs<tdual::Function>();
   if (f == nullptr || f->name != "run") {
@@ -1014,22 +1026,22 @@ using namespace tab::nodealt;
 // position is the alternative to emplace.
 void both_families_are_reachable() {
   const cursiv::DefaultAstReflection& r = refl();
-  const cursiv::detail::FieldDesc& v = desc_of(r, kTag<H>, "v");
-  CHECK(v.target_count == 2);
-  CHECK(v.targets[0] == r.typeIndexOf(kTag<A>));
-  CHECK(v.targets[1] == r.typeIndexOf(kTag<B>));
+  const cursiv::PropertyMetaData& v = desc_of(r, kTag<H>, "v");
+  CHECK(v.targets.size() == 2);
+  CHECK(v.targets[0] == kTag<A>);
+  CHECK(v.targets[1] == kTag<B>);
 }
 
 void both_node_alternatives_build() {
   const cursiv::Parser& engine = ast_builder::engine();
-  cursiv::ParseResult ra = engine.parse("@ax");
+  cursiv::ParseResult ra = engine.parse("@ax", cursiv::kNoCancel);
   auto* const ha = ra.valueAs<H>();
   CHECK(ra.error == cursiv::AstBuildError::None);
   CHECK(ha != nullptr && std::holds_alternative<A*>(ha->v));
   CHECK(ha != nullptr && std::get<A*>(ha->v)->a == "ax");
 
   // The second alternative -- the one a head-only target cannot find.
-  cursiv::ParseResult rb = engine.parse("#by");
+  cursiv::ParseResult rb = engine.parse("#by", cursiv::kNoCancel);
   auto* const hb = rb.valueAs<H>();
   CHECK(rb.error == cursiv::AstBuildError::None);
   CHECK(hb != nullptr && std::holds_alternative<B*>(hb->v));
@@ -1040,7 +1052,7 @@ void both_node_alternatives_build() {
 // A node held in a variant is a child the reflection visits.
 void the_variant_child_is_visited() {
   const cursiv::Parser& engine = ast_builder::engine();
-  cursiv::ParseResult ra = engine.parse("@ax");
+  cursiv::ParseResult ra = engine.parse("@ax", cursiv::kNoCancel);
   auto* const ha = ra.valueAs<H>();
   CHECK(ha != nullptr);
   if (ha == nullptr) return;
@@ -1062,13 +1074,14 @@ using namespace tab::nested;
 // A walk reads what a node contains, a parent first, and skips what is pruned;
 // a walk up finds the nearest node of a class, the node itself first.
 void a_walk_reads_what_a_node_contains() {
-  cursiv::ParseResult r = engine().parse("$nest pub a . b !!");
+  cursiv::ParseResult r =
+      engine().parse("$nest pub a . b !!", cursiv::kNoCancel);
   N* const outer = r.valueAs<N>();
   CHECK(outer != nullptr && outer->child != nullptr);
   if (outer == nullptr || outer->child == nullptr) return;
   std::vector<const cursiv::AstNode*> all;
-  cursiv::visitAllContents(refl(), *outer,
-                             [&](cursiv::AstNode& node) { all.push_back(&node); });
+  cursiv::visitAllContents(
+      refl(), *outer, [&](cursiv::AstNode& node) { all.push_back(&node); });
   CHECK(all.size() >= 2);
   if (!all.empty()) CHECK(all.front() == outer->child);
   CHECK(std::ranges::find(all, outer) == all.end());
@@ -1085,7 +1098,8 @@ void a_walk_reads_what_a_node_contains() {
 }
 
 void nest_chain() {
-  cursiv::ParseResult r = engine().parse("$nest pub a . b !!");
+  cursiv::ParseResult r =
+      engine().parse("$nest pub a . b !!", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   N* const outer = r.valueAs<N>();
   CHECK(outer != nullptr);
@@ -1133,7 +1147,7 @@ void a_wrapper_makes_room_for_its_own_list() {
   constexpr int kWrappers = 2000;
   std::string text = "$listed a";
   for (int i = 0; i < kWrappers; ++i) text += " ! b c";
-  const cursiv::ParseResult r = engine().parse(text);
+  const cursiv::ParseResult r = engine().parse(text, cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   int wrappers = 0;
   for (const Listed* at = r.valueAs<Listed>(); at != nullptr;
@@ -1145,7 +1159,7 @@ void a_wrapper_makes_room_for_its_own_list() {
 }
 
 void wrapper_owns_what_follows_the_nest() {
-  cursiv::ParseResult r = engine().parse("$wrapper a ! ?");
+  cursiv::ParseResult r = engine().parse("$wrapper a ! ?", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   Wrap* const w = r.valueAs<Wrap>();
   CHECK(w != nullptr && cursiv::ast_cast<Wrap>(w) != nullptr);
@@ -1170,7 +1184,7 @@ void wrapper_owns_what_follows_the_nest() {
 // `Inner`, the value is a `Wrap` -- here `Wrap` is an `Inner`, so the adoption
 // is legal and the pointer is sound.
 void adopts_the_wrapper_as_itself() {
-  cursiv::ParseResult r = engine().parse("$adopt a ! b !");
+  cursiv::ParseResult r = engine().parse("$adopt a ! b !", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   auto* doc = r.valueAs<tab::adoptwrap::Doc>();
   CHECK(doc != nullptr && doc->items.size() == 2);
@@ -1187,7 +1201,7 @@ namespace move {
 using namespace tab::move;
 
 cursiv::ParseResult parse(std::string_view text) {
-  cursiv::ParseResult r = engine().parse(text);
+  cursiv::ParseResult r = engine().parse(text, cursiv::kNoCancel);
   CHECK(r.accepted);
   return r;
 }
@@ -1209,7 +1223,8 @@ void move_keeps_the_views_valid() {
   CHECK(box[0].value->cstNodeId == root);
   // The IDs still denote the same records in the moved-to result's tree.
   CHECK(box[0].cst().text(root).starts_with("target aa"));
-  CHECK(box[0].cst().text(cursiv::detail::RefAccess::node_id(rec->one)) ==
+  const auto span = cursiv::detail::RefAccess::of(rec->one).span;
+  CHECK(box[0].cst().text().substr(span.begin, span.end - span.begin) ==
         "aa");  // a reference's source
   CHECK(box[0].references->handles[0].owner == rec);
   CHECK(static_cast<bool>(box[0]));
@@ -1248,7 +1263,7 @@ std::int32_t leaf_value(Expr* e) {
 }
 
 void infix_tree() {
-  cursiv::ParseResult r = engine().parse("$climb 1+2*3");
+  cursiv::ParseResult r = engine().parse("$climb 1+2*3", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   auto* root = r.valueAs<Bin>();
   CHECK(root != nullptr && cursiv::ast_cast<Bin>(root) != nullptr);
@@ -1267,7 +1282,7 @@ void infix_tree() {
 
 void infix_left_nesting_and_trivia() {
   // Spaces put hidden children between the three semantic ones.
-  cursiv::ParseResult r = engine().parse("$climb 1 * 2 + 3");
+  cursiv::ParseResult r = engine().parse("$climb 1 * 2 + 3", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   auto* root = r.valueAs<Bin>();
   CHECK(root != nullptr && root->op == "+");
@@ -1279,7 +1294,7 @@ void infix_left_nesting_and_trivia() {
 }
 
 void infix_single_primary() {
-  cursiv::ParseResult r = engine().parse("$climb 7");
+  cursiv::ParseResult r = engine().parse("$climb 7", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   // No operator, no climb record: the entry's result is the primary.
   CHECK(cursiv::ast_cast<Num>(r.value) != nullptr);
@@ -1296,7 +1311,7 @@ namespace hoist {
 using namespace tab::hoist;
 
 void a_hoisted_write_reaches_the_branch() {
-  cursiv::ParseResult r = engine().parse("$hoist x[ y]");
+  cursiv::ParseResult r = engine().parse("$hoist x[ y]", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r) &&
         r.error == cursiv::AstBuildError::None);
   CHECK(r.diagnostics.empty());
@@ -1322,7 +1337,7 @@ using namespace tab::held;
 
 void one(const cursiv::Parser& engine, std::string_view src,
          std::string_view want) {
-  cursiv::ParseResult r = engine.parse(src);
+  cursiv::ParseResult r = engine.parse(src, cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   auto* const doc = r.valueAs<Doc>();
   CHECK(doc != nullptr);
@@ -1349,7 +1364,7 @@ namespace spell {
 using namespace tab::spell;
 
 Flag* built(std::string_view text, cursiv::ParseResult& out) {
-  out = engine().parse(text);
+  out = engine().parse(text, cursiv::kNoCancel);
   if (!out.accepted) return nullptr;
   return out ? out.valueAs<Flag>() : nullptr;
 }
@@ -1385,7 +1400,8 @@ namespace textlaw {
 using namespace tab::textlaw;
 
 void the_law_leaves_the_safe_combinations_alone() {
-  cursiv::ParseResult r = engine().parse("$text abc 'xy' 42 HELLO");
+  cursiv::ParseResult r =
+      engine().parse("$text abc 'xy' 42 HELLO", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r) && r.diagnostics.empty());
   const N* const n = r.valueAs<N>();
   CHECK(n != nullptr);
@@ -1405,12 +1421,13 @@ void the_law_leaves_the_safe_combinations_alone() {
 }
 
 void optional_strings_own_raw_and_converted_text() {
-  for (const auto& [input, expected] : {std::pair{"a", "a"},
-                                        std::pair{"another . spelling", "another.spelling"},
-                                        std::pair{"UPPER", "upper"}}) {
+  for (const auto& [input, expected] :
+       {std::pair{"a", "a"},
+        std::pair{"another . spelling", "another.spelling"},
+        std::pair{"UPPER", "upper"}}) {
     std::string source = "$text abc 'xy' 42 A:";
     source += input;
-    const auto parsed = engine().parse(source);
+    const auto parsed = engine().parse(source, cursiv::kNoCancel);
     CHECK(parsed.accepted && parsed.diagnostics.empty());
     const N* const node = parsed.valueAs<N>();
     std::ranges::fill(source, '?');
@@ -1427,7 +1444,7 @@ namespace own {
 using namespace tab::own;
 
 void a_specialised_converter_reaches_its_own_target() {
-  cursiv::ParseResult r = engine().parse("$own 42");
+  cursiv::ParseResult r = engine().parse("$own 42", cursiv::kNoCancel);
   auto* n = r.valueAs<Node>();
   CHECK(n != nullptr && n->share.v == 42);
   CHECK(r.diagnostics.empty());
@@ -1436,14 +1453,14 @@ void a_specialised_converter_reaches_its_own_target() {
 // A member of that type written with no converter of its own is converted by
 // it too.
 void a_member_of_that_type_is_converted_by_it() {
-  cursiv::ParseResult r = engine().parse("$ownplain 42");
+  cursiv::ParseResult r = engine().parse("$ownplain 42", cursiv::kNoCancel);
   auto* n = r.valueAs<Node>();
   CHECK(n != nullptr && n->share.v == 42);
   CHECK(r.diagnostics.empty());
 }
 
 void its_refusal_is_a_diagnostic_and_not_a_crash() {
-  cursiv::ParseResult r = engine().parse("$own 240");
+  cursiv::ParseResult r = engine().parse("$own 240", cursiv::kNoCancel);
   auto* n = r.valueAs<Node>();
   CHECK(n != nullptr && n->share.v == 0);
   CHECK(r.diagnostics.size() == 1 &&
@@ -1453,7 +1470,7 @@ void its_refusal_is_a_diagnostic_and_not_a_crash() {
 // An enum's own converter is its only reading: a word read in any case is not
 // taken for the enumerator it spells once that converter refuses it.
 void an_enum_converter_is_the_only_reading() {
-  cursiv::ParseResult r = engine().parse("$ownlevel HIGH");
+  cursiv::ParseResult r = engine().parse("$ownlevel HIGH", cursiv::kNoCancel);
   auto* n = r.valueAs<Node>();
   CHECK(n != nullptr && n->level == Level::low);
   CHECK(r.diagnostics.size() == 1 &&
@@ -1477,7 +1494,7 @@ std::string walk(const cursiv::AstNode& n) {
 }
 
 void the_reflection_walks_the_optional_child() {
-  cursiv::ParseResult r = engine().parse("$opt a b");
+  cursiv::ParseResult r = engine().parse("$opt a b", cursiv::kNoCancel);
   CHECK(r.accepted);
   auto* bag = r.valueAs<Bag>();
   CHECK(bag != nullptr && bag->tail.has_value());
@@ -1486,7 +1503,7 @@ void the_reflection_walks_the_optional_child() {
 }
 
 void an_absent_one_yields_nothing() {
-  cursiv::ParseResult r = engine().parse("$opt a");
+  cursiv::ParseResult r = engine().parse("$opt a", cursiv::kNoCancel);
   CHECK(r.accepted);
   auto* bag = r.valueAs<Bag>();
   CHECK(bag != nullptr && !bag->tail.has_value());
@@ -1503,7 +1520,7 @@ namespace inl {
 using namespace tab::inl;
 
 void the_inline_slot_converts() {
-  cursiv::ParseResult r = engine().parse("$inl ff 10");
+  cursiv::ParseResult r = engine().parse("$inl ff 10", cursiv::kNoCancel);
   CHECK(r.accepted && !!r);
   auto* d = r.valueAs<Doc>();
   CHECK(d != nullptr && d->nums.size() == 2);
@@ -1519,29 +1536,22 @@ namespace narrow {
 using namespace tab::narrow;
 
 void a_narrowed_site_records_and_filters() {
-  cursiv::ParseResult r = engine().parse("use abc");
+  cursiv::ParseResult r = engine().parse("use abc", cursiv::kNoCancel);
   CHECK(r.accepted);
   auto* const site = static_cast<Site*>(r.value);
   CHECK(site != nullptr);
   if (site == nullptr) return;
-  CHECK(cursiv::detail::RefAccess::narrow(site->broad) != cursiv::kNoNarrow);
-
   CHECK(r.references->handles.size() == 1);
-  const std::uint16_t at = r.references->handles[0].field;
-  const cursiv::DefaultAstReflection& refl = ast_builder::refl();
-  const cursiv::detail::RefOps& ops = refl.metaData().refOps[at];
-  CHECK(ops.narrow_count == 1);
-  CHECK(ops.narrow_of(*site, 0) ==
-        cursiv::detail::RefAccess::narrow(site->broad));
-
-  // The member's own row accepts both kinds...
-  CHECK(ops.branch(kTag<Kind1>) != cursiv::detail::kNoBranch);
-  CHECK(ops.branch(kTag<Kind2>) != cursiv::detail::kNoBranch);
-  // ...the site's filter accepts one.
-  const cursiv::detail::RefFilter narrowed{
-      &ops, cursiv::detail::RefAccess::narrow(site->broad)};
-  CHECK(narrowed.branch(kTag<Kind1>) != cursiv::detail::kNoBranch);
+  const auto& refl = ast_builder::refl();
+  auto context = refl.metaData().referenceInfo(r.references->handles.front());
+  CHECK(context.container == site && context.narrow != nullptr);
+  CHECK(context.property == refl.referenceProperty(kTag<Site>, "broad"));
+  const auto narrowed = context.filter();
+  CHECK(narrowed.types.size() == 1 && narrowed.types[0] == kTag<Kind1>);
+  CHECK(narrowed.branch(kTag<Kind1>) == 0);
   CHECK(narrowed.branch(kTag<Kind2>) == cursiv::detail::kNoBranch);
+  context.narrow = nullptr;
+  CHECK(context.filter().accepts(kTag<Kind2>));
 }
 
 // No rule builds either kind, as when another language builds them: the
@@ -1550,18 +1560,13 @@ void a_class_the_grammar_does_not_index_is_accepted_through_its_base() {
   const cursiv::DefaultAstReflection& refl = ast_builder::refl();
   CHECK(refl.typeIndexOf(kTag<Kind1>) == cursiv::kNoType);
   CHECK(refl.typeIndexOf(kTag<Kind2>) == cursiv::kNoType);
-  const std::uint16_t broad = field_of(refl, kTag<Site>, "broad");
-  const cursiv::AcceptSet accepts = refl.referenceAccepts(broad);
-  CHECK(refl.acceptsTag(accepts, kTag<Kind1>));
-  CHECK(refl.acceptsTag(accepts, kTag<Kind2>));
-  // A class of another grammar, under no class the member declares.
-  CHECK(!refl.acceptsTag(accepts, kTag<tab::bare::Node>));
-  CHECK(!refl.acceptsTag(accepts, nullptr));
   cursiv::ReferenceInfo site;
-  site.reference = broad;
-  site.narrow = 0;
-  CHECK(refl.accepts(site, kTag<Kind1>));
-  CHECK(!refl.accepts(site, kTag<Kind2>));
+  site.property = refl.referenceProperty(kTag<Site>, "broad");
+  const auto filter = site.filter();
+  CHECK(filter.accepts(kTag<Kind1>));
+  CHECK(filter.accepts(kTag<Kind2>));
+  CHECK(!filter.accepts(kTag<tab::bare::Node>));
+  CHECK(!filter.accepts(nullptr));
 }
 
 }  // namespace narrow
@@ -1573,7 +1578,8 @@ namespace deferred {
 using namespace tab::deferred;
 
 void writes_go_to_the_branch_node() {
-  cursiv::ParseResult r = engine().parse("pets rex #fast dog ! @big tom cat");
+  cursiv::ParseResult r =
+      engine().parse("pets rex #fast dog ! @big tom cat", cursiv::kNoCancel);
   CHECK(r.accepted && static_cast<bool>(r));
   auto* doc = r.valueAs<Doc>();
   CHECK(doc && doc->pets.size() == 2);
@@ -1602,8 +1608,8 @@ void a_base_the_grammar_does_not_index_keeps_what_is_above_it() {
   const cursiv::TypeMetaData bottom = r.getTypeMetaData(kTag<Bottom>);
   CHECK(bottom.superTypes.size() == 1 && bottom.superTypes[0] == kTag<Between>);
   std::vector<std::string_view> names;
-  for (const cursiv::PropertyMetaData& property : bottom.properties)
-    names.push_back(property.name);
+  for (const auto* property : bottom.properties)
+    names.push_back(property->name);
   CHECK((names == std::vector<std::string_view>{"name", "marked"}));
 }
 
@@ -1735,7 +1741,7 @@ const cursiv::Parser& engine() {
 }
 
 void cst_node_view_and_bind_round_trip() {
-  const cursiv::ParseResult parsed = engine().parse("abc");
+  const cursiv::ParseResult parsed = engine().parse("abc", cursiv::kNoCancel);
   CHECK(parsed.accepted);
   const cursiv::Cst& cst = parsed.cst();
   const cursiv::CstNodeView v{&cst, cst.entryRoot()};
@@ -1745,20 +1751,26 @@ void cst_node_view_and_bind_round_trip() {
   CHECK(!cursiv::CstNodeView{});
 
   // bind round-trip: the name is a view the writer hands over, and the
-  // position is an ID the caller resolves against the tree it already has.
+  // position is the span of the record it was read from.
   cursiv::reference<N> r;
-  cursiv::detail::RefAccess::bind(r, cst.entryRoot(), "a.b");
-  CHECK(r.refText == "a.b" &&
-        cst.text(cursiv::detail::RefAccess::node_id(r)) == "abc" &&
+  cursiv::detail::RefAccess::bind(r, {v.begin(), v.end()}, "a.b");
+  const auto span = cursiv::detail::RefAccess::of(r).span;
+  CHECK(r.refText == "a.b" && span.begin == 0 && span.end == 3 &&
         r.resolve() == cursiv::RefState::Unresolved);
   const cursiv::reference<N> fresh;
-  CHECK(cursiv::detail::RefAccess::node_id(fresh) == cursiv::kNoNode);
+  CHECK(cursiv::detail::RefAccess::of(fresh).span.end == 0);
 }
 
 // A single reference owns nothing: it is trivially destructible.
 static_assert(std::is_trivially_destructible_v<cursiv::reference<N>>);
 static_assert(std::is_default_constructible_v<cursiv::reference<N>>);
 static_assert(std::is_default_constructible_v<cursiv::multi_reference<N>>);
+
+template <class R>
+concept RefProjections = std::is_invocable_v<decltype(&R::refText), const R&> &&
+                         std::is_invocable_v<decltype(&R::resolve), const R&>;
+static_assert(RefProjections<cursiv::reference<N>>);
+static_assert(RefProjections<cursiv::multi_reference<N>>);
 
 // multi_reference reads like a reference. The builder does not fill `items`
 // -- resolution is the linker's -- so this checks what a consumer sees once
@@ -1769,13 +1781,13 @@ void multi_reference_reads() {
   CHECK(m.get(0) == nullptr);  // unresolved and out of range
   N a, b;
   const cursiv::detail::MultiRefItem targets[2] = {{&a, 0}, {&b, 0}};
-  cursiv::detail::RefAccess::items(m) =
+  cursiv::detail::RefAccess::of(m).items() =
       cursiv::detail::MultiRefItems{targets[0], targets[1]};
   // A detached reference has no resolver or published result. Its manually
   // filled items become readable only once its state publishes that result.
   CHECK(m.size() == 0 && m.empty());
   CHECK(m.get(0) == nullptr);  // still unresolved -> nothing
-  cursiv::detail::RefAccess::state(m) = cursiv::RefState::Resolved;
+  cursiv::detail::RefAccess::of(m).state = cursiv::RefState::Resolved;
   CHECK(m.size() == 2 && !m.empty());
   CHECK(m.get(0) == &a && m.get(1) == &b);
   CHECK(m.get(2) == nullptr);  // out of range -> null, never UB
@@ -1790,9 +1802,9 @@ void multi_reference_reads() {
 void the_branch_of_a_candidate_is_its_first_rank() {
   cursiv::reference<N, N> r;
   N a;
-  cursiv::detail::RefAccess::target(r) = &a;
-  cursiv::detail::RefAccess::which(r) = 0;
-  cursiv::detail::RefAccess::state(r) = cursiv::RefState::Resolved;
+  cursiv::detail::RefAccess::of(r).node() = &a;
+  cursiv::detail::RefAccess::of(r).which = 0;
+  cursiv::detail::RefAccess::of(r).state = cursiv::RefState::Resolved;
   CHECK(r.get<N>() == &a);
 }
 
@@ -1810,44 +1822,27 @@ struct D : cursiv::Extends<cursiv::AstNode> {
   int payload = 0;
 };
 
-// Counts the blocks the arena asks for, to check that its nodes share chunks.
-// It only grows: the arena never gives a chunk back.
-struct counting_resource : std::pmr::memory_resource {
-  int blocks = 0;
-  std::pmr::monotonic_buffer_resource owned;
-  void* do_allocate(std::size_t n, std::size_t a) override {
-    ++blocks;
-    return owned.allocate(n, a);
-  }
-  void do_deallocate(void* p, std::size_t n, std::size_t a) override {
-    owned.deallocate(p, n, a);
-  }
-  bool do_is_equal(const std::pmr::memory_resource& o) const noexcept override {
-    return this == &o;
-  }
-};
-
-// Nodes share the chunks the arena asks its pool for.
 void arena_lifetimes() {
-  counting_resource pool;
-  cursiv::detail::AstArena a(&pool);
-  D* d = a.make<D>();
+  cursiv::ParseResult result;
+  const cursiv::detail::AstMetaData meta{};
+  cursiv::ParseResultBuilder builder(result, meta);
+  D* d = builder.createNode<D>(0);
   d->payload = 7;
-  CHECK(d->parent == nullptr);
-  const int first = pool.blocks;
-  CHECK(first == 1);  // one chunk allocated, not one block per node
-  (void)a.make<D>();
-  CHECK(pool.blocks == first);  // the second node goes in that chunk
+  CHECK(d->parent == nullptr && d->type == &cursiv::kAstTypeTag<D>);
 
   struct alignas(64) Aligned : cursiv::Extends<cursiv::AstNode> {};
-  struct Large : cursiv::Extends<cursiv::AstNode> { char text[32 * 1024]; };
-  Aligned* aligned = a.make<Aligned>();
+  struct Large : cursiv::Extends<cursiv::AstNode> {
+    char text[32 * 1024];
+  };
+  const std::string_view parts[] = {"abc"};
+  const auto text = builder.keepText(parts);
+  auto* aligned = builder.createNode<Aligned>(1);
   CHECK(reinterpret_cast<std::uintptr_t>(aligned) % alignof(Aligned) == 0);
-  Large* large = a.make<Large>();
+  auto* large = builder.createNode<Large>(2);
   large->text[sizeof(large->text) - 1] = 'z';
-  (void)a.make<D>();
+  (void)builder.createNode<D>(3);
   CHECK(large->text[sizeof(large->text) - 1] == 'z');
-  CHECK(d->payload == 7);
+  CHECK(text == "abc" && d->payload == 7);
 }
 
 struct A2 : cursiv::Extends<cursiv::AstNode> {};
@@ -1895,15 +1890,16 @@ void a_two_candidate_reference_answers_by_branch() {
   cursiv::reference<A2, B2> r;
   A2 a;
   a.type = &cursiv::kAstTypeTag<A2>;
-  cursiv::detail::RefAccess::target(r) = &a;
-  cursiv::detail::RefAccess::which(r) = 0;  // the linker decided: the A2 branch
-  cursiv::detail::RefAccess::state(r) = cursiv::RefState::Resolved;
+  cursiv::detail::RefAccess::of(r).node() = &a;
+  cursiv::detail::RefAccess::of(r).which =
+      0;  // the linker decided: the A2 branch
+  cursiv::detail::RefAccess::of(r).state = cursiv::RefState::Resolved;
   CHECK(r.get<A2>() == &a);
   CHECK(r.get<B2>() == nullptr);
   B2 b;
   b.type = &cursiv::kAstTypeTag<B2>;
-  cursiv::detail::RefAccess::target(r) = &b;
-  cursiv::detail::RefAccess::which(r) = 1;
+  cursiv::detail::RefAccess::of(r).node() = &b;
+  cursiv::detail::RefAccess::of(r).which = 1;
   CHECK(r.get<B2>() == &b);
   CHECK(r.get<A2>() == nullptr);
 }
@@ -1949,8 +1945,8 @@ std::vector<std::string> children(const AstReflection& reflection,
 
 void check(const Parser& parser, const AstReflection& served) {
   const auto& reflection = static_cast<const DefaultAstReflection&>(served);
-  auto parsed =
-      parser.parse("child a child b tail child c item child d target a");
+  auto parsed = parser.parse(
+      "child a child b tail child c item child d target a", cursiv::kNoCancel);
   CHECK(parsed.accepted && parsed.diagnostics.empty());
   auto* root = parsed.valueAs<Derived>();
   CHECK(root != nullptr);
@@ -1960,19 +1956,28 @@ void check(const Parser& parser, const AstReflection& served) {
       (seen == std::vector<std::string>{"head:4294967295", "choice:4294967295",
                                         "tail:4294967295", "items:0"}));
   const auto target =
-      reflection.referenceIndexOf(&kAstTypeTag<Base>, "target");
-  CHECK(target != kNoReference);
-  CHECK(reflection.referenceIndexOf(&kAstTypeTag<Derived>, "target") ==
+      reflection.referenceProperty(&kAstTypeTag<Base>, "target");
+  CHECK(target != nullptr);
+  CHECK(reflection.referenceProperty(&kAstTypeTag<Derived>, "target") ==
         target);
-  CHECK(reflection.referenceIndexOf(&kAstTypeTag<reference<Child>>) == target);
-  CHECK(reflection.referenceIndexOf(&kAstTypeTag<Derived>, "head") ==
-        kNoReference);
-  CHECK(reflection.referenceIndexOf(&kAstTypeTag<Derived>, "missing") ==
-        kNoReference);
-  CHECK(reflection.hasMultiReference());
+  CHECK(reflection.referenceProperty(&kAstTypeTag<Derived>, "head") == nullptr);
+  CHECK(reflection.referenceProperty(&kAstTypeTag<Derived>, "missing") ==
+        nullptr);
+  // A value property on a derived class hides an inherited reference.
+  const PropertyMetaData value{"target"};
+  const PropertyMetaData* hidden[] = {target, &value};
+  auto meta = reflection.metaData();
+  std::vector rows(meta.propertyRows, meta.propertyRows + meta.typeCount);
+  rows[reflection.typeIndexOf(&kAstTypeTag<Derived>)] = hidden;
+  meta.propertyRows = rows.data();
+  CHECK(DefaultAstReflection(meta).referenceProperty(&kAstTypeTag<Derived>,
+                                                     "target") == nullptr);
   const auto links =
-      reflection.referenceIndexOf(&kAstTypeTag<Derived>, "links");
-  CHECK(links != kNoReference && reflection.isMultiReference(links));
+      reflection.referenceProperty(&kAstTypeTag<Derived>, "links");
+  CHECK(links != nullptr);
+  ReferenceInfo site;
+  site.property = links;
+  CHECK(site.filter().accepts(&kAstTypeTag<Child>));
 
   // Unknown derived tags retain their inherited children without duplicates.
   Manual manual;
@@ -2007,7 +2012,7 @@ const cursiv::Parser& engine() {
 }
 
 void keyword_template_converters_compile_and_parse() {
-  const auto result = engine().parse("keyword is");
+  const auto result = engine().parse("keyword is", cursiv::kNoCancel);
   CHECK(result.accepted && !result.cst().recovered() &&
         result.diagnostics.empty());
   const auto* value = result.valueAs<tconv::comp::N>();
@@ -2060,7 +2065,8 @@ void nested_text_joins_preserve_every_view() {
     retained.emplace_back(text, expected);
   }
   const auto slice = text.substr(10, 5);
-  const auto name = builder.keepText(std::array{slice, std::string_view{"!"}}, &last);
+  const auto name =
+      builder.keepText(std::array{slice, std::string_view{"!"}}, &last);
   CHECK(name == std::string(slice) + "!");
   for (const auto& [view, original] : retained) CHECK(view == original);
 }
@@ -2094,7 +2100,8 @@ void converters_answer_classes_of_their_own() {
   {
     const auto parsed = engine().parse(
         "values %1 %22 %333 ; maybe %4 either %5 ^6 ~abcd $7 $8 $9 #payload "
-        "@1 , @2 then @3 <123> sets @5 @5 @6 maps @7 @7 @8");
+        "@1 , @2 then @3 <123> sets @5 @5 @6 maps @7 @7 @8",
+        cursiv::kNoCancel);
     CHECK(parsed && parsed.diagnostics.empty());
     const auto* doc = parsed.valueAs<values::Doc>();
     CHECK(doc != nullptr);
@@ -2122,8 +2129,8 @@ void converters_answer_classes_of_their_own() {
   {
     // A refusing converter: the member keeps its default, and a diagnostic says
     // so.
-    const auto parsed =
-        engine().parse("values %1 ; either %2 ^0 ~a $1 #x @1 then @2 <0>");
+    const auto parsed = engine().parse(
+        "values %1 ; either %2 ^0 ~a $1 #x @1 then @2 <0>", cursiv::kNoCancel);
     const auto* doc = parsed.valueAs<values::Doc>();
     CHECK(doc != nullptr && doc->guarded.raw.empty() && doc->numbers.empty());
     CHECK(parsed.diagnostics.size() == 2);
@@ -2133,8 +2140,8 @@ void converters_answer_classes_of_their_own() {
 
 void a_class_reached_by_two_paths_is_one_node() {
   const auto reflection = tconv::generated::G::createAstReflection();
-  const auto parsed =
-      engine().parse("diamond first : int &hello second : text &world");
+  const auto parsed = engine().parse(
+      "diamond first : int &hello second : text &world", cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* doc = parsed.valueAs<diamond::Doc>();
   CHECK(doc != nullptr && doc->fields.size() == 2);
@@ -2151,7 +2158,7 @@ void a_class_reached_by_two_paths_is_one_node() {
   CHECK(cursiv::ast_cast<diamond::Doc>(node) == nullptr);
   std::size_t count = 1;
   cursiv::visitAllContents(*reflection, *parsed.value,
-                             [&](cursiv::AstNode&) { ++count; });
+                           [&](cursiv::AstNode&) { ++count; });
   CHECK(count == 3);
 }
 
@@ -2171,9 +2178,7 @@ void a_class_reached_by_two_paths_links_and_validates() {
       tconv::generated::G::createParser(),
       tconv::generated::G::createAstReflection());
   const DiamondChecks checks;
-  language.validationRegistry->registerCheck(
-      cursiv::ValidationRegistry::makeValidationCheck<&DiamondChecks::onTyped>(
-          checks));
+  language.validationRegistry->registerChecks<&DiamondChecks::onTyped>(checks);
   const cursiv::Document* const document = world.built(
       "file:///a.conv",
       "diamond first : int &hello second : text &world use second use missing");
@@ -2204,7 +2209,7 @@ void a_node_typed_by_hand_is_cast_too() {
 // The view holds what is written and the `string` what it means.
 void a_terminal_feeds_a_view_and_a_decoded_string() {
   const std::string source = R"(chain "a\\b" "a\\b")";
-  const auto parsed = engine().parse(source);
+  const auto parsed = engine().parse(source, cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* doc = parsed.valueAs<chain::Doc>();
   CHECK(doc != nullptr);
@@ -2217,18 +2222,22 @@ void a_terminal_feeds_a_view_and_a_decoded_string() {
 // A data rule passes a built string on to a class made from it, as a converter
 // on the rule itself would.
 void a_passed_on_string_builds_a_class() {
-  const auto parsed = engine().parse(R"(chain "a" "b" @tag owned tagged @word)");
+  const auto parsed = engine().parse(R"(chain "a" "b" @tag owned tagged @word)",
+                                     cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* doc = parsed.valueAs<chain::Doc>();
-  CHECK(doc != nullptr && doc->boxed.text == "tag" && doc->owned.text == "owned");
-  const auto* tagged = doc != nullptr ? std::get_if<chain::Boxed>(&doc->tagged) : nullptr;
+  CHECK(doc != nullptr && doc->boxed.text == "tag" &&
+        doc->owned.text == "owned");
+  const auto* tagged =
+      doc != nullptr ? std::get_if<chain::Boxed>(&doc->tagged) : nullptr;
   CHECK(tagged != nullptr && tagged->text == "word");
 }
 
 // A class with no empty state fills an optional and a list, and a converter
 // answering a whole list of variants fills it at once.
 void a_value_with_no_default_constructor_fills_a_list() {
-  const auto parsed = engine().parse(R"(chain "a" "b" $one $two $three #word)");
+  const auto parsed = engine().parse(R"(chain "a" "b" $one $two $three #word)",
+                                     cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* doc = parsed.valueAs<chain::Doc>();
   CHECK(doc != nullptr);
@@ -2241,7 +2250,8 @@ void a_value_with_no_default_constructor_fills_a_list() {
 
 // Written where it stands, and nothing past it.
 void a_direct_member_with_no_empty_state_is_written_in_place() {
-  const auto parsed = engine().parse(R"(chain "a" "b" !word)");
+  const auto parsed =
+      engine().parse(R"(chain "a" "b" !word)", cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* doc = parsed.valueAs<chain::Doc>();
   CHECK(doc != nullptr);
@@ -2253,15 +2263,18 @@ void a_direct_member_with_no_empty_state_is_written_in_place() {
 // `as<T>` makes a `T` first: the member that takes it does not widen the range.
 void a_named_type_converts_before_the_member_takes_it() {
   // An integer is a fair value for a floating member.
-  const auto ratio = engine().parse(R"(chain "a" "b" ratio 3)");
+  const auto ratio =
+      engine().parse(R"(chain "a" "b" ratio 3)", cursiv::kNoCancel);
   CHECK(ratio && ratio.diagnostics.empty());
   const auto* whole = ratio.valueAs<chain::Doc>();
   CHECK(whole != nullptr && whole->ratio == 3.0);
-  const auto fits = engine().parse(R"(chain "a" "b" small 127)");
+  const auto fits =
+      engine().parse(R"(chain "a" "b" small 127)", cursiv::kNoCancel);
   CHECK(fits && fits.diagnostics.empty());
   const auto* doc = fits.valueAs<chain::Doc>();
   CHECK(doc != nullptr && doc->wide == 127);
-  const auto wide = engine().parse(R"(chain "a" "b" small 128)");
+  const auto wide =
+      engine().parse(R"(chain "a" "b" small 128)", cursiv::kNoCancel);
   CHECK(!wide.diagnostics.empty());
   const auto* refused = wide.valueAs<chain::Doc>();
   CHECK(refused != nullptr && refused->wide == -1);
@@ -2269,8 +2282,8 @@ void a_named_type_converts_before_the_member_takes_it() {
 
 // A list and an optional build the value in place: it needs no assignment.
 void a_value_never_assigned_fills_a_list() {
-  const auto parsed =
-      engine().parse(R"(chain "a" "b" constant =first =second =third)");
+  const auto parsed = engine().parse(
+      R"(chain "a" "b" constant =first =second =third)", cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* doc = parsed.valueAs<chain::Doc>();
   CHECK(doc != nullptr);
@@ -2278,7 +2291,8 @@ void a_value_never_assigned_fills_a_list() {
   CHECK(doc->constText.has_value() && doc->constText->text == "first");
   CHECK(doc->constTexts.size() == 2 && doc->constTexts[1].text == "third");
   // An optional a converter answers whole builds its value in place too.
-  const auto whole = engine().parse(R"(chain "a" "b" constant |whole)");
+  const auto whole =
+      engine().parse(R"(chain "a" "b" constant |whole)", cursiv::kNoCancel);
   const auto* answered = whole.valueAs<chain::Doc>();
   CHECK(whole && answered != nullptr && answered->constText.has_value() &&
         answered->constText->text == "whole");
@@ -2286,7 +2300,8 @@ void a_value_never_assigned_fills_a_list() {
 
 // A rule that passes on a value with no empty state.
 void a_passed_on_value_needs_no_empty_state() {
-  const auto parsed = engine().parse(R"(chain "a" "b" pass $word)");
+  const auto parsed =
+      engine().parse(R"(chain "a" "b" pass $word)", cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* doc = parsed.valueAs<chain::Doc>();
   CHECK(doc != nullptr && doc->passed.has_value() &&
@@ -2294,7 +2309,8 @@ void a_passed_on_value_needs_no_empty_state() {
 }
 
 void a_variant_with_no_empty_state_takes_its_alternative() {
-  const auto parsed = engine().parse(R"(chain "a" "b" pick !one !two 7)");
+  const auto parsed =
+      engine().parse(R"(chain "a" "b" pick !one !two 7)", cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* doc = parsed.valueAs<chain::Doc>();
   CHECK(doc != nullptr);
@@ -2307,8 +2323,8 @@ void a_variant_with_no_empty_state_takes_its_alternative() {
 
 // A converter may decide the alternative, or that there is no value at all.
 void a_converter_answers_a_member_whole() {
-  const auto parsed =
-      engine().parse(R"(chain "a" "b" answer ?word ?one ?two maybe *some)");
+  const auto parsed = engine().parse(
+      R"(chain "a" "b" answer ?word ?one ?two maybe *some)", cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* doc = parsed.valueAs<chain::Doc>();
   CHECK(doc != nullptr);
@@ -2318,14 +2334,16 @@ void a_converter_answers_a_member_whole() {
         std::get<std::int64_t>(doc->answers[0]) == 1 &&
         std::get<std::string>(doc->answers[1]) == "two");
   CHECK(doc->maybe == "some");
-  const auto none = engine().parse(R"(chain "a" "b" maybe *none)");
+  const auto none =
+      engine().parse(R"(chain "a" "b" maybe *none)", cursiv::kNoCancel);
   CHECK(none && none.diagnostics.empty());
   const auto* empty = none.valueAs<chain::Doc>();
   CHECK(empty != nullptr && !empty->maybe.has_value());
 }
 
 void a_member_takes_what_it_can_be_assigned() {
-  const auto parsed = engine().parse(R"(chain "a" "b" latch @word)");
+  const auto parsed =
+      engine().parse(R"(chain "a" "b" latch @word)", cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* doc = parsed.valueAs<chain::Doc>();
   CHECK(doc != nullptr && doc->latch.text == "word");
@@ -2334,7 +2352,8 @@ void a_member_takes_what_it_can_be_assigned() {
 }
 
 void a_final_class_still_converts() {
-  const auto parsed = engine().parse(R"(chain "a" "b" trimmed ^word)");
+  const auto parsed =
+      engine().parse(R"(chain "a" "b" trimmed ^word)", cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* doc = parsed.valueAs<chain::Doc>();
   CHECK(doc != nullptr && doc->trimmed == "word");
@@ -2456,7 +2475,7 @@ void a_document_keeps_its_text_past_its_nodes() {
 
 // `vector<boolean>` is `std::vector<bool>`, whose elements are not `bool&`.
 void a_list_of_booleans_holds_its_values() {
-  const auto parsed = engine().parse("diamond bits + - +");
+  const auto parsed = engine().parse("diamond bits + - +", cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* doc = parsed.valueAs<diamond::Doc>();
   CHECK(doc != nullptr && doc->bits == std::vector<bool>({true, false, true}));
@@ -2465,7 +2484,7 @@ void a_list_of_booleans_holds_its_values() {
 void empty_materialized_members_keep_their_value() {
   for (const std::string_view text :
        {"materialized \"\" ``", "materialized \"ab\" `cd`"}) {
-    const auto parsed = engine().parse(text);
+    const auto parsed = engine().parse(text, cursiv::kNoCancel);
     CHECK(parsed && parsed.diagnostics.empty());
     const auto* doc = parsed.valueAs<materialized::Doc>();
     CHECK(doc != nullptr);
@@ -2478,17 +2497,18 @@ void empty_materialized_members_keep_their_value() {
 // Parts that are all present but convert to empty text still write the
 // member: only a member no conversion reached holds the null view.
 void empty_joined_parts_keep_their_value() {
-  const auto parsed = engine().parse("blank \"\" \"\"");
+  const auto parsed = engine().parse("blank \"\" \"\"", cursiv::kNoCancel);
   CHECK(parsed && parsed.diagnostics.empty());
   const auto* value = parsed.valueAs<comp::N>();
   CHECK(value != nullptr);
   if (value == nullptr) return;
   CHECK(value->name.empty() && value->name.data() != nullptr);
   const std::string_view text = "blank \"\" name";
-  const auto single = engine().parse(text);
+  const auto single = engine().parse(text, cursiv::kNoCancel);
   const auto* named = single.valueAs<comp::N>();
-  CHECK(single && named && named->name == "name" && named->name.data() == text.data() + 9);
-  const auto joined = engine().parse("blank \"ab\" \"cd\"");
+  CHECK(single && named && named->name == "name" &&
+        named->name.data() == text.data() + 9);
+  const auto joined = engine().parse("blank \"ab\" \"cd\"", cursiv::kNoCancel);
   const auto* both = joined.valueAs<comp::N>();
   CHECK(joined && both && both->name == "abcd");
 }
@@ -2607,9 +2627,9 @@ void an_enumerator_name_past_ascii_converts() {
 
 void a_repair_invents_no_value() {
   // `state` stands where a name was expected: the whole word is noise.
-  for (const auto text : {"init state Off end", "init state\tOff end",
-                          "init state\nOff end"}) {
-    const cursiv::ParseResult r = engine().parse(text);
+  for (const auto text :
+       {"init state Off end", "init state\tOff end", "init state\nOff end"}) {
+    const cursiv::ParseResult r = engine().parse(text, cursiv::kNoCancel);
     CHECK(r.cst().recovered());
     const auto* n = r.valueAs<inv::N>();
     CHECK(n != nullptr);
@@ -2619,7 +2639,8 @@ void a_repair_invents_no_value() {
   }
 
   // The sound document reads the same value, with no repair at all.
-  const cursiv::ParseResult c = engine().parse("init Off end");
+  const cursiv::ParseResult c =
+      engine().parse("init Off end", cursiv::kNoCancel);
   CHECK(c.accepted);
   CHECK(!c.cst().recovered());
   const auto* m = c.valueAs<inv::N>();
@@ -2627,7 +2648,7 @@ void a_repair_invents_no_value() {
 }
 
 void a_leaf_converter_composes() {
-  const cursiv::ParseResult r = engine().parse("a . 'b'");
+  const cursiv::ParseResult r = engine().parse("a . 'b'", cursiv::kNoCancel);
   CHECK(r.accepted);
   const auto* n = r.valueAs<comp::N>();
   CHECK(n != nullptr);
@@ -2638,29 +2659,29 @@ void a_leaf_converter_composes() {
 void repaired_text_reaches_only_the_values_that_can_read_it() {
   for (const auto text : {"quoted 'abc", "a.'abc", "keyword ix"}) {
     comp::unquoteCalls = 0;
-    const auto r = engine().parse(text);
+    const auto r = engine().parse(text, cursiv::kNoCancel);
     const auto* node = r.valueAs<comp::N>();
     CHECK(r.accepted && r.cst().recovered());
     CHECK(node && node->name.empty());
     CHECK(comp::unquoteCalls == 0);
   }
-  const auto raw = engine().parse("raw ~abc");
+  const auto raw = engine().parse("raw ~abc", cursiv::kNoCancel);
   const auto* view = raw.valueAs<comp::N>();
   CHECK(raw.cst().recovered() && view && view->name == "~abc");
-  const auto joined = engine().parse("joined a . ~abc");
+  const auto joined = engine().parse("joined a . ~abc", cursiv::kNoCancel);
   const auto* owned = joined.valueAs<materialized::Doc>();
   CHECK(joined.cst().recovered() && owned && owned->copied == "a.~abc");
   materialized::partCalls = 0;
-  const auto count = engine().parse("count a . ~abc");
+  const auto count = engine().parse("count a . ~abc", cursiv::kNoCancel);
   const auto* counted = count.valueAs<chain::Doc>();
   CHECK(count.cst().recovered() && counted && counted->wide == -1);
   CHECK(materialized::partCalls == 0);
-  const auto sound = engine().parse("count a . ~abc~");
+  const auto sound = engine().parse("count a . ~abc~", cursiv::kNoCancel);
   counted = sound.valueAs<chain::Doc>();
   CHECK(sound.diagnostics.empty() && counted && counted->wide > 0);
   CHECK(materialized::partCalls == 1);
   comp::unquoteCalls = 0;
-  const auto valid = engine().parse("quoted 'abc'");
+  const auto valid = engine().parse("quoted 'abc'", cursiv::kNoCancel);
   const auto* converted = valid.valueAs<comp::N>();
   CHECK(valid.diagnostics.empty() && converted && converted->name == "abc");
   CHECK(comp::unquoteCalls == 1);
@@ -2675,7 +2696,7 @@ void a_repaired_token_with_a_matching_spelling_converts() {
     return kNoToken;
   };
   cursiv::Cst cst;
-  CHECK(parse(g::kTables, "a.'abc'", cst));
+  CHECK(parse(g::kTables, "a.'abc'", cst, cursiv::kNoCancel));
   cursiv::CstBuilder tree(cst);
   auto& run = tree.stream();
   for (cursiv::NodeId i = 0; i < cst.size(); ++i) {
@@ -2687,14 +2708,16 @@ void a_repaired_token_with_a_matching_spelling_converts() {
     const auto t = terminal("QUOTED");
     CHECK(t != kNoToken);
     if (t == kNoToken) return;
-    Repairer(m, true).shift(0, leaf.element(), token(leaf.begin, m.src + leaf.end, t));
+    Repairer(m, true).shift(0, leaf.element(),
+                            token(leaf.begin, m.src + leaf.end, t));
     leaf = tape.at(0);
     CHECK(leaf.isRecovered());
     tree.noteRepair(cursiv::DiagnosticKind::Replaced, t, leaf.begin, leaf.end);
     break;
   }
   comp::unquoteCalls = 0;
-  const auto result = AstBuilder::build(g::kAst, std::move(cst), cursiv::kNoCancel);
+  const auto result =
+      AstBuilder::build(g::kAst, std::move(cst), cursiv::kNoCancel);
   const auto* node = result.valueAs<comp::N>();
   CHECK(result.cst().recovered() && node && node->name == "a.abc");
   CHECK(comp::unquoteCalls == 1);
@@ -2722,12 +2745,14 @@ void a_repaired_token_with_a_matching_spelling_converts() {
 // A call that read nothing still gives its parent the text it converts to,
 // in a grammar where no converter takes parts.
 void an_empty_call_gives_its_text() {
-  const cursiv::ParseResult none = engine().parse("emptycall abc");
+  const cursiv::ParseResult none =
+      engine().parse("emptycall abc", cursiv::kNoCancel);
   CHECK(none.accepted && none.diagnostics.empty());
   const auto* n0 = none.valueAs<comp::N>();
   CHECK(n0 != nullptr);
   if (n0 != nullptr) CHECK(n0->name == "noneabc");
-  const cursiv::ParseResult some = engine().parse("emptycall ! abc");
+  const cursiv::ParseResult some =
+      engine().parse("emptycall ! abc", cursiv::kNoCancel);
   CHECK(some.accepted && some.diagnostics.empty());
   const auto* n1 = some.valueAs<comp::N>();
   CHECK(n1 != nullptr);
@@ -2738,7 +2763,7 @@ void an_empty_call_gives_its_text() {
 // one that refuses its text, are not its input.
 void a_converter_without_input_runs_no_call() {
   for (const char* const text : {"fixed !ab.c/d", "fixed !az.c/d"}) {
-    const cursiv::ParseResult r = engine().parse(text);
+    const cursiv::ParseResult r = engine().parse(text, cursiv::kNoCancel);
     CHECK(r.accepted && r.diagnostics.empty());
     const auto* n = r.valueAs<comp::N>();
     CHECK(n != nullptr);
@@ -2749,7 +2774,8 @@ void a_converter_without_input_runs_no_call() {
 void parts_on_data_rule() {
   // The value is what the parts denote, and the engine joins them: spaced
   // apart, the trivia between them is not part of the name.
-  const cursiv::ParseResult r = separated().parse("$nest pub a . b");
+  const cursiv::ParseResult r =
+      separated().parse("$nest pub a . b", cursiv::kNoCancel);
   CHECK(r.accepted);
   const auto* n1 = r.valueAs<tab::nested::N>();
   CHECK(n1 != nullptr && n1->name == "a.b");
@@ -2757,7 +2783,8 @@ void parts_on_data_rule() {
   // No spaces: the same value, and the view is a slice of the source rather
   // than a freshly built buffer -- nothing was said differently, so nothing
   // is copied.
-  const cursiv::ParseResult r2 = separated().parse("$nest pub a.b");
+  const cursiv::ParseResult r2 =
+      separated().parse("$nest pub a.b", cursiv::kNoCancel);
   CHECK(r2.accepted);
   const std::string_view src = r2.cst().text();
   const auto* n2 = r2.valueAs<tab::nested::N>();
@@ -2769,7 +2796,7 @@ void parts_on_data_rule() {
 void data_value_at(const char* lvl) {
   const std::string src =
       "a.b ; c /*x*/ . d ; e . f / g . h ; i /*y*/ . j ! 'quoted'";
-  const cursiv::ParseResult r = engine().parse(src);
+  const cursiv::ParseResult r = engine().parse(src, cursiv::kNoCancel);
   CHECK(r.accepted);
   const auto* d = static_cast<const dv::Doc*>(r.value);
   CHECK(d != nullptr);
@@ -2805,7 +2832,7 @@ void data_value_is_the_language() { data_value_at("tables"); }
 // at O0 and O2, which render different records.
 void parts_are_atoms_at(const char* lvl) {
   const cursiv::ParseResult r =
-      engine().parse("a.b ; c.d ; e . f / g . h ; i.j");
+      engine().parse("a.b ; c.d ; e . f / g . h ; i.j", cursiv::kNoCancel);
   CHECK(r.accepted);
   const cursiv::Cst& cst = r.cst();
   // `Path`'s span, found by extent: the third field, "e . f / g . h".
@@ -3112,23 +3139,23 @@ void reservation_follows_record_density() {
       return _storage.allocate(bytes, align);
     }
     void do_deallocate(void*, std::size_t, std::size_t) override {}
-    bool do_is_equal(const std::pmr::memory_resource& other) const
-        noexcept override {
+    bool do_is_equal(
+        const std::pmr::memory_resource& other) const noexcept override {
       return this == &other;
     }
     std::pmr::monotonic_buffer_resource _storage;
   } memory;
   cursiv::CstRun run;
   run.bind(&memory);
-  run.reserveRecords(0, sizeof(void*) < 8 ? std::size_t{64} << 20
-                                        : std::size_t{256} << 10);
+  run.reserveRecords(
+      0, sizeof(void*) < 8 ? std::size_t{64} << 20 : std::size_t{256} << 10);
   if constexpr (sizeof(void*) < 8)
     CHECK(memory.allocated <= (std::size_t{1} << 20));
   CHECK(run.records() == 0);
 
   run.bind(&memory);
-  run.reserveRecords(0, sizeof(void*) < 8 ? std::size_t{4} << 20
-                                        : std::size_t{256} << 10);
+  run.reserveRecords(
+      0, sizeof(void*) < 8 ? std::size_t{4} << 20 : std::size_t{256} << 10);
   const std::size_t initial = memory.allocated;
   cursiv::CstRun moved(std::move(run));
   run = std::move(moved);
@@ -3246,11 +3273,11 @@ void diagnostics_follow_the_tree() {
   // A work-bound note repairs nothing: it is kept, and the tree is
   // not recovered by it alone.
   cursiv::Cst bounded{"ab cd"};
-  cursiv::CstBuilder(bounded).noteRepair(
-      cursiv::DiagnosticKind::Bounded, cursiv::kNoElement, 0, 5);
+  cursiv::CstBuilder(bounded).noteRepair(cursiv::DiagnosticKind::Bounded,
+                                         cursiv::kNoElement, 0, 5);
   CHECK(!bounded.recovered() && bounded.diagnostics().size() == 1);
-  cursiv::CstBuilder(bounded).noteRepair(
-      cursiv::DiagnosticKind::Deleted, cursiv::kNoElement, 0, 2);
+  cursiv::CstBuilder(bounded).noteRepair(cursiv::DiagnosticKind::Deleted,
+                                         cursiv::kNoElement, 0, 2);
   CHECK(bounded.recovered());
 
   // A second parse on the same tree starts clean.
@@ -3280,14 +3307,14 @@ void leaves_are_found_from_the_records() {
   cursiv::Cst cst{text};
   {
     cursiv::CstRun& run = cursiv::CstBuilder(cst).stream();
-    run.leaf(0, 2, 0);       // 0
-    run.hidden(2, 3, 0);     // 1
-    run.leaf(3, 5, 0);       // 2
-    run.close(0, 5, 4, 0);   // 3, a parent
-    run.hidden(5, 6, 0);     // 4, trailing trivia
-    run.leaf(6, 6, 0);       // 5, an empty record
-    run.leaf(6, 8, 0);       // 6
-    run.close(6, 8, 3, 0);   // 7, a parent
+    run.leaf(0, 2, 0);      // 0
+    run.hidden(2, 3, 0);    // 1
+    run.leaf(3, 5, 0);      // 2
+    run.close(0, 5, 4, 0);  // 3, a parent
+    run.hidden(5, 6, 0);    // 4, trailing trivia
+    run.leaf(6, 6, 0);      // 5, an empty record
+    run.leaf(6, 8, 0);      // 6
+    run.close(6, 8, 3, 0);  // 7, a parent
   }
   CHECK(cst.size() == 8 && !cst.childless(3) && !cst.childless(7));
   CHECK(cst.leafAfter(0) == 0 && cst.leafAfter(1) == 0);
@@ -3357,7 +3384,7 @@ bool reads(std::string_view text) {
   if constexpr (std::is_same_v<G, OverlapG>) input = "overlap:";
   if constexpr (std::is_same_v<G, WordGuardG>) input = "guard:";
   input += text;
-  const cursiv::ParseResult r = engine<G>().parse(input);
+  const cursiv::ParseResult r = engine<G>().parse(input, cursiv::kNoCancel);
   return r.accepted && !r.cst().recovered();
 }
 
@@ -3365,7 +3392,7 @@ bool reads(std::string_view text) {
 // precedence table shows as the nesting of the folds.
 template <class G>
 std::string spans_of(std::string_view text) {
-  const cursiv::ParseResult r = engine<G>().parse(text);
+  const cursiv::ParseResult r = engine<G>().parse(text, cursiv::kNoCancel);
   if (!r.accepted) return "<refused>";
   const cursiv::Cst& cst = r.cst();
   std::string out;
@@ -3373,8 +3400,8 @@ std::string spans_of(std::string_view text) {
     bool fold = false;
     for (const cursiv::NodeId child : cst.reverseChildren(i)) {
       const std::string_view word = cst.text(child);
-      fold = fold || word == "+" || word == "-" || word == "*" ||
-             word == "/" || word == "^";
+      fold = fold || word == "+" || word == "-" || word == "*" || word == "/" ||
+             word == "^";
     }
     if (!fold) continue;
     const cursiv::CstNode& n = cst[i];
@@ -3462,14 +3489,14 @@ void two_overlapping_bytes_are_decided_by_the_state() {
 void every_record_around_the_caret_is_a_selection_step() {
   cursiv::Document document(
       cursiv::TextDocument::create("mem:/e.e", "e", 1, "(1+2)*3"));
-  document.parseResult =
-      engine<InfixG>().parse(document.textDocument().getText());
+  document.parseResult = engine<InfixG>().parse(
+      document.textDocument().getText(), cursiv::kNoCancel);
   const cursiv::Cst& cst = document.parseResult.cst();
   for (std::uint32_t offset = 0; offset < 7; ++offset) {
     const lsp::Position caret{0, offset};
     const std::vector<lsp::SelectionRange> answer =
         cursiv::DefaultSelectionRangeProvider{}.getSelectionRanges(
-            document, {&caret, 1});
+            document, {&caret, 1}, cursiv::kNoCancel);
     for (cursiv::NodeId id = 0; id < cst.size(); ++id) {
       const cursiv::CstNode& node = cst[id];
       if (node.isHidden() || cst.subtreeBegin(id) == id ||
@@ -3536,7 +3563,8 @@ const cursiv::Parser& engine() {
 
 // A document of the dual grammar: a lookup walks up from a node to it for the
 // tree it searches.
-cursiv::Document* dual_document(support::World<>& world, std::string_view text) {
+cursiv::Document* dual_document(support::World<>& world,
+                                std::string_view text) {
   support::add_language<cursiv::CoreServices>(
       world.shared, {"dual", {".dual"}, {}},
       tdual::generated::D2::createParser(),
@@ -3671,14 +3699,14 @@ void interior_nodes_exclude_the_endpoint_branches() {
   cursiv::CstRun& run = cursiv::CstBuilder(cst).stream();
   constexpr cursiv::NodeId open = 0, leftNode = 2, middle = 3, close = 5,
                            rightNode = 6, rootNode = 7;
-  run.leaf(0, 1, 0);       // open
+  run.leaf(0, 1, 0);  // open
   run.leaf(1, 2, 0);
-  run.close(0, 2, 3, 0);   // leftNode
-  run.leaf(2, 3, 0);       // middle
+  run.close(0, 2, 3, 0);  // leftNode
+  run.leaf(2, 3, 0);      // middle
   run.leaf(3, 4, 0);
-  run.leaf(4, 5, 0);       // close
-  run.close(3, 5, 3, 0);   // rightNode
-  run.close(0, 5, 8, 0);   // rootNode
+  run.leaf(4, 5, 0);      // close
+  run.close(3, 5, 3, 0);  // rightNode
+  run.close(0, 5, 8, 0);  // rootNode
   const auto held = holding(std::move(cst));
   cursiv::AstNode top;
   top.cstNodeId = rootNode;
@@ -3742,7 +3770,7 @@ void interior_nodes_skip_what_follows_the_close() {
     for (std::size_t n = 0; n < kDepth; ++n) {
       const std::size_t i = kDepth - levels + n % levels;
       const auto inside = cursiv::interiorNodes(nodes[i], leaves[3 * i],
-                                                 leaves[3 * i + 2], held.get());
+                                                leaves[3 * i + 2], held.get());
       found += inside.size() == 1 && inside.front() == leaves[3 * i + 1];
     }
     const auto elapsed = std::chrono::steady_clock::now() - begin;
@@ -3818,6 +3846,18 @@ void the_map_follows_the_result_through_a_move() {
   // Held by another document, it answers as it did. Its root's parent is still
   // the first one, so the holder is named rather than walked up to.
   Parsed other("doc item cc");
+  struct References : cursiv::DefaultDocumentReferences {
+    using DefaultDocumentReferences::DefaultDocumentReferences;
+    std::weak_ptr<const cursiv::Grammar> grammar;
+    ~References() noexcept override { CHECK(!grammar.expired()); }
+  };
+  auto references = std::make_unique<References>(
+      *tab::generated::All::kAst.meta, other.r.cst());
+  std::shared_ptr<const cursiv::Grammar> grammar(std::make_shared<int>(),
+                                                 other.r.cst().grammar());
+  references->grammar = grammar;
+  other.r.bindGrammar(std::move(grammar));
+  other.r.references = std::move(references);
   other.r = std::move(moved);
   const std::vector<cursiv::CstNodeView> after =
       cursiv::findNodesForKeyword(other.root(), "item", other.document);
@@ -4024,27 +4064,59 @@ void only_retained_nodes_keep_their_property_origins() {
   builder.finish(root, cursiv::AstBuildError::None);
   const auto origins = result.propertyOrigins();
   CHECK(result.nodes().size() == 1 && result.value == root);
-  CHECK(origins.size() == 1 && origins.front().record == 2 && origins.front().owner == root);
+  CHECK(origins.size() == 1 && origins.front().record == 2 &&
+        origins.front().owner == root);
+}
+
+// A record holds a node while one is built from it: a node that leaves it,
+// moved or discarded, takes the mark away unless another node shares it.
+void a_record_holds_a_node_while_one_is_built_from_it() {
+  cursiv::Cst cst("ab");
+  auto& records = cursiv::CstBuilder(cst).stream();
+  records.leaf(0, 1, 0);
+  records.close(0, 1, 2, 0);
+  records.leaf(1, 2, 0);
+  records.close(0, 2, 4, 0);
+  cursiv::ParseResult result(std::move(cst));
+  const cursiv::detail::AstMetaData meta{};
+  cursiv::ParseResultBuilder builder(result, meta);
+  auto* inner = builder.createNode<tcstn::ast::Expr>(0);
+  auto* wrapper = builder.createNode<tcstn::ast::Expr>(0);
+  builder.moveNode(*wrapper, 1);
+  (void)builder.createNode<tcstn::ast::Expr>(2);
+  auto* root = builder.createNode<tcstn::ast::Expr>(3);
+  builder.attach(*inner, *wrapper);
+  builder.attach(*wrapper, *root);
+  builder.finish(root, cursiv::AstBuildError::None);
+  const cursiv::Cst& tree = result.cst();
+  CHECK(result.nodes().size() == 3);
+  CHECK(tree[0].holdsNode() && tree[1].holdsNode() && !tree[2].holdsNode() &&
+        tree[3].holdsNode());
 }
 
 void a_property_site_belongs_to_the_node_that_took_it() {
   const auto parser = tcstn::generated::InfixG::createParser();
   for (const std::string_view text : {"v", "@v!", "{@v!}", "w", "[b]"}) {
     cursiv::Document document{cursiv::TextDocument{}};
-    document.parseResult = parser->parse(text);
+    document.parseResult = parser->parse(text, cursiv::kNoCancel);
     const auto* root = document.parseResult.valueAs<tcstn::ast::Expr>();
     CHECK(document.parseResult.diagnostics.empty());
     CHECK(root && root->left);
     if (!root || !root->left) continue;
+    const auto discard = [](cursiv::Diagnostic&&) {};
+    cursiv::ValidationAcceptor accept(discard, document, "test");
     const auto check = [&](const cursiv::AstNode& node, std::string_view field,
                            std::string_view spelling) {
       const auto sites = cursiv::findNodesForProperty(node, field, &document);
       const auto first = cursiv::findNodeForProperty(node, field, 0, &document);
+      const auto span = accept.propertySpan(node, field, 1);
       if (spelling.empty()) {
-        CHECK(sites.empty() && !first);
+        CHECK(sites.empty() && !first && !span);
       } else {
         CHECK(sites.size() == 1 && first && first.id == sites.front().id);
         CHECK(first && first.text() == spelling);
+        CHECK(span && first && span->begin == first.begin() &&
+              span->end == first.end());
       }
     };
     if (text == "w") {
@@ -4067,6 +4139,7 @@ void a_property_site_belongs_to_the_node_that_took_it() {
 
 void run() {
   only_retained_nodes_keep_their_property_origins();
+  a_record_holds_a_node_while_one_is_built_from_it();
   a_property_site_belongs_to_the_node_that_took_it();
   deep_concrete_regions_need_no_recursive_stack();
   a_feature_is_found_and_an_owned_child_is_a_boundary();
@@ -4099,12 +4172,12 @@ using Ref = reference<Node>;
 using Multi = multi_reference<Node>;
 
 struct Resolver : detail::RefResolver {
-  std::function<Answer(std::uint32_t)> one;
+  std::function<Node*(std::uint32_t)> one;
   std::function<RefState(detail::MultiRefItems&)> many;
-  Answer resolve(std::uint32_t id) const override { return one(id); }
-  RefState resolveAll(std::uint32_t,
-                      detail::MultiRefItems& out) const override {
-    return many(out);
+  RefState resolve(const detail::RefAccess& ref) const override {
+    if (ref.isMulti()) return many(ref.items());
+    ref.node() = one(ref.handle);
+    return ref.node() ? RefState::Resolved : RefState::ErrorNotFound;
   }
 };
 
@@ -4112,16 +4185,17 @@ struct Resolver : detail::RefResolver {
 struct Owner : AstNode {
   const Ref* ref = nullptr;
 };
-constexpr detail::RefOps kForce{.force = [](const AstNode& o, std::uint32_t) {
-  return static_cast<const Owner&>(o).ref->resolve();
-}};
-constexpr detail::AstMetaData kForceMeta{.refOps = &kForce,
-                                         .referenceFields = {}};
+constexpr detail::RefFn kForce =
+    [](const AstNode& o, std::uint32_t) noexcept -> const detail::RefAccess& {
+  return detail::RefAccess::of(*static_cast<const Owner&>(o).ref);
+};
+constexpr detail::AstMetaData kForceMeta{.refs = &kForce};
 void force(const Ref& ref, const CancellationToken& token) {
   Owner owner;
   owner.ref = &ref;
-  DefaultDocumentReferences references(kForceMeta);
-  references.handles.push_back({&owner, 0, 0});
+  const Cst cst;
+  DefaultDocumentReferences references(kForceMeta, cst);
+  references.handles.push_back({&owner});
   references.force(references.handles, token);
 }
 
@@ -4130,14 +4204,9 @@ detail::MultiRefItems named(const std::vector<detail::MultiRefItem>& store) {
   return store;
 }
 
-detail::RefResolver::Answer answer(Node* target) {
-  return {target, target ? RefState::Resolved : RefState::ErrorNotFound, 0};
-}
-
 template <class R>
 RefState raw(const R& r) {
-  return std::atomic_ref<RefState>(cursiv::detail::RefAccess::state(r))
-      .load(std::memory_order_acquire);
+  return cursiv::detail::RefAccess::of(r).load();
 }
 
 // Counted in turns given away, not in seconds: a loaded machine runs the
@@ -4159,8 +4228,8 @@ void a_shared_dependency_is_computed_once() {
   Node target;
   std::array<Ref, 3> refs;
   for (unsigned i = 0; i < refs.size(); ++i) {
-    cursiv::detail::RefAccess::resolver(refs[i]) = &resolver;
-    cursiv::detail::RefAccess::handle(refs[i]) = i;
+    cursiv::detail::RefAccess::of(refs[i]).resolver = &resolver;
+    cursiv::detail::RefAccess::of(refs[i]).handle = i;
   }
   std::array<std::atomic<unsigned>, 3> calls{};
   std::latch entered(1), release(1), readers(2);
@@ -4169,10 +4238,10 @@ void a_shared_dependency_is_computed_once() {
     if (id == 2) {
       entered.count_down();
       release.wait();
-      return answer(&target);
+      return &target;
     }
     readers.count_down();
-    return answer(refs[2].get());
+    return refs[2].get();
   };
   std::array<Node*, 3> results{};
   std::jthread producer([&] { results[2] = refs[2].get(); });
@@ -4183,7 +4252,9 @@ void a_shared_dependency_is_computed_once() {
   observed(refs[2]);
   CHECK(detail::public_ref_state(raw(refs[2])) == RefState::Resolving);
   release.count_down();
-  producer.join(); a.join(); b.join();
+  producer.join();
+  a.join();
+  b.join();
   for (unsigned i = 0; i < refs.size(); ++i) {
     CHECK(results[i] == &target);
     CHECK(calls[i] == 1);
@@ -4197,14 +4268,14 @@ void cycles_cross_threads(unsigned count, bool nested) {
   const unsigned stride = nested ? 2 : 1;
   std::vector<Ref> refs(count * stride);
   for (unsigned i = 0; i < refs.size(); ++i) {
-    cursiv::detail::RefAccess::resolver(refs[i]) = &resolver;
-    cursiv::detail::RefAccess::handle(refs[i]) = i;
+    cursiv::detail::RefAccess::of(refs[i]).resolver = &resolver;
+    cursiv::detail::RefAccess::of(refs[i]).handle = i;
   }
   std::barrier entered(static_cast<std::ptrdiff_t>(count));
   resolver.one = [&](unsigned id) {
-    if (nested && id % stride == 0) return answer(refs[id + 1].get());
+    if (nested && id % stride == 0) return refs[id + 1].get();
     entered.arrive_and_wait();
-    return answer(refs[((id / stride + 1) % count) * stride].get());
+    return refs[((id / stride + 1) % count) * stride].get();
   };
   std::vector<RefState> results(count);
   std::vector<std::jthread> threads;
@@ -4220,11 +4291,11 @@ void a_cycle_on_one_thread_is_detected() {
   Resolver resolver;
   std::array<Ref, 3> refs;
   for (unsigned i = 0; i < refs.size(); ++i) {
-    cursiv::detail::RefAccess::resolver(refs[i]) = &resolver;
-    cursiv::detail::RefAccess::handle(refs[i]) = i;
+    cursiv::detail::RefAccess::of(refs[i]).resolver = &resolver;
+    cursiv::detail::RefAccess::of(refs[i]).handle = i;
   }
   resolver.one = [&](unsigned id) {
-    return answer(refs[(id + 1) % refs.size()].get());
+    return refs[(id + 1) % refs.size()].get();
   };
   force(refs[0], kNoCancel);
   for (auto& r : refs) CHECK(raw(r) == RefState::ErrorCycle);
@@ -4232,10 +4303,10 @@ void a_cycle_on_one_thread_is_detected() {
   // A multi reference takes the same guard.
   Ref one;
   Multi many;
-  cursiv::detail::RefAccess::resolver(one) =
-      cursiv::detail::RefAccess::resolver(many) = &resolver;
+  cursiv::detail::RefAccess::of(one).resolver =
+      cursiv::detail::RefAccess::of(many).resolver = &resolver;
   resolver.one = [&](unsigned) {
-    return answer(many.size() != 0 ? many.get(0) : nullptr);
+    return many.size() != 0 ? many.get(0) : nullptr;
   };
   resolver.many = [&](detail::MultiRefItems&) {
     return one.get() != nullptr ? RefState::Resolved : RefState::ErrorNotFound;
@@ -4248,7 +4319,7 @@ void readers_see_a_complete_multi_reference() {
   Resolver resolver;
   Node a, b;
   Multi ref;
-  cursiv::detail::RefAccess::resolver(ref) = &resolver;
+  cursiv::detail::RefAccess::of(ref).resolver = &resolver;
   std::latch entered(1), release(1);
   unsigned calls = 0;
   std::vector<detail::MultiRefItem> store;
@@ -4281,31 +4352,34 @@ void cancelling_a_wait_unwinds_its_dependent_reference() {
   Resolver resolver;
   Node target;
   Ref a, b;
-  cursiv::detail::RefAccess::resolver(a) =
-      cursiv::detail::RefAccess::resolver(b) = &resolver;
-  cursiv::detail::RefAccess::handle(b) = 1;
+  cursiv::detail::RefAccess::of(a).resolver =
+      cursiv::detail::RefAccess::of(b).resolver = &resolver;
+  cursiv::detail::RefAccess::of(b).handle = 1;
   CancellationTokenSource stop;
   const auto token = stop.get_token();
   std::latch entered(1), release(1);
   resolver.one = [&](unsigned id) {
-    if (id == 0) return answer(b.get());
+    if (id == 0) return b.get();
     entered.count_down();
     release.wait();
-    return answer(&target);
+    return &target;
   };
   std::jthread producer([&] { (void)b.resolve(); });
   entered.wait();
   bool cancelled = false;
   std::jthread reader([&] {
-    try { force(a, token); }
-    catch (const OperationCancelled&) { cancelled = true; }
+    try {
+      force(a, token);
+    } catch (const OperationCancelled&) {
+      cancelled = true;
+    }
   });
   observed(b);
   stop.request_stop();
   reader.join();
   CHECK(cancelled);
   CHECK(raw(a) == RefState::Unresolved &&
-        cursiv::detail::RefAccess::target(a) == nullptr);
+        cursiv::detail::RefAccess::of(a).node() == nullptr);
   release.count_down();
   producer.join();
   CHECK(a.get() == &target);
@@ -4315,7 +4389,7 @@ void a_cancelled_producer_can_be_replaced_without_duplicate_items() {
   Resolver resolver;
   Node a, b;
   Multi ref;
-  cursiv::detail::RefAccess::resolver(ref) = &resolver;
+  cursiv::detail::RefAccess::of(ref).resolver = &resolver;
   std::latch entered(1), release(1);
   std::latch secondEntered(1), secondRelease(1);
   unsigned calls = 0;
@@ -4336,8 +4410,11 @@ void a_cancelled_producer_can_be_replaced_without_duplicate_items() {
   };
   bool cancelled = false;
   std::jthread producer([&] {
-    try { (void)ref.resolve(); }
-    catch (const OperationCancelled&) { cancelled = true; }
+    try {
+      (void)ref.resolve();
+    } catch (const OperationCancelled&) {
+      cancelled = true;
+    }
   });
   entered.wait();
   std::array<std::size_t, 6> sizes{};
@@ -4361,24 +4438,28 @@ void a_cancelled_producer_can_be_replaced_without_duplicate_items() {
 void exceptions_wake_the_readers() {
   Resolver resolver;
   Ref ref;
-  cursiv::detail::RefAccess::resolver(ref) = &resolver;
+  cursiv::detail::RefAccess::of(ref).resolver = &resolver;
   std::latch entered(1), release(1);
-  resolver.one = [&](unsigned) -> detail::RefResolver::Answer {
+  resolver.one = [&](unsigned) -> Node* {
     entered.count_down();
     release.wait();
     throw std::runtime_error("provider failed");
   };
   bool threw = false;
   std::jthread producer([&] {
-    try { (void)ref.resolve(); }
-    catch (const std::runtime_error&) { threw = true; }
+    try {
+      (void)ref.resolve();
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
   });
   entered.wait();
   RefState result = RefState::Unresolved;
   std::jthread reader([&] { result = ref.resolve(); });
   observed(ref);
   release.count_down();
-  producer.join(); reader.join();
+  producer.join();
+  reader.join();
   CHECK(threw && result == RefState::ErrorThrown);
 }
 
@@ -4387,17 +4468,17 @@ void rebinding_a_multi_reference_discards_its_previous_targets() {
   Node a, b;
   Node* target = &a;
   Multi ref;
-  cursiv::detail::RefAccess::resolver(ref) = &resolver;
+  cursiv::detail::RefAccess::of(ref).resolver = &resolver;
   std::vector<detail::MultiRefItem> store;
   resolver.many = [&](detail::MultiRefItems& out) {
     store.assign(1, {target, 0});
     out = named(store);
     return RefState::Resolved;
   };
-  cursiv::detail::RefAccess::bind(ref, kNoNode, "a");
+  cursiv::detail::RefAccess::bind(ref, {}, "a");
   CHECK(ref.size() == 1 && ref.get(0) == &a);
   target = &b;
-  cursiv::detail::RefAccess::bind(ref, kNoNode, "b");
+  cursiv::detail::RefAccess::bind(ref, {}, "b");
   CHECK(ref.size() == 1 && ref.get(0) == &b);
 }
 
@@ -4406,27 +4487,31 @@ void an_already_cancelled_wait_never_registers_a_callback_under_lock() {
   Resolver resolver;
   Node target;
   Ref ref, outer;
-  cursiv::detail::RefAccess::resolver(ref) =
-      cursiv::detail::RefAccess::resolver(outer) = &resolver;
-  cursiv::detail::RefAccess::handle(outer) = 1;
+  cursiv::detail::RefAccess::of(ref).resolver =
+      cursiv::detail::RefAccess::of(outer).resolver = &resolver;
+  cursiv::detail::RefAccess::of(outer).handle = 1;
   CancellationTokenSource stop;
   std::latch entered(1), release(1);
   resolver.one = [&](unsigned id) {
     if (id == 1) {
       stop.request_stop();
-      return answer(ref.get());
+      return ref.get();
     }
     entered.count_down();
     release.wait();
-    return answer(&target);
+    return &target;
   };
   std::jthread producer([&] { (void)ref.resolve(); });
   entered.wait();
   bool cancelled = false;
-  try { force(outer, stop.get_token()); }
-  catch (const OperationCancelled&) { cancelled = true; }
+  try {
+    force(outer, stop.get_token());
+  } catch (const OperationCancelled&) {
+    cancelled = true;
+  }
   CHECK(cancelled && raw(outer) == RefState::Unresolved);
-  release.count_down(); producer.join();
+  release.count_down();
+  producer.join();
 }
 
 // Two threads, one link plural: the loop is found through either reference.
@@ -4434,12 +4519,12 @@ void a_cycle_across_threads_through_a_multi_reference() {
   Resolver resolver;
   Ref one;
   Multi many;
-  cursiv::detail::RefAccess::resolver(one) =
-      cursiv::detail::RefAccess::resolver(many) = &resolver;
+  cursiv::detail::RefAccess::of(one).resolver =
+      cursiv::detail::RefAccess::of(many).resolver = &resolver;
   std::barrier entered(2);
   resolver.one = [&](unsigned) {
     entered.arrive_and_wait();
-    return answer(many.size() != 0 ? many.get(0) : nullptr);
+    return many.size() != 0 ? many.get(0) : nullptr;
   };
   resolver.many = [&](detail::MultiRefItems&) {
     entered.arrive_and_wait();
@@ -4464,11 +4549,12 @@ struct Graph : detail::RefResolver {
 
   explicit Graph(unsigned n) : refs(n), edges(n) {
     for (unsigned i = 0; i < n; ++i) {
-      cursiv::detail::RefAccess::resolver(refs[i]) = this;
-      cursiv::detail::RefAccess::handle(refs[i]) = i;
+      cursiv::detail::RefAccess::of(refs[i]).resolver = this;
+      cursiv::detail::RefAccess::of(refs[i]).handle = i;
     }
   }
-  Answer resolve(std::uint32_t id) const override {
+  RefState resolve(const detail::RefAccess& ref) const override {
+    const auto id = ref.handle;
     bool failed = false;
     for (const unsigned child : edges[id]) {
       std::this_thread::yield();
@@ -4476,11 +4562,9 @@ struct Graph : detail::RefResolver {
       if (s == RefState::ErrorCycle) ++cycles;
       failed = failed || s != RefState::Resolved;
     }
-    if (failed) return {};
-    return {const_cast<Node*>(&target), RefState::Resolved, 0};
-  }
-  RefState resolveAll(std::uint32_t, detail::MultiRefItems&) const override {
-    return RefState::ErrorNotFound;
+    if (failed) return RefState::ErrorNotFound;
+    ref.node() = const_cast<Node*>(&target);
+    return RefState::Resolved;
   }
 };
 
@@ -4551,6 +4635,11 @@ void threads_around_a_ring_all_see_the_cycle() {
 }  // namespace
 
 void run() {
+  a_cycle_on_one_thread_is_detected();
+  rebinding_a_multi_reference_discards_its_previous_targets();
+#if defined(__wasi__) && !defined(_REENTRANT)
+  return;
+#endif
   // A test that takes no step for 15 s is stalled, loaded or not; the
   // watchdog reports it even when run directly, outside ctest's timeout.
   std::jthread watchdog([](std::stop_token stop) {
@@ -4572,11 +4661,9 @@ void run() {
     step();
   };
   then(a_shared_dependency_is_computed_once);
-  then(a_cycle_on_one_thread_is_detected);
   then(readers_see_a_complete_multi_reference);
   then(cancelling_a_wait_unwinds_its_dependent_reference);
   then(exceptions_wake_the_readers);
-  then(rebinding_a_multi_reference_discards_its_previous_targets);
   then(an_already_cancelled_wait_never_registers_a_callback_under_lock);
   then(threads_through_a_dag_never_see_a_cycle);
   then(threads_around_a_ring_all_see_the_cycle);
@@ -4621,9 +4708,12 @@ namespace block_arena {
 class LinearMemory final : public std::pmr::memory_resource {
  public:
   std::size_t peak = 0;
+  std::size_t last = 0;
+  std::size_t blocks() const { return _placed.size(); }
 
  private:
   void* do_allocate(std::size_t bytes, std::size_t align) override {
+    last = bytes;
     // Out of memory well before the address space is.
     if (bytes > std::numeric_limits<std::size_t>::max() / 4)
       throw std::bad_alloc();
@@ -4657,8 +4747,21 @@ class LinearMemory final : public std::pmr::memory_resource {
   std::map<void*, std::size_t> _placed;
 };
 
-// One parse of a document `step` times larger: the AST's 64 KiB chunks around
-// the syntax tree's records, one array sized from the text, all from one pool.
+void a_small_tree_shares_one_block_after_a_large_tree() {
+  LinearMemory memory;
+  cursiv::detail::BlockArena pool(&memory);
+  (void)pool.allocate(1024 * 1024, 8);
+  pool.release();
+  (void)pool.allocate(1024, 8);
+  CHECK(memory.last <= 2048);
+  const auto peak = memory.peak;
+  (void)pool.allocate(3, 1);
+  auto* const node = pool.make<std::uint64_t>();
+  CHECK(reinterpret_cast<std::uintptr_t>(node) % alignof(std::uint64_t) == 0);
+  CHECK(memory.peak == peak);
+}
+
+// Model a growing record array interleaved with fixed-size allocations.
 std::size_t parse(std::pmr::memory_resource& pool, std::size_t step) {
   constexpr std::size_t kChunk = std::size_t{64} << 10;
   const auto records = step * (std::size_t{700} << 10);
@@ -4672,7 +4775,7 @@ std::size_t parse(std::pmr::memory_resource& pool, std::size_t step) {
 // its largest parse.
 void a_growing_document_reuses_its_blocks() {
   LinearMemory memory;
-  cursiv::detail::BlockArena pool(std::size_t{64} << 10, &memory);
+  cursiv::detail::BlockArena pool(&memory);
   std::size_t largest = 0;
   for (std::size_t step = 1; step <= 40; ++step) {
     largest = std::max(largest, parse(pool, step));
@@ -4686,7 +4789,7 @@ void a_growing_document_reuses_its_blocks() {
 // taken from the current block by a pointer sum that wraps around.
 void a_request_past_the_address_space_is_refused() {
   LinearMemory memory;
-  cursiv::detail::BlockArena pool(std::size_t{64} << 10, &memory);
+  cursiv::detail::BlockArena pool(&memory);
   const auto refused = [&pool](std::size_t bytes) {
     try {
       (void)pool.allocate(bytes, 16);
@@ -4709,7 +4812,7 @@ void a_request_past_the_address_space_is_refused() {
 // the records fit in what it left, but for one block.
 void an_outgrown_run_gives_its_buffer_back() {
   LinearMemory memory;
-  cursiv::detail::BlockArena pool(std::size_t{64} << 10, &memory);
+  cursiv::detail::BlockArena pool(&memory);
   cursiv::CstRun run;
   run.bind(&pool);
   for (cursiv::TextOffset i = 0; i < (1u << 21); ++i) run.leaf(i, i + 1, 0);
@@ -4718,40 +4821,31 @@ void an_outgrown_run_gives_its_buffer_back() {
   CHECK(memory.peak <= peak + cursiv::detail::BlockArena::kCap);
 }
 
-// A large request the current block served is not a block of its own:
-// handing it back returns nothing, and the block goes on serving.
+// A large allocation in a shared block stays there even after a new block
+// takes over.
 void a_large_request_inside_a_block_stays_in_it() {
-  struct Counting final : std::pmr::memory_resource {
-    std::size_t returned = 0;
-
-   private:
-    void* do_allocate(std::size_t bytes, std::size_t align) override {
-      return std::pmr::new_delete_resource()->allocate(bytes, align);
-    }
-    void do_deallocate(void* p, std::size_t bytes, std::size_t align) override {
-      ++returned;
-      std::pmr::new_delete_resource()->deallocate(p, bytes, align);
-    }
-    [[nodiscard]] bool do_is_equal(
-        const std::pmr::memory_resource& other) const noexcept override {
-      return this == &other;
-    }
-  } upstream;
-  constexpr std::size_t kLarge =
-      cursiv::detail::BlockArena::kCap / 2 + (std::size_t{64} << 10);
-  {
-    cursiv::detail::BlockArena pool(cursiv::detail::BlockArena::kCap,
-                                    &upstream);
+  constexpr auto kHalf = cursiv::detail::BlockArena::kCap / 2;
+  constexpr auto kLarge = kHalf + (std::size_t{64} << 10);
+  for (const bool advance : {false, true}) {
+    LinearMemory memory;
+    cursiv::detail::BlockArena pool(&memory);
+    // Fill four half-size blocks so the next one reaches the cap.
+    for (int i = 0; i < 4; ++i) (void)pool.allocate(kHalf - 4096, 8);
+    (void)pool.allocate(4096, 8);
+    const auto blocks = memory.blocks();
+    void* const large = pool.allocate(kLarge, 64);
+    CHECK(memory.blocks() == blocks);
+    if (advance) (void)pool.allocate(kHalf - 4096, 8);
+    pool.deallocate(large, kLarge, 64);
+    CHECK(memory.blocks() == blocks + advance);
     (void)pool.allocate(8, 8);
-    void* const large = pool.allocate(kLarge, 16);
-    pool.deallocate(large, kLarge, 16);
-    CHECK(upstream.returned == 0);
-    (void)pool.allocate(8, 8);
+    pool.release();
+    CHECK(memory.blocks() == 0);
   }
-  CHECK(upstream.returned == 1);
 }
 
 void run() {
+  a_small_tree_shares_one_block_after_a_large_tree();
   a_growing_document_reuses_its_blocks();
   a_request_past_the_address_space_is_refused();
   an_outgrown_run_gives_its_buffer_back();

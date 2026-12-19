@@ -77,9 +77,8 @@ const metric::Registered kLanguage{{
     .actions = &kActions,
     .documents =
         [] {
-          return std::vector<std::string>{document(0xa51, 2),
-                                          document(0xa52, 3),
-                                          document(0xa53, 4)};
+          return std::vector<std::string>{
+              document(0xa51, 2), document(0xa52, 3), document(0xa53, 4)};
         },
 }};
 

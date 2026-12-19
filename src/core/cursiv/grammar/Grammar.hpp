@@ -33,9 +33,9 @@ struct Grammar {
   // data rule's. Empty for a record that converts nothing.
   constexpr virtual std::string_view recordRule(
       const CstNode&) const noexcept = 0;
-  // Whether a data rule converts what the record spans. A data rule of one token
-  // has no record of its own, so `recordRule` of its leaf names the terminal and
-  // this still answers true.
+  // Whether a data rule converts what the record spans. A data rule of one
+  // token has no record of its own, so `recordRule` of its leaf names the
+  // terminal and this still answers true.
   constexpr virtual bool recordIsDataRule(const CstNode&) const noexcept = 0;
   // Whether the leaf is a token the grammar spells, a keyword or punctuation,
   // and not text a named terminal read. False for a record with children.
@@ -69,8 +69,10 @@ struct Grammar {
   constexpr virtual std::string_view recordDoc(
       const CstNode&) const noexcept = 0;
   // The node at this depth among the record's owners, outermost first.
-  constexpr virtual PropertySites propertySites(const CstNode& node, std::string_view member,
-                                                 std::size_t depth, const AstNode&) const noexcept {
+  constexpr virtual PropertySites propertySites(const CstNode& node,
+                                                std::string_view member,
+                                                std::size_t depth,
+                                                const AstNode&) const noexcept {
     return {depth == 0 && recordFills(node, member), true};
   }
 };

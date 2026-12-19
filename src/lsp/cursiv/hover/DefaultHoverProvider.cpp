@@ -16,9 +16,9 @@
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstLeaf.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
+#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/text/LspPosition.hpp"
 
 namespace cursiv {
 
@@ -43,8 +43,7 @@ std::optional<lsp::Hover> DefaultHoverProvider::getHoverContent(
   throwIfCancelled(token);
   if (!document.hasAst()) return std::nullopt;
 
-  const TextOffset offset =
-      document.textDocument().offsetAt(fromLsp(position));
+  const TextOffset offset = document.textDocument().offsetAt(fromLsp(position));
   // Last, not first: a keyword is a legal name, and a name's declaration
   // answers first. Only a literal leaf answers, never a name spelled like one.
   const auto keywordHover = [&]() -> std::optional<lsp::Hover> {
@@ -82,11 +81,10 @@ std::optional<lsp::Hover> DefaultHoverProvider::getHoverContent(
     const Document* targetDocument = target->getDocument();
     if (targetDocument == nullptr) continue;
     const CoreServices* language = targetDocument->language;
-    const DocumentationProvider* const docs =
-        language == nullptr ? nullptr : language->documentationProvider.get();
-    if (docs == nullptr) continue;
+    if (language == nullptr) continue;
     if (std::optional<std::string> prose =
-            docs->getDocumentation(*target, targetDocument)) {
+            language->documentationProvider->getDocumentation(*target,
+                                                              targetDocument)) {
       if (!joined.empty()) joined += ' ';
       joined += *prose;
     }

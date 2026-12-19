@@ -1,11 +1,3 @@
-#include "characterslr/generated/Lr/Module.hpp"
-#include "cursiv/parser/Parser.hpp"
-#include "cursiv/syntax-tree/CstUtils.hpp"
-#include "cursiv/text/ClassRanges.hpp"
-#include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
-#include "engines/shared/CharactersGrammar.hpp"
-#include "engines/shared/Checks.hpp"
 #include <cstddef>
 #include <cstdio>
 #include <memory>
@@ -14,6 +6,15 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "characterslr/generated/Lr/Module.hpp"
+#include "cursiv/Check.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/syntax-tree/CstUtils.hpp"
+#include "cursiv/syntax-tree/ParseResult.hpp"
+#include "cursiv/text/ClassRanges.hpp"
+#include "engines/shared/CharactersGrammar.hpp"
+#include "engines/shared/Checks.hpp"
 
 namespace characters_cases {
 
@@ -67,7 +68,7 @@ bool accepted(const cursiv::ParseResult& r) {
 std::string read(const cursiv::Parser& parser, std::string_view text,
                  std::string_view prefix = {}) {
   const std::string source = std::string(prefix) + std::string(text);
-  const cursiv::ParseResult r = parser.parse(source);
+  const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
   const auto* const doc = r.valueAs<tchars::ast::Doc>();
   if (!accepted(r) || doc == nullptr) return "<refused>";
   std::string out;
@@ -189,7 +190,7 @@ void a_caret_word_ends_in_a_whole_scalar(const cursiv::Parser& p) {
                                    {"a\xC3", false},
                                    {"a\xE2\x82", false}}) {
     const std::string text = with("whole:", body);
-    const cursiv::ParseResult r = p.parse(text);
+    const cursiv::ParseResult r = p.parse(text, cursiv::kNoCancel);
     same_text(kEngine, text, read(p, text), body);
     same_text(kEngine, text,
               cursiv::detail::word_at(
@@ -357,8 +358,9 @@ void any_text(const cursiv::Parser& p) {
 
 void gaps(const cursiv::Parser& p, std::string_view prefix = {}) {
   const auto holds = [&](std::string_view text, bool expected) {
-    const std::string source = std::string(prefix) + "gaps:" + std::string(text);
-    const cursiv::ParseResult r = p.parse(source);
+    const std::string source =
+        std::string(prefix) + "gaps:" + std::string(text);
+    const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
     if (accepted(r) != expected)
       std::printf("  [%s] %.*s expected %s\n", kEngine,
                   static_cast<int>(text.size()), text.data(),
@@ -546,7 +548,7 @@ namespace {
 void check(const cursiv::Parser& parser, std::string_view source,
            bool expected) {
   const std::string input = "unicode:" + std::string(source);
-  const auto result = parser.parse(input);
+  const auto result = parser.parse(input, cursiv::kNoCancel);
   const auto* node = result.valueAs<trepeatedunicode::Node>();
   const bool clean = result.accepted && !result.cst().recovered() &&
                      result.diagnostics.empty() && node;
@@ -568,7 +570,10 @@ void exercise(const cursiv::Parser& parser) {
   // A combining mark continues an identifier but cannot start one.
   check(parser, "word:e\xCC\x81t\xC3\xA9", true);
   check(parser, "scalar:\xCC\x81", false);
-  check(parser, "word:\xCC\x81" "e", false);
+  check(parser,
+        "word:\xCC\x81"
+        "e",
+        false);
   check(parser, "complement:!", true);
   check(parser, "complement:🦀", true);
   check(parser, "complement:日", false);
@@ -596,9 +601,7 @@ void exercise(const cursiv::Parser& parser) {
 
 }  // namespace
 
-void run() {
-  exercise(*tchars::generated::Lr::createParser());
-}
+void run() { exercise(*tchars::generated::Lr::createParser()); }
 
 }  // namespace repeated_unicode_cases
 
@@ -620,7 +623,7 @@ std::string in(std::string_view lead, std::string_view text) {
 
 std::vector<std::string> dot_items(const cursiv::Parser& p,
                                    std::string_view text) {
-  const cursiv::ParseResult r = p.parse(text);
+  const cursiv::ParseResult r = p.parse(text, cursiv::kNoCancel);
   if (!r.accepted || !r.diagnostics.empty()) return {"<refused>"};
   std::vector<std::string> out;
   for (const tunicode::ast::Item* const it :
@@ -636,18 +639,21 @@ bool dot(std::string_view text, std::vector<std::string> want) {
 
 bool cased(std::string_view text, std::vector<std::string> want) {
   const std::string document = in("cased", text);
-  const auto result = wide().parse(document);
+  const auto result = wide().parse(document, cursiv::kNoCancel);
   std::vector<std::string> got;
-  if (!result.accepted || !result.diagnostics.empty()) return want == std::vector<std::string>{"<refused>"};
+  if (!result.accepted || !result.diagnostics.empty())
+    return want == std::vector<std::string>{"<refused>"};
   for (const auto* item : result.valueAs<tunicode::ast::Doc>()->items)
-    got.emplace_back(item->cond ? "<if>" : item->where ? "<où>" : std::string(item->name));
+    got.emplace_back(item->cond    ? "<if>"
+                     : item->where ? "<où>"
+                                   : std::string(item->name));
   return got == want;
 }
 
 // The names of a clean reading of a document; `<refused>` otherwise.
 bool names(const cursiv::Parser& p, const std::string& doc,
            std::vector<std::string> want) {
-  const cursiv::ParseResult r = p.parse(doc);
+  const cursiv::ParseResult r = p.parse(doc, cursiv::kNoCancel);
   std::vector<std::string> got;
   if (!r.accepted || !r.diagnostics.empty()) {
     got = {"<refused>"};

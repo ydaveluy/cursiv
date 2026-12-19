@@ -9,8 +9,8 @@
 #include <utility>
 #include <vector>
 
-#include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/services/ExecuteCommandHandler.hpp"
+#include "cursiv/utils/Cancellation.hpp"
 #include "lsp/types.h"
 
 namespace cursiv {

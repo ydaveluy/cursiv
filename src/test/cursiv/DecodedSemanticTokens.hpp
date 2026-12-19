@@ -54,7 +54,7 @@ struct DecodedTokenOptions {
 [[nodiscard]] DecodedSemanticTokensWithRanges decodeTokens(
     const LspServices& services, const Document& document,
     std::vector<std::pair<TextOffset, TextOffset>> ranges,
-    const CancellationToken& cancel = {});
+    const CancellationToken& cancel);
 
 // Exactly one token of that type covering the marked range.
 void expectSemanticToken(

@@ -9,12 +9,12 @@
 
 #include "cursiv/grammar/Association.hpp"
 #include "cursiv/grammar/RuleTraits.hpp"
-#include "cursiv/text/unicode/UnicodeProperty.hpp"
-#include "cursiv/text/unicode/UnicodeRanges.hpp"
 #include "cursiv/syntax-tree/MemberTraits.hpp"
 #include "cursiv/text/ClassItem.hpp"
 #include "cursiv/text/ClassRanges.hpp"
 #include "cursiv/text/scalar_at.hpp"
+#include "cursiv/text/unicode/UnicodeProperty.hpp"
+#include "cursiv/text/unicode/UnicodeRanges.hpp"
 #include "cursiv/utils/CaseFold.hpp"
 #include "cursiv/utils/ctstring.hpp"
 #include "cursiv/utils/typelist.hpp"
@@ -46,12 +46,12 @@ struct WordBound {};
 struct NoGuard {};
 inline constexpr NoGuard no_guard{};
 
-// Exact text, behind every literal spelling. `CI` folds case; `Guard` runs
-// right after the match, with no skipper between: `void` is none,
-// `WordBound` the grammar's `word_boundary`, else applied as written.
 template <class E, str T>
 struct Doc;
 
+// Exact text, behind every literal spelling. `CI` folds case; `Guard` runs
+// right after the match, with no skipper between: `void` is none,
+// `WordBound` the grammar's `word_boundary`, else applied as written.
 template <str S, bool CI = false, class Guard = void,
           bool Keyword = std::is_same_v<Guard, WordBound>>
 struct Lit : GrammarNode {
@@ -93,8 +93,11 @@ using AnyChar = CpSet<0, true, "">;
 struct Byte : GrammarNode {};
 template <auto F>
 struct Scan : GrammarNode {
-  static_assert(requires(std::string_view input) { { F(input) } -> std::same_as<std::size_t>; },
-                "scan<F> needs a function returning std::size_t for a std::string_view");
+  static_assert(
+      requires(std::string_view input) {
+        { F(input) } -> std::same_as<std::size_t>;
+      },
+      "scan<F> needs a function returning std::size_t for a std::string_view");
   static constexpr auto read = F;
 };
 
@@ -307,29 +310,13 @@ struct HideTag {};
 template <class I, class H, class E>
 struct Skip : GrammarNode {};
 
-// Levels are listed tightest-binding first in `levels(...)`. `left` and
-// `right` say how equal operators group, `nonassoc` that a chain is an error.
-// An operator has a length known at compile time: the table is sorted on it.
-template <class Op>
-struct LeftAssoc {
+// Binary levels bind tightest first. The association groups equal operators.
+template <Association A, class Op>
+struct BinaryLevel {
   template <class E>
-  using rebind = LeftAssoc<E>;
+  using rebind = BinaryLevel<A, E>;
   using op_expr = Op;
-  static constexpr Association kGroup = Association::Left;
-};
-template <class Op>
-struct RightAssoc {
-  template <class E>
-  using rebind = RightAssoc<E>;
-  using op_expr = Op;
-  static constexpr Association kGroup = Association::Right;
-};
-template <class Op>
-struct NonAssoc {
-  template <class E>
-  using rebind = NonAssoc<E>;
-  using op_expr = Op;
-  static constexpr Association kGroup = Association::Non;
+  static constexpr Association kGroup = A;
 };
 // A unary level: its operator stands before the operand (`prefix`) or after
 // it (`postfix`) and builds a `Node` of its own. Its operand is read at its
@@ -455,23 +442,30 @@ struct fold_run<TypeList<Done...>, TypeList<Open...>> {
   using type = Seq<Done..., Open...>;
 };
 template <class E>
-struct fold_run<TypeList<>, TypeList<E>> { using type = E; };
+struct fold_run<TypeList<>, TypeList<E>> {
+  using type = E;
+};
 template <class E>
-struct fold_run<TypeList<E>, TypeList<>> { using type = E; };
+struct fold_run<TypeList<E>, TypeList<>> {
+  using type = E;
+};
 
 template <class... Done, class E, class... Rest>
-  requires (!is_create<E> && !is_nest<E>)
+  requires(!is_create<E> && !is_nest<E>)
 struct fold_run<TypeList<Done...>, TypeList<>, E, Rest...>
     : fold_run<TypeList<Done..., E>, TypeList<>, Rest...> {};
 template <class Done, class Open, class E, class... Rest>
-  requires (!is_create<E> && !is_nest<E>)
+  requires(!is_create<E> && !is_nest<E>)
 struct fold_run<Done, TypeList<Open>, E, Rest...>
     : fold_run<Done, TypeList<typename region_add<Open, E>::type>, Rest...> {};
 
-// The first create absorbs the bare prefix. A second create loses the first node.
+// The first create absorbs the bare prefix. A second create loses the first
+// node.
 template <class... Done, class T, class E, class... Rest>
 struct fold_run<TypeList<Done...>, TypeList<>, Create<T, E>, Rest...>
-    : fold_run<TypeList<>, TypeList<Create<T, typename cat_seq<Done..., E>::type>>, Rest...> {};
+    : fold_run<TypeList<>,
+               TypeList<Create<T, typename cat_seq<Done..., E>::type>>,
+               Rest...> {};
 template <class Done, class Open, class T, class E, class... Rest>
 struct fold_run<Done, TypeList<Open>, Create<T, E>, Rest...> {
   static_assert(!is_nest<Open>,
@@ -494,8 +488,7 @@ struct normalize_seq {
   using type = S;
 };
 template <class... Es>
-struct normalize_seq<Seq<Es...>>
-    : fold_run<TypeList<>, TypeList<>, Es...> {};
+struct normalize_seq<Seq<Es...>> : fold_run<TypeList<>, TypeList<>, Es...> {};
 // A run with no creation and no nest folds to itself, answered at once: `+`
 // asks this at every element it appends, and a fold step per element would
 // walk the whole run again each time.
@@ -566,8 +559,8 @@ constexpr auto operator&(E) {
 }
 
 // CRLF is one line ending, including inside a sequence of line endings.
-using Eol = decltype(Lit<"\n">{} | Lit<"\r\n">{} |
-                     Lit<"\r", false, Not<Lit<"\n">>>{});
+using Eol =
+    decltype(Lit<"\n">{} | Lit<"\r\n">{} | Lit<"\r", false, Not<Lit<"\n">>>{});
 
 // `lit<S>` has no guard; `lit<S, G>` carries the one it was given. A terminal
 // named there stands for the body the current grammar spells: a class, a word
@@ -780,8 +773,8 @@ using committed_tail =
            Commit<std::remove_cvref_t<decltype(Sep{} + P{})>, B>>;
 // The whole list, when it may be absent, commits on the first prefix.
 template <class P, class B, class Sep>
-using committed_list = Commit<
-    P, std::remove_cvref_t<decltype(B{} + committed_tail<P, B, Sep>{})>>;
+using committed_list =
+    Commit<P, std::remove_cvref_t<decltype(B{} + committed_tail<P, B, Sep>{})>>;
 
 // Function objects, which `GrammarSpec` holds as members. The separated forms
 // spell `a (sep a)*`; no dedicated node comes of them.
@@ -890,8 +883,7 @@ struct FlagFn {
 // The tags exist for the call site only; the node stores plain lists.
 struct SkipFn {
   template <class... Is, class... Hs, Expr E0, Expr... Es>
-  constexpr auto operator()(IgnoreTag<Is...>, HideTag<Hs...>, E0,
-                            Es...) const {
+  constexpr auto operator()(IgnoreTag<Is...>, HideTag<Hs...>, E0, Es...) const {
     return Skip<TypeList<Is...>, TypeList<Hs...>, cat_seq_t<E0, Es...>>{};
   }
 };
@@ -943,13 +935,11 @@ struct or_of<TypeList<Es...>> {
 };
 // A non-choice is its own one-element run.
 template <class E>
-struct alts_list_impl {
+struct alts_list {
   using type = TypeList<E>;
 };
-template <class E>
-using alts_list = alts_list_impl<E>;
 template <class... Es>
-struct alts_list_impl<Choice<Es...>> {
+struct alts_list<Choice<Es...>> {
   using type = TypeList<Es...>;
 };
 

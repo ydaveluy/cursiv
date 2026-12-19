@@ -5,17 +5,23 @@
 #include <functional>
 #include <string_view>
 
-#include "support/World.hpp"
 #include "support/WorkspaceModule.hpp"
+#include "support/World.hpp"
 
 namespace support {
+
+#if defined(__wasi__) && !defined(_REENTRANT)
+inline constexpr bool kHasThreads = false;
+#else
+inline constexpr bool kHasThreads = true;
+#endif
 
 template <class Services, class Shared>
 Services& add_workspace(Shared& shared,
                         const std::function<void(Services&)>& tweak = {}) {
-  return add_language<Services>(
-      shared, {"workspace", {".ws"}, {}},
-      create_workspace_parser(), create_workspace_reflection(), tweak);
+  return add_language<Services>(shared, {"workspace", {".ws"}, {}},
+                                create_workspace_parser(),
+                                create_workspace_reflection(), tweak);
 }
 
 // That language alone in a workspace of its own.

@@ -8,18 +8,18 @@
 #include <string>
 #include <vector>
 
-#include "cursiv/text/Position.hpp"
-#include "cursiv/utils/Cancellation.hpp"
-#include "cursiv/workspace/Document.hpp"
-#include "cursiv/workspace/TextDocument.hpp"
-#include "cursiv/ranges/FoldingRangeProvider.hpp"
-#include "cursiv/services/LspServices.hpp"
 #include "cursiv/Disposable.hpp"
 #include "cursiv/DocumentDisposable.hpp"
 #include "cursiv/ExpectFunction.hpp"
 #include "cursiv/ExpectedBase.hpp"
 #include "cursiv/ParseHelper.hpp"
 #include "cursiv/ReplacedIndices.hpp"
+#include "cursiv/ranges/FoldingRangeProvider.hpp"
+#include "cursiv/services/LspServices.hpp"
+#include "cursiv/text/Position.hpp"
+#include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/workspace/Document.hpp"
+#include "cursiv/workspace/TextDocument.hpp"
 
 namespace cursiv::test {
 

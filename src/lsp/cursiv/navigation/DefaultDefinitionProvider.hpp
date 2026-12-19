@@ -23,7 +23,7 @@ class DefaultDefinitionProvider : public DefinitionProvider,
 
   [[nodiscard]] std::optional<std::vector<lsp::LocationLink>> getDefinition(
       const Document& document, lsp::Position position,
-      const CancellationToken& token = {}) const override;
+      const CancellationToken& token) const override;
 };
 
 }  // namespace cursiv

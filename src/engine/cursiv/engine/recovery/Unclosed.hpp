@@ -44,7 +44,8 @@ struct LexVisits {
 // which terminal waits there is the reading state's to say. A terminal the
 // matcher reads that the text ends inside is read up to the end. A walk or
 // guard that exhausts the budget gives no reading.
-Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work, LexVisits& visits);
+Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work,
+                  LexVisits& visits);
 
 // What a deletion takes of the reading at `p`: a closed token whole, of one
 // that never closed only its opener.

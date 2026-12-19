@@ -15,6 +15,7 @@
 
 #include "conformancelr/generated/Suite/Module.hpp"
 #include "conformancelr/generated/Suite/Table.hpp"
+#include "cursiv/Check.hpp"
 #include "cursiv/engine/parser/Machine.hpp"
 #include "cursiv/engine/parser/Parse.hpp"
 #include "cursiv/engine/parser/Repairer.hpp"
@@ -28,11 +29,12 @@
 #include "cursiv/syntax-tree/CstBuilder.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
 #include "engines/shared/CaretOffers.hpp"
 #include "engines/shared/Checks.hpp"
 #include "engines/shared/ConformanceGrammars.hpp"
 #include "engines/shared/ConformanceTest.hpp"
+#include "grammars/ParityAst.hpp"
+#include "paritylr/generated/Suite/Module.hpp"
 namespace condition_contract_cases {
 void run();
 }
@@ -59,14 +61,14 @@ constexpr int kSlowdown = 10;
 #endif
 
 using conformance_test::clean;
-using conformance_test::expect;
 using conformance_test::Entry;
+using conformance_test::expect;
 
 template <class T, class Check>
 void tree(const Entry& entry, std::string_view text, Check&& check,
           std::source_location at = std::source_location::current()) {
   const std::string source = entry.source(text);
-  const auto r = conformance_test::parser().parse(source);
+  const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
   const auto* node = exactly<T>(r);
   const bool ok = clean(r) && node != nullptr && check(*node);
   if (!ok)
@@ -97,7 +99,7 @@ void pick(const Entry& entry, std::string_view text, std::string_view literal,
 // The offsets in `text` of the hidden leaves its reading keeps; it reads clean.
 std::vector<std::size_t> hidden(const Entry& entry, std::string_view text) {
   const std::string source = entry.source(text);
-  const auto r = conformance_test::parser().parse(source);
+  const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
   CHECK(clean(r));
   std::vector<std::size_t> at;
   for (const cursiv::NodeId leaf : hidden_leaves(r))
@@ -111,8 +113,8 @@ std::uint64_t steps(std::string_view text) {
   namespace engine = cursiv::engine;
   cursiv::Cst cst(text);
   cursiv::CstBuilder builder(cst);
-  engine::Machine m(tconformance::generated::Suite::kTables, cst.text(), builder.stream(),
-                    cursiv::kNoCancel);
+  engine::Machine m(tconformance::generated::Suite::kTables, cst.text(),
+                    builder.stream(), cursiv::kNoCancel);
   engine::reserve_for(builder.stream(), text.size());
   if (engine::run(m) == engine::Exit::accepted) return m.explored;
   const auto before = m.explored;
@@ -140,7 +142,8 @@ int main() {
   expect(constructors, "data box data item | |", true);
   {
     const auto text = constructors.source("data red | blue green");
-    const auto parsed = conformance_test::parser().parse(text);
+    const auto parsed =
+        conformance_test::parser().parse(text, cursiv::kNoCancel);
     CHECK(parsed.accepted && parsed.diagnostics.size() == 1 &&
           parsed.diagnostics.front().kind == cursiv::DiagnosticKind::Inserted &&
           parsed.diagnostics.front().begin == text.size() &&
@@ -148,7 +151,8 @@ int main() {
   }
   {
     const auto text = declarations.source("data red; data blue: green");
-    const auto parsed = conformance_test::parser().parse(text);
+    const auto parsed =
+        conformance_test::parser().parse(text, cursiv::kNoCancel);
     CHECK(parsed.accepted && parsed.diagnostics.size() == 1 &&
           parsed.diagnostics.front().kind == cursiv::DiagnosticKind::Inserted);
     for (cursiv::NodeId i = 0; i < parsed.cst().size(); ++i) {
@@ -175,7 +179,8 @@ int main() {
     records.leaf(2, 6, cursiv::kNoElement);
     m.place_records();
     CHECK(records.at(0).isHidden() && records.at(0).end == 2);
-    CHECK(records.at(1).isRecovered() && records.at(1).begin == 2 && records.at(1).end == 2);
+    CHECK(records.at(1).isRecovered() && records.at(1).begin == 2 &&
+          records.at(1).end == 2);
     m.rewind({});
     m.hide(0, m.src + 1, cursiv::kNoElement);
     m.settle();
@@ -189,6 +194,30 @@ int main() {
     cursiv::engine::Repairer(m, false).shift(0, cursiv::kNoElement, layout);
     CHECK(m.pending.empty() && records.records() == 2);
     CHECK(records.at(0).element() == cursiv::kSkippedElement);
+  }
+
+  // Consecutive deletions share the pending prefix until a token flushes it.
+  {
+    const std::string source(4096, ' ');
+    cursiv::Cst cst(source);
+    cursiv::CstBuilder builder(cst);
+    cursiv::engine::Machine m(tconformance::generated::Suite::kTables, source,
+                              builder.stream(), cursiv::kNoCancel);
+    cursiv::engine::Machine::Checkpoint mark;
+    for (cursiv::TextOffset i = 0; i < source.size(); ++i) {
+      m.hide(i, m.src + i + 1, cursiv::kSkippedElement);
+      CHECK(m.keptPending == i);
+      m.checkpoint(mark);
+    }
+    m.hide(4096, m.end, cursiv::kNoElement);
+    m.forget(m.end);
+    CHECK(m.keptPending == source.size());
+    CHECK(m.settle() == source.size());
+    m.rewind(mark);
+    CHECK(m.pending.size() == source.size() &&
+          m.pending.back().end == source.size());
+    m.rewind({});
+    CHECK(m.pending.empty());
   }
 
   const Entry keyword{"keyword:"};
@@ -210,12 +239,14 @@ int main() {
   won(sharedHead, "ev a.b early", "a.b", "");
   won(sharedHead, "ev a.b late", "", "a.b");
   for (const auto& [text, token, name] :
-       {std::tuple{"ev a.b eirly", "a.b", ""}, std::tuple{"ev a.b lite", "", "a.b"},
-        std::tuple{"ev a eirly", "a", ""}, std::tuple{"ev a lite", "", "a"}}) {
+       {std::tuple{"ev a.b eirly", "a.b", ""},
+        std::tuple{"ev a.b lite", "", "a.b"}, std::tuple{"ev a eirly", "a", ""},
+        std::tuple{"ev a lite", "", "a"}}) {
     const std::string source = sharedHead.source(text);
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     const auto* node = exactly<ast::Won>(r);
-    CHECK(r.accepted && node != nullptr && node->token == token && node->name == name);
+    CHECK(r.accepted && node != nullptr && node->token == token &&
+          node->name == name);
     CHECK(r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
           r.diagnostics[0].end == source.size());
@@ -226,13 +257,16 @@ int main() {
   const Entry sharedTags{"sharedtags:"};
   won(sharedTags, "ev a.b x early", "a.b", "");
   won(sharedTags, "ev a.b late", "", "a.b");
-  tree<ast::First>(sharedTags, "ev never", [](const ast::First&) { return true; });
+  tree<ast::First>(sharedTags, "ev never",
+                   [](const ast::First&) { return true; });
   for (const auto& [text, token, name] :
-       {std::tuple{"ev a.b x eirly", "a.b", ""}, std::tuple{"ev a.b x lste", "", "a.b"}}) {
+       {std::tuple{"ev a.b x eirly", "a.b", ""},
+        std::tuple{"ev a.b x lste", "", "a.b"}}) {
     const std::string source = sharedTags.source(text);
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     const auto* node = exactly<ast::Won>(r);
-    CHECK(r.accepted && node != nullptr && node->token == token && node->name == name);
+    CHECK(r.accepted && node != nullptr && node->token == token &&
+          node->name == name);
     CHECK(r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
           r.diagnostics[0].end == source.size());
@@ -242,9 +276,10 @@ int main() {
   // it waits for is inserted at the end.
   {
     const std::string source = sharedTags.source("ev a.b eirly x late late");
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     const auto* node = exactly<ast::Won>(r);
-    CHECK(r.accepted && node != nullptr && node->token == "a.b" && node->name.empty());
+    CHECK(r.accepted && node != nullptr && node->token == "a.b" &&
+          node->name.empty());
     CHECK(r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted &&
           r.diagnostics[0].begin == source.size());
@@ -253,7 +288,7 @@ int main() {
   // begin with: no statement is chosen when it is refused.
   {
     const std::string source = sharedTags.source("ev nevre");
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && exactly<ast::First>(r) != nullptr);
     CHECK(r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
@@ -265,12 +300,14 @@ int main() {
   const Entry convergedArms{"convergedarms:"};
   won(convergedArms, "ev a b ;", "a", "");
   won(convergedArms, "ev a upto b ; c end ;", "", "a");
-  tree<ast::First>(convergedArms, "ev a b ; done", [](const ast::First&) { return true; });
+  tree<ast::First>(convergedArms, "ev a b ; done",
+                   [](const ast::First&) { return true; });
   {
     const std::string source = convergedArms.source("ev a x upxo b ; c end ;");
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     const auto* node = exactly<ast::Won>(r);
-    CHECK(r.accepted && node != nullptr && node->token.empty() && node->name == "a");
+    CHECK(r.accepted && node != nullptr && node->token.empty() &&
+          node->name == "a");
     CHECK(r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced);
   }
@@ -278,10 +315,12 @@ int main() {
   // at: the text cut before it leaves the first statement there, which does
   // not read up to the token refused, so the states read on to it again.
   {
-    const std::string source = convergedArms.source("ev a b dnoe upto ; d e f end ; g");
-    const auto r = conformance_test::parser().parse(source);
+    const std::string source =
+        convergedArms.source("ev a b dnoe upto ; d e f end ; g");
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     const auto* node = exactly<ast::Won>(r);
-    CHECK(r.accepted && node != nullptr && node->token.empty() && node->name == "a");
+    CHECK(r.accepted && node != nullptr && node->token.empty() &&
+          node->name == "a");
     CHECK(r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Deleted &&
           r.diagnostics[0].end == source.size());
@@ -295,34 +334,43 @@ int main() {
         const std::string text = std::string("a b") + (marked ? " !" : "") +
                                  (late ? " late" : " early");
         tree<ast::Wons>(ambiguousList, text, [=](const ast::Wons& n) {
-          if (n.all.size() != 2 || n.all[0] == nullptr || n.all[1] == nullptr) return false;
+          if (n.all.size() != 2 || n.all[0] == nullptr || n.all[1] == nullptr)
+            return false;
           const auto& first = *n.all[0];
           const auto& second = *n.all[1];
-          return first.token == (late ? "" : "a") && first.name == (late ? "a" : "") &&
-                 second.token == (marked ? "" : "b") && second.name == (marked ? "b" : "");
+          return first.token == (late ? "" : "a") &&
+                 first.name == (late ? "a" : "") &&
+                 second.token == (marked ? "" : "b") &&
+                 second.name == (marked ? "b" : "");
         });
       }
     for (const bool late : {false, true}) {
-      const auto source = ambiguousList.source(late ? "a ! ! late" : "a ! early");
-      const auto r = conformance_test::parser().parse(source);
+      const auto source =
+          ambiguousList.source(late ? "a ! ! late" : "a ! early");
+      const auto r =
+          conformance_test::parser().parse(source, cursiv::kNoCancel);
       const auto* list = exactly<ast::Wons>(r);
       const auto missing = late ? 2u : 1u;
-      CHECK(r.accepted && list && list->all.size() == 1 + missing && list->all[0] &&
+      CHECK(r.accepted && list && list->all.size() == 1 + missing &&
+            list->all[0] &&
             (late ? list->all[0]->name : list->all[0]->token) == "a");
       CHECK(r.diagnostics.size() == missing);
       for (std::size_t i = 0; i < r.diagnostics.size(); ++i) {
         const auto& d = r.diagnostics[i];
         CHECK(d.kind == cursiv::DiagnosticKind::Inserted &&
-              d.begin == ambiguousList.prefix.size() + 1 + 2 * i && d.end == d.begin);
+              d.begin == ambiguousList.prefix.size() + 1 + 2 * i &&
+              d.end == d.begin);
       }
     }
     std::string names;
     for (int i = 0; i < 8192; ++i) names += "x ";
     const std::string source = ambiguousList.source(names);
     const auto begin = std::chrono::steady_clock::now();
-    const auto offers = caret_offers::offered(conformance_test::parser(), source,
-                                              static_cast<cursiv::TextOffset>(source.size()));
-    CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(8 * kSlowdown));
+    const auto offers =
+        caret_offers::offered(conformance_test::parser(), source,
+                              static_cast<cursiv::TextOffset>(source.size()));
+    CHECK(std::chrono::steady_clock::now() - begin <
+          std::chrono::seconds(8 * kSlowdown));
     CHECK((offers == std::vector<std::string>{"!", "ID", "early", "late"}));
   }
   // The readings refused at the end of a chain share the choice of its head:
@@ -331,18 +379,22 @@ int main() {
     const Entry forkedChain{"forkedchain:"};
     std::string links = "s";
     for (int i = 0; i < 40; ++i) links += " a";
-    tree<ast::First>(forkedChain, links + " z", [](const ast::First&) { return true; });
-    tree<ast::Second>(forkedChain, links + " b a !", [](const ast::Second&) { return true; });
+    tree<ast::First>(forkedChain, links + " z",
+                     [](const ast::First&) { return true; });
+    tree<ast::Second>(forkedChain, links + " b a !",
+                      [](const ast::Second&) { return true; });
     for (int i = 40; i < 20000; ++i) links += " a";
     const std::string source = forkedChain.source(links);
     cursiv::Cst cst(source);
     cursiv::CstBuilder builder(cst);
-    cursiv::engine::Machine machine(tconformance::generated::Suite::kTables, source,
-                                    builder.stream(), cursiv::kNoCancel);
+    cursiv::engine::Machine machine(tconformance::generated::Suite::kTables,
+                                    source, builder.stream(),
+                                    cursiv::kNoCancel);
     cursiv::engine::reserve_for(builder.stream(), source.size());
     const auto begin = std::chrono::steady_clock::now();
     CHECK(cursiv::engine::run(machine) == cursiv::engine::Exit::refused);
-    CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(kSlowdown));
+    CHECK(std::chrono::steady_clock::now() - begin <
+          std::chrono::seconds(kSlowdown));
   }
   // In a chain whose readings part at the first suffix, a repair that takes
   // an action at each split before a name left out reads no text ahead at
@@ -370,7 +422,8 @@ int main() {
     std::string open = deep(128);
     open.resize(open.size() - 4);
     const std::string source = levels.source(open);
-    const auto repaired = conformance_test::parser().parse(source);
+    const auto repaired =
+        conformance_test::parser().parse(source, cursiv::kNoCancel);
     const ast::Level* last = exactly<ast::Level>(repaired);
     int depth = 0;
     for (; last && last->next; last = last->next) ++depth;
@@ -388,7 +441,8 @@ int main() {
   }
   {
     const Entry split{"splitline:"};
-    tree<ast::Stated>(split, "a\nb", [](const ast::Stated& n) { return n.body.size() == 1; });
+    tree<ast::Stated>(split, "a\nb",
+                      [](const ast::Stated& n) { return n.body.size() == 1; });
     expect(split, "a b", false);
   }
   // A text behind a many opens before its first token the levels it closes:
@@ -396,8 +450,9 @@ int main() {
   {
     const Entry behind{"behind:"};
     tree<ast::Stated>(behind, "c c a d d d", [](const ast::Stated& n) {
-      return n.body.size() == 3 && n.body[0]->name == "c" && n.body[1]->name == "c" &&
-             n.body[2]->body.size() == 1 && n.body[2]->body[0]->body.size() == 1 &&
+      return n.body.size() == 3 && n.body[0]->name == "c" &&
+             n.body[1]->name == "c" && n.body[2]->body.size() == 1 &&
+             n.body[2]->body[0]->body.size() == 1 &&
              n.body[2]->body[0]->body[0]->name == "a";
     });
     const auto closed = [&](int levels, std::string_view after = "") {
@@ -408,19 +463,23 @@ int main() {
     };
     CHECK(steps(closed(16)) < 3 * steps(closed(8)));
     const auto extra = closed(2, " e");
-    const auto repaired = conformance_test::parser().parse(extra);
+    const auto repaired =
+        conformance_test::parser().parse(extra, cursiv::kNoCancel);
     CHECK(repaired.accepted && repaired.diagnostics.size() == 1 &&
           repaired.diagnostics[0].kind == cursiv::DiagnosticKind::Deleted &&
-          repaired.diagnostics[0].begin == extra.size() - 1 && repaired.diagnostics[0].end == extra.size());
+          repaired.diagnostics[0].begin == extra.size() - 1 &&
+          repaired.diagnostics[0].end == extra.size());
     const std::string source = behind.source("c a");
-    CHECK((caret_offers::offered(conformance_test::parser(), source,
-                                 static_cast<cursiv::TextOffset>(source.size())) ==
-           std::vector<std::string>{"d"}));
+    CHECK((
+        caret_offers::offered(conformance_test::parser(), source,
+                              static_cast<cursiv::TextOffset>(source.size())) ==
+        std::vector<std::string>{"d"}));
   }
   {
     const Entry guarded{"blankprefix:"};
     const std::string source = guarded.source(" a d d");
-    const auto result = conformance_test::parser().parse(source);
+    const auto result =
+        conformance_test::parser().parse(source, cursiv::kNoCancel);
     const auto* at = exactly<ast::Stated>(result);
     CHECK(clean(result) && at);
     for (int level = 0; level < 2 && at; ++level) {
@@ -438,8 +497,10 @@ int main() {
     CHECK(at && at->name == "a");
     const auto& parser = conformance_test::parser();
     std::vector<cursiv::NextFeature> offers;
-    parser.nextFeaturesAt(result.cst(), static_cast<cursiv::TextOffset>(source.rfind('a') + 1),
-                          static_cast<cursiv::TextOffset>(source.size()), offers);
+    parser.nextFeaturesAt(
+        result.cst(), static_cast<cursiv::TextOffset>(source.rfind('a') + 1),
+        static_cast<cursiv::TextOffset>(source.size()), offers,
+        cursiv::kNoCancel);
     CHECK(std::ranges::any_of(offers, [&](const auto& f) {
       const auto words = parser.getGrammar().terminalSpellings(f.feature);
       return std::ranges::find(words, "d") != words.end();
@@ -534,16 +595,17 @@ int main() {
                   [](const ast::List& n) { return n.items.size() == 3; });
   for (const char* text : {"12", "Abc", "abc 12"}) {
     const std::string source = unboundedName.source(text);
-    CHECK(!clean(conformance_test::parser().parse(source)));
+    CHECK(!clean(conformance_test::parser().parse(source, cursiv::kNoCancel)));
   }
   // A keyword with a letter left out or written wrong is read as itself,
   // though other keywords of the same first letter come before it.
   const Entry faultEdges{"faultedges:"};
   tree<ast::First>(faultEdges, "i64", [](const ast::First&) { return true; });
-  tree<ast::Second>(faultEdges, "include", [](const ast::Second&) { return true; });
+  tree<ast::Second>(faultEdges, "include",
+                    [](const ast::Second&) { return true; });
   for (const char* text : {"iclude", "ixclude"}) {
     const std::string source = faultEdges.source(text);
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && exactly<ast::Second>(r) != nullptr);
     CHECK(r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
@@ -555,7 +617,7 @@ int main() {
   tree<ast::Doc>(namedAhead, "a then b", [](const ast::Doc&) { return true; });
   {
     const std::string source = namedAhead.source("a thn b");
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced);
   }
@@ -565,7 +627,7 @@ int main() {
   tree<ast::Doc>(insertedAhead, "a . b;", [](const ast::Doc&) { return true; });
   {
     const std::string source = insertedAhead.source("a b;");
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted);
   }
@@ -573,8 +635,9 @@ int main() {
   // costs no more than a brace that would close the block early.
   const Entry braced{"braced:"};
   const auto inserted = [](const cursiv::ParseDiagnostic& d) {
-    const auto spellings = conformance_test::parser().getGrammar().terminalSpellings(
-        static_cast<std::uint16_t>(d.element));
+    const auto spellings =
+        conformance_test::parser().getGrammar().terminalSpellings(
+            static_cast<std::uint16_t>(d.element));
     return d.kind == cursiv::DiagnosticKind::Inserted && !spellings.empty()
                ? spellings.front()
                : std::string_view{};
@@ -582,16 +645,18 @@ int main() {
   tree<ast::Doc>(braced, "{ a\n go b }", [](const ast::Doc&) { return true; });
   {
     const std::string source = braced.source("{ a b\n  c\n  d e\n}");
-    const auto r = conformance_test::parser().parse(source);
-    CHECK(r.accepted && r.diagnostics.size() == 2 && inserted(r.diagnostics[0]) == ";" &&
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
+    CHECK(r.accepted && r.diagnostics.size() == 2 &&
+          inserted(r.diagnostics[0]) == ";" &&
           inserted(r.diagnostics[1]) == ";");
   }
   // A block the text leaves open is closed at its end: no repair moves the
   // statements written in it out of it.
   {
     const std::string source = braced.source("{\n  go a\n  b");
-    const auto r = conformance_test::parser().parse(source);
-    CHECK(r.accepted && r.diagnostics.size() == 1 && inserted(r.diagnostics[0]) == "}" &&
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
+    CHECK(r.accepted && r.diagnostics.size() == 1 &&
+          inserted(r.diagnostics[0]) == "}" &&
           r.diagnostics[0].begin == source.size());
   }
   // An implied token is left out only where the text says so: a token invented
@@ -602,7 +667,7 @@ int main() {
     for (int i = 0; i < 20; ++i) text += "{a ";
     for (int i = 0; i < 20; ++i) text += "~ ";
     const std::string source = braced.source(text);
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && std::ranges::none_of(r.diagnostics, [](const auto& d) {
             return d.kind == cursiv::DiagnosticKind::Bounded ||
                    d.kind == cursiv::DiagnosticKind::Deleted;
@@ -613,8 +678,9 @@ int main() {
   // does not wander through every field it could invent.
   {
     const Entry slots{"slots:"};
-    const std::string source = slots.source("{ o ka kb kc kd a optional = \"x\" }");
-    const auto r = conformance_test::parser().parse(source);
+    const std::string source =
+        slots.source("{ o ka kb kc kd a optional = \"x\" }");
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && r.value != nullptr && r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind != cursiv::DiagnosticKind::Bounded &&
           r.diagnostics[0].begin == source.find('='));
@@ -625,7 +691,7 @@ int main() {
     const Entry postfixed{"postfixed:"};
     tree<ast::Doc>(postfixed, "(a b);", [](const ast::Doc&) { return true; });
     const std::string source = postfixed.source("(a b");
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && r.value != nullptr && r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted);
   }
@@ -639,7 +705,7 @@ int main() {
     text += ";";
     for (int i = 0; i < 600; ++i) text += " n";
     const std::string source = longRun.source(text);
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && r.value != nullptr && r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted);
   }
@@ -651,10 +717,12 @@ int main() {
     const Entry divided{"divided:"};
     std::string lines = "{ a ; /* b";
     for (int i = 0; i < 1 << 18; ++i) lines += "\n}";
-    for (const std::string& text : {std::string("{ a ; /* b"), std::string("{ a ; /* b\nb\nb"),
-                                    "{ a ; /* " + std::string(1 << 20, 'b'), lines}) {
+    for (const std::string& text :
+         {std::string("{ a ; /* b"), std::string("{ a ; /* b\nb\nb"),
+          "{ a ; /* " + std::string(1 << 20, 'b'), lines}) {
       const std::string source = divided.source(text);
-      const auto r = conformance_test::parser().parse(source);
+      const auto r =
+          conformance_test::parser().parse(source, cursiv::kNoCancel);
       CHECK(r.accepted && r.value != nullptr && r.diagnostics.size() == 1 &&
             r.diagnostics[0].begin == source.find("/*"));
     }
@@ -664,15 +732,17 @@ int main() {
   {
     const Entry divided{"divided:"};
     const auto parsed = [&](std::string_view text,
-                            const cursiv::CancellationToken& stop = cursiv::kNoCancel) {
+                            const cursiv::CancellationToken& stop) {
       // The text ends where its buffer does.
       const std::string source = divided.source(text);
       const std::vector<char> exact(source.begin(), source.end());
-      return conformance_test::parser().parse({exact.data(), exact.size()}, stop);
+      return conformance_test::parser().parse({exact.data(), exact.size()},
+                                              stop);
     };
     CHECK(conformance_test::clean(
-        parsed("{ a/b ; a / b ; a/*c*/ ; a/ *b ; a/**//b ; a//**/b ; }")));
-    const auto ended = parsed("{ a/");
+        parsed("{ a/b ; a / b ; a/*c*/ ; a/ *b ; a/**//b ; a//**/b ; }",
+               cursiv::kNoCancel)));
+    const auto ended = parsed("{ a/", cursiv::kNoCancel);
     CHECK(ended.accepted && ended.diagnostics.size() == 1 &&
           ended.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted &&
           ended.diagnostics[0].begin == divided.source("{ a/").size());
@@ -682,7 +752,8 @@ int main() {
       for (const std::size_t at : {kStretch - 2, kStretch - 1, kStretch}) {
         std::string text = "{ a";
         text.append(at - divided.prefix.size() - text.size(), ' ');
-        CHECK(conformance_test::clean(parsed(text + std::string(tail), stop.get_token())));
+        CHECK(conformance_test::clean(
+            parsed(text + std::string(tail), stop.get_token())));
       }
   }
   // Stars read many ways up to a fault at the end: a repair out of work
@@ -690,11 +761,15 @@ int main() {
   {
     const Entry stars{"stars:"};
     for (const std::size_t n : {40, 80}) {
-      const std::string source = stars.source("a" + std::string(n, '*') + " a ~ ;");
-      const auto r = conformance_test::parser().parse(source);
+      const std::string source =
+          stars.source("a" + std::string(n, '*') + " a ~ ;");
+      const auto r =
+          conformance_test::parser().parse(source, cursiv::kNoCancel);
       const auto fault = source.find('~');
-      CHECK(r.accepted && std::ranges::any_of(r.diagnostics, [&](const auto& d) {
-              return d.kind == cursiv::DiagnosticKind::Deleted && d.begin == fault;
+      CHECK(r.accepted &&
+            std::ranges::any_of(r.diagnostics, [&](const auto& d) {
+              return d.kind == cursiv::DiagnosticKind::Deleted &&
+                     d.begin == fault;
             }));
       for (const auto& d : r.diagnostics)
         CHECK(d.kind != cursiv::DiagnosticKind::Deleted || d.begin >= fault);
@@ -703,8 +778,10 @@ int main() {
     // the lines.
     const Entry lines{"starlines:"};
     for (const std::size_t n : {40, 80}) {
-      const std::string source = lines.source("a" + std::string(n, '*') + " a ~");
-      CHECK(conformance_test::parser().parse(source).accepted);
+      const std::string source =
+          lines.source("a" + std::string(n, '*') + " a ~");
+      CHECK(
+          conformance_test::parser().parse(source, cursiv::kNoCancel).accepted);
     }
     // Up to a keyword misspelt as a name, out of work at the split the stars
     // part at: the repair follows the reading that read furthest, and a way
@@ -714,14 +791,18 @@ int main() {
       const std::string text = "a" + std::string(n, '*') + " dnoe";
       for (const std::string_view tail : {"", " *", " * a"}) {
         const std::string source = misspelt.source(text + std::string(tail));
-        const auto r = conformance_test::parser().parse(source);
+        const auto r =
+            conformance_test::parser().parse(source, cursiv::kNoCancel);
         CHECK(r.accepted && exactly<ast::Doc>(r) != nullptr);
       }
       const std::string source = misspelt.source(text);
       const auto word = source.find("dnoe");
-      CHECK(std::ranges::any_of(conformance_test::parser().parse(source).diagnostics,
+      CHECK(std::ranges::any_of(conformance_test::parser()
+                                    .parse(source, cursiv::kNoCancel)
+                                    .diagnostics,
                                 [&](const auto& d) {
-                                  return d.kind == cursiv::DiagnosticKind::Replaced &&
+                                  return d.kind ==
+                                             cursiv::DiagnosticKind::Replaced &&
                                          d.begin == word;
                                 }));
     }
@@ -731,7 +812,7 @@ int main() {
   {
     const Entry deferred{"deferred:"};
     const std::string source = deferred.source("tango x x x");
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted &&
           r.diagnostics[0].begin == source.find("tango"));
@@ -740,7 +821,7 @@ int main() {
   {
     const Entry tied{"tiedrun:"};
     const std::string source = tied.source("victor x x x");
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     int invented = 0;
     r.cst().visitLeaves([&](const cursiv::CstLeaf& leaf) {
       invented += leaf.recovered && leaf.begin == leaf.end ? 1 : 0;
@@ -753,16 +834,21 @@ int main() {
   {
     const Entry breaks{"linebreaks:"};
     for (const std::string_view eol : {"\n", "\r\n"}) {
-      const std::string text = std::string("x = \"ab + c;") + std::string(eol) + "y = d;";
+      const std::string text =
+          std::string("x = \"ab + c;") + std::string(eol) + "y = d;";
       const std::string source = breaks.source(text);
-      const auto r = conformance_test::parser().parse(source);
+      const auto r =
+          conformance_test::parser().parse(source, cursiv::kNoCancel);
       CHECK(r.accepted && r.diagnostics.size() == 1 &&
             r.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
-            r.diagnostics[0].begin == source.find('"') && r.diagnostics[0].end == source.find(';'));
-      const std::string comment = std::string("x = y; /* c") + std::string(eol) + "@" +
-                                  std::string(eol) + "z = w;";
+            r.diagnostics[0].begin == source.find('"') &&
+            r.diagnostics[0].end == source.find(';'));
+      const std::string comment = std::string("x = y; /* c") +
+                                  std::string(eol) + "@" + std::string(eol) +
+                                  "z = w;";
       const std::string commented = breaks.source(comment);
-      const auto c = conformance_test::parser().parse(commented);
+      const auto c =
+          conformance_test::parser().parse(commented, cursiv::kNoCancel);
       CHECK(c.accepted && c.diagnostics.size() == 1 &&
             c.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
             c.diagnostics[0].begin == commented.find("/*") &&
@@ -776,7 +862,8 @@ int main() {
     expect(apart, "go a b", true);
     for (const std::string_view text : {"go a", "go"}) {
       const std::string source = apart.source(text);
-      CHECK(conformance_test::parser().parse(source).accepted);
+      CHECK(
+          conformance_test::parser().parse(source, cursiv::kNoCancel).accepted);
       conformance_test::one_tree(apart, text);
     }
   }
@@ -784,7 +871,7 @@ int main() {
   // Both repairs cost two edits. Only the second branch keeps the final '!'.
   {
     const std::string source = elected.source("6 1 2 3 stpo !");
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && exactly<ast::Second>(r) != nullptr);
     CHECK(r.diagnostics.size() == 2 &&
           std::ranges::all_of(r.diagnostics, [](const auto& d) {
@@ -804,7 +891,7 @@ int main() {
   // same text: the text cut after `1` ends with one.
   {
     const std::string source = elected.source("1");
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && r.value != nullptr && r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted);
   }
@@ -812,7 +899,7 @@ int main() {
   // reading is tried.
   {
     const std::string source = elected.source("5 if");
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     const auto* node = exactly<ast::Kept>(r);
     const bool ok =
         node != nullptr && node->value == "kept" && r.diagnostics.size() == 1 &&
@@ -845,11 +932,13 @@ int main() {
   expect(mixedRank, ":A", true);
   {
     const auto source = mixedRank.source(":(");
-    const auto result = conformance_test::parser().parse(source);
+    const auto result =
+        conformance_test::parser().parse(source, cursiv::kNoCancel);
     const auto at = source.find('(');
     CHECK(result.accepted && result.diagnostics.size() == 1 &&
           result.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
-          result.diagnostics[0].begin == at && result.diagnostics[0].end == at + 1);
+          result.diagnostics[0].begin == at &&
+          result.diagnostics[0].end == at + 1);
     result.cst().visitLeaves([&](const cursiv::CstLeaf& leaf) {
       if (leaf.recovered) CHECK(leaf.begin == at && leaf.end == at + 1);
     });
@@ -914,18 +1003,23 @@ int main() {
 
   const Entry arms{"arms:"};
   const Entry guarded{"caretguards:"};
-  const auto guarded_offers = [&](std::string_view text, cursiv::TextOffset resume) {
+  const auto guarded_offers = [&](std::string_view text,
+                                  cursiv::TextOffset resume) {
     const auto& parser = conformance_test::parser();
     const std::string source = guarded.source(text);
-    const auto parsed = parser.parse(source);
+    const auto parsed = parser.parse(source, cursiv::kNoCancel);
     CHECK(clean(parsed));
     const auto prefix = static_cast<cursiv::TextOffset>(guarded.prefix.size());
     std::vector<cursiv::NextFeature> next;
-    parser.nextFeaturesAt(parsed.cst(), prefix + 1, prefix + resume, next);
+    parser.nextFeaturesAt(parsed.cst(), prefix + 1, prefix + resume, next,
+                          cursiv::kNoCancel);
     std::vector<std::string_view> out;
     for (const auto& f : next) {
-      if (!f.property.empty()) out.push_back(f.property);
-      else for (auto word : parser.getGrammar().terminalSpellings(f.feature)) out.push_back(word);
+      if (!f.propertyName().empty())
+        out.push_back(f.propertyName());
+      else
+        for (auto word : parser.getGrammar().terminalSpellings(f.feature))
+          out.push_back(word);
     }
     std::ranges::sort(out);
     return out;
@@ -934,9 +1028,11 @@ int main() {
   CHECK(guarded_offers("x;", 2) == punctuation);
   CHECK(guarded_offers("x!!", 3) == punctuation);
   CHECK((guarded_offers("p", 1) == std::vector<std::string_view>{"name"}));
-  tree<ast::Won>(guarded, "p!b+", [](const ast::Won& n) { return n.name == "!b+"; });
+  tree<ast::Won>(guarded, "p!b+",
+                 [](const ast::Won& n) { return n.name == "!b+"; });
   CHECK((guarded_offers("@12;", 3) == std::vector<std::string_view>{"token"}));
-  CHECK((guarded_offers("@aa:", 3) == std::vector<std::string_view>{"name", "token"}));
+  CHECK((guarded_offers("@aa:", 3) ==
+         std::vector<std::string_view>{"name", "token"}));
   tree<ast::Arms>(arms, "abc:", [](const ast::Arms& n) {
     return n.name == "abc" && n.low.empty();
   });
@@ -980,8 +1076,8 @@ int main() {
         twins.source(std::string(twin) + " " + std::string(text));
     const std::string without =
         twins.source(std::string(twin) + ". " + std::string(text));
-    const auto a = conformance_test::parser().parse(with);
-    const auto b = conformance_test::parser().parse(without);
+    const auto a = conformance_test::parser().parse(with, cursiv::kNoCancel);
+    const auto b = conformance_test::parser().parse(without, cursiv::kNoCancel);
     const auto* x = exactly<ast::Won>(a);
     const auto* y = exactly<ast::Won>(b);
     const bool ok = clean(a) && clean(b) && x != nullptr && y != nullptr &&
@@ -1035,21 +1131,33 @@ int main() {
   const Entry nested{"nested:"};
   tree<ast::Call>(nested, "( ) -> t ? . f", [](const ast::Call& n) {
     const auto* fn = cursiv::ast_cast<ast::Binary>(n.callee);
-    const auto* right = fn != nullptr ? cursiv::ast_cast<ast::Binary>(fn->right) : nullptr;
-    return fn != nullptr && fn->op == "->" && right != nullptr && right->op == "?";
+    const auto* right =
+        fn != nullptr ? cursiv::ast_cast<ast::Binary>(fn->right) : nullptr;
+    return fn != nullptr && fn->op == "->" && right != nullptr &&
+           right->op == "?";
   });
   tree<ast::Call>(Entry{"chosen:"}, "( ) -> t ? . f", [](const ast::Call& n) {
     const auto* fn = cursiv::ast_cast<ast::Binary>(n.callee);
-    const auto* right = fn != nullptr ? cursiv::ast_cast<ast::Binary>(fn->right) : nullptr;
-    return fn != nullptr && fn->op == "->" && right != nullptr && right->op == "?";
+    const auto* right =
+        fn != nullptr ? cursiv::ast_cast<ast::Binary>(fn->right) : nullptr;
+    return fn != nullptr && fn->op == "->" && right != nullptr &&
+           right->op == "?";
   });
   // Over that prefix too, the first alternative that reads the text wins.
   const auto argument = [](const auto& is) {
-    return [is](const ast::Call& n) { return n.argument != nullptr && is(*n.argument); };
+    return [is](const ast::Call& n) {
+      return n.argument != nullptr && is(*n.argument);
+    };
   };
-  const auto name = argument([](const ast::Expression& e) { return cursiv::ast_cast<ast::Name>(&e) != nullptr; });
-  const auto binary = argument([](const ast::Expression& e) { return cursiv::ast_cast<ast::Binary>(&e) != nullptr; });
-  const auto call = argument([](const ast::Expression& e) { return cursiv::ast_cast<ast::Call>(&e) != nullptr; });
+  const auto name = argument([](const ast::Expression& e) {
+    return cursiv::ast_cast<ast::Name>(&e) != nullptr;
+  });
+  const auto binary = argument([](const ast::Expression& e) {
+    return cursiv::ast_cast<ast::Binary>(&e) != nullptr;
+  });
+  const auto call = argument([](const ast::Expression& e) {
+    return cursiv::ast_cast<ast::Call>(&e) != nullptr;
+  });
   tree<ast::Call>(Entry{"ordered:"}, "t ? . ;", name);
   tree<ast::Call>(Entry{"inner:"}, "t ? . ;", binary);
   tree<ast::Call>(Entry{"optional:"}, "t ? . ;", call);
@@ -1057,7 +1165,8 @@ int main() {
   tree<ast::Call>(Entry{"grouped:"}, "t ? . ;", call);
   tree<ast::Call>(Entry{"counted:"}, "t ? ? ;", [](const ast::Call& n) {
     const auto* outer = cursiv::ast_cast<ast::Binary>(n.argument);
-    return outer != nullptr && cursiv::ast_cast<ast::Binary>(outer->left) != nullptr;
+    return outer != nullptr &&
+           cursiv::ast_cast<ast::Binary>(outer->left) != nullptr;
   });
   tree<ast::Call>(Entry{"present:"}, "t ? ;", name);
   tree<ast::Call>(Entry{"looped:"}, "t ? . f", [](const ast::Call& n) {
@@ -1068,8 +1177,9 @@ int main() {
     const auto* type = cursiv::ast_cast<ast::Binary>(n.right);
     return n.op == ":" && type != nullptr && type->op == "?";
   });
-  tree<ast::Call>(Entry{"opened:"}, "a : ?",
-                  [](const ast::Call& n) { return cursiv::ast_cast<ast::Name>(n.callee) != nullptr; });
+  tree<ast::Call>(Entry{"opened:"}, "a : ?", [](const ast::Call& n) {
+    return cursiv::ast_cast<ast::Name>(n.callee) != nullptr;
+  });
   expect(Entry{"opened:"}, "a :", true);
   const Entry scoped{"scoped:"};
   expect(scoped, "a : ?!", true);
@@ -1082,11 +1192,13 @@ int main() {
   expect(closed, "a : ?.!", true);
   expect(closed, "a : ? ?!", false);
   expect(closed, "a : ? .!", false);
-  tree<ast::Call>(Entry{"unless:"}, "a : ?",
-                  [](const ast::Call& n) { return cursiv::ast_cast<ast::Name>(n.callee) != nullptr; });
+  tree<ast::Call>(Entry{"unless:"}, "a : ?", [](const ast::Call& n) {
+    return cursiv::ast_cast<ast::Name>(n.callee) != nullptr;
+  });
   expect(Entry{"unless:"}, "a :?", true);
-  tree<ast::Call>(Entry{"unlessopt:"}, "a : ?",
-                  [](const ast::Call& n) { return cursiv::ast_cast<ast::Name>(n.callee) != nullptr; });
+  tree<ast::Call>(Entry{"unlessopt:"}, "a : ?", [](const ast::Call& n) {
+    return cursiv::ast_cast<ast::Name>(n.callee) != nullptr;
+  });
   expect(Entry{"unlessopt:"}, "a :", true);
   for (const Entry reopened : {Entry{"reopened:"}, Entry{"reopenedtwin:"}}) {
     expect(reopened, "a:$!", true);
@@ -1144,15 +1256,17 @@ int main() {
   expect(endTest, "a:.~", false);
   // Trivia the gap before the end does not pass is dropped as a lexer's
   // fault, and the tree is kept.
-  for (const auto& [entry, text] : {std::pair{closedEnd, "a:#~"}, std::pair{sharedEnd, "a:$~"},
-                                    std::pair{endTest, "a:~"}, std::pair{endTest, "a:.~"}}) {
+  for (const auto& [entry, text] :
+       {std::pair{closedEnd, "a:#~"}, std::pair{sharedEnd, "a:$~"},
+        std::pair{endTest, "a:~"}, std::pair{endTest, "a:.~"}}) {
     const std::string source = entry.source(text);
-    const auto r = conformance_test::parser().parse(source);
+    const auto r = conformance_test::parser().parse(source, cursiv::kNoCancel);
     const auto* name = exactly<ast::Name>(r);
     CHECK(r.accepted && name != nullptr && name->name == "a");
     CHECK(r.diagnostics.size() == 1 &&
           r.diagnostics[0].kind == cursiv::DiagnosticKind::Deleted &&
-          r.diagnostics[0].begin == source.size() - 1 && r.diagnostics[0].end == source.size());
+          r.diagnostics[0].begin == source.size() - 1 &&
+          r.diagnostics[0].end == source.size());
   }
   // Past a scope that reads nothing, the token that comes reads the trivia of
   // the scope it comes in, kept or dropped.
@@ -1175,19 +1289,24 @@ int main() {
   });
 
   const Entry turn{"turn:"};
-  tree<ast::Turns>(turn, "aa", [](const ast::Turns& n) {
-    return n.turns.size() == 1 && n.turns[0]->letters.size() == 2;
-  });
-  tree<ast::Turns>(turn, "aaa", [](const ast::Turns& n) {
-    return n.turns.size() == 2 && n.turns[0]->letters.size() == 2 &&
-           n.turns[1]->letters.size() == 1;
-  });
-
   const Entry turnShortFirst{"turnshortfirst:"};
-  tree<ast::Turns>(turnShortFirst, "aa", [](const ast::Turns& n) {
-    return n.turns.size() == 2 && n.turns[0]->letters.size() == 1 &&
-           n.turns[1]->letters.size() == 1;
-  });
+  for (const std::size_t size : {2, 3, 64, 65}) {
+    const std::string text(size, 'a');
+    tree<ast::Turns>(turn, text, [size](const ast::Turns& n) {
+      if (n.turns.size() != (size + 1) / 2) return false;
+      for (std::size_t i = 0; i < n.turns.size(); ++i)
+        if (n.turns[i]->letters.size() !=
+            std::min<std::size_t>(2, size - 2 * i))
+          return false;
+      return true;
+    });
+    tree<ast::Turns>(turnShortFirst, text, [size](const ast::Turns& n) {
+      return n.turns.size() == size &&
+             std::ranges::all_of(n.turns, [](const auto* item) {
+               return item->letters.size() == 1;
+             });
+    });
+  }
 
   const Entry tight{"tight:"};
   expect(tight, "[name]", true);
@@ -1262,12 +1381,18 @@ int main() {
   }
   // Both parses read the whole text: where their tokens differ, the lexer's
   // choice elects, whatever the grammar's order.
-  tree<ast::Second>(Entry{"twotokens:"}, "x q ab", [](const ast::Second&) { return true; });
-  tree<ast::Second>(Entry{"twotokensswapped:"}, "x q ab", [](const ast::Second&) { return true; });
-  tree<ast::First>(Entry{"keywordorname:"}, "x q if", [](const ast::First&) { return true; });
-  tree<ast::Second>(Entry{"keywordorname:"}, "x q of", [](const ast::Second&) { return true; });
-  // Tokens that begin apart are no choice of the lexer: the grammar's order elects.
-  tree<ast::First>(Entry{"lineend:"}, "x q\na", [](const ast::First&) { return true; });
+  tree<ast::Second>(Entry{"twotokens:"}, "x q ab",
+                    [](const ast::Second&) { return true; });
+  tree<ast::Second>(Entry{"twotokensswapped:"}, "x q ab",
+                    [](const ast::Second&) { return true; });
+  tree<ast::First>(Entry{"keywordorname:"}, "x q if",
+                   [](const ast::First&) { return true; });
+  tree<ast::Second>(Entry{"keywordorname:"}, "x q of",
+                    [](const ast::Second&) { return true; });
+  // Tokens that begin apart are no choice of the lexer: the grammar's order
+  // elects.
+  tree<ast::First>(Entry{"lineend:"}, "x q\na",
+                   [](const ast::First&) { return true; });
   // Before a `b`, a caret is offered `a` by the parse that reads it so,
   // though the other reads `ab` there.
   {
@@ -1317,10 +1442,10 @@ int main() {
   // spans nest and stay in order.
   const Entry all{""};
   for (const std::string_view text :
-       {"tie: if", "atendhost: [  a ]", "trailing: \n", "turn: ", "calls: ",
-        "callermany: ", "keywordtrivia: bc   ", "keywordtrivia:shared\n",
-        "%% trailing:", "calls: a) ", "calls: a a }", "calls: a a\nb",
-        "conditionedtrivia: a) ", "conditionedtrivia: ) a",
+       {"tie: if", "atendhost: [  a ]", "trailing: \n",
+        "turn: ", "calls: ", "callermany: ", "keywordtrivia: bc   ",
+        "keywordtrivia:shared\n", "%% trailing:", "calls: a) ", "calls: a a }",
+        "calls: a a\nb", "conditionedtrivia: a) ", "conditionedtrivia: ) a",
         "conditionedtrivia: a; b c"})
     one_tree(all, text);
 
@@ -1330,8 +1455,22 @@ int main() {
   const std::string once = closedHead.source("b t module;");
   const std::string thrice =
       closedHead.source("b t module; b t module; b t module;");
-  CHECK(conformance_test::parser().parse(once).diagnostics.size() == 1);
-  CHECK(conformance_test::parser().parse(thrice).diagnostics.size() == 3);
+  CHECK(conformance_test::parser()
+            .parse(once, cursiv::kNoCancel)
+            .diagnostics.size() == 1);
+  CHECK(conformance_test::parser()
+            .parse(thrice, cursiv::kNoCancel)
+            .diagnostics.size() == 3);
+
+  // Keep the next declaration whether the closing quote is present or absent.
+  const auto quotes = tpar::generated::Suite::createParser();
+  for (const auto* text : {"say: say s = =;\nsay t = value;",
+                           "say: say s = 12\n34`;\nsay t = value;"}) {
+    const auto r = quotes->parse(text, cursiv::kNoCancel);
+    const auto* unit = r.valueAs<tpar::ast::Unit>();
+    CHECK(r.accepted && r.diagnostics.size() == 1 && unit &&
+          unit->lets.size() == 2 && unit->lets.back()->name == "t");
+  }
 
   condition_contract_cases::run();
   CHECK(steps("notpair !") == 0);

@@ -2,9 +2,9 @@
 
 #include <lsp/types.h>
 
+#include "cursiv/completion/CompletionProviderOptions.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/completion/CompletionProviderOptions.hpp"
 
 // Content assist: everything the language allows at a position of a document.
 // Names from other files come through the scope provider.
@@ -25,7 +25,7 @@ class CompletionProvider {
   // `isIncomplete` is always true: the next keystroke may move the caret.
   [[nodiscard]] virtual lsp::CompletionList getCompletion(
       const Document& document, const lsp::CompletionParams& params,
-      const CancellationToken& = {}) const = 0;
+      const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

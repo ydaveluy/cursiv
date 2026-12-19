@@ -43,7 +43,9 @@ class Bits {
   ~Bits() { release(); }
 
   void set(std::size_t i) { _words[i >> 6] |= std::uint64_t{1} << (i & 63); }
-  void reset(std::size_t i) { _words[i >> 6] &= ~(std::uint64_t{1} << (i & 63)); }
+  void reset(std::size_t i) {
+    _words[i >> 6] &= ~(std::uint64_t{1} << (i & 63));
+  }
   [[nodiscard]] bool test(std::size_t i) const {
     return ((_words[i >> 6] >> (i & 63)) & 1) != 0;
   }
@@ -55,7 +57,8 @@ class Bits {
   // Whether it holds a number other than `i`.
   [[nodiscard]] bool any_but(std::size_t i) const {
     for (std::size_t w = 0; w < _size; ++w)
-      if ((_words[w] & ~(w == i >> 6 ? std::uint64_t{1} << (i & 63) : 0)) != 0) return true;
+      if ((_words[w] & ~(w == i >> 6 ? std::uint64_t{1} << (i & 63) : 0)) != 0)
+        return true;
     return false;
   }
   [[nodiscard]] bool intersects(const Bits& o) const {
@@ -74,7 +77,8 @@ class Bits {
     clear();
   }
   // Whether `a` and `b` hold the same numbers among those of `mask`.
-  [[nodiscard]] static bool same_within(const Bits& a, const Bits& b, const Bits& mask) {
+  [[nodiscard]] static bool same_within(const Bits& a, const Bits& b,
+                                        const Bits& mask) {
     for (std::size_t i = 0; i < mask._size; ++i)
       if (((a._words[i] ^ b._words[i]) & mask._words[i]) != 0) return false;
     return true;
@@ -119,17 +123,20 @@ class Bits {
       for (std::uint64_t w = _words[i]; w != 0; w &= w - 1)
         each(i * 64 + static_cast<std::size_t>(std::countr_zero(w)));
   }
-  [[nodiscard]] std::span<const std::uint64_t> words() const { return {_words, _size}; }
+  [[nodiscard]] std::span<const std::uint64_t> words() const {
+    return {_words, _size};
+  }
   friend bool operator==(const Bits& a, const Bits& b) {
     return std::ranges::equal(a.words(), b.words());
   }
   friend auto operator<=>(const Bits& a, const Bits& b) {
-    return std::lexicographical_compare_three_way(a._words, a._words + a._size, b._words,
-                                                  b._words + b._size);
+    return std::lexicographical_compare_three_way(a._words, a._words + a._size,
+                                                  b._words, b._words + b._size);
   }
 
  private:
-  // Resizes it to `words` words, in its storage where they fit; the caller sets them.
+  // Resizes it to `words` words, in its storage where they fit; the caller sets
+  // them.
   CURSIV_ALWAYS_INLINE std::uint64_t* hold(std::size_t words) {
     if (words > _capacity) {
       auto* const fresh = std::allocator<std::uint64_t>().allocate(words);
@@ -148,7 +155,8 @@ class Bits {
       std::copy_n(o._words, o._size, words);
   }
   void release() {
-    if (_words != &_first) std::allocator<std::uint64_t>().deallocate(_words, _capacity);
+    if (_words != &_first)
+      std::allocator<std::uint64_t>().deallocate(_words, _capacity);
     _words = &_first;
     _capacity = 1;
   }

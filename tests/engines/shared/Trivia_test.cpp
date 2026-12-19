@@ -1,17 +1,18 @@
-#include "trivialr/generated/Lr/Module.hpp"
-#include "cursiv/grammar/NextFeature.hpp"
-#include "cursiv/parser/Parser.hpp"
-#include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
-#include "engines/shared/CaretOffers.hpp"
-#include "engines/shared/Checks.hpp"
-#include "engines/shared/CstAudit.hpp"
-#include "engines/shared/TriviaGrammar.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "cursiv/Check.hpp"
+#include "cursiv/grammar/NextFeature.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/syntax-tree/ParseResult.hpp"
+#include "engines/shared/CaretOffers.hpp"
+#include "engines/shared/Checks.hpp"
+#include "engines/shared/CstAudit.hpp"
+#include "engines/shared/TriviaGrammar.hpp"
+#include "trivialr/generated/Lr/Module.hpp"
 
 namespace trivia_cases {
 
@@ -24,7 +25,7 @@ namespace {
 void two_ignored_terminals_may_read_one_text(const cursiv::Parser& parser,
                                              std::string_view mode) {
   const std::string source = std::string(mode) + "a  b \t c";
-  const cursiv::ParseResult r = parser.parse(source);
+  const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
   const auto* const root = r.valueAs<ttrivia::ast::Node>();
   CHECK(r.accepted && r.diagnostics.empty() && root != nullptr);
   CHECK(root != nullptr && root->body.size() == 3);
@@ -33,12 +34,13 @@ void two_ignored_terminals_may_read_one_text(const cursiv::Parser& parser,
 // A blank that refuses two tabs at its head reads them inside it, and two
 // that would open it are refused, however the lexer crosses blanks.
 void a_blank_keeps_its_head_refusal(const cursiv::Parser& parser) {
-  const cursiv::ParseResult inside = parser.parse("refusing:a \t\t b\tc");
+  const cursiv::ParseResult inside =
+      parser.parse("refusing:a \t\t b\tc", cursiv::kNoCancel);
   const auto* const root = inside.valueAs<ttrivia::ast::Node>();
   CHECK(inside.accepted && inside.diagnostics.empty() && root != nullptr);
   CHECK(root != nullptr && root->body.size() == 3);
   for (const std::string_view text : {"refusing:a\t\tb", "refusing:\t\ta"}) {
-    const cursiv::ParseResult opening = parser.parse(text);
+    const cursiv::ParseResult opening = parser.parse(text, cursiv::kNoCancel);
     CHECK(!opening.accepted || !opening.diagnostics.empty());
   }
 }
@@ -61,7 +63,7 @@ void an_open_comment_is_skipped_where_it_is_trivia(
       {"ranked:a /* x * y */ @ /* z * w */ b", 9, 34},
   };
   for (const auto& sample : cases) {
-    const cursiv::ParseResult r = parser.parse(sample.text);
+    const cursiv::ParseResult r = parser.parse(sample.text, cursiv::kNoCancel);
     const bool spans =
         r.diagnostics.size() == 1 &&
         r.diagnostics.front().kind == cursiv::DiagnosticKind::Replaced &&
@@ -80,11 +82,11 @@ void an_open_comment_is_skipped_where_it_is_trivia(
 void a_region_head_is_its_callers(const cursiv::Parser& parser) {
   for (const std::string_view text :
        {"tied: a", "tied: ", "ranked: a", "bracketed: a", "refusing: a"}) {
-    const cursiv::ParseResult r = parser.parse(text);
+    const cursiv::ParseResult r = parser.parse(text, cursiv::kNoCancel);
     CHECK(!r.accepted || !r.diagnostics.empty());
   }
   for (const std::string_view text : {"tied:a", "tied:a b ", "tied:"}) {
-    const cursiv::ParseResult r = parser.parse(text);
+    const cursiv::ParseResult r = parser.parse(text, cursiv::kNoCancel);
     CHECK(r.accepted && r.diagnostics.empty());
   }
 }
@@ -95,7 +97,7 @@ void an_implied_condition_reads_the_trivia_of_its_place(
     const cursiv::Parser& parser) {
   for (const std::string_view text :
        {"twice:k x y t k x y e", "twice:k x y t k x /*c*/ y e"}) {
-    const cursiv::ParseResult r = parser.parse(text);
+    const cursiv::ParseResult r = parser.parse(text, cursiv::kNoCancel);
     CHECK(r.accepted && r.diagnostics.empty());
   }
 }
@@ -106,9 +108,12 @@ void an_implied_condition_reads_the_trivia_of_its_place(
 void a_tight_shift_leaves_a_spaced_token_implied(const cursiv::Parser& parser) {
   const struct {
     std::string_view text, name, rule;
-  } cases[] = {{"xy", "x", "xy"}, {"x y", "y", "y"}, {"x;y", "y", "y"}, {"x ; y", "y", "y"}};
+  } cases[] = {{"xy", "x", "xy"},
+               {"x y", "y", "y"},
+               {"x;y", "y", "y"},
+               {"x ; y", "y", "y"}};
   const auto check = [&](const std::string& source, std::string_view name) {
-    const cursiv::ParseResult r = parser.parse(source);
+    const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
     const auto* pair = r.valueAs<ttrivia::ast::Node>();
     if (pair != nullptr && pair->body.size() == 1) pair = pair->body.front();
     const bool ok = r.accepted && r.diagnostics.empty() && pair != nullptr &&
@@ -121,19 +126,32 @@ void a_tight_shift_leaves_a_spaced_token_implied(const cursiv::Parser& parser) {
       check(std::string(mode) + std::string(sample.text), sample.name);
     check("rules:" + std::string(sample.text), sample.rule);
     for (const std::string_view end : {" !", " ?"})
-      check("ahead:a " + std::string(sample.text) + std::string(end), sample.name);
+      check("ahead:a " + std::string(sample.text) + std::string(end),
+            sample.name);
   }
-  for (const auto& [text, name] : {std::pair<std::string_view, std::string_view>{"qxy", "y"},
-                                   {"qx z", "z"}, {"qxz", "z"}, {"qx;y!", "!"}})
+  for (const auto& [text, name] :
+       {std::pair<std::string_view, std::string_view>{"qxy", "y"},
+        {"qx z", "z"},
+        {"qxz", "z"},
+        {"qx;y!", "!"}})
     check("shared:" + std::string(text), name);
-  for (const auto& [text, name] : {std::pair<std::string_view, std::string_view>{"xy", "x"},
-                                   {"x y", "x"}, {"x\ny", "y"}, {"x\n;y", "y"}})
+  for (const auto& [text, name] :
+       {std::pair<std::string_view, std::string_view>{"xy", "x"},
+        {"x y", "x"},
+        {"x\ny", "y"},
+        {"x\n;y", "y"}})
     check("lineend:" + std::string(text), name);
-  for (const auto& [text, name] : {std::pair<std::string_view, std::string_view>{"xy", "x"},
-                                   {"xy ?", "?"}, {"x y", "y"}, {"x;y", "y"}})
+  for (const auto& [text, name] :
+       {std::pair<std::string_view, std::string_view>{"xy", "x"},
+        {"xy ?", "?"},
+        {"x y", "y"},
+        {"x;y", "y"}})
     check("twins:" + std::string(text), name);
-  for (const auto& [text, name] : {std::pair<std::string_view, std::string_view>{"xy", "x"},
-                                   {"x y", "y"}, {"x y !", "!"}, {"x,y !", "!"}})
+  for (const auto& [text, name] :
+       {std::pair<std::string_view, std::string_view>{"xy", "x"},
+        {"x y", "y"},
+        {"x y !", "!"},
+        {"x,y !", "!"}})
     check("implieds:" + std::string(text), name);
 }
 
@@ -141,17 +159,17 @@ void empty_rules_keep_hidden_trivia_once(const cursiv::Parser& parser) {
   constexpr std::string_view mode = "nullabletrivia:";
   for (const std::string_view text : {"a b", "a  b"}) {
     const std::string source = std::string(mode) + std::string(text);
-    const cursiv::ParseResult r = parser.parse(source);
+    const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && r.diagnostics.empty() &&
           r.error == cursiv::AstBuildError::None);
     const auto* const root = r.valueAs<ttrivia::ast::Node>();
     const auto* const empty =
         root != nullptr && root->body.size() == 1 ? root->body[0] : nullptr;
-    CHECK(empty != nullptr && empty->parent == root && empty->body.size() == 2 &&
-          empty->body[0] != nullptr && empty->body[1] != nullptr &&
-          empty->body[0]->parent == empty && empty->body[1]->parent == empty &&
-          empty->body[0]->body.empty() && empty->body[1]->body.empty() &&
-          r.nodes().size() == 4);
+    CHECK(empty != nullptr && empty->parent == root &&
+          empty->body.size() == 2 && empty->body[0] != nullptr &&
+          empty->body[1] != nullptr && empty->body[0]->parent == empty &&
+          empty->body[1]->parent == empty && empty->body[0]->body.empty() &&
+          empty->body[1]->body.empty() && r.nodes().size() == 4);
 
     unsigned hidden = 0;
     for (cursiv::NodeId i = 0; i < r.cst().size(); ++i) {
@@ -177,44 +195,39 @@ void empty_rules_keep_hidden_trivia_once(const cursiv::Parser& parser) {
 
 }  // namespace
 
-// Blanks read on past a run's last byte: a splice, and a continuation whose first
-// byte may also begin a word. Every gap reads the same, at the end of a run or
-// not, and completion crosses it too.
+// Blanks read on past a run's last byte: a splice, and a continuation whose
+// first byte may also begin a word. Every gap reads the same, at the end of a
+// run or not, and completion crosses it too.
 void a_run_of_blanks_reads_on_from_its_last_byte(const cursiv::Parser& p) {
   const struct {
     std::string_view text;
     std::size_t items;
     bool clean;
   } cases[] = {
-      {"spliced:a b", 2, true},
-      {"spliced:a   b", 2, true},
-      {"spliced:a \\\n b", 2, true},
-      {"spliced:a\\\nb", 2, true},
-      {"spliced:a \\\n \\\n b", 2, true},
-      {"spliced:a   _\n b", 2, true},
-      {"spliced:a _b", 2, true},
-      {"spliced:a   _b _c", 3, true},
-      {"spliced:a   _", 2, true},
-      {"spliced:a \\", 2, true},
-      {"spliced:a \\ b", 3, true},
-      {"spliced:a   \\\\\n b", 3, true},
+      {"spliced:a b", 2, true},           {"spliced:a   b", 2, true},
+      {"spliced:a \\\n b", 2, true},      {"spliced:a\\\nb", 2, true},
+      {"spliced:a \\\n \\\n b", 2, true}, {"spliced:a   _\n b", 2, true},
+      {"spliced:a _b", 2, true},          {"spliced:a   _b _c", 3, true},
+      {"spliced:a   _", 2, true},         {"spliced:a \\", 2, true},
+      {"spliced:a \\ b", 3, true},        {"spliced:a   \\\\\n b", 3, true},
   };
   for (const auto& sample : cases) {
     const std::string source(sample.text);
-    const cursiv::ParseResult r = p.parse(source);
+    const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
     const bool clean = r.accepted && r.diagnostics.empty();
     CHECK(clean == sample.clean);
     if (clean != sample.clean) std::printf("  %s\n", source.c_str());
     // A continuation read as a word would leave a clean document with one more.
     const auto* const root = r.valueAs<ttrivia::ast::Node>();
-    if (sample.clean) CHECK(root != nullptr && root->body.size() == sample.items);
+    if (sample.clean)
+      CHECK(root != nullptr && root->body.size() == sample.items);
   }
   // A choice that reads on across such a gap.
   for (const std::string_view text :
-       {"forked:a b !", "forked:a b ?", "forked:a _\n b !", "forked:a   _\n b ?",
-        "forked:a \\\n b !", "forked:a \\\n \\\n b ?"}) {
+       {"forked:a b !", "forked:a b ?", "forked:a _\n b !",
+        "forked:a   _\n b ?", "forked:a \\\n b !", "forked:a \\\n \\\n b ?"}) {
     const std::string source(text);
-    const cursiv::ParseResult r = p.parse(source);
+    const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
     CHECK(r.accepted && r.diagnostics.empty());
     if (!r.accepted || !r.diagnostics.empty())
       std::printf("  %s\n", source.c_str());
@@ -223,10 +236,10 @@ void a_run_of_blanks_reads_on_from_its_last_byte(const cursiv::Parser& p) {
   for (const std::string_view text :
        {"spliced:a ", "spliced:a   ", "spliced:a \\\n ", "spliced:a _\n "}) {
     const std::string source(text);
-    const cursiv::ParseResult r = p.parse(source);
+    const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
     std::vector<cursiv::NextFeature> next;
     const auto at = static_cast<cursiv::TextOffset>(source.size());
-    p.nextFeaturesAt(r.cst(), at, at, next);
+    p.nextFeaturesAt(r.cst(), at, at, next, cursiv::kNoCancel);
     CHECK(!next.empty());
   }
 }
@@ -294,15 +307,14 @@ void a_tie_stands_only_behind_its_first_byte(const cursiv::Parser& p) {
       {"doubled:a; " + bom + bom + "b ;", {"a", "b"}},
   };
   for (const auto& sample : cases) {
-    const cursiv::ParseResult r = p.parse(sample.text);
+    const cursiv::ParseResult r = p.parse(sample.text, cursiv::kNoCancel);
     const bool clean = r.accepted && r.diagnostics.empty();
     CHECK(clean);
     if (!clean) std::printf("  %s\n", sample.text.c_str());
     std::vector<std::string> names;
     if (const auto* const root = r.valueAs<ttrivia::ast::Node>();
         root != nullptr)
-      for (const auto* const item : root->body)
-        names.emplace_back(item->name);
+      for (const auto* const item : root->body) names.emplace_back(item->name);
     CHECK(names == sample.names);
     if (names != sample.names)
       std::printf("  %s: %zu names\n", sample.text.c_str(), names.size());
@@ -312,9 +324,9 @@ void a_tie_stands_only_behind_its_first_byte(const cursiv::Parser& p) {
 // A terminal the winner beats is a competitor where a state takes it, though it
 // is a trivia elsewhere.
 void a_trivia_taken_as_a_token_stays_a_candidate(const cursiv::Parser& p) {
-  for (const std::string_view text :
-       {"both:a\n!", "both:a\n?", "both:a \n !", "bothlines:a\nb", "bothlines:a b"}) {
-    const cursiv::ParseResult r = p.parse(text);
+  for (const std::string_view text : {"both:a\n!", "both:a\n?", "both:a \n !",
+                                      "bothlines:a\nb", "bothlines:a b"}) {
+    const cursiv::ParseResult r = p.parse(text, cursiv::kNoCancel);
     const bool clean = r.accepted && r.diagnostics.empty();
     CHECK(clean);
     if (!clean) std::printf("  %s\n", std::string(text).c_str());
@@ -327,22 +339,24 @@ void a_region_end_leaves_the_blank_to_its_caller(const cursiv::Parser& parser) {
   for (const std::string_view text :
        {"ending:opt ! ;", "ending:opt !? ;", "ending:rep ! ;",
         "ending:rep !?? ;", "ending:any ! ;", "ending:any ?! ;"}) {
-    const cursiv::ParseResult r = parser.parse(text);
+    const cursiv::ParseResult r = parser.parse(text, cursiv::kNoCancel);
     const bool clean = r.accepted && r.diagnostics.empty();
     CHECK(clean);
     if (!clean) std::printf("  %s\n", std::string(text).c_str());
   }
   // A blank inside the region is still none of its own: each is dropped, and
   // the closer written stays.
-  const cursiv::ParseResult inside = parser.parse("ending:opt ! ? ;");
+  const cursiv::ParseResult inside =
+      parser.parse("ending:opt ! ? ;", cursiv::kNoCancel);
   CHECK(!inside.accepted || !inside.diagnostics.empty());
   constexpr std::string_view blanks = "ending:rep ! ? ? ? ;";
-  const cursiv::ParseResult r = parser.parse(blanks);
-  CHECK(r.accepted && r.diagnostics.size() == 3 &&
-        std::ranges::all_of(r.diagnostics, [&](const cursiv::ParseDiagnostic& d) {
-          return d.kind == cursiv::DiagnosticKind::Deleted && d.end == d.begin + 1 &&
-                 blanks[d.begin] == ' ';
-        }));
+  const cursiv::ParseResult r = parser.parse(blanks, cursiv::kNoCancel);
+  CHECK(
+      r.accepted && r.diagnostics.size() == 3 &&
+      std::ranges::all_of(r.diagnostics, [&](const cursiv::ParseDiagnostic& d) {
+        return d.kind == cursiv::DiagnosticKind::Deleted &&
+               d.end == d.begin + 1 && blanks[d.begin] == ' ';
+      }));
 }
 
 // Each comment left open is skipped as the trivia it would be, however many
@@ -351,7 +365,7 @@ void each_open_comment_is_skipped(const cursiv::Parser& parser) {
   constexpr std::size_t kComments = 64;
   std::string text = "ranked:";
   for (std::size_t i = 0; i < kComments; ++i) text += "a /* x\nb c d\n";
-  const cursiv::ParseResult r = parser.parse(text);
+  const cursiv::ParseResult r = parser.parse(text, cursiv::kNoCancel);
   std::size_t skipped = 0;
   for (const cursiv::ParseDiagnostic& d : r.diagnostics)
     if (d.kind == cursiv::DiagnosticKind::Replaced) ++skipped;
@@ -400,7 +414,7 @@ std::string_view prefix;
 
 std::string read(const cursiv::Parser& parser, std::string_view text) {
   const std::string source = std::string(prefix) + std::string(text);
-  const cursiv::ParseResult r = parser.parse(source);
+  const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
   const auto* const doc = r.valueAs<timpliedtag::ast::Doc>();
   if (!r.accepted || !r.diagnostics.empty() || doc == nullptr)
     return "<refused>";
@@ -477,7 +491,7 @@ void check(const cursiv::Parser& parser, std::string_view text,
            std::string_view expected) {
   // The AST holds views into the text it was read from: keep it alive.
   const std::string source = "region:" + std::string(text);
-  const cursiv::ParseResult r = parser.parse(source);
+  const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
   const auto* const root = r.valueAs<tregion::ast::Group>();
   std::string got = "<refused>";
   if (r.accepted && r.diagnostics.empty() && !r.cst().recovered() &&
@@ -540,8 +554,8 @@ void read(const cursiv::Parser& parser) {
   } cases[] = {
       {"same line", "{ \"a\" \"b\" }\n", true, 0},
       {"newline before the key", "{\n\"a\" \"b\"\n}\n", true, 0},
-      {"comment before the key", "{\n// caller comment\n\"a\" \"b\"\n}\n",
-       true, 0},
+      {"comment before the key", "{\n// caller comment\n\"a\" \"b\"\n}\n", true,
+       0},
       {"newline after a brush", "{\n{\n}\n\"a\" \"b\"\n}\n", true, 1},
       {"return between key and value", "{ \"a\"\r\"b\" }\n", true, 0},
       {"newline between key and value", "{ \"a\"\n\"b\" }\n", false, 0},
@@ -550,12 +564,13 @@ void read(const cursiv::Parser& parser) {
   };
   for (const auto& sample : cases) {
     const std::string source = "leading:" + std::string(sample.source);
-    const cursiv::ParseResult r = parser.parse(source);
+    const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
     const bool clean =
         r.accepted && !r.cst().recovered() && r.diagnostics.empty();
     const auto* const doc = cursiv::ast_cast<tleading::ast::Document>(r.value);
-    const auto* const entity =
-        doc != nullptr && doc->entities.size() == 1 ? doc->entities[0] : nullptr;
+    const auto* const entity = doc != nullptr && doc->entities.size() == 1
+                                   ? doc->entities[0]
+                                   : nullptr;
     bool shape = entity != nullptr && entity->parent == doc &&
                  entity->keyvalues.size() == 1 &&
                  entity->brushes.size() == sample.brushes &&
@@ -571,6 +586,53 @@ void read(const cursiv::Parser& parser) {
       std::printf("  %s: clean %d, shape %d\n", sample.label,
                   static_cast<int>(clean), static_cast<int>(shape));
     CHECK(ok);
+  }
+
+  // Each missing closing quote takes the value's opener, even during recovery.
+  const auto repaired = parser.parse(
+      "leading:{ \"key \"\nvalue\" \"b\" \"2\" \"c\" \"3\" \"d \"\nend\" \"e\" "
+      "\"5\" }\n",
+      cursiv::kNoCancel);
+  CHECK(repaired.accepted && repaired.diagnostics.size() == 2 &&
+        repaired.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
+        repaired.diagnostics[0].begin == 10 &&
+        repaired.diagnostics[0].end == 14 &&
+        repaired.diagnostics[1].kind == cursiv::DiagnosticKind::Replaced &&
+        repaired.diagnostics[1].begin == 40 &&
+        repaired.diagnostics[1].end == 42);
+  const auto* doc = repaired.valueAs<tleading::ast::Document>();
+  CHECK(doc && doc->entities.size() == 1);
+  if (doc && doc->entities.size() == 1) {
+    const auto& pairs = doc->entities.front()->keyvalues;
+    CHECK(pairs.size() == 5 && pairs[0]->value == "\nvalue" &&
+          pairs[1]->key == "b" && pairs[2]->value == "3" &&
+          pairs[3]->value == "\nend" && pairs[4]->value == "5");
+  }
+
+  const struct {
+    std::string_view text;
+    cursiv::DiagnosticKind kind;
+    std::size_t end;
+    std::string_view expected;
+  } quotes[] = {
+      {"leading:{ \"a\" hello world\"\n \"b\" \"2\"\n \"c\" \"3\" }\n",
+       cursiv::DiagnosticKind::Replaced, 26, ""},
+      {"leading:{ \"a\" \"\"€\"\n \"b\" \"2\"\n \"c\" \"3\" }\n",
+       cursiv::DiagnosticKind::Deleted, 15, "€"},
+  };
+  for (const auto& sample : quotes) {
+    const auto r = parser.parse(sample.text, cursiv::kNoCancel);
+    CHECK(r.accepted && r.diagnostics.size() == 1 &&
+          r.diagnostics[0].kind == sample.kind &&
+          r.diagnostics[0].begin == 14 && r.diagnostics[0].end == sample.end);
+    const auto* map = r.valueAs<tleading::ast::Document>();
+    CHECK(map && map->entities.size() == 1);
+    if (!map || map->entities.size() != 1) continue;
+    const auto& pairs = map->entities.front()->keyvalues;
+    CHECK(pairs.size() == 3 && pairs[0]->key == "a" &&
+          pairs[0]->value == sample.expected && pairs[1]->key == "b" &&
+          pairs[1]->value == "2" && pairs[2]->key == "c" &&
+          pairs[2]->value == "3");
   }
 }
 
@@ -600,7 +662,7 @@ void a_block_ends_before_its_newline(const cursiv::Parser& parser) {
   for (const auto& sample : cases) {
     // The AST holds views into the text it was read from: keep it alive.
     const std::string source = "lines:" + std::string(sample.text);
-    const cursiv::ParseResult r = parser.parse(source);
+    const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
     const auto* const lines = r.valueAs<tunary::ast::Lines>();
     const std::size_t read = lines != nullptr ? lines->items.size() : 0;
     const bool ok = r.accepted && r.diagnostics.empty() &&

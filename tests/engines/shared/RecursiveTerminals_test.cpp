@@ -1,22 +1,23 @@
-#include "cursiv/parser/Parser.hpp"
-#include "cursiv/engine/parser/Machine.hpp"
-#include "cursiv/engine/parser/Parse.hpp"
-#include "cursiv/syntax-tree/CstBuilder.hpp"
-#include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
-#include "engines/shared/RecursiveTerminalsGrammar.hpp"
-#include "lexicalbackendslr/generated/Suite/Module.hpp"
-#include "lexicalbackendslr/generated/Suite/Table.hpp"
 #include <cstdio>
 #include <string>
 #include <string_view>
+
+#include "cursiv/Check.hpp"
+#include "cursiv/engine/parser/Machine.hpp"
+#include "cursiv/engine/parser/Parse.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/syntax-tree/CstBuilder.hpp"
+#include "cursiv/syntax-tree/ParseResult.hpp"
+#include "engines/shared/RecursiveTerminalsGrammar.hpp"
+#include "lexicalbackendslr/generated/Suite/Module.hpp"
+#include "lexicalbackendslr/generated/Suite/Table.hpp"
 
 namespace recursive_terminals_cases {
 
 namespace {
 
 void check(const cursiv::Parser& parser, std::string_view text, bool expected) {
-  const auto result = parser.parse(text);
+  const auto result = parser.parse(text, cursiv::kNoCancel);
   const bool actual = result.accepted && result.diagnostics.empty() &&
                       result.valueAs<trecursive::Node>() != nullptr;
   if (actual != expected)
@@ -27,10 +28,12 @@ void check(const cursiv::Parser& parser, std::string_view text, bool expected) {
 }
 
 void exercise(const cursiv::Parser& parser) {
-  for (const auto text : {"directive:#![", "directive:#! [", "directive:#!/*a/*b*/c*/ ["}) {
-    const auto result = parser.parse(text);
+  for (const auto text :
+       {"directive:#![", "directive:#! [", "directive:#!/*a/*b*/c*/ ["}) {
+    const auto result = parser.parse(text, cursiv::kNoCancel);
     const auto* node = result.valueAs<trecursive::Node>();
-    CHECK(result.accepted && result.diagnostics.empty() && node && node->text.empty());
+    CHECK(result.accepted && result.diagnostics.empty() && node &&
+          node->text.empty());
   }
   for (const auto text : {"comment:/**/!",
                           "directive:#!/bin/sh",
@@ -135,7 +138,7 @@ void exercise(const cursiv::Parser& parser) {
                           "negative:~/**/"})
     check(parser, text, false);
 
-  const auto pair = parser.parse("pair:/**/x/* /* */ */");
+  const auto pair = parser.parse("pair:/**/x/* /* */ */", cursiv::kNoCancel);
   const auto* node = pair.valueAs<trecursive::Node>();
   CHECK(node != nullptr);
   if (node != nullptr) {
@@ -149,9 +152,10 @@ void exercise(const cursiv::Parser& parser) {
   // A nested comment the text ends inside is read as one up to the end.
   {
     const std::string_view text = "comment:/* /* x */ y";
-    const auto r = parser.parse(text);
+    const auto r = parser.parse(text, cursiv::kNoCancel);
     const auto* read = r.valueAs<trecursive::Node>();
-    CHECK(r.accepted && read != nullptr && read->text == text.substr(text.find("/*")));
+    CHECK(r.accepted && read != nullptr &&
+          read->text == text.substr(text.find("/*")));
     CHECK(!r.diagnostics.empty() && r.diagnostics[0].begin == text.find("/*"));
   }
 
@@ -179,11 +183,13 @@ void exercise(const cursiv::Parser& parser) {
   // The searches of a token share what they read: a group nested 20000 deep
   // that checks each level before reading it reads in linear time.
   for (const auto prefix : {"checked:", "unfollowed:"})
-    check(parser, prefix + std::string(20000, '(') + std::string(20000, ')') + "!", true);
+    check(parser,
+          prefix + std::string(20000, '(') + std::string(20000, ')') + "!",
+          true);
 }
 
-void check_window(std::string_view prefix, std::string_view text, unsigned width,
-                  bool recognized, bool atCut) {
+void check_window(std::string_view prefix, std::string_view text,
+                  unsigned width, bool recognized, bool atCut) {
   using namespace cursiv::engine;
   const auto& t = tlexbackends::generated::Suite::kTables;
   const std::string source = std::string(prefix) + std::string(text);
@@ -195,7 +201,8 @@ void check_window(std::string_view prefix, std::string_view text, unsigned width
   CHECK(t.drive(m) == Exit::refused);
   m.read_to(begin + width, t.terminalCount);
   const auto answer = m.on_text([&] {
-    return m.walk(begin, t.stateMode[m.under()], 1, begin).terminal() != t.terminalCount;
+    return m.walk(begin, t.stateMode[m.under()], 1, begin).terminal() !=
+           t.terminalCount;
   });
   CHECK(answer.value == recognized && answer.atCut == atCut);
 }
@@ -205,7 +212,8 @@ void check_window(std::string_view prefix, std::string_view text, unsigned width
 void a_stop_reaches_a_long_token(const cursiv::Parser& parser) {
   using namespace cursiv::engine;
   const auto& t = tlexbackends::generated::Suite::kTables;
-  const std::string text = "continuation:" + std::string(8000, 'a') + std::string(8000, 'b') + "!";
+  const std::string text =
+      "continuation:" + std::string(8000, 'a') + std::string(8000, 'b') + "!";
   check(parser, text, true);
   cursiv::CancellationTokenSource stop;
   const auto token = stop.get_token();
@@ -257,7 +265,7 @@ void check(const cursiv::Parser& parser, std::string_view prefix,
            std::string_view body, bool expected = true) {
   const std::string source =
       "rightlinear:" + std::string(prefix) + std::string(body);
-  const auto r = parser.parse(source);
+  const auto r = parser.parse(source, cursiv::kNoCancel);
   const auto* node = r.valueAs<trightlinear::Node>();
   const bool clean =
       r.accepted && !r.cst().recovered() && r.diagnostics.empty() && node;
@@ -290,14 +298,21 @@ void exercise(const cursiv::Parser& parser) {
   check(parser, "ping:", "i");
   check(parser, "ping:", "o");
   check(parser, "ping:", "io", false);
-  // A terminal the matcher reads by several branches is read by the one that reads furthest.
-  for (const auto& [text, read] : std::initializer_list<std::pair<std::string_view, std::string_view>>{
-           {"tagged:tag:()", "tag"}, {"tagged:tag;()", "tag"}, {"banged:b!;", "b!"}, {"banged:b;", "b"},
-           {"switched:off;", "off"}, {"switched:on;", "on"}}) {
+  // A terminal the matcher reads by several branches is read by the one that
+  // reads furthest.
+  for (const auto& [text, read] :
+       std::initializer_list<std::pair<std::string_view, std::string_view>>{
+           {"tagged:tag:()", "tag"},
+           {"tagged:tag;()", "tag"},
+           {"banged:b!;", "b!"},
+           {"banged:b;", "b"},
+           {"switched:off;", "off"},
+           {"switched:on;", "on"}}) {
     const std::string source = "rightlinear:" + std::string(text);
-    const auto r = parser.parse(source);
+    const auto r = parser.parse(source, cursiv::kNoCancel);
     const auto* node = r.valueAs<trightlinear::Node>();
-    CHECK((r.accepted && !r.cst().recovered() && r.diagnostics.empty() && node && node->text == read));
+    CHECK((r.accepted && !r.cst().recovered() && r.diagnostics.empty() &&
+           node && node->text == read));
   }
   // A word of any level is read through the levels before it.
   for (auto text : {"k0", "l0", "k5", "l7"}) check(parser, "level:", text);
@@ -344,7 +359,8 @@ void exercise(const cursiv::Parser& parser) {
   check(parser, "tornends:", "a!?", false);
   check(parser, "swapped:", "a!", false);
   check(parser, "held:", "abc!");
-  check(parser, "selfnested:", "s" + std::string(2000, '(') + std::string(2000, ')'));
+  check(parser,
+        "selfnested:", "s" + std::string(2000, '(') + std::string(2000, ')'));
   for (auto prefix : {"opening:", "selflevels:"})
     check(parser, prefix, std::string(2000, '(') + std::string(2000, ')'));
   std::string led;
@@ -374,7 +390,8 @@ void a_terminal_does_not_tie_with_itself() {
   cursiv::Cst cst(source);
   cursiv::CstBuilder builder(cst);
   Machine m(t, source, builder.stream(), cursiv::kNoCancel);
-  const char* const begin = m.src + std::string_view("rightlinear:banged:").size();
+  const char* const begin =
+      m.src + std::string_view("rightlinear:banged:").size();
   m.read_to(begin, t.terminalCount);
   CHECK(t.drive(m) == Exit::refused);
   m.read_to(m.src + source.size(), t.terminalCount);

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/syntax-tree/BlockArena.hpp"
 #include "cursiv/syntax-tree/DocumentReferences.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/workspace/DocumentState.hpp"
@@ -59,7 +60,7 @@ bool Document::hasLinkingErrors() const noexcept {
 
 std::string_view Document::keepParts(
     std::span<const std::string_view> parts) const {
-  return parseResult._tree->keepText(parts);
+  return detail::keepJoined(*parseResult._tree->pool(), parts);
 }
 
 const TextDocument& Document::textDocument() const noexcept {
@@ -79,7 +80,7 @@ void Document::resetForRebuild() {
     ParseResult empty;
     state = DocumentState::Changed;
     parseResult = std::move(empty);
-    localSymbols.clear();
+    localSymbols = {};
   }
   diagnostics.clear();
   buildFailed = false;

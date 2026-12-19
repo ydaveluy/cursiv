@@ -3,6 +3,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <typeinfo>
 
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
@@ -13,6 +14,10 @@ namespace cursiv {
 
 LspDocumentBuilder::LspDocumentBuilder(SharedLspServices& shared)
     : DefaultDocumentBuilder(shared), _lsp(shared) {}
+
+bool LspDocumentBuilder::validationIsLanguageWide() const noexcept {
+  return typeid(*this) == typeid(LspDocumentBuilder);
+}
 
 // The section is the language id `DefaultConfigurationProvider::sections()`
 // requests under.

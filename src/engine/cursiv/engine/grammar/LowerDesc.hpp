@@ -34,9 +34,7 @@ enum class WriteKind : std::uint8_t {
 };
 
 // Whether the record of an action runs it on the tree.
-constexpr bool runs(WriteKind kind) {
-  return kind <= WriteKind::nest;
-}
+constexpr bool runs(WriteKind kind) { return kind <= WriteKind::nest; }
 
 // A member a grammar writes, as data: one constant per member, told by its
 // address.
@@ -52,11 +50,8 @@ struct MemberDesc {
   std::ptrdiff_t (*offset)() = nullptr;
 };
 
-// An action as data. `name` is the class built or closed, the rule
-// converted, or a `doc`'s text, and `type` that class; `member` describes the
-// member written; `narrow` is the class a reference site narrows to. A
-// conversion says whether its rule is a terminal or a data rule, and what
-// its converter gives.
+// An action names the class or rule and the member it writes. A conversion
+// describes the input and what the converter gives.
 enum class Converts : std::uint8_t { nothing, text, value, pass };
 
 struct RowDesc {
@@ -64,7 +59,6 @@ struct RowDesc {
   std::string_view name;
   const AstTypeTag* type = nullptr;
   const MemberDesc* member = nullptr;
-  const AstTypeTag* narrow = nullptr;
   bool terminal = false;
   bool dataRule = false;
   Converts converts = Converts::nothing;

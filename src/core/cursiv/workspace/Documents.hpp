@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/workspace/DocumentId.hpp"
 
 // The managed documents of a workspace, by URI and by id; a store only. Every
@@ -35,14 +37,13 @@ class Documents {
   // contract this obeys: a URI already held throws rather than being replaced.
   virtual std::shared_ptr<Document> createDocument(
       std::string_view uri, std::string text,
-      const CancellationToken& cancelToken = kNoCancel) = 0;
+      const CancellationToken& cancelToken) = 0;
 
   // The document for `uri`, read from disk if it is not held yet. It changes
   // the store like `addDocument`: a write calls it before it allows immediate
   // reads -- never a build's phases, which read the store unlocked beside it.
   virtual std::shared_ptr<Document> getOrCreateDocument(
-      std::string_view uri,
-      const CancellationToken& cancelToken = kNoCancel) = 0;
+      std::string_view uri, const CancellationToken& cancelToken) = 0;
 
   // Back down to `Changed`, its derived halves dropped, and returned. Null when
   // nothing is held for `uri`.
@@ -70,7 +71,16 @@ class Documents {
   [[nodiscard]] virtual std::shared_ptr<Document> deleteDocument(
       DocumentId id) = 0;
 
-  [[nodiscard]] virtual std::vector<std::shared_ptr<Document>> all() const = 0;
+  [[nodiscard]] virtual std::size_t size() const = 0;
+  // In id order. The visitor may read the store but must not change it.
+  using Visitor = FunctionRef<void(const std::shared_ptr<Document>&)>;
+  virtual void visit(Visitor visitor) const = 0;
+  [[nodiscard]] std::vector<std::shared_ptr<Document>> all() const {
+    std::vector<std::shared_ptr<Document>> result;
+    result.reserve(size());
+    visit([&](const auto& document) { result.push_back(document); });
+    return result;
+  }
 
   // Every document under a folder, and the same set removed: a workspace
   // folder that is closed, renamed or deleted moves all of them at once, and

@@ -19,7 +19,7 @@ class DocumentLinkProvider {
 
   // Precondition: called under the workspace read lock.
   [[nodiscard]] virtual std::vector<lsp::DocumentLink> getDocumentLinks(
-      const Document& document, const CancellationToken& = {}) const = 0;
+      const Document& document, const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

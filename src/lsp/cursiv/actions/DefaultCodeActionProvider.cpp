@@ -44,12 +44,6 @@ namespace {
       });
 }
 
-[[nodiscard]] const JsonValue* field(const JsonValue::Object& object,
-                                     std::string_view key) {
-  const auto it = object.find(key);
-  return it == object.end() ? nullptr : &it->second;
-}
-
 [[nodiscard]] bool same_json_payload(const lsp::LSPAny& expected,
                                      const lsp::LSPAny& actual) {
   // A JSON round-trip can turn an integral decimal into an integer.
@@ -74,18 +68,15 @@ namespace {
   return expected == actual;
 }
 
-// `data` is the finding's data in the protocol's shape.
+// The index has already matched the range and the plain-text message.
 [[nodiscard]] bool matches_diagnostic(const Diagnostic& diagnostic,
-                                      const lsp::Range& range,
                                       const std::optional<lsp::LSPAny>& data,
                                       const lsp::Diagnostic& candidate) {
-  if (const auto* message = std::get_if<lsp::String>(&candidate.message);
-      message == nullptr || *message != diagnostic.message ||
-      fromLsp(candidate.range) != fromLsp(range) ||
-      !candidate.severity.has_value() ||
+  if (!candidate.severity ||
       candidate.severity->value() !=
           static_cast<lsp::Uint>(diagnostic.severity) ||
-      candidate.source.value_or("") != diagnostic.source ||
+      (candidate.source ? *candidate.source != diagnostic.source
+                        : !diagnostic.source.empty()) ||
       candidate.code.has_value() != diagnostic.code.has_value() ||
       candidate.data.has_value() != data.has_value())
     return false;
@@ -103,38 +94,30 @@ namespace {
   return !data.has_value() || same_json_payload(*data, *candidate.data);
 }
 
-// A finding the client sent, under the key `echo_of` searches it by: its range
-// and message.
 using EchoKey = std::tuple<Position, Position, std::string_view>;
 using Echo = std::pair<EchoKey, const lsp::Diagnostic*>;
-[[nodiscard]] Echo echo_entry(const lsp::Diagnostic& echo) {
-  const Range range = fromLsp(echo.range);
-  const auto* message = std::get_if<lsp::String>(&echo.message);
-  const std::string_view text =
-      message != nullptr ? std::string_view(*message) : std::string_view{};
-  return {{range.start, range.end, text}, &echo};
-}
-
 // The finding in the client's shape, so the editor groups the lightbulb with
 // the squiggle: the first of the client's findings that matches it, in the
 // client's order. `echoes` are sorted by key, ties in the client's order.
 [[nodiscard]] lsp::Diagnostic echo_of(const Document& document,
                                       const Diagnostic& diagnostic,
                                       std::span<const Echo> echoes) {
-  lsp::Diagnostic about;
-  about.range = toLsp(document.textDocument().rangeAt(diagnostic.range.begin,
-                                                       diagnostic.range.end));
-  about.message = diagnostic.message;
-  const Range range = fromLsp(about.range);
+  const Range range = document.textDocument().rangeAt(diagnostic.range.begin,
+                                                      diagnostic.range.end);
   const auto candidates = std::ranges::equal_range(
       echoes, EchoKey{range.start, range.end, diagnostic.message}, {},
       &Echo::first);
-  if (candidates.empty()) return about;
-  std::optional<lsp::LSPAny> data;
-  if (diagnostic.data.has_value()) data = detail::to_lsp_any(*diagnostic.data);
-  for (const Echo& candidate : candidates)
-    if (matches_diagnostic(diagnostic, about.range, data, *candidate.second))
-      return *candidate.second;
+  if (!candidates.empty()) {
+    std::optional<lsp::LSPAny> data;
+    if (const auto& payload = diagnostic.details.read().data)
+      data = detail::to_lsp_any(*payload);
+    for (const Echo& candidate : candidates)
+      if (matches_diagnostic(diagnostic, data, *candidate.second))
+        return *candidate.second;
+  }
+  lsp::Diagnostic about;
+  about.range = toLsp(range);
+  about.message = diagnostic.message;
   return about;
 }
 
@@ -143,14 +126,12 @@ using Echo = std::pair<EchoKey, const lsp::Diagnostic*>;
 // with the next build.
 [[nodiscard]] std::optional<lsp::CodeAction> make_action(
     const Document& document, const JsonValue& row) {
-  if (!row.isObject()) return std::nullopt;
-  const JsonValue::Object& object = row.object();
-  const JsonValue* kind = field(object, detail::kKindField);
-  const JsonValue* title = field(object, detail::kTitleField);
-  const JsonValue* newText = field(object, detail::kNewTextField);
-  const JsonValue* begin = field(object, detail::kBeginField);
-  const JsonValue* end = field(object, detail::kEndField);
-  const JsonValue* revision = field(object, detail::kRevisionField);
+  const JsonValue* kind = row.field(detail::kKindField);
+  const JsonValue* title = row.field(detail::kTitleField);
+  const JsonValue* newText = row.field(detail::kNewTextField);
+  const JsonValue* begin = row.field(detail::kBeginField);
+  const JsonValue* end = row.field(detail::kEndField);
+  const JsonValue* revision = row.field(detail::kRevisionField);
   if (kind == nullptr || !kind->isString() ||
       kind->string() != detail::kQuickFixKind || title == nullptr ||
       !title->isString() || newText == nullptr || !newText->isString() ||
@@ -211,8 +192,12 @@ std::vector<lsp::CodeAction> DefaultCodeActionProvider::getCodeActions(
         asked.push_back(&diagnostic);
     std::vector<Echo> echoes;
     echoes.reserve(params.context.diagnostics.size());
-    for (const lsp::Diagnostic& echo : params.context.diagnostics)
-      echoes.push_back(echo_entry(echo));
+    for (const auto& echo : params.context.diagnostics) {
+      const auto* message = std::get_if<lsp::String>(&echo.message);
+      if (!message) continue;
+      const Range range = fromLsp(echo.range);
+      echoes.emplace_back(EchoKey{range.start, range.end, *message}, &echo);
+    }
     std::ranges::stable_sort(echoes, {}, &Echo::first);
     // Spelling fixes are computed here, only for the findings under the
     // request: the lookup walks the reference's whole scope.
@@ -224,11 +209,10 @@ std::vector<lsp::CodeAction> DefaultCodeActionProvider::getCodeActions(
       throwIfCancelled(token);
       const Diagnostic& diagnostic = *asked[i];
       const std::size_t first = actions.size();
-      if (diagnostic.data.has_value() && diagnostic.data->isObject())
-        if (const JsonValue* rows = field(diagnostic.data->object(),
-                                          detail::kDefaultCodeActionsKey);
-            rows != nullptr && rows->isArray())
-          for (const JsonValue& row : rows->array()) offer(row);
+      if (const auto* rows =
+              diagnostic.dataField(detail::kDefaultCodeActionsKey);
+          rows && rows->isArray())
+        for (const JsonValue& row : rows->array()) offer(row);
       for (const JsonValue& row : spelled[i]) offer(row);
       if (actions.size() == first) continue;
       lsp::Diagnostic about = echo_of(document, diagnostic, echoes);

@@ -31,8 +31,10 @@ struct Closers {
   // Of each nonterminal `asked` names, the nonterminals its derivations begin
   // with that `completed` names, ascending, as `nonterminal | tokens << 16`
   // into `out`; per nonterminal, where its own begin into `cornerAt`.
-  void corners(const std::vector<bool>& asked, const std::vector<bool>& completed,
-               std::vector<std::uint32_t>& cornerAt, std::vector<std::uint32_t>& out) const;
+  void corners(const std::vector<bool>& asked,
+               const std::vector<bool>& completed,
+               std::vector<std::uint32_t>& cornerAt,
+               std::vector<std::uint32_t>& out) const;
 };
 
 Closers closers(const Cfg& cfg, const LrAutomaton& automaton);

@@ -88,8 +88,10 @@ std::vector<FileSystemNode> MemoryFileSystemProvider::readDirectory(
     const std::string_view name(at->first);
     if (!name.starts_with(prefix)) break;
     const std::string_view rest = name.substr(prefix.size());
-    if (rest.empty()) continue;
-    const std::size_t slash = rest.find('/');
+    // Keep repeated separators in the URI, but descend by a nonempty name.
+    const std::size_t first = rest.find_first_not_of('/');
+    if (first == std::string_view::npos) continue;
+    const std::size_t slash = rest.find('/', first);
     if (slash == std::string_view::npos) {
       nodes.push_back({.isFile = true, .isDirectory = false, .uri = at->first});
       continue;

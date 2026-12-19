@@ -14,24 +14,24 @@
 #include <utility>
 #include <vector>
 
-#include "cursiv/syntax-tree/ParseDiagnostic.hpp"
-#include "cursiv/utils/Cancellation.hpp"
-#include "cursiv/workspace/Document.hpp"
-#include "cursiv/workspace/TextDocument.hpp"
+#include "cursiv/Check.hpp"
+#include "cursiv/ExpectFormatting.hpp"
+#include "cursiv/ExpectedCompletion.hpp"
+#include "cursiv/ParseHelper.hpp"
 #include "cursiv/completion/CompletionContext.hpp"
 #include "cursiv/completion/DefaultCompletionProvider.hpp"
 #include "cursiv/formatting/AbstractFormatter.hpp"
 #include "cursiv/formatting/Formatter.hpp"
 #include "cursiv/formatting/FormattingEngine.hpp"
 #include "cursiv/services/LspServices.hpp"
+#include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/text/LspPosition.hpp"
-#include "cursiv/Check.hpp"
-#include "cursiv/ExpectFormatting.hpp"
-#include "cursiv/ExpectedCompletion.hpp"
-#include "cursiv/ParseHelper.hpp"
+#include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/workspace/Document.hpp"
+#include "cursiv/workspace/TextDocument.hpp"
+#include "support/Editor.hpp"
 #include "support/OffersEveryKeyword.hpp"
 #include "support/Throws.hpp"
-#include "support/Editor.hpp"
 #include "support/WorkspaceWorld.hpp"
 #include "workspace/lsp/LspModule.hpp"
 #include "workspace/lsp/LspServices.hpp"
@@ -261,9 +261,8 @@ void a_keyword_says_what_it_is_and_sorts_after_the_names() {
 // with every keyword enabled.
 void a_word_that_answers_nothing_offers_nothing() {
   const World world(true);
-  offered(*world.ws, "entity E<|>", [](const lsp::CompletionList& list) {
-    CHECK(list.items.empty());
-  });
+  offered(*world.ws, "entity E<|>",
+          [](const lsp::CompletionList& list) { CHECK(list.items.empty()); });
 }
 
 // `Feature::type` is a reference: the scope offers the visible declarations,
@@ -1331,6 +1330,30 @@ void a_crlf_document_keeps_its_terminators() {
     if (once[at] == '\n') CHECK(at > 0 && once[at - 1] == '\r');
 }
 
+// A line comment holding the '\r' of a CRLF ends before it: the comment is
+// rewritten without it, the line after it is shaped once, and a shaped file
+// answers no edit.
+void a_comment_holding_half_a_crlf_ends_its_line() {
+  World world;
+  constexpr std::string_view kShaped =
+      "entity Person { // own\r\n"
+      "  //\r\n"
+      "  // a comment\r\n"
+      "  name: String\r\n"
+      "}\r\n";
+  (void)ct::expectFormatting(world.services.language,
+                             {.before = "entity Person { //own\r\n"
+                                        "//\r\n"
+                                        "// a comment\r\n"
+                                        "  name: String\r\n"
+                                        "}\r\n",
+                              .after = std::string(kShaped),
+                              .options = options(),
+                              .disposeAfterCheck = true});
+  const cursiv::Document* const shaped = world.built(std::string(kShaped));
+  CHECK(format(world, *shaped).empty());
+}
+
 }  // namespace
 
 // The edits of a container rule do not come out in document order, and the
@@ -1399,6 +1422,7 @@ void run() {
   a_doc_comment_reaches_its_shape_in_one_pass();
   a_one_line_comment_keeps_the_stars_it_starts_with();
   a_crlf_document_keeps_its_terminators();
+  a_comment_holding_half_a_crlf_ends_its_line();
 }
 
 }  // namespace formatter

@@ -25,7 +25,8 @@ const metric::Registered kLanguage{{
     .documents =
         [] {
           return std::vector<std::string>{
-              metric::source_file("examples/arithmetics/tests/recovery/valid.calc"),
+              metric::source_file(
+                  "examples/arithmetics/tests/recovery/valid.calc"),
               metric::source_file("examples/arithmetics/example/demo.calc"),
               metric::source_file("examples/arithmetics/example.calc"),
               bench::generateArithmeticsSource(2048)};

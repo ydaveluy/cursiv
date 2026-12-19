@@ -13,23 +13,23 @@
 #include "cursiv/validation/ValidationRegistry.hpp"
 #include "cursiv/workspace/EmptyFileSystemProvider.hpp"
 #include "cursiv/workspace/FileSystemProvider.hpp"
-#include "requirements/validation/RequirementsValidator.hpp"
-#include "requirements/validation/TestsValidator.hpp"
 #include "requirements/generated/Requirements/Module.hpp"
 #include "requirements/generated/Tests/Module.hpp"
+#include "requirements/validation/RequirementsValidator.hpp"
+#include "requirements/validation/TestsValidator.hpp"
 
 namespace req {
 
 void install_requirements_core_module(RequirementsCoreServices& services) {
   req::generated::Requirements::installGeneratedModule(services);
 
+  services.coverage = std::make_unique<TestCoverage>(services);
   using V = RequirementsValidator;
   services.requirementsValidator = std::make_unique<const V>(services);
-  using R = cursiv::ValidationRegistry;
-  const V& v = *services.requirementsValidator;
-  services.validationRegistry->registerChecks(
-      {R::makeValidationCheck<&V::checkRequirementNameContainsANumber>(v),
-       R::makeValidationCheck<&V::checkRequirementIsCoveredByATest>(v)});
+  services.validationRegistry
+      ->registerChecks<&V::checkRequirementNameContainsANumber,
+                       &V::checkRequirementIsCoveredByATest>(
+          *services.requirementsValidator);
 }
 
 void install_tests_core_module(RequirementsCoreServices& services) {
@@ -37,13 +37,10 @@ void install_tests_core_module(RequirementsCoreServices& services) {
 
   using V = TestsValidator;
   services.testsValidator = std::make_unique<const V>(services);
-  using R = cursiv::ValidationRegistry;
-  const V& v = *services.testsValidator;
-  services.validationRegistry->registerChecks(
-      {R::makeValidationCheck<&V::checkTestNameContainsANumber>(v),
-       R::makeValidationCheck<
-           &V::checkTestReferencesOnlyEnvironmentsAlsoReferencedInSomeRequirement>(
-           v)});
+  services.validationRegistry->registerChecks<
+      &V::checkTestNameContainsANumber,
+      &V::checkTestReferencesOnlyEnvironmentsAlsoReferencedInSomeRequirement>(
+      *services.testsValidator);
 }
 
 std::unique_ptr<RequirementsCoreServices> create_requirements_core_services(

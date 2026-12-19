@@ -15,26 +15,26 @@
 
 #include "block/generated/Block/Module.hpp"
 #include "caret/generated/Caret/Module.hpp"
+#include "cursiv/Check.hpp"
+#include "cursiv/ExpectedCompletion.hpp"
+#include "cursiv/ExpectedHover.hpp"
+#include "cursiv/completion/DefaultCompletionProvider.hpp"
+#include "cursiv/completion/DefaultFuzzyMatcher.hpp"
 #include "cursiv/engine/completion/Caret.hpp"
 #include "cursiv/engine/parser/Explorer.hpp"
 #include "cursiv/grammar/NextFeature.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/references/DefaultScopeProvider.hpp"
+#include "cursiv/services/LspServices.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/completion/DefaultCompletionProvider.hpp"
-#include "cursiv/completion/DefaultFuzzyMatcher.hpp"
-#include "cursiv/services/LspServices.hpp"
-#include "cursiv/Check.hpp"
-#include "cursiv/ExpectedCompletion.hpp"
-#include "cursiv/ExpectedHover.hpp"
 #include "lsp/completion/CaretLane.hpp"
-#include "support/OffersEveryKeyword.hpp"
 #include "support/Editor.hpp"
+#include "support/OffersEveryKeyword.hpp"
 #include "support/WorkspaceWorld.hpp"
+#include "wordscycle/generated/Cyclic/Module.hpp"
 #include "wordslr/generated/Suite/Module.hpp"
 #include "wordslr/generated/Suite/Table.hpp"
-#include "wordscycle/generated/Cyclic/Module.hpp"
 
 namespace default_completion_provider {
 
@@ -72,7 +72,7 @@ struct PropertyScope final : cursiv::DefaultScopeProvider {
       cursiv::FunctionRef<bool(const cursiv::AstNodeDescription&)> visitor)
       const override {
     asked = true;
-    CHECK(context.property == "superType");
+    CHECK(context.propertyName() == "superType");
     return DefaultScopeProvider::visitScopeEntries(context, visitor);
   }
 };
@@ -163,7 +163,6 @@ struct World : support::World<cursiv::SharedLspServices> {
 
 }  // namespace
 
-
 namespace {
 
 // The repair skips `emd`, so the leaf before the caret names the wrong lexer
@@ -190,10 +189,10 @@ void a_repair_behind_the_caret_does_not_silence_it(const World& world) {
 void a_repair_beside_a_two_token_cell_offers_nothing_new() {
   const std::unique_ptr<cursiv::Parser> engine = g::createParser();
   const auto after_tilde = [&engine](const std::string& text) {
-    const cursiv::ParseResult r = engine->parse(text);
+    const cursiv::ParseResult r = engine->parse(text, cursiv::kNoCancel);
     const auto at = static_cast<cursiv::TextOffset>(text.find('~') + 1);
     std::vector<cursiv::NextFeature> out;
-    engine->nextFeaturesAt(r.cst(), at, at, out);
+    engine->nextFeaturesAt(r.cst(), at, at, out, cursiv::kNoCancel);
     std::vector<cursiv::ElementId> ids;
     for (const cursiv::NextFeature& f : out) ids.push_back(f.feature);
     std::ranges::sort(ids);
@@ -227,10 +226,11 @@ void an_unwind_keeps_its_parents_when_the_arena_grows(const World& world) {
     (void)cursiv::test::expectCompletion(
         *world.lang, cursiv::test::ExpectedCompletionCallback{
                          .text = text,
-                         .assertion = [&](const lsp::CompletionList& list) {
-                           for (const auto& item : list.items)
-                             offered = offered || item.label == "fn";
-                         },
+                         .assertion =
+                             [&](const lsp::CompletionList& list) {
+                               for (const auto& item : list.items)
+                                 offered = offered || item.label == "fn";
+                             },
                          .disposeAfterCheck = true});
     CHECK(offered);
   }
@@ -239,23 +239,26 @@ void an_unwind_keeps_its_parents_when_the_arena_grows(const World& world) {
 // A keyword typed with an escape is matched by the text the parser read.
 void an_escaped_prefix_matches_the_decoded_keyword() {
   // `\\u` and four hex digits spell one ASCII letter.
-  const auto escapes = [](std::string_view source,
-                          cursiv::SourceTranslation& out) {
-    for (auto at = source.find("\\u"); at != std::string_view::npos;
-         at = source.find("\\u", at + 6))
-      out.replace(at, at + 6,
-                  std::string(1, static_cast<char>(std::stoi(
-                                     std::string(source.substr(at + 2, 4)),
-                                     nullptr, 16))));
+  class UnicodeEscapeTranslator final : public cursiv::SourceTranslator {
+   public:
+    void translate(std::string_view /*uri*/, std::string_view source,
+                   cursiv::SourceTranslation& out,
+                   const cursiv::CancellationToken& /*stop*/) const override {
+      for (auto at = source.find("\\u"); at != std::string_view::npos;
+           at = source.find("\\u", at + 6))
+        out.replace(at, at + 6,
+                    std::string(1, static_cast<char>(std::stoi(
+                                       std::string(source.substr(at + 2, 4)),
+                                       nullptr, 16))));
+    }
   };
   struct Translated : support::World<cursiv::SharedLspServices> {
     cursiv::LspServices* lang = nullptr;
   } world;
   world.lang = &support::add_language<cursiv::LspServices>(
       world.shared, {"caret", {".caret"}, {}}, g::createParser(),
-      g::createAstReflection(), [&](cursiv::LspServices& services) {
-        services.parser =
-            cursiv::translatingParser(std::move(services.parser), escapes);
+      g::createAstReflection(), [](cursiv::LspServices& services) {
+        services.sourceTranslator = std::make_unique<UnicodeEscapeTranslator>();
       });
   bool offered = false;
   (void)cursiv::test::expectCompletion(
@@ -373,7 +376,7 @@ struct Hooked final : cursiv::DefaultCompletionProvider {
   void completionFor(const cursiv::CompletionContext& context,
                      const cursiv::NextFeature& next,
                      cursiv::CompletionAcceptor accept) const override {
-    if (next.property == "size" && context.node() != nullptr) {
+    if (next.propertyName() == "size" && context.node() != nullptr) {
       cursiv::CompletionValueItem item;
       item.label = "huge";
       (void)accept(context, std::move(item));
@@ -395,8 +398,9 @@ struct Hooked final : cursiv::DefaultCompletionProvider {
       const cursiv::AstNodeDescription& candidate,
       const cursiv::ReferenceInfo& reference,
       const cursiv::CompletionContext& context) const override {
-    cursiv::CompletionValueItem item = DefaultCompletionProvider::
-        createReferenceCompletionItem(candidate, reference, context);
+    cursiv::CompletionValueItem item =
+        DefaultCompletionProvider::createReferenceCompletionItem(
+            candidate, reference, context);
     item.detail = "target";
     return item;
   }
@@ -437,7 +441,8 @@ struct SeesNode final : cursiv::DefaultCompletionProvider {
   bool filterKeyword(const cursiv::CompletionContext& context,
                      std::string_view) const override {
     const cursiv::AstNode* const node = context.node();
-    nodes.emplace_back(node != nullptr ? std::string(node->type->name) : "none");
+    nodes.emplace_back(node != nullptr ? std::string(node->type->name)
+                                       : "none");
     return true;
   }
 };
@@ -549,7 +554,8 @@ void a_data_rule_offers_its_words_and_a_terminal_none() {
                                                 .hover = "Enables the feature.",
                                                 .disposeAfterCheck = true});
     const auto documented = items_at(*language, "branch:\na t<|>");
-    CHECK(documented.size() == 1 && documented.front().find("|doc|") != std::string::npos);
+    CHECK(documented.size() == 1 &&
+          documented.front().find("|doc|") != std::string::npos);
     for (const std::string form : {"whole:\n", "size:\n"}) {
       CHECK(labels_at(*language, form + "a <|>").empty());
       CHECK(labels_at(*language, form + "a t<|>").empty());
@@ -604,7 +610,8 @@ void a_data_rule_of_one_token_is_read_whole() {
   const std::pair<const cursiv::LspServices*, const SeesNode*> engines[] = {
       {world.seeing, world.sees}};
   for (const auto& [language, sees] : engines) {
-    const auto first_span = [&, sees = sees, language = language](std::string text) {
+    const auto first_span = [&, sees = sees,
+                             language = language](std::string text) {
       sees->span.reset();
       (void)items_at(*language, std::move(text));
       return sees->span.value_or(Span{0, 0});
@@ -642,18 +649,22 @@ void a_context_names_the_node_of_its_token() {
 void a_word_terminal_offers_its_property_if_any_spelling_fits() {
   const auto parser = twords::generated::Suite::createParser();
   constexpr std::string_view text = "masked:small:";
-  const auto parsed = parser->parse(text);
+  const auto parsed = parser->parse(text, cursiv::kNoCancel);
   CHECK(parsed.accepted && parsed.diagnostics.empty());
   std::vector<cursiv::NextFeature> features;
-  parser->nextFeaturesAt(parsed.cst(), 7, 12, features);
-  CHECK(std::ranges::any_of(features, [](const auto& feature) { return feature.property == "size"; }));
+  parser->nextFeaturesAt(parsed.cst(), 7, 12, features, cursiv::kNoCancel);
+  CHECK(std::ranges::any_of(features, [](const auto& feature) {
+    return feature.propertyName() == "size";
+  }));
 
   cursiv::CancellationTokenSource stop;
   stop.request_stop();
   try {
-    parser->nextFeaturesAt(parsed.cst(), text.size(), text.size(), features, stop.get_token());
+    parser->nextFeaturesAt(parsed.cst(), text.size(), text.size(), features,
+                           stop.get_token());
     CHECK(false);
-  } catch (const cursiv::OperationCancelled&) {}
+  } catch (const cursiv::OperationCancelled&) {
+  }
 }
 
 // A condition that reads the name with the token before it, or with the two
@@ -662,16 +673,18 @@ void a_word_terminal_offers_its_property_if_any_spelling_fits() {
 void a_condition_may_ask_for_a_longer_spelling() {
   const auto parser = twords::generated::Suite::createParser();
   using Case = std::pair<std::string_view, std::string_view>;
-  for (const auto& [text, name] : {Case{"dotted:-.", "abcdefgh"}, Case{"crossed:x-~", "abcdefgh"},
-                                   Case{"crossnum:x-~", "12345678"}}) {
+  for (const auto& [text, name] :
+       {Case{"dotted:-.", "abcdefgh"}, Case{"crossed:x-~", "abcdefgh"},
+        Case{"crossnum:x-~", "12345678"}}) {
     const std::string whole = std::string(text) + std::string(name);
-    const auto read = parser->parse(whole);
+    const auto read = parser->parse(whole, cursiv::kNoCancel);
     CHECK(read.accepted && read.diagnostics.empty());
-    const auto parsed = parser->parse(text);
+    const auto parsed = parser->parse(text, cursiv::kNoCancel);
     std::vector<cursiv::NextFeature> features;
     const auto at = static_cast<cursiv::TextOffset>(text.size());
-    parser->nextFeaturesAt(parsed.cst(), at, at, features);
-    CHECK(std::ranges::any_of(features, [](const auto& f) { return f.property == "name"; }));
+    parser->nextFeaturesAt(parsed.cst(), at, at, features, cursiv::kNoCancel);
+    CHECK(std::ranges::any_of(
+        features, [](const auto& f) { return f.propertyName() == "name"; }));
   }
 }
 
@@ -685,14 +698,15 @@ void a_candidate_keeps_the_trivia_before_it() {
 }
 
 // The fastest of five completions at `at` of `text`.
-std::chrono::steady_clock::duration fastest(const cursiv::Parser& parser, std::string_view text,
+std::chrono::steady_clock::duration fastest(const cursiv::Parser& parser,
+                                            std::string_view text,
                                             cursiv::TextOffset at) {
-  const auto parsed = parser.parse(text);
+  const auto parsed = parser.parse(text, cursiv::kNoCancel);
   auto best = std::chrono::steady_clock::duration::max();
   for (int i = 0; i < 5; ++i) {
     std::vector<cursiv::NextFeature> features;
     const auto begin = std::chrono::steady_clock::now();
-    parser.nextFeaturesAt(parsed.cst(), at, at, features);
+    parser.nextFeaturesAt(parsed.cst(), at, at, features, cursiv::kNoCancel);
     best = std::min(best, std::chrono::steady_clock::now() - begin);
   }
   return best;
@@ -719,13 +733,13 @@ void eof_counts_share_their_suffix_search() {
 void an_eof_completion_keeps_a_nonempty_return_to_the_start() {
   const auto parser = twords::generated::Cyclic::createParser();
   for (const std::string_view text : {"y", "wxy"}) {
-    const auto parsed = parser->parse(text);
+    const auto parsed = parser->parse(text, cursiv::kNoCancel);
     CHECK(parsed.accepted && parsed.diagnostics.empty());
     std::vector<cursiv::NextFeature> features;
-    parser->nextFeaturesAt(parsed.cst(), 0, 0, features);
+    parser->nextFeaturesAt(parsed.cst(), 0, 0, features, cursiv::kNoCancel);
     CHECK(std::ranges::any_of(features, [&](const auto& feature) {
       return parser->getGrammar().terminalName(feature.feature) == "WORD" &&
-             feature.property == "name";
+             feature.propertyName() == "name";
     }));
   }
 }
@@ -735,10 +749,11 @@ void an_eof_guard_reads_the_retained_suffix() {
   const auto offered = [&](std::string_view text, cursiv::TextOffset at,
                            cursiv::TextOffset resume,
                            std::string_view terminal) {
-    const auto parsed = parser->parse(text);
+    const auto parsed = parser->parse(text, cursiv::kNoCancel);
     CHECK(parsed.accepted && parsed.diagnostics.empty());
     std::vector<cursiv::NextFeature> features;
-    parser->nextFeaturesAt(parsed.cst(), at, resume, features);
+    parser->nextFeaturesAt(parsed.cst(), at, resume, features,
+                           cursiv::kNoCancel);
     return std::ranges::any_of(features, [&](const auto& feature) {
       return parser->getGrammar().terminalName(feature.feature) == terminal;
     });
@@ -770,10 +785,10 @@ void an_eof_guard_reads_the_retained_suffix() {
   CHECK(!offered("mixedfew:;", 9, 9, "FEW_MIXED"));
   for (const auto& [prefix, terminal, size] :
        {std::tuple<std::string_view, std::string_view, unsigned>{"few:", "FEW",
-                                                                64},
-         {"last:", "LAST", 1024},
-         {"mixedfew:", "FEW_MIXED", 64},
-         {"mixedlast:", "LAST_MIXED", 1024}}) {
+                                                                 64},
+        {"last:", "LAST", 1024},
+        {"mixedfew:", "FEW_MIXED", 64},
+        {"mixedlast:", "LAST_MIXED", 1024}}) {
     const std::string text = std::string(prefix) + std::string(size, 'w');
     const auto at = static_cast<cursiv::TextOffset>(prefix.size());
     CHECK(!offered(text, at, at, terminal));
@@ -796,7 +811,8 @@ bool accepts_length(cursiv::engine::Machine& m, const char*, const char*,
 cursiv::engine::Exit with_length_guard(cursiv::engine::Explorer& x) {
   auto& m = x.text;
   if (m.ended == guardedTerminal && x.tok.terminal() == guardedTerminal &&
-      x.tok.end == m.end && !m.check(accepts_length, x.at, x.at, x.tok, x.indented))
+      x.tok.end == m.end &&
+      !m.check(accepts_length, x.at, x.at, x.tok, x.indented))
     return refused(x, x.tok);
   return unguardedExplore(x);
 }
@@ -811,12 +827,13 @@ void eof_spellings_share_validation_without_losing_longer_candidates() {
   tables.explore = with_length_guard;
   const cursiv::engine::Language language{tables, g::kAst, g::kGrammar};
   for (const auto& [prefix, terminal, size] :
-       {std::tuple<std::string_view, std::string_view, unsigned>{"few:", "FEW", 64},
+       {std::tuple<std::string_view, std::string_view, unsigned>{"few:", "FEW",
+                                                                 64},
         {"last:", "LAST", 1024}}) {
     for (std::uint16_t t = 0; t < tables.terminalCount; ++t)
       if (parser->getGrammar().terminalName(t) == terminal) guardedTerminal = t;
     const std::string text = std::string(prefix) + std::string(size / 2, 'w');
-    const auto parsed = parser->parse(text);
+    const auto parsed = parser->parse(text, cursiv::kNoCancel);
     CHECK(parsed.accepted && parsed.diagnostics.empty());
     for (const auto length : {0u, size}) {
       acceptedLength = length;
@@ -824,10 +841,10 @@ void eof_spellings_share_validation_without_losing_longer_candidates() {
       std::vector<cursiv::NextFeature> features;
       const auto at = static_cast<cursiv::TextOffset>(prefix.size());
       cursiv::engine::next_features(language, parsed.cst(), at, at, features,
-                                   cursiv::kNoCancel);
+                                    cursiv::kNoCancel);
       CHECK(std::ranges::any_of(features, [](const auto& feature) {
-        return feature.feature == guardedTerminal;
-      }) == (length != 0));
+              return feature.feature == guardedTerminal;
+            }) == (length != 0));
       CHECK(testedLengths.size() == size / 2);
       for (const auto& [span, count] : testedLengths) {
         CHECK(span > size / 2 && span <= size);
@@ -867,12 +884,13 @@ void readings_that_meet_again_share_their_steps() {
   const auto steps = [&](unsigned ranges) {
     std::string text = "ranges:";
     for (unsigned i = 0; i < ranges; ++i) text += "a-f";
-    const auto parsed = parser->parse(text);
+    const auto parsed = parser->parse(text, cursiv::kNoCancel);
     CHECK(parsed.accepted && parsed.diagnostics.empty());
     std::vector<cursiv::NextFeature> features;
     exploredSteps = 0;
     const auto at = static_cast<cursiv::TextOffset>(text.size());
-    cursiv::engine::next_features(language, parsed.cst(), at, at, features, cursiv::kNoCancel);
+    cursiv::engine::next_features(language, parsed.cst(), at, at, features,
+                                  cursiv::kNoCancel);
     CHECK(!features.empty());
     return exploredSteps;
   };
@@ -889,13 +907,15 @@ void nested_readings_share_their_stacks() {
   tables.explore = counted_explore;
   const cursiv::engine::Language language{tables, g::kAst, g::kGrammar};
   const auto steps = [&](unsigned depth) {
-    const std::string text = "nested:" + std::string(depth, '(') + "a" + std::string(depth, ')');
-    const auto parsed = parser->parse(text);
+    const std::string text =
+        "nested:" + std::string(depth, '(') + "a" + std::string(depth, ')');
+    const auto parsed = parser->parse(text, cursiv::kNoCancel);
     CHECK(parsed.accepted && parsed.diagnostics.empty());
     std::vector<cursiv::NextFeature> features;
     exploredSteps = 0;
     const auto at = static_cast<cursiv::TextOffset>(text.size());
-    cursiv::engine::next_features(language, parsed.cst(), at, at, features, cursiv::kNoCancel);
+    cursiv::engine::next_features(language, parsed.cst(), at, at, features,
+                                  cursiv::kNoCancel);
     CHECK(!features.empty());
     return exploredSteps;
   };
@@ -916,7 +936,7 @@ void held_tokens_share_their_lexical_suffixes() {
   const cursiv::engine::Language language{tables, g::kAst, g::kGrammar};
   const auto count = [&](unsigned size) {
     const std::string text = "crossing:" + std::string(size, 'a') + "x";
-    const auto parsed = parser->parse(text);
+    const auto parsed = parser->parse(text, cursiv::kNoCancel);
     CHECK(parsed.accepted && parsed.diagnostics.empty());
     std::vector<cursiv::NextFeature> features;
     scannedBytes = 0;
@@ -924,7 +944,7 @@ void held_tokens_share_their_lexical_suffixes() {
     cursiv::engine::next_features(language, parsed.cst(), at, at + 1, features,
                                   cursiv::kNoCancel);
     CHECK(std::ranges::any_of(features, [](const auto& feature) {
-      return feature.property == "name";
+      return feature.propertyName() == "name";
     }));
     return scannedBytes;
   };
@@ -944,12 +964,14 @@ void a_guard_before_the_caret_is_read_again_with_the_candidate() {
   const auto parser = twords::generated::Suite::createParser();
   constexpr std::string_view middle = "middle:!@~";
   constexpr std::string_view full = "middle:!@~qqq";
-  const auto parsed = parser->parse(full);
+  const auto parsed = parser->parse(full, cursiv::kNoCancel);
   CHECK(parsed.accepted && parsed.diagnostics.empty());
   std::vector<cursiv::NextFeature> features;
-  const auto prefix = parser->parse(middle);
-  parser->nextFeaturesAt(prefix.cst(), middle.size(), middle.size(), features);
-  CHECK(std::ranges::any_of(features, [](const auto& f) { return f.property == "name"; }));
+  const auto prefix = parser->parse(middle, cursiv::kNoCancel);
+  parser->nextFeaturesAt(prefix.cst(), middle.size(), middle.size(), features,
+                         cursiv::kNoCancel);
+  CHECK(std::ranges::any_of(
+      features, [](const auto& f) { return f.propertyName() == "name"; }));
 }
 
 // A member hides an inherited one of its name: the text `target` of `Named`
@@ -962,20 +984,23 @@ void a_member_hides_an_inherited_one_of_its_name() {
 
 void the_replaced_token_is_a_spelling_only_over_its_whole_span() {
   const auto parser = twords::generated::Suite::createParser();
-  const auto parsed = parser->parse("case:ACTIVE:");
+  const auto parsed = parser->parse("case:ACTIVE:", cursiv::kNoCancel);
   CHECK(parsed.accepted && parsed.diagnostics.empty());
   const auto offers_name = [&](cursiv::TextOffset resume) {
     std::vector<cursiv::NextFeature> features;
-    parser->nextFeaturesAt(parsed.cst(), 5, resume, features);
-    return std::ranges::any_of(features, [](const auto& f) { return f.property == "name"; });
+    parser->nextFeaturesAt(parsed.cst(), 5, resume, features,
+                           cursiv::kNoCancel);
+    return std::ranges::any_of(
+        features, [](const auto& f) { return f.propertyName() == "name"; });
   };
   CHECK(offers_name(11));
   CHECK(!offers_name(7));
   // `active` reads as the literal `active:` there; `ACTIVE` is the name.
-  const auto empty = parser->parse("case::");
+  const auto empty = parser->parse("case::", cursiv::kNoCancel);
   std::vector<cursiv::NextFeature> features;
-  parser->nextFeaturesAt(empty.cst(), 5, 5, features);
-  CHECK(std::ranges::any_of(features, [](const auto& f) { return f.property == "name"; }));
+  parser->nextFeaturesAt(empty.cst(), 5, 5, features, cursiv::kNoCancel);
+  CHECK(std::ranges::any_of(
+      features, [](const auto& f) { return f.propertyName() == "name"; }));
 }
 
 // A token is still typed where its last unit is a whole letter: a stray
@@ -1010,8 +1035,7 @@ void the_hooks_shape_what_is_offered() {
   CHECK(labels_at(*world.hooked, "size:\na <|>") == Labels{"huge"});
   CHECK(labels_at(*world.hooked, "size:\na h<|>") == Labels{"huge"});
   const std::string names = "path:\nJohn.Miller -> Z;\nZ -> ";
-  const std::vector<std::string> items =
-      items_at(*world.hooked, names + "<|>");
+  const std::vector<std::string> items = items_at(*world.hooked, names + "<|>");
   CHECK(items.size() == 1);
   CHECK(items.front().starts_with("John.Miller|") &&
         items.front().find("|target|") != std::string::npos);

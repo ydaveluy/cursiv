@@ -17,12 +17,13 @@ struct Document;
 // `node`, or `kNoNode`. The root reads its whole leading trivia. Read its text
 // and range from the document's CST.
 [[nodiscard]] NodeId findCommentNode(const Document& document,
-                                       const AstNode& node,
-                                       std::span<const std::string> ruleNames);
+                                     const AstNode& node,
+                                     std::span<const std::string> ruleNames);
 
 // Parses comment record `comment`. Its ranges are document ranges: `offset`
 // can feed a diagnostic's range.
 [[nodiscard]] DocComment parseDocComment(
-    const Document& document, NodeId comment, const DocCommentParseOptions& options = {});
+    const Document& document, NodeId comment,
+    const DocCommentParseOptions& options = {});
 
 }  // namespace cursiv

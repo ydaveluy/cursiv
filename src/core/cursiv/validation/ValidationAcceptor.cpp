@@ -23,13 +23,15 @@
 namespace cursiv {
 
 ValidationAcceptor::ValidationAcceptor(Sink sink, const Document& document,
-                                       std::string_view source) noexcept
+                                       std::string_view source,
+                                       Batches* batches) noexcept
     : _sink(sink),
       _document(&document),
       _cst((document.parseResult.value != nullptr) ? &document.parseResult.cst()
                                                    : nullptr),
       _text(document.textDocument().getText()),
-      _source(source) {}
+      _source(source),
+      _runs(batches) {}
 
 namespace {
 
@@ -115,11 +117,9 @@ std::optional<TextRange> ValidationAcceptor::anchorSpan(
   // The node's document, found once and handed to the search.
   const Document* const document = documentOf(node);
   if (document == nullptr) return std::nullopt;
-  if (const Cst* const cst = &document->parseResult.cst();
-      _anchorCst != cst || _anchorNode != node.cstNodeId) {
+  if (_anchorNode != &node) {
     _anchors.clear();
-    _anchorCst = cst;
-    _anchorNode = node.cstNodeId;
+    _anchorNode = &node;
   }
   auto found = std::ranges::find_if(_anchors, [&](const Anchor& anchor) {
     return anchor.keyword == keyword && anchor.name == name;
@@ -129,9 +129,9 @@ std::optional<TextRange> ValidationAcceptor::anchorSpan(
     // has. The first walk of a tree may allocate.
     try {
       if (index == 0) {
-        const auto at =
-            keyword ? findNodeForKeyword(node, name, index, document)
-                    : findNodeForProperty(node, name, index, document);
+        const auto at = keyword
+                            ? findNodeForKeyword(node, name, index, document)
+                            : findNodeForProperty(node, name, index, document);
         if (at) return TextRange{at.begin(), at.end()};
       } else {
         auto nodes = keyword ? findNodesForKeyword(node, name, document)
@@ -146,21 +146,6 @@ std::optional<TextRange> ValidationAcceptor::anchorSpan(
   if (found == _anchors.end() || found->nodes.empty()) return std::nullopt;
   const auto& at = found->nodes[std::min(index, found->nodes.size() - 1)];
   return TextRange{at.begin(), at.end()};
-}
-
-void ValidationAcceptor::accept(const AstNode& node,
-                                DiagnosticSeverity severity,
-                                std::string_view message,
-                                std::string_view code) const {
-  accept(spanOf(node), severity, message, code);
-}
-
-void ValidationAcceptor::accept(TextRange span, DiagnosticSeverity severity,
-                                std::string_view message,
-                                std::string_view code) const {
-  Diagnostic diagnostic{span, severity, std::string(message), {}, {}};
-  if (!code.empty()) diagnostic.code = DiagnosticCode(code);
-  accept(std::move(diagnostic));
 }
 
 // Every builder emits here, the one place the source is set; a diagnostic that
@@ -179,8 +164,7 @@ void ValidationAcceptor::throwIfDiagnosticLost() const {
   if (_lost != nullptr) std::rethrow_exception(_lost);
 }
 
-void ValidationAcceptor::acceptBatches(
-    std::vector<std::vector<Diagnostic>> batches) const {
+void ValidationAcceptor::acceptBatches(Batches batches) const {
   try {
     if (_runs != nullptr) {
       std::erase_if(batches, [](const auto& batch) { return batch.empty(); });

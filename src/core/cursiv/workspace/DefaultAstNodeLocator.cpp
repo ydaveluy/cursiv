@@ -95,12 +95,11 @@ AstNode* DefaultAstNodeLocator::getAstNode(AstNode& node,
     std::uint32_t wanted = AstReflection::kNoIndex;
     if (mark != std::string_view::npos) {
       const std::string_view digits = segment.substr(mark + 1);
-      std::uint32_t parsed = 0;
       const auto [stop, err] =
-          std::from_chars(digits.data(), digits.data() + digits.size(), parsed);
-      if (err != std::errc{} || stop != digits.data() + digits.size())
+          std::from_chars(digits.data(), digits.data() + digits.size(), wanted);
+      if (err != std::errc{} || stop != digits.data() + digits.size() ||
+          wanted == AstReflection::kNoIndex)
         return nullptr;
-      wanted = parsed;
     }
 
     AstNode* next = nullptr;

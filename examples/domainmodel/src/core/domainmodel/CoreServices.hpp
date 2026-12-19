@@ -5,6 +5,7 @@
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/CoreServicesFor.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
+#include "domainmodel/DomainModelIndex.hpp"
 #include "domainmodel/references/QualifiedNameProvider.hpp"
 #include "domainmodel/validation/DomainModelValidator.hpp"
 
@@ -13,9 +14,11 @@
 
 namespace dm {
 
-// Nothing workspace-wide yet; it exists so the language's container is built
-// from its own shared type.
-struct DomainModelSharedCoreServices : virtual cursiv::SharedCoreServices {};
+struct DomainModelSharedCoreServices : virtual cursiv::SharedCoreServices {
+  DomainModelSharedCoreServices() {
+    if (!indexManager) indexManager = std::make_unique<DomainModelIndex>(*this);
+  }
+};
 
 struct DomainModelCoreServices
     : cursiv::CoreServicesFor<DomainModelSharedCoreServices> {

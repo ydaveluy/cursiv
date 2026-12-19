@@ -9,9 +9,9 @@
 #include <string>
 #include <string_view>
 
+#include "cursiv/text/scalar_at.hpp"
 #include "cursiv/text/unicode/UnicodeLower.hpp"
 #include "cursiv/text/unicode/UnicodeRange.hpp"
-#include "cursiv/text/scalar_at.hpp"
 
 namespace cursiv::detail {
 

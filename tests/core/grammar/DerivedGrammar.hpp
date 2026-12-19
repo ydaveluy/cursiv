@@ -38,7 +38,6 @@ struct Base : cursiv::GrammarSpec {
 
 }  // namespace tguard
 
-
 namespace tderive {
 
 namespace ast {
@@ -67,9 +66,8 @@ struct Base : cursiv::GrammarSpec {
   struct DocRule : rule<many(append<&ast::Doc::items>(ref<ItemRule>))> {};
   struct Entry
       : rule<ref<DocRule> |
-             (lit<"guard:"> +
-              skip(ignore<tguard::Base::WS>, hide<>,
-                   ref<tguard::Base::DocRule> + eof))> {};
+             (lit<"guard:"> + skip(ignore<tguard::Base::WS>, hide<>,
+                                   ref<tguard::Base::DocRule> + eof))> {};
 
   using entry = Entry;
   using ignored = WS;
@@ -79,8 +77,8 @@ inline constexpr auto hex_or_dec = [](std::string_view t) {
   const bool hex = t.starts_with("0x");
   unsigned long long v = 0;
   const char* const last = t.data() + t.size();
-  const auto [p, ec] = std::from_chars(t.data() + (hex ? 2 : 0), last, v,
-                                       hex ? 16 : 10);
+  const auto [p, ec] =
+      std::from_chars(t.data() + (hex ? 2 : 0), last, v, hex ? 16 : 10);
   if (ec != std::errc{} || p != last)
     return cursiv::ConversionResult<double>::err("number is out of range");
   return cursiv::ConversionResult<double>::ok(static_cast<double>(v));
@@ -146,16 +144,18 @@ struct Base : cursiv::GrammarSpec {
   struct WORD : terminal<as<drop_one>(lit<"@"> + some(cr<"a-z@">))> {};
   struct Label : rule<kw<"old">> {};
   struct Path : rule<ref<WORD> + lit<"."> + ref<WORD>> {};
-  struct DocRule
-      : rule<create<ast::Doc>(option(kw<"début"> + lit<":">) +
-                              many(append<&ast::Doc::paths>(ref<Path> | ref<Label>)) +
-                              option(section<Exact>(lit<"[">, lit<"]">)))> {};
+  struct DocRule : rule<create<ast::Doc>(
+                       option(kw<"début"> + lit<":">) +
+                       many(append<&ast::Doc::paths>(ref<Path> | ref<Label>)) +
+                       option(section<Exact>(lit<"[">, lit<"]">)))> {};
 
   using ignored = WS;
 };
 
 struct Labels : cursiv::extends<Base> {
-  static constexpr auto canonical = [](std::string_view) -> std::string_view { return "canonical"; };
+  static constexpr auto canonical = [](std::string_view) -> std::string_view {
+    return "canonical";
+  };
   using overrides =
       list<replace<Base::Label, rule<as<canonical>(super) | kw<"new">>>>;
 };

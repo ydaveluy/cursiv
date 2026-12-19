@@ -52,7 +52,8 @@ std::string word_class(const ImageClassDesc& bound) {
       out += unicode::detail::kNames[i];
       out += '}';
     }
-  append_class_ranges(out, detail::ClassRanges::of(bound.scalars).r, R"([]\-^&)");
+  append_class_ranges(out, detail::ClassRanges::of(bound.scalars).r,
+                      R"([]\-^&)");
   if (out == "[") return {};
   if (out == "[^") return R"([\s\S])";
   return out + ']';
@@ -66,7 +67,8 @@ constexpr unsigned char ascii_lower(char c) {
 // Dictionary order of the bytes: letter case only decides between words that
 // are otherwise equal, the lowercase one first.
 bool dictionary_before(std::string_view a, std::string_view b) {
-  const auto order = std::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end(),
+  const auto order = std::lexicographical_compare_three_way(
+      a.begin(), a.end(), b.begin(), b.end(),
       [](char x, char y) { return ascii_lower(x) <=> ascii_lower(y); });
   return order == 0 ? b < a : order < 0;
 }
@@ -81,7 +83,8 @@ void append_word(std::string& out, GrammarWord word) {
     if (word.folded && cp != kNoScalar && detail::has_other_case(cp)) {
       out += '[';
       out += unit;
-      detail::for_each_other_case(cp, [&](char32_t other) { appendScalar(out, other); });
+      detail::for_each_other_case(
+          cp, [&](char32_t other) { appendScalar(out, other); });
       out += ']';
     } else {
       if (kSpecial.find(unit.front()) != kSpecial.npos) out += '\\';
@@ -91,7 +94,8 @@ void append_word(std::string& out, GrammarWord word) {
   }
 }
 
-// The path keys contain only ASCII letters, written directly or as Unicode escapes.
+// The path keys contain only ASCII letters, written directly or as Unicode
+// escapes.
 bool key_names(std::string_view key, std::string_view word) {
   for (const char wanted : word) {
     if (key.starts_with("\\u")) {
@@ -99,7 +103,9 @@ bool key_names(std::string_view key, std::string_view word) {
       unsigned value;
       const char* end = key.data() + 6;
       const auto [at, ec] = std::from_chars(key.data() + 2, end, value, 16);
-      if (ec != std::errc{} || at != end || value != static_cast<unsigned char>(wanted)) return false;
+      if (ec != std::errc{} || at != end ||
+          value != static_cast<unsigned char>(wanted))
+        return false;
       key.remove_prefix(6);
     } else {
       if (key.empty() || key.front() != wanted) return false;
@@ -111,7 +117,8 @@ bool key_names(std::string_view key, std::string_view word) {
 
 }  // namespace
 
-std::vector<GrammarWord> textmate_keywords(const Cfg& cfg, const Packed& packed) {
+std::vector<GrammarWord> textmate_keywords(const Cfg& cfg,
+                                           const Packed& packed) {
   std::vector<bool> shifted(cfg.terminals.size());
   for (const PackedState& state : packed.states)
     for (const PackedAction& action : state.actions)
@@ -126,19 +133,24 @@ std::vector<GrammarWord> textmate_keywords(const Cfg& cfg, const Packed& packed)
   return out;
 }
 
-std::string textmate_keyword_match(std::vector<GrammarWord> words, const ImageClassDesc& bound) {
+std::string textmate_keyword_match(std::vector<GrammarWord> words,
+                                   const ImageClassDesc& bound) {
   std::vector<std::pair<std::size_t, GrammarWord>> ranked;
   ranked.reserve(words.size());
   for (const auto& word : words)
-    if (auto length = keyword_length(word.text)) ranked.emplace_back(length, word);
+    if (auto length = keyword_length(word.text))
+      ranked.emplace_back(length, word);
   std::ranges::sort(ranked, [](const auto& a, const auto& b) {
-    return a.first != b.first ? a.first > b.first : dictionary_before(a.second.text, b.second.text);
+    return a.first != b.first ? a.first > b.first
+                              : dictionary_before(a.second.text, b.second.text);
   });
   // Equal spellings share the broadest case setting.
   words.clear();
   for (const auto& [length, word] : ranked) {
-    if (!words.empty() && words.back().text == word.text) words.back().folded |= word.folded;
-    else words.push_back(word);
+    if (!words.empty() && words.back().text == word.text)
+      words.back().folded |= word.folded;
+    else
+      words.push_back(word);
   }
   // An empty pattern would stop the colouring of every line.
   if (words.empty()) return "(?!)";
@@ -146,13 +158,16 @@ std::string textmate_keyword_match(std::vector<GrammarWord> words, const ImageCl
   std::string match = chars.empty() ? "" : "(?<!" + chars + ")";
   match += '(';
   const auto guarded = [&](const GrammarWord& w) {
-    return detail::word_final_in(w.text, bound.props, bound.complement, bound.scalars, w.folded);
+    return detail::word_final_in(w.text, bound.props, bound.complement,
+                                 bound.scalars, w.folded);
   };
   const std::string right = "(?!" + chars + ")";
   for (auto at = words.begin(); at != words.end();) {
     if (at != words.begin()) match += '|';
     const bool guard = guarded(*at);
-    const auto next = std::find_if(at + 1, words.end(), [&](const auto& w) { return guarded(w) != guard; });
+    const auto next = std::find_if(at + 1, words.end(), [&](const auto& w) {
+      return guarded(w) != guard;
+    });
     const bool whole = at == words.begin() && next == words.end();
     const bool group = guard && !whole && next - at > 1;
     if (group) match += "(?:";
@@ -182,11 +197,15 @@ std::optional<std::string> with_keyword_match(std::string_view json,
       if (c < 0x20) return std::nullopt;
       if (c != '\\' || ++end == json.size()) continue;
       if (json[end] != 'u') {
-        if (std::string_view(R"("\/bfnrt)").find(json[end]) == std::string_view::npos) return std::nullopt;
+        if (std::string_view(R"("\/bfnrt)").find(json[end]) ==
+            std::string_view::npos)
+          return std::nullopt;
       } else if (json.size() - end < 5 ||
-                 !std::ranges::all_of(json.substr(end + 1, 4), [](char x) {
-                   return std::isxdigit(static_cast<unsigned char>(x)) != 0;
-                 })) {
+                 !std::ranges::all_of(
+                     json.substr(end + 1, 4),
+                     [](char x) {
+                       return std::isxdigit(static_cast<unsigned char>(x)) != 0;
+                     })) {
         return std::nullopt;
       } else {
         end += 4;
@@ -204,9 +223,12 @@ std::optional<std::string> with_keyword_match(std::string_view json,
       while (end < json.size() && json[end] >= '0' && json[end] <= '9') ++end;
       return end != from;
     };
-    if (end < json.size() && json[end] == '0') ++end;
-    else if (!digits()) return std::nullopt;
-    if (end < json.size() && json[end] == '.' && (++end, !digits())) return std::nullopt;
+    if (end < json.size() && json[end] == '0')
+      ++end;
+    else if (!digits())
+      return std::nullopt;
+    if (end < json.size() && json[end] == '.' && (++end, !digits()))
+      return std::nullopt;
     if (end < json.size() && (json[end] == 'e' || json[end] == 'E')) {
       if (++end < json.size() && (json[end] == '+' || json[end] == '-')) ++end;
       if (!digits()) return std::nullopt;
@@ -222,7 +244,8 @@ std::optional<std::string> with_keyword_match(std::string_view json,
   std::optional<std::pair<std::size_t, std::size_t>> found;
   enum class Want : std::uint8_t { value, key, colon, next } want = Want::value;
   bool opened = false;
-  while ((at = json.find_first_not_of(" \t\n\r", at)) != std::string_view::npos) {
+  while ((at = json.find_first_not_of(" \t\n\r", at)) !=
+         std::string_view::npos) {
     const char c = json[at];
     const bool first = std::exchange(opened, false);
     if (want == Want::colon) {
@@ -245,21 +268,25 @@ std::optional<std::string> with_keyword_match(std::string_view json,
       if (!end) return std::nullopt;
       key = json.substr(at + 1, *end - at - 2);
       // A key that repeats on the path hides what the earlier one held.
-      if (open.size() <= kPath.size() && open.back().second && key_names(key, kPath[open.size() - 1]))
+      if (open.size() <= kPath.size() && open.back().second &&
+          key_names(key, kPath[open.size() - 1]))
         found.reset();
       want = Want::colon;
       at = *end;
     } else if (c == '{' || c == '[') {
-      open.emplace_back(c == '{' ? '}' : ']',
-                        c == '{' && (open.empty() || (open.size() < kPath.size() && open.back().second &&
-                                                      key_names(key, kPath[open.size() - 1]))));
+      open.emplace_back(
+          c == '{' ? '}' : ']',
+          c == '{' && (open.empty() ||
+                       (open.size() < kPath.size() && open.back().second &&
+                        key_names(key, kPath[open.size() - 1]))));
       want = c == '{' ? Want::key : Want::value;
       opened = true;
       ++at;
     } else {
       const auto end = c == '"' ? string_end() : scalar_end();
       if (!end) return std::nullopt;
-      if (c == '"' && open.size() == kPath.size() && open.back().second && key_names(key, kPath.back()))
+      if (c == '"' && open.size() == kPath.size() && open.back().second &&
+          key_names(key, kPath.back()))
         found = {at, *end};
       want = Want::next;
       at = *end;

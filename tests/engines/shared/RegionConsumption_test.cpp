@@ -3,9 +3,9 @@
 #include <string_view>
 #include <vector>
 
+#include "cursiv/Check.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
 #include "engines/shared/Checks.hpp"
 #include "engines/shared/RegionBoundaryGrammar.hpp"
 #include "regionboundarylr/generated/Suite/Module.hpp"
@@ -23,7 +23,7 @@ bool clean(const cursiv::ParseResult& result) {
 
 void accepts(const Reading& reading, std::string_view source,
              std::size_t count) {
-  const auto result = reading.parser.parse(source);
+  const auto result = reading.parser.parse(source, cursiv::kNoCancel);
   const auto* doc = result.valueAs<tregionconsumption::Document>();
   if (!clean(result))
     std::fprintf(stderr, "region consumption [%s]: expected clean %.*s\n",
@@ -62,7 +62,7 @@ void accepts(const Reading& reading, std::string_view source,
 }
 
 void rejects(const Reading& reading, std::string_view source) {
-  const auto result = reading.parser.parse(source);
+  const auto result = reading.parser.parse(source, cursiv::kNoCancel);
   if (clean(result))
     std::fprintf(stderr, "region consumption [%s]: unexpected clean %.*s\n",
                  reading.engine, int(source.size()), source.data());
@@ -85,8 +85,8 @@ void owning_a_record_preserves_the_consuming_gap(const Reading& reading) {
   accepts(reading, "block-some: [xx ] .", 2);
   accepts(reading, "block-some:~[xxx~]~.", 3);
   for (const std::string_view source :
-       {"block-some:[].", "block-some:[ ].", "block-some:[ x].", "block-some:[x x].", "block-some:[x~x].",
-        "block-some:[x\nx]."})
+       {"block-some:[].", "block-some:[ ].", "block-some:[ x].",
+        "block-some:[x x].", "block-some:[x~x].", "block-some:[x\nx]."})
     rejects(reading, source);
 }
 
@@ -116,18 +116,18 @@ void the_first_item_keeps_the_callers_gap(const Reading& reading) {
 
 void offers(const Reading& reading, std::string_view source,
             cursiv::TextOffset at, std::vector<std::string_view> expected) {
-  const auto parsed = reading.parser.parse(source);
+  const auto parsed = reading.parser.parse(source, cursiv::kNoCancel);
   CHECK(clean(parsed));
   std::vector<cursiv::NextFeature> next;
-  reading.parser.nextFeaturesAt(parsed.cst(), at, at, next);
+  reading.parser.nextFeaturesAt(parsed.cst(), at, at, next, cursiv::kNoCancel);
   std::vector<std::string_view> actual;
   for (const auto& feature : next) {
     const auto spellings =
         reading.parser.getGrammar().terminalSpellings(feature.feature);
-    actual.push_back(spellings.size() == 1
-                         ? spellings.front()
-                         : reading.parser.getGrammar().terminalName(
-                               feature.feature));
+    actual.push_back(
+        spellings.size() == 1
+            ? spellings.front()
+            : reading.parser.getGrammar().terminalName(feature.feature));
   }
   std::sort(actual.begin(), actual.end());
   actual.erase(std::unique(actual.begin(), actual.end()), actual.end());

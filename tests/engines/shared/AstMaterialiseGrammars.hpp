@@ -1,10 +1,11 @@
 #pragma once
 
-#include "cursiv/grammar/GrammarSpec.hpp"
-#include "cursiv/syntax-tree/AstNode.hpp"
 #include <cstdint>
 #include <string_view>
 #include <variant>
+
+#include "cursiv/grammar/GrammarSpec.hpp"
+#include "cursiv/syntax-tree/AstNode.hpp"
 // Shapes the generator accepts: each must build the tree its directives
 // describe.
 
@@ -100,18 +101,19 @@ template <>
 inline constexpr auto stacked_flags<0> = cursiv::GrammarSpec::kw<"x">;
 
 struct StackedFlags : Base {
-  struct Root : rule<create<Flags>(
-                         ref<ID> + flag<&Flags::on>(stacked_flags<20>))> {};
+  struct Root
+      : rule<create<Flags>(ref<ID> + flag<&Flags::on>(stacked_flags<20>))> {};
 };
 
 // Sixteen flags over one word share its record.
 struct MarkRun : Base {
   struct Root
-      : rule<create<Marks>(flag<&Marks::m0>(flag<&Marks::m1>(flag<&Marks::m2>(flag<&Marks::m3>(
-            flag<&Marks::m4>(flag<&Marks::m5>(flag<&Marks::m6>(flag<&Marks::m7>(
-                flag<&Marks::m8>(flag<&Marks::m9>(flag<&Marks::m10>(flag<&Marks::m11>(
-                    flag<&Marks::m12>(flag<&Marks::m13>(flag<&Marks::m14>(
-                        flag<&Marks::m15>(lit<"x">)))))))))))))))))> {};
+      : rule<create<Marks>(flag<&Marks::m0>(flag<&Marks::m1>(
+            flag<&Marks::m2>(flag<&Marks::m3>(flag<&Marks::m4>(flag<&Marks::m5>(
+                flag<&Marks::m6>(flag<&Marks::m7>(flag<&Marks::m8>(
+                    flag<&Marks::m9>(flag<&Marks::m10>(flag<&Marks::m11>(
+                        flag<&Marks::m12>(flag<&Marks::m13>(flag<&Marks::m14>(
+                            flag<&Marks::m15>(lit<"x">)))))))))))))))))> {};
 };
 
 struct AtomChain : Base {
@@ -166,10 +168,11 @@ struct FlagGroup : Base {
 // returns their common base class and all three effects share one record.
 struct RecursiveCalls : Base {
   struct Expression
-      : rule<ref<VarBase> + option(nest<Call, &Call::callee>(
-                               lit<":"> + flag<&Call::flagged>(
-                                   some(append<&Call::args>(ref<Expression>),
-                                        lit<",">))))> {};
+      : rule<ref<VarBase> +
+             option(nest<Call, &Call::callee>(
+                 lit<":"> +
+                 flag<&Call::flagged>(some(append<&Call::args>(ref<Expression>),
+                                           lit<",">))))> {};
   using ignored = WS;
 };
 
@@ -231,29 +234,31 @@ struct UnassignedTerminal : Base {
 // repair can make hold: a repair gives the call up, and the rule has no node
 // to pass on.
 struct GivenUp : Base {
-  struct Named : rule<create<Var>(lit<"n"> + assign<&Var::name>(ref<ID>) +
-                                  &lit<"!">)> {};
+  struct Named
+      : rule<create<Var>(lit<"n"> + assign<&Var::name>(ref<ID>) + &lit<"!">)> {
+  };
   struct Passed : rule<ref<Named> + option(lit<"?">)> {};
-  struct Root : rule<create<Holder>(lit<"x"> +
-                                    assign<&Holder::value>(ref<Passed>) +
-                                    option(lit<"!">) + lit<";">)> {};
+  struct Root
+      : rule<create<Holder>(lit<"x"> + assign<&Holder::value>(ref<Passed>) +
+                            option(lit<"!">) + lit<";">)> {};
   using ignored = WS;
 };
 
 struct Suite : Base {
-  struct Root : rule<(lit<"atomchain:"> + ref<AtomChain::Root>) |
-                     (lit<"sharedprefix:"> + ref<SharedPrefix::Unary>) |
-                     (lit<"payloadcreate:"> + ref<PayloadCreate::Root>) |
-                     (lit<"flaggroup:"> + ref<FlagGroup::Root>) |
-                     (lit<"recursivecalls:"> + ref<RecursiveCalls::Expression>) |
-                     (lit<"optionalnest:"> + ref<OptionalNest::Sum>) |
-                     (lit<"passthrough:"> + ref<PassThrough::Expression>) |
-                     (lit<"relay:"> + ref<Relay::Root>) |
-                     (lit<"unassignedterminal:"> + ref<UnassignedTerminal::Root>) |
-                     (lit<"givenup:"> + ref<GivenUp::Root>) |
-                     (lit<"passed:"> + ref<GivenUp::Passed>) |
-                     (lit<"stacked:"> + ref<StackedFlags::Root>) |
-                     (lit<"marks:"> + ref<MarkRun::Root>)> {};
+  struct Root
+      : rule<(lit<"atomchain:"> + ref<AtomChain::Root>) |
+             (lit<"sharedprefix:"> + ref<SharedPrefix::Unary>) |
+             (lit<"payloadcreate:"> + ref<PayloadCreate::Root>) |
+             (lit<"flaggroup:"> + ref<FlagGroup::Root>) |
+             (lit<"recursivecalls:"> + ref<RecursiveCalls::Expression>) |
+             (lit<"optionalnest:"> + ref<OptionalNest::Sum>) |
+             (lit<"passthrough:"> + ref<PassThrough::Expression>) |
+             (lit<"relay:"> + ref<Relay::Root>) |
+             (lit<"unassignedterminal:"> + ref<UnassignedTerminal::Root>) |
+             (lit<"givenup:"> + ref<GivenUp::Root>) |
+             (lit<"passed:"> + ref<GivenUp::Passed>) |
+             (lit<"stacked:"> + ref<StackedFlags::Root>) |
+             (lit<"marks:"> + ref<MarkRun::Root>)> {};
   using entry = Root;
   using ignored = WS;
 };
@@ -261,13 +266,14 @@ struct Suite : Base {
 // directive's payload, so its fuzz lanes leave PayloadCreate out; that shape is
 // checked against Holder and its children instead.
 struct FuzzSuite : Suite {
-  struct Root : rule<(lit<"atomchain:"> + ref<AtomChain::Root>) |
-                     (lit<"sharedprefix:"> + ref<SharedPrefix::Unary>) |
-                     (lit<"flaggroup:"> + ref<FlagGroup::Root>) |
-                     (lit<"optionalnest:"> + ref<OptionalNest::Sum>) |
-                     (lit<"passthrough:"> + ref<PassThrough::Expression>) |
-                     (lit<"relay:"> + ref<Relay::Root>) |
-                     (lit<"unassignedterminal:"> + ref<UnassignedTerminal::Root>)> {};
+  struct Root
+      : rule<(lit<"atomchain:"> + ref<AtomChain::Root>) |
+             (lit<"sharedprefix:"> + ref<SharedPrefix::Unary>) |
+             (lit<"flaggroup:"> + ref<FlagGroup::Root>) |
+             (lit<"optionalnest:"> + ref<OptionalNest::Sum>) |
+             (lit<"passthrough:"> + ref<PassThrough::Expression>) |
+             (lit<"relay:"> + ref<Relay::Root>) |
+             (lit<"unassignedterminal:"> + ref<UnassignedTerminal::Root>)> {};
   struct Entry : rule<lit<"mat:"> + ref<Root>> {};
   using entry = Entry;
 };
@@ -336,16 +342,14 @@ struct Base : cursiv::GrammarSpec {
   static constexpr auto selector = nest<&ast::Selector::object>(
       lit<"."> + assign<&ast::Selector::field>(ref<ID>));
 
-  struct NullableCall
-      : rule<ref<Name> +
-             nest<&ast::Call::target>(option(lit<"("> + lit<")">))> {};
+  struct NullableCall : rule<ref<Name> + nest<&ast::Call::target>(
+                                             option(lit<"("> + lit<")">))> {};
   struct EmptyHeadCall : rule<create<ast::Ident> + short_call> {};
   struct GuardedEmptyHeadCall
       : rule<create<ast::Ident> + &lit<"("> + short_call> {};
   struct NestedPayload
       : rule<ref<Name> + nest<&ast::Selector::object>(
-                             lit<"."> +
-                             assign<&ast::Selector::field>(ref<ID>) +
+                             lit<"."> + assign<&ast::Selector::field>(ref<ID>) +
                              short_call)> {};
 
   struct ShortAdopted : rule<ref<Name> + option(short_call) +
@@ -384,7 +388,8 @@ struct Base : cursiv::GrammarSpec {
       : rule<
             (kw<"one"> + ref<One>) | (kw<"some"> + ref<Some>) |
             (kw<"assign"> + ref<Assigned>) | (kw<"semi"> + ref<Semi>) |
-            (kw<"nullablenest"> + assign<&ast::Stmt::value>(ref<NullableCall>)) |
+            (kw<"nullablenest"> +
+             assign<&ast::Stmt::value>(ref<NullableCall>)) |
             (kw<"emptyhead"> + assign<&ast::Stmt::value>(ref<EmptyHeadCall>)) |
             (kw<"guardedempty"> +
              assign<&ast::Stmt::value>(ref<GuardedEmptyHeadCall>)) |
@@ -410,7 +415,7 @@ namespace tmaterialise {
 struct Combined : Suite {
   struct Entry : rule<ref<Suite::Root> |
                       (lit<"flanked:"> + skip(ignore<FlankedItems::WS>, hide<>,
-                          ref<FlankedItems::List> + eof)) |
+                                              ref<FlankedItems::List> + eof)) |
                       (lit<"adopt:"> + ref<tnestadopt::Base::Root>)> {};
   using entry = Entry;
 };

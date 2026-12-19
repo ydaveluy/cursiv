@@ -29,8 +29,9 @@
 #include "cursiv/syntax-tree/ParseResult.hpp"
 #include "cursiv/text/scalar_at.hpp"
 #include "cursiv/utils/HostDirectory.hpp"
+#include "cursiv/utils/JsonString.hpp"
 #include "cursiv/utils/UriUtils.hpp"
-#include "cursiv/utils/Utf8.hpp"
+#include "cursiv/utils/Utf8Path.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
 #include "cursiv/workspace/DefaultWorkspaceManager.hpp"
 #include "cursiv/workspace/Document.hpp"
@@ -71,8 +72,6 @@ std::string served_files(const ServiceRegistry& registry) {
   }
   return out;
 }
-
-constexpr std::string_view kHex = "0123456789abcdef";
 
 void flush_output(std::ostream& out) {
   out.flush();
@@ -151,9 +150,11 @@ void initializeRoot(std::string_view root, SharedCoreServices& shared) {
       std::filesystem::absolute(std::filesystem::path(root), error);
   if (error || !std::filesystem::is_directory(absolute, error))
     throw UsageError(std::string(root) + " is not a directory");
-  const WorkspaceFolder folder{pathToFileUri(absolute.string()), {}};
+  const WorkspaceFolder folder{
+      pathToFileUri(detail::utf8_text(absolute.u8string())), {}};
   try {
-    shared.workspaceManager->initializeWorkspace(std::span(&folder, 1));
+    shared.workspaceManager->initializeWorkspace(std::span(&folder, 1),
+                                                 kNoCancel);
   } catch (const FileSystemError& failure) {
     throw UsageError(failure.what());
   }
@@ -174,7 +175,8 @@ Document& build_document(std::string_view path, SharedCoreServices& shared,
 
   // Must match the encoder the scan and the store use, or the same file
   // could be spelled as two different URIs.
-  const std::string uri = cursiv::pathToFileUri(absolute.string());
+  const std::string uri =
+      cursiv::pathToFileUri(detail::utf8_text(absolute.u8string()));
 
   // `TextOffset` is 32 bits; a document past this bound would parse into a
   // tree whose offsets have wrapped.
@@ -195,7 +197,7 @@ Document& build_document(std::string_view path, SharedCoreServices& shared,
 
   std::shared_ptr<Document> document;
   try {
-    document = shared.documents->getOrCreateDocument(uri);
+    document = shared.documents->getOrCreateDocument(uri, kNoCancel);
   } catch (const FileSystemError& failure) {
     throw UsageError(failure.what());
   } catch (const ServiceRegistryError& failure) {
@@ -203,14 +205,15 @@ Document& build_document(std::string_view path, SharedCoreServices& shared,
   }
   if (!document) throw UsageError(absolute.string() + " cannot be read");
   Document* one = document.get();
-  shared.documentBuilder->build(std::span<Document* const>(&one, 1));
+  shared.documentBuilder->build(std::span<Document* const>(&one, 1),
+                                cursiv::kNoCancel);
   return *one;
 }
 
 }  // namespace
 
 Document& buildDocumentFromPath(std::string_view path,
-                                   SharedCoreServices& shared) {
+                                SharedCoreServices& shared) {
   return build_document(path, shared, {}, false);
 }
 
@@ -221,7 +224,7 @@ bool hasErrorDiagnostics(const Document& document) noexcept {
 }
 
 void printDiagnostics(const Document& document, std::string_view displayPath,
-                       std::ostream& out) {
+                      std::ostream& out) {
   if (document.diagnostics.empty()) return;
   // Sorted by position, not discovery order, so a human reads top to bottom.
   // A pointer copy is sorted so the shared diagnostics are left alone;
@@ -358,57 +361,10 @@ void dump_cst(const Document& document, const Grammar& grammar,
   }
 }
 
-// Escape controls and replace ill-formed UTF-8 by U+FFFD. Valid spans go to
-// the stream together, without copying or an output operation per byte.
 void write_json_string(std::ostream& out, std::string_view text) {
   out << '"';
-  std::size_t plain = 0;
-  const auto writePlain = [&](std::size_t end) {
-    if (end > plain)
-      out.write(text.data() + plain, static_cast<std::streamsize>(end - plain));
-  };
-  for (std::size_t index = 0; index < text.size();) {
-    const char ch = text[index];
-    const auto byte = static_cast<unsigned char>(ch);
-    if (byte >= 0x80u) {
-      const detail::Utf8Step step =
-          detail::utf8_step(text.data() + index, text.size() - index);
-      if (!step.wellFormed) {
-        writePlain(index);
-        out << "\\ufffd";
-      }
-      index += step.bytes;
-      if (step.wellFormed) continue;
-      plain = index;
-      continue;
-    }
-    if (byte >= 0x20u && ch != '"' && ch != '\\') {
-      ++index;
-      continue;
-    }
-    writePlain(index);
-    switch (ch) {
-      case '"':
-        out << R"(\")";
-        break;
-      case '\\':
-        out << R"(\\)";
-        break;
-      case '\n':
-        out << "\\n";
-        break;
-      case '\r':
-        out << "\\r";
-        break;
-      case '\t':
-        out << "\\t";
-        break;
-      default:
-        out << "\\u00" << kHex[byte >> 4] << kHex[byte & 0x0Fu];
-    }
-    plain = ++index;
-  }
-  writePlain(text.size());
+  detail::escape_json_string(
+      text, [&](std::string_view s) { out << s; }, "\\ufffd");
   out << '"';
 }
 

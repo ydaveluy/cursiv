@@ -4,9 +4,9 @@
 #include <string>
 
 #include "cursiv/workspace/FileSystemProvider.hpp"
+#include "requirements/LspServices.hpp"
 #include "requirements/generated/Requirements/Module.hpp"
 #include "requirements/generated/Tests/Module.hpp"
-#include "requirements/LspServices.hpp"
 
 namespace req {
 

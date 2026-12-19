@@ -41,7 +41,7 @@ class WorkspaceCache : public SimpleCache<K, V, Hash, KeyEqual>,
  private:
   void onBuildPhase(DocumentState reached, std::span<Document* const>,
                     const CancellationToken&) override {
-    if (_state.has_value() && reached == *_state) this->clear();
+    if (_state == reached) this->clear();
   }
 
   // A deleted document reaches no state, so it empties the cache here.
@@ -72,18 +72,18 @@ WorkspaceCache<K, V, Hash, KeyEqual>::WorkspaceCache(
     throw std::logic_error(
         "cursiv: a WorkspaceCache is built once the shared services hold their "
         "document builder, which empties it");
-  _builder->addBuildPhaseListener(*this);
+  if (state) _builder->addBuildPhaseListener(*this);
   try {
     _builder->addDocumentUpdateListener(*this);
   } catch (...) {
-    _builder->removeBuildPhaseListener(*this);
+    if (state) _builder->removeBuildPhaseListener(*this);
     throw;
   }
 }
 
 template <class K, class V, class Hash, class KeyEqual>
 WorkspaceCache<K, V, Hash, KeyEqual>::~WorkspaceCache() noexcept {
-  _builder->removeBuildPhaseListener(*this);
+  if (_state) _builder->removeBuildPhaseListener(*this);
   _builder->removeDocumentUpdateListener(*this);
 }
 

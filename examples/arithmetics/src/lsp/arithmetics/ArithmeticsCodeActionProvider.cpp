@@ -36,14 +36,11 @@ void ArithmeticsCodeActionProvider::appendCodeActions(
         || diagnostic.code->string() != kExpressionNormalizable)
       continue;
     if (diagnostic.range.begin > to || diagnostic.range.end < from) continue;
-    if (!diagnostic.data.has_value() || !diagnostic.data->isObject()) continue;
-
-    const cursiv::JsonValue::Object& payload = diagnostic.data->object();
-    const auto constant = payload.find("constant");
-    if (constant == payload.end() || !constant->second.isNumber()) continue;
+    const auto* constant = diagnostic.dataField("constant");
+    if (!constant || !constant->isNumber()) continue;
     // Only a text that reads back as the same value: a NUMBER has no sign or
     // exponent, and a negative zero, though printed 0, is not 0.
-    const double value = constant->second.number();
+    const double value = constant->number();
     if (std::signbit(value)) continue;
     const std::string written = number_text(value);
     if (written.empty() || !std::ranges::all_of(written, [](char c) {

@@ -25,6 +25,7 @@
 #include "cursiv/services/ServiceRegistry.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
 #include "cursiv/utils/UriUtils.hpp"
+#include "cursiv/utils/Utf8Path.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/LocalFileSystemProvider.hpp"
@@ -56,7 +57,8 @@ std::optional<CompletionQuery> parse_complete_at(std::string_view spec) {
   query.path = std::string(spec.substr(0, l));
   const auto number = [](std::string_view t, unsigned& out) {
     if (t.empty()) return false;
-    const auto [end, error] = std::from_chars(t.data(), t.data() + t.size(), out);
+    const auto [end, error] =
+        std::from_chars(t.data(), t.data() + t.size(), out);
     return error == std::errc{} && end == t.data() + t.size();
   };
   if (!number(spec.substr(l + 1, c - l - 1), query.line)) return std::nullopt;
@@ -76,10 +78,10 @@ int run_completion(const CompletionQuery& query,
           ? std::filesystem::absolute(std::filesystem::path(*folderPath))
           : file.parent_path();
   const std::vector<WorkspaceFolder> folders{
-      {pathToFileUri(folder.string()), {}}};
-  shared.workspaceManager->initializeWorkspace(folders);
+      {pathToFileUri(detail::utf8_text(folder.u8string())), {}}};
+  shared.workspaceManager->initializeWorkspace(folders, kNoCancel);
 
-  const std::string uri = pathToFileUri(file.string());
+  const std::string uri = pathToFileUri(detail::utf8_text(file.u8string()));
   const std::shared_ptr<Document> document = shared.documents->getDocument(uri);
   if (document == nullptr) {
     put("no such document in the workspace: " + uri + '\n', stderr);
@@ -97,7 +99,8 @@ int run_completion(const CompletionQuery& query,
   params.textDocument.uri = lsp::Uri::parse(uri);
   params.position.line = query.line;
   params.position.character = query.character;
-  const lsp::CompletionList list = provider->getCompletion(*document, params);
+  const lsp::CompletionList list =
+      provider->getCompletion(*document, params, cursiv::kNoCancel);
   std::string out = file.filename().string() + ':' +
                     std::to_string(query.line) + ':' +
                     std::to_string(query.character) + "  " +
@@ -128,8 +131,8 @@ int run_mcp(std::string_view folderPath, SharedLspServices& shared) {
   const std::filesystem::path folder =
       std::filesystem::absolute(std::filesystem::path(folderPath));
   const std::vector<WorkspaceFolder> folders{
-      {pathToFileUri(folder.string()), {}}};
-  shared.workspaceManager->initializeWorkspace(folders);
+      {pathToFileUri(detail::utf8_text(folder.u8string())), {}}};
+  shared.workspaceManager->initializeWorkspace(folders, kNoCancel);
   const std::unique_ptr<const McpServer> server = service->createServer();
   if (!server->serveStdio(stdin, stdout)) {
     std::fputs("cannot write the MCP answer\n", stderr);

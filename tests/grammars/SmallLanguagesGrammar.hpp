@@ -467,13 +467,13 @@ struct G : tsmall::Words {
   struct PER : terminal<lit<"/">> {};
   struct Left : rule<ref<NAME>> {};
   struct Root
-      : rule<skip(ignore<WS>, hide<COMMENT, LINE>,
-                  create<ast::Ratio>(
-                      ((kw<"x"> + assign<&ast::Ratio::left>(ref<Left>) +
-                        ref<DIV>) |
-                       (kw<"y"> + assign<&ast::Ratio::left>(ref<Left>) +
-                        flag<&ast::Ratio::per>(ref<PER>))) +
-                      assign<&ast::Ratio::right>(ref<NAME>)))> {};
+      : rule<skip(
+            ignore<WS>, hide<COMMENT, LINE>,
+            create<ast::Ratio>(
+                ((kw<"x"> + assign<&ast::Ratio::left>(ref<Left>) + ref<DIV>) |
+                 (kw<"y"> + assign<&ast::Ratio::left>(ref<Left>) +
+                  flag<&ast::Ratio::per>(ref<PER>))) +
+                assign<&ast::Ratio::right>(ref<NAME>)))> {};
 };
 
 }  // namespace tslash

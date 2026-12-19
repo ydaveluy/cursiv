@@ -88,6 +88,7 @@ void DefaultDocuments::addDocument(std::shared_ptr<Document> document) {
   _held[index / 64] |= std::uint64_t{1} << (index % 64);
   document->id = id;
   target.document = std::move(document);
+  ++_size;
 }
 
 bool DefaultDocuments::hasDocument(std::string_view uri) const {
@@ -129,6 +130,7 @@ std::shared_ptr<Document> DefaultDocuments::deleteDocument(DocumentId id) {
   // value alone, never the documents under it.
   _byFolder.eraseValue(_rows[index].uri);
   _held[index / 64] &= ~(std::uint64_t{1} << (index % 64));
+  --_size;
   return std::exchange(_rows[index].document, nullptr);
 }
 
@@ -155,19 +157,12 @@ std::vector<std::shared_ptr<Document>> DefaultDocuments::deleteDocuments(
   return removed;
 }
 
-// In id order: the order their URIs were first named.
-std::vector<std::shared_ptr<Document>> DefaultDocuments::all() const {
-  std::size_t count = 0;
-  for (const std::uint64_t bits : _held)
-    count += static_cast<std::size_t>(std::popcount(bits));
-  std::vector<std::shared_ptr<Document>> documents;
-  documents.reserve(count);
+void DefaultDocuments::visit(Visitor visitor) const {
   for (std::size_t word = 0; word < _held.size(); ++word)
     for (std::uint64_t bits = _held[word]; bits != 0; bits &= bits - 1)
-      documents.push_back(
+      visitor(
           _rows[word * 64 + static_cast<std::size_t>(std::countr_zero(bits))]
               .document);
-  return documents;
 }
 
 std::shared_ptr<Document> DefaultDocuments::createDocument(

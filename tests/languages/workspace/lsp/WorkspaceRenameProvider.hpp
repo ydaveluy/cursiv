@@ -1,7 +1,8 @@
 #pragma once
 
-#include <optional>
+#include <span>
 #include <string_view>
+#include <vector>
 
 #include "cursiv/navigation/DefaultRenameProvider.hpp"
 
@@ -18,9 +19,9 @@ class WorkspaceRenameProvider final : public cursiv::DefaultRenameProvider {
   explicit WorkspaceRenameProvider(
       const WorkspaceCoreServices& services) noexcept;
 
-  [[nodiscard]] std::optional<lsp::WorkspaceEdit> rename(
-      const cursiv::Document& document, lsp::Position position,
-      std::string_view newName,
+ protected:
+  [[nodiscard]] std::vector<RenameSite> renameSites(
+      std::span<const cursiv::AstNode* const> targets, std::string_view newName,
       const cursiv::CancellationToken& token) const override;
 
  private:

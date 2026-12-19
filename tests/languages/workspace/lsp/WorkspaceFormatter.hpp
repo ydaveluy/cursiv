@@ -11,7 +11,7 @@ class WorkspaceFormatter : public cursiv::AbstractFormatter {
 
  protected:
   virtual void formatWorkspace(cursiv::FormattingBuilder& builder,
-                                 const ast::Workspace* model) const;
+                               const ast::Workspace* model) const;
   virtual void formatPackageDeclaration(
       cursiv::FormattingBuilder& builder,
       const ast::PackageDeclaration* package) const;

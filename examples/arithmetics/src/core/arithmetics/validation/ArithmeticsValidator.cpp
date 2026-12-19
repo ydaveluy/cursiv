@@ -12,10 +12,10 @@
 #include <utility>
 #include <vector>
 
+#include "arithmetics/CoreServices.hpp"
 #include "arithmetics/Interpreter.hpp"
 #include "arithmetics/Operator.hpp"
 #include "cursiv/utils/JsonValue.hpp"
-#include "cursiv/workspace/Document.hpp"
 
 namespace arith {
 
@@ -131,86 +131,20 @@ void fold(const ast::Expression& root,
   }
 }
 
-}  // namespace
-
-namespace {
-
-// The divisor is evaluated, so a call worth zero is a division by zero too,
-// within a few steps per divisor.
+// A divisor gets its own step budget, including the calls it makes.
 constexpr std::size_t kDivisorStepLimit = 64;
 
-void say_if_zero(const ast::BinaryExpression& binary, Interpreter& interpreter,
-                 cursiv::ValidationAcceptor& accept) {
-  if ((binary.op != ast::Operator::divide && binary.op != ast::Operator::modulo)
-      || binary.right == nullptr)
-    return;
-  // An unbound name, a cycle, a step limit reached: nullopt, not this check's
-  // answer.
-  const std::optional<double> divisor =
-      interpreter.evaluate(*binary.right, kDivisorStepLimit);
-  if (!divisor.has_value() || *divisor != 0.0) return;
-  accept.error(binary, "Division by zero is detected.")
-      .property<&ast::BinaryExpression::right>();
-}
-
-// Source order, on its own stack: an expression a million terms long holds no
-// native frame per term. `pending` is that stack, empty again on return, so
-// one serves every statement.
-void walk_divisions(const ast::Expression* root,
-                    std::vector<const ast::Expression*>& pending,
-                    Interpreter& interpreter,
-                    cursiv::ValidationAcceptor& accept,
-                    const cursiv::CancellationToken& token) {
-  const ast::Expression* expression = root;
-  for (;;) {
-    while (expression == nullptr) {
-      if (pending.empty()) return;
-      expression = pending.back();
-      pending.pop_back();
-    }
-    cursiv::throwIfCancelled(token);
-    if (expression->type == &cursiv::kAstTypeTag<ast::GroupedExpression>) {
-      expression =
-          static_cast<const ast::GroupedExpression&>(*expression).expression;
-    } else if (expression->type
-               == &cursiv::kAstTypeTag<ast::BinaryExpression>) {
-      const auto& binary =
-          static_cast<const ast::BinaryExpression&>(*expression);
-      say_if_zero(binary, interpreter, accept);
-      pending.push_back(binary.right);
-      expression = binary.left;
-    } else if (expression->type == &cursiv::kAstTypeTag<ast::FunctionCall>) {
-      const auto& call = static_cast<const ast::FunctionCall&>(*expression);
-      expression = call.args.empty() ? nullptr : call.args.front();
-      if (call.args.size() > 1)
-        pending.insert(pending.end(), call.args.rbegin(), call.args.rend() - 1);
-    } else {
-      expression = nullptr;
-    }
-  }
-}
-
 }  // namespace
 
-void ArithmeticsValidator::checkDivisionsByZero(
-    const cursiv::Document& document, cursiv::ValidationAcceptor& accept,
-    const cursiv::CancellationToken& token) const {
-  const cursiv::AstNode* const root = document.parseResult.value;
-  if (root == nullptr || root->type != &cursiv::kAstTypeTag<ast::Module>)
-    return;
-  // One interpreter for the pass, so the divisors share its working memory.
-  Interpreter interpreter;
-  std::vector<const ast::Expression*> pending;
-  for (const ast::Statement* const statement :
-       static_cast<const ast::Module&>(*root).statements) {
-    if (statement == nullptr) continue;
-    if (statement->type == &cursiv::kAstTypeTag<ast::Evaluation>)
-      walk_divisions(static_cast<const ast::Evaluation&>(*statement).expression,
-                     pending, interpreter, accept, token);
-    else if (statement->type == &cursiv::kAstTypeTag<ast::Definition>)
-      walk_divisions(static_cast<const ast::Definition&>(*statement).expr,
-                     pending, interpreter, accept, token);
-  }
+void ArithmeticsValidator::checkDivByZero(
+    const ast::BinaryExpression& binary,
+    cursiv::ValidationAcceptor& accept) const {
+  if ((binary.op == ast::Operator::divide || binary.op == ast::Operator::modulo)
+      && binary.right
+      && _services.interpreter->evaluate(*binary.right, kDivisorStepLimit)
+             == 0.0)
+    accept.error(binary, "Division by zero is detected.")
+        .property<&ast::BinaryExpression::right>();
 }
 
 namespace {

@@ -1,6 +1,9 @@
 // Every cursiv executable has one allocator, libc++ and pthreads included.
 // Exercises the thread teardown and frees performed by a different thread;
 // the linear-memory check is the wasm port's.
+#include <mimalloc-stats.h>
+#include <mimalloc.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -15,9 +18,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-#include <mimalloc.h>
-#include <mimalloc-stats.h>
 
 #include "cursiv/Check.hpp"
 
@@ -43,10 +43,13 @@ void standard_allocations_use_the_module_allocator() {
   const std::string text(4096, 'a');
   CHECK(mi_any_heap_contains(values.data()));
   CHECK(mi_any_heap_contains(text.data()));
-  struct alignas(256) Aligned { std::array<char, 512> bytes{}; };
+  struct alignas(256) Aligned {
+    std::array<char, 512> bytes{};
+  };
   const auto aligned = std::make_unique<Aligned>();
   CHECK(mi_any_heap_contains(aligned.get()));
-  CHECK(reinterpret_cast<std::uintptr_t>(aligned.get()) % alignof(Aligned) == 0);
+  CHECK(reinterpret_cast<std::uintptr_t>(aligned.get()) % alignof(Aligned) ==
+        0);
   void* block = nullptr;
   CHECK(posix_memalign(&block, 256, 1024) == 0);
   CHECK(block != nullptr);
@@ -139,7 +142,8 @@ void cross_thread_frees_and_repeated_thread_exit() {
         return;
       }
       for (unsigned j = 0; j < size(i); ++j)
-        if (p[j] != static_cast<unsigned char>(owner + i + round)) valid = false;
+        if (p[j] != static_cast<unsigned char>(owner + i + round))
+          valid = false;
       std::free(p);
     };
     for (unsigned w = 0; w < workerCount; ++w) {
@@ -147,7 +151,8 @@ void cross_thread_frees_and_repeated_thread_exit() {
         for (unsigned i = 0; i < blockCount; ++i) {
           auto* p = static_cast<unsigned char*>(std::malloc(size(i)));
           blocks[w][i] = p;
-          if (p != nullptr) std::memset(p, static_cast<int>(w + i + round), size(i));
+          if (p != nullptr)
+            std::memset(p, static_cast<int>(w + i + round), size(i));
         }
         allocated.arrive_and_wait();
         // Free another live thread's allocations, then keep all owners alive
@@ -175,9 +180,12 @@ void cross_thread_frees_and_repeated_thread_exit() {
 int main() {
   a_refused_new_throws();
   std::atomic<unsigned> errors{0};
-  mi_register_error([](int, void* arg) {
-    static_cast<std::atomic<unsigned>*>(arg)->fetch_add(1, std::memory_order_relaxed);
-  }, &errors);
+  mi_register_error(
+      [](int, void* arg) {
+        static_cast<std::atomic<unsigned>*>(arg)->fetch_add(
+            1, std::memory_order_relaxed);
+      },
+      &errors);
   standard_allocations_use_the_module_allocator();
 #ifdef __wasi__
   large_allocations_reuse_linear_memory();

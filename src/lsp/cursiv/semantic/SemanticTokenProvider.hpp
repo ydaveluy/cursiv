@@ -23,12 +23,12 @@ class SemanticTokenProvider {
   // empty `data` means the document never parsed.
   [[nodiscard]] virtual lsp::SemanticTokens semanticHighlight(
       const Document& document, const lsp::SemanticTokensParams& params,
-      const CancellationToken& = {}) const = 0;
+      const CancellationToken&) const = 0;
 
   // The tokens that touch the request's range, under the same rules.
   [[nodiscard]] virtual lsp::SemanticTokens semanticHighlightRange(
       const Document& document, const lsp::SemanticTokensRangeParams& params,
-      const CancellationToken& = {}) const = 0;
+      const CancellationToken&) const = 0;
 
   // The edits from the answer `previousResultId` names to the tokens now, or
   // the tokens whole when that answer is not the document's last.
@@ -36,7 +36,7 @@ class SemanticTokenProvider {
                                    lsp::SemanticTokensDelta>
   semanticHighlightDelta(const Document& document,
                          const lsp::SemanticTokensDeltaParams& params,
-                         const CancellationToken& = {}) const = 0;
+                         const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

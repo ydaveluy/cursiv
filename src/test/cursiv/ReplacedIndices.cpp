@@ -111,8 +111,8 @@ ReplacedIndices replaceIndices(const ExpectedBase& base) {
 }
 
 std::string extractMarkers(std::string_view text,
-                            std::vector<NamedMarker>& markers,
-                            const MarkerSyntax& syntax) {
+                           std::vector<NamedMarker>& markers,
+                           const MarkerSyntax& syntax) {
   if (text.size() > kMaxDocument)
     throw std::overflow_error("fixture text exceeds the document size limit");
   Delimiter range{syntax.rangeStart},

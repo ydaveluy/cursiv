@@ -56,7 +56,8 @@ LEGEND = {
 }
 NATIVE_LEGEND = {
     "build": "Instructions and cycles: fewest-cycle counted build, on one "
-             "thread. Memory: peak resident bytes of one cold build on the pool.",
+             "thread. Memory: peak resident bytes one cold build adds on the "
+             "pool.",
     "recover_bench": "Memory: the process's peak resident bytes.",
 }
 RECOVERY_LINE = re.compile(

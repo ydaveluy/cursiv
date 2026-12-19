@@ -19,13 +19,11 @@ class ScopeComputation {
 
   // What this document makes visible to the others -- the index's input.
   [[nodiscard]] virtual std::vector<AstNodeDescription> collectExportedSymbols(
-      const Document& document,
-      const CancellationToken& cancelToken = kNoCancel) const = 0;
+      const Document& document, const CancellationToken& cancelToken) const = 0;
 
   // What is visible from inside this document's own tree.
   [[nodiscard]] virtual LocalSymbols collectLocalSymbols(
-      const Document& document,
-      const CancellationToken& cancelToken = kNoCancel) const = 0;
+      const Document& document, const CancellationToken& cancelToken) const = 0;
 };
 
 }  // namespace cursiv

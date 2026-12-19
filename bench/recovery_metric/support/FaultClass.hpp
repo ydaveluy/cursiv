@@ -29,8 +29,8 @@ inline constexpr std::size_t kFaultClasses = 14;
 
 [[nodiscard]] constexpr std::string_view fault_class_name(FaultClass k) {
   constexpr std::string_view kName[kFaultClasses] = {
-      "byte",   "multi:1", "multi:3",   "multi:10",  "sep-series",
-      "eof:1",  "eof:2-3", "eof:4-7",   "eof:8-20",  "lex:quote",
+      "byte",    "multi:1",     "multi:3", "multi:10", "sep-series",
+      "eof:1",   "eof:2-3",     "eof:4-7", "eof:8-20", "lex:quote",
       "lex:esc", "lex:comment", "hole",    "typo"};
   return kName[static_cast<std::size_t>(k)];
 }

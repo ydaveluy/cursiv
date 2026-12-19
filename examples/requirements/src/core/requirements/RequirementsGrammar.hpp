@@ -53,9 +53,8 @@ struct Rules : cursiv::GrammarSpec {
   // Environment returns Environment:
   // 'environment'i name=ID ':' description=STRING;
   struct Environment
-      : rule<environmentKw + assign<&ast::Environment::name>(ref<ID>)
-             + lit<":"> + assign<&ast::Environment::description>(ref<STRING>)> {
-  };
+      : rule<environmentKw + assign<&ast::Environment::name>(ref<ID>) + lit<":">
+             + assign<&ast::Environment::description>(ref<STRING>)> {};
 
   // Requirement returns Requirement:
   // 'req'i name=ID text=STRING

@@ -79,13 +79,9 @@ void measure(Row& row, const char* name, bool installed, int iterations,
 
 // Up to nine evenly spaced token starts, then the end of the document for
 // completion. Conversion to UTF-16 is outside the clock.
-std::vector<lsp::Position> positions(const Document& document) {
+std::vector<lsp::Position> positions(const Document& document,
+                                     std::size_t tokens) {
   const Cst& cst = document.parseResult.cst();
-  const auto token = [](const CstLeaf& leaf) {
-    return !leaf.hidden && leaf.begin != leaf.end;
-  };
-  std::size_t tokens = 0;
-  cst.visitLeaves([&](const CstLeaf& leaf) { tokens += token(leaf) ? 1 : 0; });
   const auto count = std::min<std::size_t>(tokens, 9);
   const auto rank_of = [&](std::size_t i) {
     return count == 1 ? 0 : i * (tokens - 1) / (count - 1);
@@ -93,7 +89,7 @@ std::vector<lsp::Position> positions(const Document& document) {
   std::vector<lsp::Position> result;
   std::size_t rank = 0;
   cst.visitLeaves([&](const CstLeaf& leaf) {
-    if (!token(leaf)) return;
+    if (!is_token(leaf)) return;
     if (result.size() < count && rank_of(result.size()) == rank)
       result.push_back(toLsp(document.textDocument().positionAt(leaf.begin)));
     ++rank;
@@ -109,7 +105,7 @@ std::vector<lsp::Position> positions(const Document& document) {
 void lsp_stages(int iterations, SharedLspServices& shared,
                 const LspServices& services, const Document& document,
                 Row& row) {
-  const auto carets = positions(document);
+  const auto carets = positions(document, row.tokens);
   // What an editor asks a range request for: the lines a screen shows, here
   // eighty from the middle of the document.
   const std::uint32_t lines = document.textDocument().lineCount();
@@ -126,20 +122,23 @@ void lsp_stages(int iterations, SharedLspServices& shared,
 
   once("documentSymbol", services.documentSymbolProvider != nullptr,
        [&](std::size_t) {
-         return services.documentSymbolProvider->getSymbols(document);
+         return services.documentSymbolProvider->getSymbols(document,
+                                                            cursiv::kNoCancel);
        });
   once("workspace/symbol", shared.workspaceSymbolProvider != nullptr,
        [&](std::size_t) {
-         return shared.workspaceSymbolProvider->getSymbols("");
+         return shared.workspaceSymbolProvider->getSymbols("",
+                                                           cursiv::kNoCancel);
        });
   once("foldingRange", services.foldingRangeProvider != nullptr,
        [&](std::size_t) {
-         return services.foldingRangeProvider->getFoldingRanges(document);
+         return services.foldingRangeProvider->getFoldingRanges(
+             document, cursiv::kNoCancel);
        });
   once("selectionRange", services.selectionRangeProvider != nullptr,
        [&](std::size_t) {
-         return services.selectionRangeProvider->getSelectionRanges(document,
-                                                                    carets);
+         return services.selectionRangeProvider->getSelectionRanges(
+             document, carets, cursiv::kNoCancel);
        });
   lsp::SemanticTokensParams colours;
   colours.textDocument.uri = lsp::Uri::parse(document.uri);
@@ -148,13 +147,13 @@ void lsp_stages(int iterations, SharedLspServices& shared,
   coloursRange.range = range;
   once("semanticTokens/full", services.semanticTokenProvider != nullptr,
        [&](std::size_t) {
-         return services.semanticTokenProvider->semanticHighlight(document,
-                                                                  colours);
+         return services.semanticTokenProvider->semanticHighlight(
+             document, colours, cursiv::kNoCancel);
        });
   once("semanticTokens/range", services.semanticTokenProvider != nullptr,
        [&](std::size_t) {
          return services.semanticTokenProvider->semanticHighlightRange(
-             document, coloursRange);
+             document, coloursRange, cursiv::kNoCancel);
        });
 
   lsp::DocumentFormattingParams format;
@@ -166,10 +165,12 @@ void lsp_stages(int iterations, SharedLspServices& shared,
   formatRange.options = format.options;
   formatRange.range = range;
   once("formatting", services.formatter != nullptr, [&](std::size_t) {
-    return services.formatter->formatDocument(document, format);
+    return services.formatter->formatDocument(document, format,
+                                              cursiv::kNoCancel);
   });
   once("rangeFormatting", services.formatter != nullptr, [&](std::size_t) {
-    return services.formatter->formatDocumentRange(document, formatRange);
+    return services.formatter->formatDocumentRange(document, formatRange,
+                                                   cursiv::kNoCancel);
   });
   const auto onType = services.formatter != nullptr
                           ? services.formatter->formatOnTypeOptions()
@@ -180,7 +181,8 @@ void lsp_stages(int iterations, SharedLspServices& shared,
   typeFormat.position = carets.back();
   if (onType) typeFormat.ch = onType->firstTriggerCharacter;
   once("onTypeFormatting", onType.has_value(), [&](std::size_t) {
-    return services.formatter->formatDocumentOnType(document, typeFormat);
+    return services.formatter->formatDocumentOnType(document, typeFormat,
+                                                    cursiv::kNoCancel);
   });
   std::vector<lsp::CompletionParams> completions(n);
   for (std::size_t i = 0; i < n; ++i) {
@@ -189,47 +191,51 @@ void lsp_stages(int iterations, SharedLspServices& shared,
   }
   sweep("completion", services.completionProvider != nullptr,
         [&](std::size_t i) {
-          return services.completionProvider->getCompletion(document,
-                                                            completions[i]);
+          return services.completionProvider->getCompletion(
+              document, completions[i], cursiv::kNoCancel);
         });
   sweep("hover", services.hoverProvider != nullptr, [&](std::size_t i) {
-    return services.hoverProvider->getHoverContent(document, carets[i]);
+    return services.hoverProvider->getHoverContent(document, carets[i],
+                                                   cursiv::kNoCancel);
   });
-  sweep(
-      "definition", services.definitionProvider != nullptr, [&](std::size_t i) {
-        return services.definitionProvider->getDefinition(document, carets[i]);
-      });
+  sweep("definition", services.definitionProvider != nullptr,
+        [&](std::size_t i) {
+          return services.definitionProvider->getDefinition(document, carets[i],
+                                                            cursiv::kNoCancel);
+        });
   sweep("declaration", services.declarationProvider != nullptr,
         [&](std::size_t i) {
-          return services.declarationProvider->getDeclaration(document,
-                                                              carets[i]);
+          return services.declarationProvider->getDeclaration(
+              document, carets[i], cursiv::kNoCancel);
         });
   sweep("implementation", services.implementationProvider != nullptr,
         [&](std::size_t i) {
-          return services.implementationProvider->getImplementation(document,
-                                                                    carets[i]);
+          return services.implementationProvider->getImplementation(
+              document, carets[i], cursiv::kNoCancel);
         });
   sweep("typeDefinition", services.typeDefinitionProvider != nullptr,
         [&](std::size_t i) {
-          return services.typeDefinitionProvider->getTypeDefinition(document,
-                                                                    carets[i]);
+          return services.typeDefinitionProvider->getTypeDefinition(
+              document, carets[i], cursiv::kNoCancel);
         });
   sweep("references", services.referencesProvider != nullptr,
         [&](std::size_t i) {
-          return services.referencesProvider->findReferences(document,
-                                                             carets[i], true);
+          return services.referencesProvider->findReferences(
+              document, carets[i], true, cursiv::kNoCancel);
         });
   sweep("documentHighlight", services.documentHighlightProvider != nullptr,
         [&](std::size_t i) {
           return services.documentHighlightProvider->getDocumentHighlight(
-              document, carets[i]);
+              document, carets[i], cursiv::kNoCancel);
         });
   sweep("prepareRename", services.renameProvider != nullptr,
         [&](std::size_t i) {
-          return services.renameProvider->prepareRename(document, carets[i]);
+          return services.renameProvider->prepareRename(document, carets[i],
+                                                        cursiv::kNoCancel);
         });
   sweep("rename", services.renameProvider != nullptr, [&](std::size_t i) {
-    return services.renameProvider->rename(document, carets[i], "benchRenamed");
+    return services.renameProvider->rename(document, carets[i], "benchRenamed",
+                                           cursiv::kNoCancel);
   });
   lsp::SignatureHelpParams signature;
   signature.textDocument.uri = lsp::Uri::parse(document.uri);
@@ -237,17 +243,20 @@ void lsp_stages(int iterations, SharedLspServices& shared,
         [&](std::size_t i) {
           signature.position = carets[i];
           return services.signatureHelpProvider->provideSignatureHelp(
-              document, signature);
+              document, signature, cursiv::kNoCancel);
         });
   once("inlayHint", services.inlayHintProvider != nullptr, [&](std::size_t) {
-    return services.inlayHintProvider->getInlayHints(document, range);
+    return services.inlayHintProvider->getInlayHints(document, range,
+                                                     cursiv::kNoCancel);
   });
   once("codeLens", services.codeLensProvider != nullptr, [&](std::size_t) {
-    return services.codeLensProvider->provideCodeLens(document);
+    return services.codeLensProvider->provideCodeLens(document,
+                                                      cursiv::kNoCancel);
   });
   once("documentLink", services.documentLinkProvider != nullptr,
        [&](std::size_t) {
-         return services.documentLinkProvider->getDocumentLinks(document);
+         return services.documentLinkProvider->getDocumentLinks(
+             document, cursiv::kNoCancel);
        });
   lsp::CodeActionParams actions;
   actions.textDocument.uri = lsp::Uri::parse(document.uri);
@@ -260,17 +269,18 @@ void lsp_stages(int iterations, SharedLspServices& shared,
     actions.context.diagnostics.push_back(std::move(converted));
   }
   once("codeAction", services.codeActionProvider != nullptr, [&](std::size_t) {
-    return services.codeActionProvider->getCodeActions(document, actions);
+    return services.codeActionProvider->getCodeActions(document, actions,
+                                                       cursiv::kNoCancel);
   });
   sweep("prepareCallHierarchy", services.callHierarchyProvider != nullptr,
         [&](std::size_t i) {
           return services.callHierarchyProvider->prepareCallHierarchy(
-              document, carets[i]);
+              document, carets[i], cursiv::kNoCancel);
         });
   sweep("prepareTypeHierarchy", services.typeHierarchyProvider != nullptr,
         [&](std::size_t i) {
           return services.typeHierarchyProvider->prepareTypeHierarchy(
-              document, carets[i]);
+              document, carets[i], cursiv::kNoCancel);
         });
 }
 

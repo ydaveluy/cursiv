@@ -9,13 +9,13 @@
 #include <string_view>
 #include <utility>
 
+#include "cursiv/Check.hpp"
 #include "cursiv/engine/parser/Explorer.hpp"
 #include "cursiv/engine/parser/Parse.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
 #include "election/generated/Election/Module.hpp"
 #include "election/generated/Election/Table.hpp"
 #include "torture/DeepIfGrammar.hpp"
@@ -39,7 +39,7 @@ bool clean(const cursiv::ParseResult& r) {
 // One case of the election table, read clean. The tree reads the document in
 // place: the caller keeps it alive.
 cursiv::ParseResult elect(std::string_view doc) {
-  cursiv::ParseResult r = parser().parse(doc);
+  cursiv::ParseResult r = parser().parse(doc, cursiv::kNoCancel);
   CHECK(clean(r));
   return r;
 }
@@ -144,12 +144,14 @@ void common_tokens_distinguish_siblings_in_their_stack_context() {
   if (!tables.predict) return;
   tables.predict = [](cursiv::engine::Machine& m) {
     const auto choice = e::kTables.predict(m);
-    if (choice.arm != cursiv::engine::kNoStack && m.src[m.tok.begin(m)] == '#') ++predicted;
+    if (choice.arm != cursiv::engine::kNoStack && m.src[m.tok.begin(m)] == '#')
+      ++predicted;
     return choice;
   };
   cursiv::Cst tree;
   predicted = 0;
-  CHECK(parse(tables, siblings, tree) && tree.diagnostics().empty());
+  CHECK(parse(tables, siblings, tree, cursiv::kNoCancel) &&
+        tree.diagnostics().empty());
   CHECK(predicted != 0);
   const auto both = elect(siblings);
   const auto* root = both.valueAs<ast::Tag>();
@@ -157,7 +159,8 @@ void common_tokens_distinguish_siblings_in_their_stack_context() {
         root->children[1]->close == "b" && root->close == "r");
   const auto one = elect("tags <r><a>#</r>");
   root = one.valueAs<ast::Tag>();
-  CHECK(root && root->children.size() == 1 && root->children[0]->close.empty() && root->close == "r");
+  CHECK(root && root->children.size() == 1 &&
+        root->children[0]->close.empty() && root->close == "r");
 }
 
 void small_ast_checks() {
@@ -215,7 +218,7 @@ void depth_probe(const Dangling& g, unsigned maxDepth) {
   for (unsigned n = 1; n <= maxDepth; ++n) {
     const std::string text =
         nested(g.opener, n, n);  // N ifs, N elses: forces a bind at every level
-    const cursiv::ParseResult r = parser().parse(text);
+    const cursiv::ParseResult r = parser().parse(text, cursiv::kNoCancel);
 
     // A fully-nested N-if/N-else document has exactly one completion (every
     // if must take its own else, since there are exactly as many of each) --
@@ -251,7 +254,7 @@ void depth_probe(const Dangling& g, unsigned maxDepth) {
 void election_stable_in_depth(const Dangling& g, unsigned maxDepth) {
   for (unsigned depth = 2; depth <= maxDepth; ++depth) {
     const std::string text = nested(g.opener, depth, 1);
-    const cursiv::ParseResult r = parser().parse(text);
+    const cursiv::ParseResult r = parser().parse(text, cursiv::kNoCancel);
     CHECK(clean(r));
     if (!clean(r)) continue;
     const Stmt* cur = g.root(r);
@@ -263,9 +266,8 @@ void election_stable_in_depth(const Dangling& g, unsigned maxDepth) {
     const unsigned want = g.nearest ? depth - 1 : 0;
     CHECK(level == want);
     if (level != want)
-      std::printf(
-          "    %s: depth=%u else bound at level %u (want %u)\n", g.label,
-          depth, level, want);
+      std::printf("    %s: depth=%u else bound at level %u (want %u)\n",
+                  g.label, depth, level, want);
   }
 }
 
@@ -298,7 +300,7 @@ void overlap() {
 
   // "a" alone: neither group shape fits -- refused, not silently accepted
   // as a partial group.
-  CHECK(!clean(parser().parse("overlap a")));
+  CHECK(!clean(parser().parse("overlap a", cursiv::kNoCancel)));
 
   // "aaaaaa" (6): two genuinely different partitions exist -- three pairs,
   // or two triples. The pair is the arm written first: three pairs.

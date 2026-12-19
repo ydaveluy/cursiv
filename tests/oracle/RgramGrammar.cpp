@@ -60,9 +60,9 @@ struct Drawer {
 
   RgramExpr cond() {
     constexpr RgramCond kinds[] = {
-        RgramCond::notTok, RgramCond::andTok,   RgramCond::line,
+        RgramCond::notTok, RgramCond::andTok,    RgramCond::line,
         RgramCond::noLine, RgramCond::lineOrTok, RgramCond::notTok,
-        RgramCond::none,   RgramCond::notNone,  RgramCond::lineOrEof};
+        RgramCond::none,   RgramCond::notNone,   RgramCond::lineOrEof};
     const char x = kToks[r.below(4)];
     return {.kind = RgramKind::cond, .tok = x, .cond = kinds[r.below(9)]};
   }
@@ -298,8 +298,8 @@ std::string text(const RgramExpr& e, bool ast) {
 RgramGrammar RgramGrammar::draw(unsigned seed) {
   constexpr auto kCount = sizeof(kFamilies) / sizeof(kFamilies[0]);
   const Family& family = kFamilies[seed % kCount];
-  RgramGrammar g{.seed = seed, .family = family.name,
-                 .features = family.features};
+  RgramGrammar g{
+      .seed = seed, .family = family.name, .features = family.features};
   Drawer d{.r = {.state = std::uint64_t{seed} * 0x2545f4914f6cdd1dull},
            .f = family.features};
   d.k = d.r.range(2, 5);
@@ -314,14 +314,14 @@ RgramGrammar RgramGrammar::draw(unsigned seed) {
 std::string RgramGrammar::header() const {
   const std::string ns = "rgram" + std::to_string(seed);
   const bool ast = features.ast;
-  std::string out =
-      "// Drawn by rgram_write from seed " + std::to_string(seed) + " (" +
-      std::string(family) +
-      ").\n"
-      "#pragma once\n"
-      "#include \"cursiv/grammar/GrammarSpec.hpp\"\n"
-      "#include \"cursiv/syntax-tree/AstNode.hpp\"\n"
-      "namespace " + ns + " {\nnamespace ast {\n";
+  std::string out = "// Drawn by rgram_write from seed " +
+                    std::to_string(seed) + " (" + std::string(family) +
+                    ").\n"
+                    "#pragma once\n"
+                    "#include \"cursiv/grammar/GrammarSpec.hpp\"\n"
+                    "#include \"cursiv/syntax-tree/AstNode.hpp\"\n"
+                    "namespace " +
+                    ns + " {\nnamespace ast {\n";
   if (ast) {
     out +=
         "struct Node : cursiv::Extends<cursiv::AstNode> { vector<Node*> "
@@ -333,8 +333,9 @@ std::string RgramGrammar::header() const {
   } else {
     out += "struct Doc : cursiv::Extends<cursiv::AstNode> {};\n";
   }
-  out += "}  // namespace ast\nstruct G : cursiv::GrammarSpec {\n"
-         "  struct WS : terminal<some(s)> {};\n";
+  out +=
+      "}  // namespace ast\nstruct G : cursiv::GrammarSpec {\n"
+      "  struct WS : terminal<some(s)> {};\n";
   for (std::size_t i = 0; i < rules.size(); ++i)
     out += "  struct R" + std::to_string(i) + ";\n";
   if (ast)
@@ -343,16 +344,17 @@ std::string RgramGrammar::header() const {
              ">(lit<\"" + x + "\">)> {};\n";
   for (std::size_t i = rules.size(); i-- > 0;) {
     const std::string body = text(rules[i], ast);
-    out += "  struct R" + std::to_string(i) + " : rule<" +
-           (ast ? "create<ast::N" + std::to_string(i) + ">(" + body + ")"
-                : body) +
-           "> {};\n";
+    out +=
+        "  struct R" + std::to_string(i) + " : rule<" +
+        (ast ? "create<ast::N" + std::to_string(i) + ">(" + body + ")" : body) +
+        "> {};\n";
   }
   if (ast) {
     out += "  using entry = R0;\n";
   } else {
-    out += "  struct Top : rule<create<ast::Doc>(ref<R0>)> {};\n"
-           "  using entry = Top;\n";
+    out +=
+        "  struct Top : rule<create<ast::Doc>(ref<R0>)> {};\n"
+        "  using entry = Top;\n";
   }
   out += "  using ignored = WS;\n};\n}  // namespace " + ns + "\n";
   return out;

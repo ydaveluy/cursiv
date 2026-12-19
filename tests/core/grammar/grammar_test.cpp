@@ -54,7 +54,8 @@
 // absorption, combinator shapes, directive shapes.
 namespace expr {
 
-static_assert(cursiv::engine::gen::dump_type_name<long double>() == "long double");
+static_assert(cursiv::engine::gen::dump_type_name<long double>() ==
+              "long double");
 
 using namespace cursiv;
 
@@ -588,14 +589,15 @@ static_assert(std::is_same_v<decltype(GrammarSpec::unordered),
 // `levels(...)` lists them, tightest-binding first. `>>` joins nothing.
 template <class A, class B>
 concept shifts = requires(A a, B b) { a >> b; };
-static_assert(
-    std::is_same_v<decltype(GrammarSpec::levels(
-                       GrammarSpec::left(GrammarSpec::lit<"*">),
-                       GrammarSpec::right(GrammarSpec::lit<"^">),
-                       GrammarSpec::nonassoc(GrammarSpec::lit<"<">))),
-                   detail::Levels<detail::LeftAssoc<detail::Lit<"*">>,
-                                  detail::RightAssoc<detail::Lit<"^">>,
-                                  detail::NonAssoc<detail::Lit<"<">>>>);
+static_assert(std::is_same_v<
+              decltype(GrammarSpec::levels(
+                  GrammarSpec::left(GrammarSpec::lit<"*">),
+                  GrammarSpec::right(GrammarSpec::lit<"^">),
+                  GrammarSpec::nonassoc(GrammarSpec::lit<"<">))),
+              detail::Levels<
+                  detail::BinaryLevel<Association::Left, detail::Lit<"*">>,
+                  detail::BinaryLevel<Association::Right, detail::Lit<"^">>,
+                  detail::BinaryLevel<Association::Non, detail::Lit<"<">>>>);
 static_assert(
     std::is_same_v<
         decltype(GrammarSpec::levels(GrammarSpec::left(GrammarSpec::lit<"+">))),
@@ -604,13 +606,15 @@ static_assert(!shifts<decltype(GrammarSpec::left(GrammarSpec::lit<"*">)),
                       decltype(GrammarSpec::left(GrammarSpec::lit<"+">))>);
 static_assert(
     std::is_same_v<decltype(GrammarSpec::nonassoc(GrammarSpec::lit<"<">)),
-                   detail::Levels<detail::NonAssoc<detail::Lit<"<">>>>);
-static_assert(
-    std::is_same_v<decltype(GrammarSpec::levels(
-                       GrammarSpec::left(GrammarSpec::lit<"*">),
-                       GrammarSpec::nonassoc(GrammarSpec::lit<"<">))),
-                   detail::Levels<detail::LeftAssoc<detail::Lit<"*">>,
-                                  detail::NonAssoc<detail::Lit<"<">>>>);
+                   detail::Levels<detail::BinaryLevel<Association::Non,
+                                                      detail::Lit<"<">>>>);
+static_assert(std::is_same_v<
+              decltype(GrammarSpec::levels(
+                  GrammarSpec::left(GrammarSpec::lit<"*">),
+                  GrammarSpec::nonassoc(GrammarSpec::lit<"<">))),
+              detail::Levels<
+                  detail::BinaryLevel<Association::Left, detail::Lit<"*">>,
+                  detail::BinaryLevel<Association::Non, detail::Lit<"<">>>>);
 
 // The trivia: a grammar's settings are participles, `ignored` and `hidden`,
 // and the tags of a `skip()` region verbs, `ignore<>` and `hide<>`.
@@ -1076,8 +1080,10 @@ static_assert(std::same_as<Wid::rule<Doc::ID>::declared, Doc::ID>);
 // A terminal stays a terminal -- a kind change is refused where it is spelled.
 static_assert(std::same_as<Wid::rule<Doc::ID>::kind, Doc::ID::kind>);
 // The body is the override's, and it is not the base's.
-static_assert(
-    std::same_as<Wid::body<Doc::ID>, decltype(GrammarSpec::cr<"a-zA-Z_$"> + GrammarSpec::many(GrammarSpec::w | GrammarSpec::lit<"$">))>);
+static_assert(std::same_as<Wid::body<Doc::ID>,
+                           decltype(GrammarSpec::cr<"a-zA-Z_$"> +
+                                    GrammarSpec::many(GrammarSpec::w |
+                                                      GrammarSpec::lit<"$">))>);
 static_assert(!std::same_as<Wid::body<Doc::ID>, Plain::body<Doc::ID>>);
 // ...and what nothing restates is still itself, in the same grammar.
 static_assert(std::same_as<Wid::rule<Doc::Word>, Doc::Word>);
@@ -1929,7 +1935,8 @@ static_assert(std::same_as<P1::entry, Base::Root>);
 
 // `str` has no `operator==` -- it is a class NTTP, and equal keys
 // are the same template argument. The class the key denotes says it.
-static_assert(std::same_as<decltype(P0::word_boundary), decltype(P1::word_boundary)>);
+static_assert(
+    std::same_as<decltype(P0::word_boundary), decltype(P1::word_boundary)>);
 
 // The second stage hands the surface on -- and hands on what it did. An entry
 // whose body still implied its creation would make the stage a matter of
@@ -1954,7 +1961,8 @@ static_assert(!std::same_as<cursiv::detail::rule_body_t<M0::entry>,
 // they come through as themselves.
 static_assert(std::same_as<M0::ignored, P0::ignored>);
 static_assert(std::same_as<M0::hidden, P0::hidden>);
-static_assert(std::same_as<decltype(M0::word_boundary), decltype(P0::word_boundary)>);
+static_assert(
+    std::same_as<decltype(M0::word_boundary), decltype(P0::word_boundary)>);
 
 static_assert(std::same_as<M1::ignored, P1::ignored>);
 static_assert(std::same_as<M1::hidden, P1::hidden>);
@@ -2016,7 +2024,7 @@ const cursiv::Parser& spelldashed() {
 }
 
 bool parses(const cursiv::Parser& engine, std::string_view text) {
-  const cursiv::ParseResult r = engine.parse(text);
+  const cursiv::ParseResult r = engine.parse(text, cursiv::kNoCancel);
   return r.accepted && !r.cst().recovered();
 }
 
@@ -2193,8 +2201,7 @@ namespace Q2 {
 struct G : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
-  static constexpr auto Pair =
-      tight(ref<ID> + lit<":"> + ref<ID>);
+  static constexpr auto Pair = tight(ref<ID> + lit<":"> + ref<ID>);
   struct Root : rule<kw<"map"> + Pair + kw<"end">> {};
   using entry = Root;
   using ignored = WS;
@@ -2275,14 +2282,14 @@ struct G : cursiv::GrammarSpec {
 };
 // A level of its own class, by class or by members; a table answers the
 // common base of the classes its levels build.
-static_assert(
-    std::is_same_v<
-        decltype(GrammarSpec::levels(
-            GrammarSpec::prefix<Neg>(GrammarSpec::lit<"-">),
-            GrammarSpec::left(GrammarSpec::lit<"*">))),
-        detail::Levels<detail::UnaryLevel<Association::Prefix, Neg, &Neg::op,
-                                          &Neg::operand, detail::Lit<"-">>,
-                       detail::LeftAssoc<detail::Lit<"*">>>>);
+static_assert(std::is_same_v<
+              decltype(GrammarSpec::levels(
+                  GrammarSpec::prefix<Neg>(GrammarSpec::lit<"-">),
+                  GrammarSpec::left(GrammarSpec::lit<"*">))),
+              detail::Levels<
+                  detail::UnaryLevel<Association::Prefix, Neg, &Neg::op,
+                                     &Neg::operand, detail::Lit<"-">>,
+                  detail::BinaryLevel<Association::Left, detail::Lit<"*">>>>);
 static_assert(
     std::is_same_v<decltype(GrammarSpec::postfix<&Fact::arg, &Fact::bang>(
                        GrammarSpec::lit<"!">)),
@@ -2337,9 +2344,11 @@ void run() {
   const auto braced = support::dump_expr<decltype(~GrammarSpec::cr<"}😀">)>();
   expect(braced, R"(\p{^\}\u{1f600}})", "literal and escape closing braces");
   expect(cursiv::engine::gen::dump_wrapped("Item: " + braced + " | 'a';", 12),
-         "Item: " + braced + "\n    | 'a';\n", "alternative after a closing brace");
-  expect(support::dump_expr<decltype(GrammarSpec::uc::L | GrammarSpec::cr<"|">)>(),
-         R"(\p{L\|})", "literal property separator");
+         "Item: " + braced + "\n    | 'a';\n",
+         "alternative after a closing brace");
+  expect(
+      support::dump_expr<decltype(GrammarSpec::uc::L | GrammarSpec::cr<"|">)>(),
+      R"(\p{L\|})", "literal property separator");
   expect(
       support::dump_expr<decltype(GrammarSpec::uc::L | GrammarSpec::uc::Nd)>(),
       "\\p{L|Nd}", "properties");
@@ -2485,8 +2494,7 @@ void run() {
   // A skip() region prints as written, inline where it stands.
   {
     const std::string g = support::dump_declared<Q2::G>();
-    expect(g.find(R"("map" tight(ID ':' ID) "end")") !=
-                   std::string::npos
+    expect(g.find(R"("map" tight(ID ':' ID) "end")") != std::string::npos
                ? "y"
                : g.c_str(),
            "y", "skip region inline");
@@ -2522,10 +2530,12 @@ void run() {
 
   using Same = std::remove_cvref_t<decltype(GrammarSpec::ref<::DumpDup>)>;
   std::string names;
-  for (const auto* ref : {&gen::kNode<gen::View<Dg>, Same>, &gen::kNode<gen::View<D2>, Same>,
-                          &gen::kNode<gen::View<Q>, Same>, &gen::kNode<gen::View<Q4::G>, Same>})
+  for (const auto* ref :
+       {&gen::kNode<gen::View<Dg>, Same>, &gen::kNode<gen::View<D2>, Same>,
+        &gen::kNode<gen::View<Q>, Same>, &gen::kNode<gen::View<Q4::G>, Same>})
     names += printer.spell(image.node(*ref)) + ' ';
-  expect(names, "DumpDup ::DumpDup ::DumpDup#2 ::DumpDup#3 ", "numbered name collisions");
+  expect(names, "DumpDup ::DumpDup ::DumpDup#2 ::DumpDup#3 ",
+         "numbered name collisions");
 
   // data header, a converter-typed terminal, a skipperless grammar head --
   // and a ConversionResult converter, whose rule returns the value.
@@ -2580,13 +2590,16 @@ void run() {
          "    | \\p{L \\xa0}\n"
          "      'y';\n",
          "wrap keeps property classes whole");
-  expect(cursiv::engine::gen::dump_wrapped("Item: /** a long doc here */ x;\n", 16),
+  expect(cursiv::engine::gen::dump_wrapped("Item: /** a long doc here */ x;\n",
+                                           16),
          "Item: /** a long\n"
          "      doc here\n"
          "      */ x;\n",
          "wrap fills a doc's prose");
-  expect(support::dump_expr<decltype(GrammarSpec::kw<"close">.doc<"Ends */ here.">())>(),
-         R"(/** Ends *\/ here. */ "close")", "a delimiter in the prose stays inside the comment");
+  expect(support::dump_expr<
+             decltype(GrammarSpec::kw<"close">.doc<"Ends */ here.">())>(),
+         R"(/** Ends *\/ here. */ "close")",
+         "a delimiter in the prose stays inside the comment");
 }
 
 }  // namespace dump
@@ -2607,7 +2620,7 @@ void expect(bool ok, const char* what) {
 // The text the tree holds over the `nth` leaf spelling `word`.
 std::string_view use_doc(const cursiv::Parser& parser, std::string_view text,
                          std::string_view word, unsigned nth = 0) {
-  const cursiv::ParseResult read = parser.parse(text);
+  const cursiv::ParseResult read = parser.parse(text, cursiv::kNoCancel);
   const cursiv::Cst& cst = read.cst();
   for (cursiv::NodeId id = 0; id < cst.size(); ++id)
     if (cst[id].subtreeSize == 1 && cst.text(id) == word && nth-- == 0)
@@ -2629,28 +2642,37 @@ void words_with_a_text_per_use(const cursiv::Parser& parser) {
   is("use twin high", "high", "High.", "an arm of a data rule");
   is("use twin low", "low", "Low.", "the other arm");
   is("use twin named", "named", "Named.", "a use that writes a member");
-  is("use twin opt high", "opt", std::string_view("May\0be.", 7), "an optional use");
+  is("use twin opt high", "opt", std::string_view("May\0be.", 7),
+     "an optional use");
   is("use twin rep rep high", "rep", "Again.", "a repeated use", 1);
   is("other opt rep high low named", "opt", "Perhaps.", "another optional use");
   is("other opt rep high low named", "rep", "Once more.", "another use");
   is("other opt rep high low named", "high", "Tall.", "a use in a sequence");
-  is("use twin HiGh", "HiGh", "High.", "a folded word keeps the data rule's meaning");
-  is("other enable high low named", "enable", "Allows this declaration.", "an exact use beside a folded terminal");
-  is("other HiGh low named", "HiGh", "Tall.", "the same spelling keeps the other rule's meaning");
+  is("use twin HiGh", "HiGh", "High.",
+     "a folded word keeps the data rule's meaning");
+  is("other enable high low named", "enable", "Allows this declaration.",
+     "an exact use beside a folded terminal");
+  is("other HiGh low named", "HiGh", "Tall.",
+     "the same spelling keeps the other rule's meaning");
   is("other opt rep high low named", "named", "Called.", "another member use");
   is("ahead rep rep a", "rep", "Ahead.", "a use a condition reads first");
-  is("ahead rep rep a", "rep", "Ahead.", "its next turn, which the condition read too", 1);
+  is("ahead rep rep a", "rep", "Ahead.",
+     "its next turn, which the condition read too", 1);
   is("state x", "state", "", "a word with one text is left to its spelling");
   const cursiv::Grammar& g = parser.getGrammar();
-  expect(g.spellingDoc("enable").empty(), "the exact spelling matches both documented meanings");
-  expect(g.spellingDoc("HiGh").empty(), "a folded spelling with two meanings has no shared text");
+  expect(g.spellingDoc("enable").empty(),
+         "the exact spelling matches both documented meanings");
+  expect(g.spellingDoc("HiGh").empty(),
+         "a folded spelling with two meanings has no shared text");
   expect(g.spellingDoc("twin").empty(),
          "a word with several texts has none of its own");
-  const cursiv::ParseResult low = parser.parse("use twin low");
+  const cursiv::ParseResult low =
+      parser.parse("use twin low", cursiv::kNoCancel);
   const auto* const word = low.valueAs<tdual::Word>();
   expect(word != nullptr && word->name == "low",
          "a data rule's value keeps its text");
-  const cursiv::ParseResult named = parser.parse("use twin named");
+  const cursiv::ParseResult named =
+      parser.parse("use twin named", cursiv::kNoCancel);
   const auto* const member = named.valueAs<tdual::Word>();
   expect(member != nullptr && member->name == "named",
          "a write keeps its value");
@@ -2668,92 +2690,115 @@ void documented_words(const cursiv::Parser& parser) {
   expect(g.spellingFolds("ENABLE") && g.spellingDoc("EnAbLe") == "Turns it on.",
          "a folded alternative keeps its own documentation");
   expect(!g.spellingFolds("off") && g.spellingDoc("off") == "Turns it off." &&
-         g.spellingDoc("OFF").empty(), "a case-sensitive alternative answers only its spelling");
-  expect(g.spellingDoc("signal").empty(), "several texts for the same alternative stay ambiguous");
-  const auto mixed = parser.parse("ENABLE x");
+             g.spellingDoc("OFF").empty(),
+         "a case-sensitive alternative answers only its spelling");
+  expect(g.spellingDoc("signal").empty(),
+         "several texts for the same alternative stay ambiguous");
+  const auto mixed = parser.parse("ENABLE x", cursiv::kNoCancel);
   const auto* const word = mixed.valueAs<tdual::Word>();
-  expect(mixed.accepted && mixed.diagnostics.empty() && word && word->mode == tdual::Mode::enable,
+  expect(mixed.accepted && mixed.diagnostics.empty() && word &&
+             word->mode == tdual::Mode::enable,
          "a named terminal converts its folded alternative to an enumerator");
-  const auto exact = parser.parse("off x");
+  const auto exact = parser.parse("off x", cursiv::kNoCancel);
   const auto* const off = exact.valueAs<tdual::Word>();
   expect(off && off->mode == tdual::Mode::off && exact.diagnostics.empty(),
          "the exact alternative converts with its declared case");
-  for (const auto& [text, mode] : {std::pair{"mode SIGNAL x", tdual::Mode::signal},
-                                   std::pair{"mode Slow x", tdual::Mode::slow},
-                                   std::pair{"pace SIGNAL x", tdual::Mode::signal},
-                                   std::pair{"gate SLOW x", tdual::Mode::slow},
-                                   std::pair{"gate off x", tdual::Mode::off},
-                                   std::pair{"loop SLOW x", tdual::Mode::slow},
-                                   std::pair{"cross SLOW x", tdual::Mode::slow},
-                                   std::pair{"bounce SIGNAL x", tdual::Mode::signal},
-                                   std::pair{"bounce sLOW x", tdual::Mode::slow},
-                                   std::pair{"split [SLOW]", tdual::Mode::slow},
-                                   std::pair{"split [OFF]", tdual::Mode::off},
-                                   std::pair{"split [SIGNAL]", tdual::Mode::signal},
-                                   std::pair{"split [ENABLE]", tdual::Mode::enable},
-                                   std::pair{"mixed SLOW x", tdual::Mode::slow},
-                                   std::pair{"marked SLOW x", tdual::Mode::slow},
-                                   std::pair{"version [V1]", tdual::Mode::v1},
-                                   std::pair{"version [t C1]", tdual::Mode::c1},
-                                   std::pair{"version [y B1]", tdual::Mode::b1},
-                                   std::pair{"version [e K1E1]", tdual::Mode::k1e1},
-                                   std::pair{"version [Q1Z]", tdual::Mode::q1z},
-                                   std::pair{"version [a V東]", tdual::Mode::v東},
-                                   std::pair{"version [a vÉ]", tdual::Mode::vÉ},
-                                   std::pair{"version [w D1]", tdual::Mode::d1},
-                                   std::pair{"version [x F1]", tdual::Mode::f1},
-                                   std::pair{"version [u G1]", tdual::Mode::g1}}) {
-    const auto read = parser.parse(text);
+  for (const auto& [text, mode] :
+       {std::pair{"mode SIGNAL x", tdual::Mode::signal},
+        std::pair{"mode Slow x", tdual::Mode::slow},
+        std::pair{"pace SIGNAL x", tdual::Mode::signal},
+        std::pair{"gate SLOW x", tdual::Mode::slow},
+        std::pair{"gate off x", tdual::Mode::off},
+        std::pair{"loop SLOW x", tdual::Mode::slow},
+        std::pair{"cross SLOW x", tdual::Mode::slow},
+        std::pair{"bounce SIGNAL x", tdual::Mode::signal},
+        std::pair{"bounce sLOW x", tdual::Mode::slow},
+        std::pair{"split [SLOW]", tdual::Mode::slow},
+        std::pair{"split [OFF]", tdual::Mode::off},
+        std::pair{"split [SIGNAL]", tdual::Mode::signal},
+        std::pair{"split [ENABLE]", tdual::Mode::enable},
+        std::pair{"mixed SLOW x", tdual::Mode::slow},
+        std::pair{"marked SLOW x", tdual::Mode::slow},
+        std::pair{"version [V1]", tdual::Mode::v1},
+        std::pair{"version [t C1]", tdual::Mode::c1},
+        std::pair{"version [y B1]", tdual::Mode::b1},
+        std::pair{"version [e K1E1]", tdual::Mode::k1e1},
+        std::pair{"version [Q1Z]", tdual::Mode::q1z},
+        std::pair{"version [a V東]", tdual::Mode::v東},
+        std::pair{"version [a vÉ]", tdual::Mode::vÉ},
+        std::pair{"version [w D1]", tdual::Mode::d1},
+        std::pair{"version [x F1]", tdual::Mode::f1},
+        std::pair{"version [u G1]", tdual::Mode::g1}}) {
+    const auto read = parser.parse(text, cursiv::kNoCancel);
     const auto* const moded = read.valueAs<tdual::Word>();
     expect(read.diagnostics.empty() && moded && moded->mode == mode,
-           "folded literals name an enumerator in any case, however many a path reads");
+           "folded literals name an enumerator in any case, however many a "
+           "path reads");
   }
   for (const auto* const text :
-       {"SLOW x", "bounce SLOW x", "split [UNSET]", "mixed oFF x", "version [y BX]",
-        "version [a VÉ]"}) {
-    const auto mismatch = parser.parse(text);
+       {"SLOW x", "bounce SLOW x", "split [UNSET]", "mixed oFF x",
+        "version [y BX]", "version [a VÉ]"}) {
+    const auto mismatch = parser.parse(text, cursiv::kNoCancel);
     expect(mismatch.accepted && !mismatch.diagnostics.empty(),
-           "a token read but by folded literals names an enumerator in its own case");
+           "a token read but by folded literals names an enumerator in its own "
+           "case");
   }
-  const auto named = parser.parse("version [o N1]");
+  const auto named = parser.parse("version [o N1]", cursiv::kNoCancel);
   const auto* const kept = named.valueAs<tdual::Word>();
   expect(named.diagnostics.empty() && kept && kept->name == "N1",
          "a token no enum reads keeps the case it is written in");
-  expect(g.spellingDoc(std::string_view("a\0b", 3)) == std::string_view("binary\0literal", 14),
+  expect(g.spellingDoc(std::string_view("a\0b", 3)) ==
+             std::string_view("binary\0literal", 14),
          "a spelling and its documentation keep embedded NULs");
-  expect(cursiv::engine::gen::textmate_keyword_match({{"東京"}, {"β"}, {"+"}}, {.scalars = "a-z$"}) ==
-             R"((?<![$a-z])(東京|β))", "TextMate includes keywords written with Unicode letters");
-  expect(cursiv::engine::gen::textmate_keyword_match({{"if", true}}, {.scalars = R"(&\[\])"}) ==
-             R"((?<![\&\[\]])([iI][fF]))", "TextMate escapes metacharacters in word boundaries");
-  expect(cursiv::engine::gen::textmate_keyword_match({{"end"}, {"end!"}}, {.scalars = "a-z"}) ==
-             R"((?<![a-z])(end!|end(?![a-z])))", "only a word ending in the word class checks its right boundary");
-  expect(cursiv::engine::gen::textmate_keyword_match({{"ss", true}, {"Σ", true}}, {}) ==
-             "([sS][sS]|[Σσς])", "TextMate captures a folded word using the lexer's scalar cases");
-  expect(cursiv::engine::gen::textmate_keyword_match({{"K", true}, {"k!"}}, {}).starts_with("(k!|"),
+  expect(cursiv::engine::gen::textmate_keyword_match({{"東京"}, {"β"}, {"+"}},
+                                                     {.scalars = "a-z$"}) ==
+             R"((?<![$a-z])(東京|β))",
+         "TextMate includes keywords written with Unicode letters");
+  expect(cursiv::engine::gen::textmate_keyword_match({{"if", true}},
+                                                     {.scalars = R"(&\[\])"}) ==
+             R"((?<![\&\[\]])([iI][fF]))",
+         "TextMate escapes metacharacters in word boundaries");
+  expect(cursiv::engine::gen::textmate_keyword_match({{"end"}, {"end!"}},
+                                                     {.scalars = "a-z"}) ==
+             R"((?<![a-z])(end!|end(?![a-z])))",
+         "only a word ending in the word class checks its right boundary");
+  expect(cursiv::engine::gen::textmate_keyword_match(
+             {{"ss", true}, {"Σ", true}}, {}) == "([sS][sS]|[Σσς])",
+         "TextMate captures a folded word using the lexer's scalar cases");
+  expect(cursiv::engine::gen::textmate_keyword_match({{"K", true}, {"k!"}}, {})
+             .starts_with("(k!|"),
          "TextMate matches k! before the folded Kelvin sign");
-  expect(cursiv::engine::gen::with_keyword_match(
-             R"({"repositor\u0079":{"keywords":{"\u006datch":"old","name":"keep"}}})", "new") ==
-             R"({"repositor\u0079":{"keywords":{"\u006datch":"new","name":"keep"}}})",
-         "TextMate updates an escaped path and preserves neighbouring settings");
+  expect(
+      cursiv::engine::gen::with_keyword_match(
+          R"({"repositor\u0079":{"keywords":{"\u006datch":"old","name":"keep"}}})",
+          "new") ==
+          R"({"repositor\u0079":{"keywords":{"\u006datch":"new","name":"keep"}}})",
+      "TextMate updates an escaped path and preserves neighbouring settings");
   for (const std::string_view broken :
-       {R"({"repository":{"keywords":{"match":"old"}} "name":"x"})", R"({"repository":{"keywords":{"match":"old",}}})",
-        R"({"repository":{"keywords":{"match":"old"}}} x)", R"({"repository":{"keywords":{"match" "old"}}})",
+       {R"({"repository":{"keywords":{"match":"old"}} "name":"x"})",
+        R"({"repository":{"keywords":{"match":"old",}}})",
+        R"({"repository":{"keywords":{"match":"old"}}} x)",
+        R"({"repository":{"keywords":{"match" "old"}}})",
         R"({"repository":{"keywords":{"match":"old","n":tru}}})",
-        "{\"name\":\"caf\xE9\",\"repository\":{\"keywords\":{\"match\":\"old\"}}}"})
-    expect(!cursiv::engine::gen::with_keyword_match(broken, "new"), "TextMate refuses text that is not JSON");
-  expect(cursiv::engine::gen::with_keyword_match(
-             R"( {"a":[1,-2.5e3,true,null,{}],"repository":{"keywords":{"match":"o\"ld"}}} )", "new") ==
-             R"( {"a":[1,-2.5e3,true,null,{}],"repository":{"keywords":{"match":"new"}}} )",
-         "TextMate reads every kind of JSON value");
-  expect(parser.parse("EVENTS x").accepted, "the folded word parses");
+        "{\"name\":\"caf\xE9\",\"repository\":{\"keywords\":{\"match\":\"old\"}"
+        "}}"})
+    expect(!cursiv::engine::gen::with_keyword_match(broken, "new"),
+           "TextMate refuses text that is not JSON");
+  expect(
+      cursiv::engine::gen::with_keyword_match(
+          R"( {"a":[1,-2.5e3,true,null,{}],"repository":{"keywords":{"match":"o\"ld"}}} )",
+          "new") ==
+          R"( {"a":[1,-2.5e3,true,null,{}],"repository":{"keywords":{"match":"new"}}} )",
+      "TextMate reads every kind of JSON value");
+  expect(parser.parse("EVENTS x", cursiv::kNoCancel).accepted,
+         "the folded word parses");
   const char bytes[] = {'E', 'V', 'E', 'N', 'T', 'S', ' ', 'x', '!'};
   const std::string_view view(bytes, 8);
-  const cursiv::ParseResult bounded = parser.parse(view);
+  const cursiv::ParseResult bounded = parser.parse(view, cursiv::kNoCancel);
   expect(bounded.accepted && !bounded.cst().recovered(),
          "a view needs no terminator");
-  expect(bounded.cst().text().data() == bytes,
-         "the view's bytes are borrowed");
-  expect(parser.parse({}).cst().text().empty(),
+  expect(bounded.cst().text().data() == bytes, "the view's bytes are borrowed");
+  expect(parser.parse({}, cursiv::kNoCancel).cst().text().empty(),
          "an empty view needs no backing byte");
 }
 
@@ -2763,7 +2808,7 @@ void literal_leaves(const cursiv::Parser& parser) {
   // Whether the first leaf spelling `word` is a literal; empty for none.
   const auto literal = [&](std::string_view text,
                            std::string_view word) -> std::optional<bool> {
-    const cursiv::ParseResult read = parser.parse(text);
+    const cursiv::ParseResult read = parser.parse(text, cursiv::kNoCancel);
     const cursiv::Cst& cst = read.cst();
     for (cursiv::NodeId id = 0; id < cst.size(); ++id)
       if (cst[id].subtreeSize == 1 && cst.text(id) == word)
@@ -2780,9 +2825,10 @@ void literal_leaves(const cursiv::Parser& parser) {
   expect(literal("twin state!", "state") == false,
          "a name spelled like a keyword");
   expect(literal("# note\nstate a", "# note") == false, "a comment");
-  const cursiv::ParseResult read = parser.parse("twin a!");
+  const cursiv::ParseResult read = parser.parse("twin a!", cursiv::kNoCancel);
   expect(
-      !parser.getGrammar().recordIsLiteral(read.cst()[read.cst().entryRoot()]), "a record with children");
+      !parser.getGrammar().recordIsLiteral(read.cst()[read.cst().entryRoot()]),
+      "a record with children");
 }
 
 struct FoldedChoices : cursiv::GrammarSpec {
@@ -2792,7 +2838,8 @@ struct FoldedChoices : cursiv::GrammarSpec {
   struct Punct : terminal<ikw<"word"> | lit<"!">> {};
   struct Plain : terminal<lit<"!"> | lit<"?">> {};
   struct Cycled : terminal<ikw<"loop"> | ref<Cycled>> {};
-  struct Root : rule<ref<One> | ref<Either> | ref<Mixed> | ref<Punct> | ref<Plain> | ref<Cycled>> {};
+  struct Root : rule<ref<One> | ref<Either> | ref<Mixed> | ref<Punct> |
+                     ref<Plain> | ref<Cycled>> {};
   using entry = Root;
 };
 
@@ -2808,23 +2855,31 @@ void terminal_fold_marks() {
     for (const gen::Terminal& t : cfg.terminals) {
       if (t.name != name) continue;
       for (auto e = t.entry; e != gen::kNone; e = cfg.entries[e].before)
-        if (const RowDesc& row = *cfg.rows[cfg.entries[e].action]; row.kind == WriteKind::fold)
+        if (const RowDesc& row = *cfg.rows[cfg.entries[e].action];
+            row.kind == WriteKind::fold)
           return row.fold;
     }
     return std::uint16_t{0};
   };
   for (const auto* const name : {"Classed", "Anything", "DTok", "FTok", "GTok"})
-    expect(fold(cfg, name) >= 2, "an enum reads its token's folded words, however it is reached");
+    expect(fold(cfg, name) >= 2,
+           "an enum reads its token's folded words, however it is reached");
   expect(fold(cfg, "Named") == 0, "no enum reads its token's folded words");
 
   auto choicesImage = gen::grammar_image<gen::View<FoldedChoices>>();
-  const gen::Cfg choices = gen::lower(choicesImage, gen::kLowerDesc<FoldedChoices>);
+  const gen::Cfg choices =
+      gen::lower(choicesImage, gen::kLowerDesc<FoldedChoices>);
   expect(fold(choices, "One") == 1, "an isolated folded word folds whole");
-  expect(fold(choices, "Either") == 1, "an exhaustive folded choice folds whole");
-  expect(fold(choices, "Mixed") == 0, "an exact cased alternative prevents whole folding");
-  expect(fold(choices, "Punct") == 1, "an uncased exact alternative preserves whole folding");
-  expect(fold(choices, "Plain") == 0, "exact uncased alternatives alone do not fold");
-  expect(fold(choices, "Cycled") == 1, "folded literals reached through a cycle fold whole");
+  expect(fold(choices, "Either") == 1,
+         "an exhaustive folded choice folds whole");
+  expect(fold(choices, "Mixed") == 0,
+         "an exact cased alternative prevents whole folding");
+  expect(fold(choices, "Punct") == 1,
+         "an uncased exact alternative preserves whole folding");
+  expect(fold(choices, "Plain") == 0,
+         "exact uncased alternatives alone do not fold");
+  expect(fold(choices, "Cycled") == 1,
+         "folded literals reached through a cycle fold whole");
 }
 
 }  // namespace
@@ -2851,12 +2906,10 @@ void check(const cursiv::Parser& parser) {
     CHECK(doc.size() == 8192);
     CHECK(doc.substr(0, 8) == "01234567");
   }
-  CHECK(parser.parse("k0 k4 k8").accepted);
+  CHECK(parser.parse("k0 k4 k8", cursiv::kNoCancel).accepted);
 }
 
-void run() {
-  check(*tdocs::generated::G::createParser());
-}
+void run() { check(*tdocs::generated::G::createParser()); }
 
 }  // namespace wide_docs
 
@@ -2885,14 +2938,14 @@ const cursiv::Parser& sentfree() {
 }
 
 [[nodiscard]] bool parses(const cursiv::Parser& engine, std::string_view text) {
-  const cursiv::ParseResult r = engine.parse(text);
+  const cursiv::ParseResult r = engine.parse(text, cursiv::kNoCancel);
   return r.accepted && !r.cst().recovered();
 }
 
 // The text of the first leaf, which is the token every check below is about.
 [[nodiscard]] std::string first_leaf(const cursiv::Parser& engine,
                                      std::string_view text) {
-  const cursiv::ParseResult r = engine.parse(text);
+  const cursiv::ParseResult r = engine.parse(text, cursiv::kNoCancel);
   if (!r.accepted) return "<refused>";
   const cursiv::Cst& cst = r.cst();
   for (cursiv::NodeId i = 0; i < cst.size(); ++i)
@@ -3099,9 +3152,9 @@ void a_union_reads_each_side_as_alone() {
 
 // `'\'` escapes its closing quote and stays open; `'\\'` closes.
 void a_wide_string_body_excludes_the_backslash(const Parser& parser) {
-  const ParseResult open = parser.parse("'\\'");
+  const ParseResult open = parser.parse("'\\'", cursiv::kNoCancel);
   CHECK(!(open.accepted && open.diagnostics.empty()));
-  const ParseResult closed = parser.parse("'\\\\'");
+  const ParseResult closed = parser.parse("'\\\\'", cursiv::kNoCancel);
   CHECK(closed.accepted && closed.diagnostics.empty());
 }
 
@@ -3132,7 +3185,8 @@ void a_dialect_reads_what_its_base_reads() {
   const auto base = tderive::generated::Base::createParser();
   const auto dialect = tderive::generated::Dialect::createParser();
   for (const cursiv::Parser* p : {base.get(), dialect.get()}) {
-    const cursiv::ParseResult r = p->parse("a = 1\nb = 22\n");
+    const cursiv::ParseResult r =
+        p->parse("a = 1\nb = 22\n", cursiv::kNoCancel);
     const tderive::ast::Doc* doc = doc_of(r);
     CHECK(doc != nullptr && doc->items.size() == 2);
     CHECK(doc != nullptr && doc->items[1]->name == "b" &&
@@ -3143,9 +3197,9 @@ void a_dialect_reads_what_its_base_reads() {
 void only_the_dialect_reads_its_own_spellings() {
   constexpr std::string_view text = "a = 0x1f # hex\nb = 2\n";
   const auto base = tderive::generated::Base::createParser();
-  CHECK(doc_of(base->parse(text)) == nullptr);
+  CHECK(doc_of(base->parse(text, cursiv::kNoCancel)) == nullptr);
   const auto dialect = tderive::generated::Dialect::createParser();
-  const cursiv::ParseResult r = dialect->parse(text);
+  const cursiv::ParseResult r = dialect->parse(text, cursiv::kNoCancel);
   const tderive::ast::Doc* doc = doc_of(r);
   CHECK(doc != nullptr && doc->items.size() == 2);
   CHECK(doc != nullptr && doc->items[0]->value == 31);
@@ -3156,9 +3210,9 @@ void only_the_dialect_reads_its_own_spellings() {
 void a_dialect_adds_an_alternative_to_a_node_rule() {
   constexpr std::string_view text = "*a = 1\nb = 22\n";
   const auto base = tderive::generated::Base::createParser();
-  CHECK(doc_of(base->parse(text)) == nullptr);
+  CHECK(doc_of(base->parse(text, cursiv::kNoCancel)) == nullptr);
   const auto dialect = tderive::generated::RuleDialect::createParser();
-  const cursiv::ParseResult r = dialect->parse(text);
+  const cursiv::ParseResult r = dialect->parse(text, cursiv::kNoCancel);
   const tderive::ast::Doc* doc = doc_of(r);
   CHECK(doc != nullptr && doc->items.size() == 2);
   CHECK(doc != nullptr &&
@@ -3175,7 +3229,7 @@ void a_refusal_asks_the_dialects_terminal() {
   const auto base = tderive::generated::Base::createParser();
   const auto dialect = tderive::generated::Dialect::createParser();
   const auto reads = [](const cursiv::Parser& p, std::string_view text) {
-    return doc_of(p.parse(text)) != nullptr;
+    return doc_of(p.parse(text, cursiv::kNoCancel)) != nullptr;
   };
   CHECK(!reads(*base, "let = 1\n") && reads(*base, "var = 1\n"));
   CHECK(reads(*dialect, "let = 1\n") && !reads(*dialect, "var = 1\n"));
@@ -3188,7 +3242,7 @@ void a_refusal_asks_the_dialects_terminal() {
 void a_literal_guard_asks_the_dialects_terminal() {
   const auto clean = [](const cursiv::Parser& p, std::string_view text) {
     const std::string source = "guard:" + std::string(text);
-    const cursiv::ParseResult r = p.parse(source);
+    const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
     return r.accepted && r.diagnostics.empty();
   };
   const auto base = tderive::generated::Base::createParser();
@@ -3202,7 +3256,7 @@ void a_literal_guard_asks_the_dialects_terminal() {
 // dialect restated.
 void a_joined_part_runs_the_dialects_converter() {
   const auto paths = [](const cursiv::Parser& p, std::string_view text) {
-    const cursiv::ParseResult r = p.parse(text);
+    const cursiv::ParseResult r = p.parse(text, cursiv::kNoCancel);
     const auto* doc = static_cast<const ttext::ast::Doc*>(r.value);
     return r.accepted && r.diagnostics.empty() && doc != nullptr &&
                    doc->paths.size() == 1
@@ -3220,7 +3274,7 @@ void a_joined_part_runs_the_dialects_converter() {
 // any case, beyond ASCII too, and the punctuation as it is.
 void a_dialect_inherits_case_insensitivity() {
   const auto reads = [](const cursiv::Parser& p, std::string_view text) {
-    const cursiv::ParseResult r = p.parse(text);
+    const cursiv::ParseResult r = p.parse(text, cursiv::kNoCancel);
     return r.accepted && r.diagnostics.empty();
   };
   const std::unique_ptr<cursiv::Parser> parser =

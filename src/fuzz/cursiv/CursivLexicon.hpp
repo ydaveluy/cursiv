@@ -155,7 +155,8 @@ struct veto_of<cursiv::detail::Lit<S, CI, Gd, K>> {
       bytes.set(first);
       if constexpr (CI) {
         if (first < 0x80)
-          cursiv::detail::for_each_other_case(first, [&](char32_t cp) { bytes.set(cp); });
+          cursiv::detail::for_each_other_case(
+              first, [&](char32_t cp) { bytes.set(cp); });
         else
           for (unsigned b = 0xc2; b <= 0xf4; ++b) bytes.set(b);
       }
@@ -553,8 +554,10 @@ struct close_line<C, cursiv::detail::Repeat<0, 1, E>> {
   }
 };
 
-inline bool all_bytes(std::string_view word, const cursiv::detail::CharSet& bytes) {
-  return std::ranges::all_of(word, [&](unsigned char c) { return bytes.test(c); });
+inline bool all_bytes(std::string_view word,
+                      const cursiv::detail::CharSet& bytes) {
+  return std::ranges::all_of(word,
+                             [&](unsigned char c) { return bytes.test(c); });
 }
 
 // Veto a byte when it would extend this word to a longer match.
@@ -654,7 +657,9 @@ struct lex_trivia<C, TypeList<Rs...>> {
     std::vector<Trivia> out;
     if constexpr (sizeof...(Rs) != 0)
       for (const bool line : {false, true})
-        (add<typename cursiv::detail::Normalize<C>::template body<Rs>>(out, line), ...);
+        (add<typename cursiv::detail::Normalize<C>::template body<Rs>>(out,
+                                                                       line),
+         ...);
     return out;
   }
   template <class B>
@@ -665,10 +670,13 @@ struct lex_trivia<C, TypeList<Rs...>> {
       constexpr auto breaks = kClassAscii<0, false, R"(\r\n)">;
       cx.veto.forbid(~breaks);
     }
-    Trivia t{{}, Spell<C, B, kSpellDepth>::reach().last,
-             run_bytes<std::remove_cvref_t<B>>, {}};
+    Trivia t{{},
+             Spell<C, B, kSpellDepth>::reach().last,
+             run_bytes<std::remove_cvref_t<B>>,
+             {}};
     if (Spell<C, B, kSpellDepth>::run(t.word, SpellStyle::shortest, cx) &&
-        !t.word.empty() && (!line || t.word == "\n" || t.word == "\r" || t.word == "\r\n")) {
+        !t.word.empty() &&
+        (!line || t.word == "\n" || t.word == "\r" || t.word == "\r\n")) {
       t.after = cx.boundary();
       out.push_back(std::move(t));
     }
@@ -707,11 +715,11 @@ struct CursivLexicon final : GrammarLexicon {
   // The literal column comes off the erased model: a spelling the grammar owns
   // is the same whichever path asks for it.
   explicit CursivLexicon(const GrammarModel& g)
-      : _trivia(lex_trivia<
-                C, typename cursiv::detail::tl_cat<
-                       typename cursiv::detail::Normalize<C>::ignored,
-                       typename cursiv::detail::Normalize<C>::hidden>::type>::
-                    of()) {
+      : _trivia(
+            lex_trivia<C, typename cursiv::detail::tl_cat<
+                              typename cursiv::detail::Normalize<C>::ignored,
+                              typename cursiv::detail::Normalize<C>::hidden>::
+                              type>::of()) {
     using Rows = lex_rows<C, typename model::positions_for<C>::type>;
     if constexpr (!std::is_void_v<typename C::indent_newline>) {
       _lines.resize(g.positionCount());
@@ -752,22 +760,27 @@ struct CursivLexicon final : GrammarLexicon {
     if (!Rows::kSpell[e](out, st, src, after)) return {};
     // An explicit literal terminal may own that spelling in its context.
     if (Rows::kMayCollide[e] &&
-        std::binary_search(_reserved.begin(), _reserved.end(), folded(out))) return {};
+        std::binary_search(_reserved.begin(), _reserved.end(), folded(out)))
+      return {};
     return out;
   }
   [[nodiscard]] LineRole lineRole(ElementId e) const override {
     return e < _lines.size() ? _lines[e] : LineRole::none;
   }
 
-  [[nodiscard]] std::string_view separator(ElementId scope, ElementId before, ElementId after,
-                                           std::string_view previous, char next) const override {
+  [[nodiscard]] std::string_view separator(ElementId scope, ElementId before,
+                                           ElementId after,
+                                           std::string_view previous,
+                                           char next) const override {
     const auto eol = [](char c) { return c == '\r' || c == '\n'; };
     if (_usesLayout && eol(previous.back()) && !eol(next)) return {};
     const auto reads = [this](ElementId e, std::string_view word) {
       return e < _reads.size() &&
-             std::ranges::any_of(word, [&](char c) {
-               return _reads[e].test(static_cast<unsigned char>(c));
-             });
+             std::ranges::any_of(
+                 word,
+                 [&](char c) {
+                   return _reads[e].test(static_cast<unsigned char>(c));
+                 });
     };
     const auto runsOn = [this, after](const Trivia& t) {
       if (after >= _first.size()) return false;

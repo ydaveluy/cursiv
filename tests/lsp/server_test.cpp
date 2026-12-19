@@ -33,6 +33,7 @@
 
 #include "cursiv/Check.hpp"
 #include "cursiv/actions/CodeActionProvider.hpp"
+#include "cursiv/actions/CodeLensProvider.hpp"
 #include "cursiv/completion/CompletionContext.hpp"
 #include "cursiv/completion/CompletionProvider.hpp"
 #include "cursiv/completion/CompletionProviderOptions.hpp"
@@ -56,13 +57,11 @@
 #include "cursiv/semantic/SemanticTokenProvider.hpp"
 #include "cursiv/services/AbstractExecuteCommandHandler.hpp"
 #include "cursiv/services/CoreServices.hpp"
-#include "cursiv/validation/Diagnostic.hpp"
 #include "cursiv/services/ExecuteCommandHandler.hpp"
 #include "cursiv/services/LspServices.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
 #include "cursiv/syntax-tree/AstReflection.hpp"
-#include "cursiv/syntax-tree/DefaultAstReflection.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/text/LspPosition.hpp"
 #include "cursiv/text/Position.hpp"
@@ -71,6 +70,7 @@
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/utils/UriUtils.hpp"
+#include "cursiv/validation/Diagnostic.hpp"
 #include "cursiv/validation/ValidationAcceptor.hpp"
 #include "cursiv/validation/ValidationCategory.hpp"
 #include "cursiv/validation/ValidationRegistry.hpp"
@@ -197,8 +197,9 @@ struct RecordingClient final : cursiv::LanguageClient {
   void showMessage(lsp::ShowMessageParams params) override {
     shown.push_back(std::move(params));
   }
-  void configuration(lsp::ConfigurationParams,
-                     std::function<void(std::vector<lsp::LSPAny>)> then) override {
+  void configuration(
+      lsp::ConfigurationParams,
+      std::function<void(std::vector<lsp::LSPAny>)> then) override {
     configurationAnswer = std::move(then);
   }
 };
@@ -593,20 +594,23 @@ void the_completion_context_reaches_the_hooks() {
   world.open("");
   lsp::CompletionParams query;
   query.textDocument.uri = lsp::Uri::parse(std::string(kUri));
-  CHECK(support::offers(world.server().completion(query), "entity"));
+  CHECK(support::offers(world.server().completion(query, cursiv::kNoCancel),
+                        "entity"));
 
   lsp::CompletionContext invoked;
   invoked.triggerKind =
       lsp::CompletionTriggerKindEnum(lsp::CompletionTriggerKind::Invoked);
   query.context = invoked;
-  CHECK(support::offers(world.server().completion(query), "entity"));
+  CHECK(support::offers(world.server().completion(query, cursiv::kNoCancel),
+                        "entity"));
 
   lsp::CompletionContext typed;
   typed.triggerKind = lsp::CompletionTriggerKindEnum(
       lsp::CompletionTriggerKind::TriggerCharacter);
   typed.triggerCharacter = std::string(".");
   query.context = std::move(typed);
-  CHECK(!support::offers(world.server().completion(query), "entity"));
+  CHECK(!support::offers(world.server().completion(query, cursiv::kNoCancel),
+                         "entity"));
 }
 
 // Names each candidate by the document that declares it.
@@ -638,7 +642,8 @@ void each_declaration_of_a_name_reaches_the_item_hook() {
   query.textDocument.uri = lsp::Uri::parse(std::string(kUri));
   query.position = {.line = 1, .character = 17};
   std::vector<std::string> details;
-  for (const lsp::CompletionItem& item : world.server().completion(query).items)
+  for (const lsp::CompletionItem& item :
+       world.server().completion(query, cursiv::kNoCancel).items)
     if (item.label == "Same" && item.detail.has_value())
       details.push_back(*item.detail);
   std::ranges::sort(details);
@@ -665,7 +670,8 @@ void completion_edits_follow_insert_replace_support() {
     lsp::CompletionParams query;
     query.textDocument.uri = lsp::Uri::parse(kUri);
     query.position = {1, 17};
-    const lsp::CompletionList list = world.server().completion(query);
+    const lsp::CompletionList list =
+        world.server().completion(query, cursiv::kNoCancel);
     const auto at = std::ranges::find(list.items, std::string("Missing"),
                                       &lsp::CompletionItem::label);
     CHECK(at != list.items.end() && at->textEdit.has_value());
@@ -721,7 +727,8 @@ void hover_and_completion_follow_their_own_format_preferences() {
     lsp::CompletionParams query;
     query.textDocument.uri = lsp::Uri::parse(kUri);
     query.position = {0, 0};
-    const lsp::CompletionList list = world.server().completion(query);
+    const lsp::CompletionList list =
+        world.server().completion(query, cursiv::kNoCancel);
     std::size_t documented = 0;
     for (const lsp::CompletionItem& item : list.items) {
       if (!item.documentation.has_value()) continue;
@@ -736,7 +743,8 @@ void hover_and_completion_follow_their_own_format_preferences() {
     lsp::HoverParams hoverQuery;
     hoverQuery.textDocument.uri = lsp::Uri::parse(kUri);
     hoverQuery.position = {0, 1};
-    const std::optional<lsp::Hover> hover = world.server().hover(hoverQuery);
+    const std::optional<lsp::Hover> hover =
+        world.server().hover(hoverQuery, cursiv::kNoCancel);
     CHECK(hover.has_value());
     if (!hover.has_value()) continue;
     const auto* content = std::get_if<lsp::MarkupContent>(&hover->contents);
@@ -776,15 +784,15 @@ void virtual_content_waits_for_the_workspace_scan(bool withFolders) {
   std::latch started(1);
   auto answer = std::async(std::launch::async, [&]() {
     started.count_down();
-    return world.server().textDocumentContent(params);
+    return world.server().textDocumentContent(params, cursiv::kNoCancel);
   });
   started.wait();
   CHECK(answer.wait_for(std::chrono::milliseconds(30)) ==
         std::future_status::timeout);
   world.shared.workspaceLock->write([&](const cursiv::CancellationToken&) {
     world.shared.documents->addDocument(
-        world.shared.documentFactory->fromString("datatype Library",
-                                                 params.uri.toString()));
+        world.shared.documentFactory->fromString(
+            "datatype Library", params.uri.toString(), cursiv::kNoCancel));
   });
   loaded.set_value();
   CHECK(answer.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
@@ -802,8 +810,7 @@ void a_closed_virtual_document_stays() {
    protected:
     void loadAdditionalDocuments(
         std::span<const cursiv::WorkspaceFolder>,
-        cursiv::FunctionRef<void(std::string_view, std::string)> add)
-        override {
+        cursiv::FunctionRef<void(std::string_view, std::string)> add) override {
       add("builtin:/library.ws", "datatype Library\n");
     }
   };
@@ -828,7 +835,8 @@ void a_closed_virtual_document_stays() {
   CHECK(links.size() == 1 && links.front().targetUri.toString() == kLibrary);
   lsp::TextDocumentContentParams content;
   content.uri = lsp::Uri::parse(std::string(kLibrary));
-  const auto text = world.server().textDocumentContent(content);
+  const auto text =
+      world.server().textDocumentContent(content, cursiv::kNoCancel);
   CHECK(text.has_value() && text->text == "datatype Library\n");
 }
 
@@ -899,13 +907,13 @@ void the_save_notifications_reach_the_handler() {
   CHECK(handler.willSaved.size() == 1 &&
         handler.willSaved.front() == lsp::TextDocumentSaveReason::Manual);
   const std::vector<lsp::TextEdit> edits =
-      world.server().willSaveWaitUntil(will);
+      world.server().willSaveWaitUntil(will, cursiv::kNoCancel);
   CHECK(edits.size() == 1 && edits.front().newText == "\n" &&
         edits.front().range.start.line == 0 &&
         edits.front().range.start.character == 15);
   lsp::WillSaveTextDocumentParams elsewhere = will;
   elsewhere.textDocument.uri = lsp::Uri::parse("file:///w/unopened.ws");
-  CHECK(world.server().willSaveWaitUntil(elsewhere).empty());
+  CHECK(world.server().willSaveWaitUntil(elsewhere, cursiv::kNoCancel).empty());
 
   lsp::DidSaveTextDocumentParams did;
   did.textDocument.uri = will.textDocument.uri;
@@ -1421,8 +1429,8 @@ void a_failed_publication_is_retried_by_the_next_build() {
       [](const cursiv::Document& document, cursiv::ValidationAcceptor& accept,
          const cursiv::CancellationToken&) {
         if (document.textDocument().getText().starts_with("entity lower"))
-          accept.accept(cursiv::TextRange{7, 12},
-                        cursiv::DiagnosticSeverity::Warning, "Capitalize.");
+          accept.diagnostic(cursiv::TextRange{7, 12},
+                            cursiv::DiagnosticSeverity::Warning, "Capitalize.");
       },
       &cursiv::kFast);
   world.disk->addFile(std::string(kA), "entity lower { }\n");
@@ -1608,17 +1616,17 @@ void a_failed_export_publishes_diagnostics_until_the_edit_that_repairs_it() {
     CHECK(doc && doc->state == cursiv::DocumentState::Parsed);
     if (!doc) return;
     CHECK(world.shared.documentBuilder->waitUntil(cursiv::DocumentState::Parsed,
-                                                  doc->id) ==
+                                                  doc->id, cursiv::kNoCancel) ==
           cursiv::WaitOutcome::Reached);
     CHECK(world.shared.documentBuilder->waitUntil(
-              cursiv::DocumentState::IndexedContent, doc->id) ==
-          cursiv::WaitOutcome::BuildFailed);
+              cursiv::DocumentState::IndexedContent, doc->id,
+              cursiv::kNoCancel) == cursiv::WaitOutcome::BuildFailed);
     lsp::DocumentSymbolParams symbols;
     symbols.textDocument.uri = lsp::Uri::parse(kUri);
-    CHECK(!world.server().documentSymbol(symbols).empty());
+    CHECK(!world.server().documentSymbol(symbols, cursiv::kNoCancel).empty());
     lsp::HoverParams hover;
     hover.textDocument.uri = symbols.textDocument.uri;
-    CHECK(!world.server().hover(hover).has_value());
+    CHECK(!world.server().hover(hover, cursiv::kNoCancel).has_value());
     world.change(2, "datatype Bug");
     failed(2);
     world.change(3, "datatype Fixed");
@@ -1664,7 +1672,8 @@ void opening_parses_once_and_unchanged_edits_keep_the_tree() {
   const auto* count = parser.get();
   world.ws->parser = std::move(parser);
   (void)world.handshake();
-  constexpr std::string_view broken = "datatype String\nentity A { x  String }\n";
+  constexpr std::string_view broken =
+      "datatype String\nentity A { x  String }\n";
   world.open(broken);
   CHECK(count->calls == 1);
   const auto document = world.shared.documents->getDocument(kUri);
@@ -1672,13 +1681,13 @@ void opening_parses_once_and_unchanged_edits_keep_the_tree() {
   lsp::CodeActionParams params;
   params.textDocument.uri = lsp::Uri::parse(kUri);
   params.range = {{0, 0}, {10, 0}};
-  CHECK(!world.server().codeAction(params).empty());
+  CHECK(!world.server().codeAction(params, cursiv::kNoCancel).empty());
   const unsigned calls = count->calls;
   world.change(2, broken);
   CHECK(document->textDocument().version() == 2);
   CHECK(document->parseResult.value == tree);
   CHECK(count->calls == calls);
-  CHECK(!world.server().codeAction(params).empty());
+  CHECK(!world.server().codeAction(params, cursiv::kNoCancel).empty());
   const auto* snapshot = lastSnapshot(*world.client);
   CHECK(snapshot != nullptr && snapshot->version == 2);
   // A delayed notification must not overwrite the newer version, even when
@@ -1733,7 +1742,8 @@ void a_code_action_keeps_the_document_changes_it_wrote() {
   support::change(world.server(), "file:///w/other.ws", 7, "datatype Changed");
   lsp::CodeActionParams asked;
   asked.textDocument.uri = lsp::Uri::parse(kUri);
-  const std::vector<lsp::CodeAction> actions = world.server().codeAction(asked);
+  const std::vector<lsp::CodeAction> actions =
+      world.server().codeAction(asked, cursiv::kNoCancel);
   CHECK(actions.size() == 2);
   if (actions.size() != 2) return;
 
@@ -1758,7 +1768,7 @@ void a_code_action_keeps_the_document_changes_it_wrote() {
         written.documentChanges->front()));
 
   world.close();
-  const auto closed = world.server().codeAction(asked);
+  const auto closed = world.server().codeAction(asked, cursiv::kNoCancel);
   CHECK(closed.size() == 2 && closed[0].edit &&
         closed[0].edit->documentChanges &&
         closed[0].edit->documentChanges->size() == 2);
@@ -1767,6 +1777,149 @@ void a_code_action_keeps_the_document_changes_it_wrote() {
       const auto& target = std::get<lsp::TextDocumentEdit>(change).textDocument;
       CHECK(target.version.isNull() == (target.uri == asked.textDocument.uri));
     }
+}
+
+// Leaves the edit of its action and the command of its lens to their resolve,
+// which fills them with the text of the document they are resolved on, and
+// only for an item that brings its own data back.
+[[nodiscard]] bool owns(const std::optional<lsp::LSPAny>& data) {
+  return data.has_value() && data->isString() && data->string() == "own";
+}
+
+struct DeferredActions final : cursiv::CodeActionProvider {
+  [[nodiscard]] std::vector<lsp::CodeAction> getCodeActions(
+      const cursiv::Document&, const lsp::CodeActionParams&,
+      const cursiv::CancellationToken&) const override {
+    lsp::CodeAction action;
+    action.title = "deferred";
+    action.data = lsp::LSPAny("own");
+    lsp::CodeAction disabled = action;
+    disabled.title = "disabled";
+    disabled.disabled = lsp::CodeActionDisabled{.reason = "not here"};
+    return {std::move(action), std::move(disabled)};
+  }
+  [[nodiscard]] bool resolvesCodeActions() const noexcept override {
+    return true;
+  }
+  [[nodiscard]] lsp::CodeAction resolveCodeAction(
+      const cursiv::Document& document, lsp::CodeAction action,
+      const cursiv::CancellationToken&) const override {
+    if (!owns(action.data)) return action;
+    action.edit.emplace().changes.emplace()[lsp::Uri::parse(document.uri)]
+        .push_back(lsp::TextEdit{
+            .range = {},
+            .newText = std::string(document.textDocument().getText())});
+    return action;
+  }
+};
+
+struct DeferredLenses final : cursiv::CodeLensProvider {
+  [[nodiscard]] std::vector<lsp::CodeLens> provideCodeLens(
+      const cursiv::Document&, const cursiv::CancellationToken&) const override {
+    lsp::CodeLens lens;
+    lens.data = lsp::LSPAny("own");
+    return {std::move(lens)};
+  }
+  [[nodiscard]] bool resolvesCodeLenses() const noexcept override {
+    return true;
+  }
+  [[nodiscard]] lsp::CodeLens resolveCodeLens(
+      const cursiv::Document& document, lsp::CodeLens lens,
+      const cursiv::CancellationToken&) const override {
+    if (!owns(lens.data)) return lens;
+    lens.command = lsp::Command{
+        .title = std::string(document.textDocument().getText()),
+        .command = "cursiv.show"};
+    return lens;
+  }
+};
+
+[[nodiscard]] std::string edited_text(const lsp::CodeAction& action) {
+  if (!action.edit.has_value() || !action.edit->changes.has_value() ||
+      action.edit->changes->size() != 1 ||
+      action.edit->changes->begin()->second.size() != 1)
+    return {};
+  return action.edit->changes->begin()->second.front().newText;
+}
+
+// A client that resolves gets the action without its edit and the lens
+// without its command; each resolve reaches the provider of the document they
+// came from, with their own data, until that document changes. A client that
+// cannot resolve, or does not give `data` back, gets them filled in at once.
+void deferred_actions_and_lenses_resolve_on_their_document() {
+  World world;
+  world.ws->codeActionProvider = std::make_unique<const DeferredActions>();
+  world.ws->codeLensProvider = std::make_unique<const DeferredLenses>();
+  lsp::InitializeParams lazy;
+  auto& text = lazy.capabilities.textDocument.emplace();
+  auto& actionsClient = text.codeAction.emplace();
+  actionsClient.codeActionLiteralSupport.emplace();
+  actionsClient.dataSupport = true;
+  actionsClient.resolveSupport.emplace().properties = {"edit"};
+  text.codeLens.emplace().resolveSupport.emplace().properties = {"command"};
+  const lsp::InitializeResult announced = world.handshake(lazy);
+  const auto& actionsCapability = announced.capabilities.codeActionProvider;
+  const auto* actionOptions =
+      actionsCapability.has_value()
+          ? std::get_if<lsp::CodeActionOptions>(&*actionsCapability)
+          : nullptr;
+  CHECK(actionOptions != nullptr && actionOptions->resolveProvider == true);
+  CHECK(announced.capabilities.codeLensProvider.has_value() &&
+        announced.capabilities.codeLensProvider->resolveProvider == true);
+
+  world.open(kRepaired);
+  lsp::CodeActionParams actionsAsked;
+  actionsAsked.textDocument.uri = lsp::Uri::parse(kUri);
+  lsp::CodeLensParams lensesAsked;
+  lensesAsked.textDocument.uri = lsp::Uri::parse(kUri);
+  const auto actions =
+      world.server().codeAction(actionsAsked, cursiv::kNoCancel);
+  const auto lenses = world.server().codeLens(lensesAsked, cursiv::kNoCancel);
+  CHECK(actions.size() == 2 && !actions.front().edit.has_value());
+  CHECK(lenses.size() == 1 && !lenses.front().command.has_value());
+  if (actions.size() != 2 || lenses.size() != 1) return;
+
+  const lsp::CodeAction action =
+      world.server().codeActionResolve(actions.front(), cursiv::kNoCancel);
+  CHECK(edited_text(action) == kRepaired && owns(action.data));
+  const lsp::CodeLens lens =
+      world.server().codeLensResolve(lenses.front(), cursiv::kNoCancel);
+  CHECK(lens.command.has_value() && lens.command->title == kRepaired &&
+        owns(lens.data));
+  lsp::CodeAction foreign;
+  foreign.title = "foreign";
+  foreign.data = lsp::LSPAny("own");
+  CHECK(!world.server()
+             .codeActionResolve(foreign, cursiv::kNoCancel)
+             .edit.has_value());
+
+  world.change(2, kBroken);
+  CHECK(!world.server()
+             .codeActionResolve(actions.front(), cursiv::kNoCancel)
+             .edit.has_value());
+  CHECK(!world.server()
+             .codeLensResolve(lenses.front(), cursiv::kNoCancel)
+             .command.has_value());
+
+  lsp::InitializeParams forgetful = lazy;
+  forgetful.capabilities.textDocument->codeAction->dataSupport = false;
+  (void)world.server().initialize(forgetful);
+  const auto kept = world.server().codeAction(actionsAsked, cursiv::kNoCancel);
+  CHECK(kept.size() == 2 && edited_text(kept.front()) == kBroken &&
+        owns(kept.front().data));
+
+  // Without literal support, only the bare form may be announced.
+  const lsp::InitializeResult bare = world.server().initialize({});
+  CHECK(bare.capabilities.codeActionProvider.has_value() &&
+        std::holds_alternative<lsp::Bool>(
+            *bare.capabilities.codeActionProvider));
+  const auto eager = world.server().codeAction(actionsAsked, cursiv::kNoCancel);
+  CHECK(eager.size() == 2 && edited_text(eager.front()) == kBroken &&
+        owns(eager.front().data));
+  if (eager.size() == 2) CHECK(!eager.back().edit.has_value());
+  const auto shown = world.server().codeLens(lensesAsked, cursiv::kNoCancel);
+  CHECK(shown.size() == 1 && shown.front().command.has_value() &&
+        shown.front().command->title == kBroken);
 }
 
 void a_rename_versions_each_open_document() {
@@ -1823,11 +1976,11 @@ void requests_use_the_language_attached_to_an_untitled_document() {
   world.server().didOpen(open);
   lsp::DocumentSymbolParams symbols;
   symbols.textDocument.uri = open.textDocument.uri;
-  CHECK(!world.server().documentSymbol(symbols).empty());
+  CHECK(!world.server().documentSymbol(symbols, cursiv::kNoCancel).empty());
   lsp::DefinitionParams definition;
   definition.textDocument.uri = open.textDocument.uri;
   definition.position = {2, 17};
-  const auto links = world.server().definition(definition);
+  const auto links = world.server().definition(definition, cursiv::kNoCancel);
   CHECK(links.size() == 1);
   if (!links.empty()) {
     CHECK(links.front().targetSelectionRange.start.line == 1);
@@ -1836,7 +1989,7 @@ void requests_use_the_language_attached_to_an_untitled_document() {
   lsp::HoverParams hover;
   hover.textDocument.uri = open.textDocument.uri;
   hover.position = definition.position;
-  CHECK(world.server().hover(hover).has_value());
+  CHECK(world.server().hover(hover, cursiv::kNoCancel).has_value());
 }
 
 void opening_can_override_the_language_of_an_existing_document() {
@@ -1850,7 +2003,7 @@ void opening_can_override_the_language_of_an_existing_document() {
   (void)world.handshake();
   // A file may already have been loaded under its extension's language.
   auto document = world.shared.documentFactory->fromString(
-      std::string(kRepaired), kUri);
+      std::string(kRepaired), kUri, cursiv::kNoCancel);
   world.shared.documents->addDocument(document);
   CHECK(document->language == world.ws);
   support::open(world.server(), kUri, "alternate", kRepaired);
@@ -2003,11 +2156,13 @@ void a_host_chooses_the_state_a_request_waits_for() {
 
   lsp::HoverParams params;
   params.textDocument.uri = lsp::Uri::parse(std::string(kUri));
-  auto parsed = std::async(std::launch::async,
-                           [&] { return world.server().hover(params); });
+  auto parsed = std::async(std::launch::async, [&] {
+    return world.server().hover(params, cursiv::kNoCancel);
+  });
   CHECK(parsed.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
-  auto linked =
-      std::async(std::launch::async, [&] { return standard.hover(params); });
+  auto linked = std::async(std::launch::async, [&] {
+    return standard.hover(params, cursiv::kNoCancel);
+  });
   CHECK(linked.wait_for(std::chrono::milliseconds(100)) ==
         std::future_status::timeout);
   hold.release.count_down();
@@ -2078,24 +2233,28 @@ void a_scanned_document_publishes_without_a_tab() {
   };
   for (unsigned root = 0; root != 6; ++root) {
     // `rootPath` is a local path: Windows reads "/w" on the current drive.
-    if (std::filesystem::path::preferred_separator == '\\' && root == 2) continue;
+    if (std::filesystem::path::preferred_separator == '\\' && root == 2)
+      continue;
     const World world(true);
     const bool configuration = root == 0 || root == 5;
     if (configuration)
       world.ws->validationRegistry->registerAfterDocument(
-          [](const cursiv::Document& document, cursiv::ValidationAcceptor& accept,
+          [](const cursiv::Document& document,
+             cursiv::ValidationAcceptor& accept,
              const cursiv::CancellationToken&) {
             if (document.textDocument().getText().starts_with("entity lower"))
-              accept.accept(cursiv::TextRange{7, 12},
-                            cursiv::DiagnosticSeverity::Warning,
-                            "Type name should start with a capital.");
+              accept.diagnostic(cursiv::TextRange{7, 12},
+                                cursiv::DiagnosticSeverity::Warning,
+                                "Type name should start with a capital.");
           },
           &cursiv::kFast);
-    world.disk->addFile("file:///w/b.ws",
-                       configuration ? "entity lower { }\n" : std::string(kBroken));
+    world.disk->addFile("file:///w/b.ws", configuration ? "entity lower { }\n"
+                                                        : std::string(kBroken));
     lsp::InitializeParams params = world.folderParams();
-    if (configuration) params.capabilities.workspace.emplace().configuration = true;
-    params.rootUri = lsp::Uri::parse(root == 0 ? "file:///elsewhere" : "file:///w");
+    if (configuration)
+      params.capabilities.workspace.emplace().configuration = true;
+    params.rootUri =
+        lsp::Uri::parse(root == 0 ? "file:///elsewhere" : "file:///w");
     params.rootPath = root == 2 ? "/w" : "/elsewhere";
     if (root == 1 || root == 2) params.workspaceFolders.reset();
     if (root == 2) params.rootUri = nullptr;
@@ -2107,8 +2266,9 @@ void a_scanned_document_publishes_without_a_tab() {
     if (root == 5) {
       world.shared.documentBuilder->removeBuildPhaseListener(cut);
       CHECK(cut.cut);
-      CHECK(world.shared.documents->getDocument("file:///w/b.ws")->state.load() ==
-            cursiv::DocumentState::IndexedContent);
+      CHECK(
+          world.shared.documents->getDocument("file:///w/b.ws")->state.load() ==
+          cursiv::DocumentState::IndexedContent);
     }
 
     const lsp::PublishDiagnosticsParams* b =
@@ -2283,13 +2443,15 @@ void a_closed_tab_with_nothing_unsaved_keeps_its_build() {
   const std::shared_ptr<cursiv::Document> document =
       world.shared.documents->getDocument(kUri);
   CHECK(document != nullptr && document->isOpen);
-  const auto* const tree = document != nullptr ? document->parseResult.value : nullptr;
+  const auto* const tree =
+      document != nullptr ? document->parseResult.value : nullptr;
 
   world.close();
   const std::shared_ptr<cursiv::Document> closed =
       world.shared.documents->getDocument(kUri);
   CHECK(closed == document && closed != nullptr && !closed->isOpen);
-  CHECK(closed != nullptr && tree != nullptr && closed->parseResult.value == tree);
+  CHECK(closed != nullptr && tree != nullptr &&
+        closed->parseResult.value == tree);
   CHECK(symbol_names(world, "Saved").size() == 1);
 }
 
@@ -2585,6 +2747,7 @@ void run() {
   a_change_applies_whole_texts_and_ranged_edits_in_order();
   opening_parses_once_and_unchanged_edits_keep_the_tree();
   a_code_action_keeps_the_document_changes_it_wrote();
+  deferred_actions_and_lenses_resolve_on_their_document();
   a_rename_versions_each_open_document();
   requests_use_the_language_attached_to_an_untitled_document();
   opening_can_override_the_language_of_an_existing_document();
@@ -2769,19 +2932,23 @@ struct Server final : cursiv::DefaultLanguageServer {
              .originSelectionRange = lsp::Range{{1, 2}, {1, 4}}}};
   }
   std::vector<lsp::LocationLink> definition(
-      const lsp::DefinitionParams&, const cursiv::CancellationToken&) const override {
+      const lsp::DefinitionParams&,
+      const cursiv::CancellationToken&) const override {
     return navigation();
   }
   std::vector<lsp::LocationLink> declaration(
-      const lsp::DeclarationParams&, const cursiv::CancellationToken&) const override {
+      const lsp::DeclarationParams&,
+      const cursiv::CancellationToken&) const override {
     return navigation();
   }
   std::vector<lsp::LocationLink> typeDefinition(
-      const lsp::TypeDefinitionParams&, const cursiv::CancellationToken&) const override {
+      const lsp::TypeDefinitionParams&,
+      const cursiv::CancellationToken&) const override {
     return navigation();
   }
   std::vector<lsp::LocationLink> implementation(
-      const lsp::ImplementationParams&, const cursiv::CancellationToken&) const override {
+      const lsp::ImplementationParams&,
+      const cursiv::CancellationToken&) const override {
     return navigation();
   }
 };
@@ -2826,9 +2993,9 @@ struct Session {
     });
   }
   void initialize(std::string_view capabilities = "{}") {
-    request(1, "initialize", std::string(
-        R"({"processId":null,"rootUri":null,"capabilities":)") +
-        std::string(capabilities) + "}");
+    request(1, "initialize",
+            std::string(R"({"processId":null,"rootUri":null,"capabilities":)") +
+                std::string(capabilities) + "}");
     CHECK(!answer().get().error.has_value());
   }
   void open() {
@@ -2839,7 +3006,7 @@ struct Session {
   }
   void prepareEditWorkspace(bool neighbour) {
     // Scanned: an edit queued from here cancels the write in flight.
-    shared.workspaceManager->initializeWorkspace({});
+    shared.workspaceManager->initializeWorkspace({}, cursiv::kNoCancel);
     shared.workspaceLock->write([&](const cursiv::CancellationToken& token) {
       const auto open = shared.documentFactory->create(
           cursiv::TextDocument::create("untitled:one", "workspace", 1, "x"));
@@ -2851,7 +3018,7 @@ struct Session {
               "untitled:two", "workspace", 1, "datatype T\n"));
       shared.documents->addDocument(built);
       cursiv::Document* const documents[] = {built.get()};
-      shared.documentBuilder->build(documents, {}, token);
+      shared.documentBuilder->build(documents, token);
     });
   }
   ~Session() {
@@ -2865,10 +3032,9 @@ struct Session {
 // sent with invalid bytes replaced, and the header counts the bytes sent.
 void a_message_on_the_wire_is_well_formed() {
   Session s([](Server& server) {
-    server.onRequest("x/echo", [](const lsp::LSPAny& value,
-                                  const cursiv::CancellationToken&) {
-      return value;
-    });
+    server.onRequest("x/echo",
+                     [](const lsp::LSPAny& value,
+                        const cursiv::CancellationToken&) { return value; });
   });
   s.initialize();
   int id = 2;
@@ -2935,10 +3101,9 @@ void custom_methods_reach_the_language() {
     failed = sink.get();
     server.shared.observabilitySink = std::move(sink);
     server.refuseFirstInitialize = true;
-    server.onRequest("x/echo", [](const lsp::LSPAny& value,
-                                  const cursiv::CancellationToken&) {
-      return value;
-    });
+    server.onRequest("x/echo",
+                     [](const lsp::LSPAny& value,
+                        const cursiv::CancellationToken&) { return value; });
     server.onNotification("x/note", [&](const lsp::LSPAny& value) {
       received.set_value(lsp::json::stringify(value));
     });
@@ -2986,14 +3151,17 @@ void custom_methods_reach_the_language() {
   CHECK(received.get_future().get() == R"("b")");
   {
     const std::scoped_lock lock(failed->m);
-    CHECK(failed->said == std::vector<std::string>{"x/fail threw: note failed"});
+    CHECK(failed->said ==
+          std::vector<std::string>{"x/fail threw: note failed"});
   }
-  s.notify("workspace/didChangeWorkspaceFolders",
-           R"({"event":{"added":[{"uri":"file:///a","name":"a"}],"removed":[]}})");
+  s.notify(
+      "workspace/didChangeWorkspaceFolders",
+      R"({"event":{"added":[{"uri":"file:///a","name":"a"}],"removed":[]}})");
   CHECK(s.server->foldersAdded.get_future().get() == "a");
   // A second one finds its promise set and throws: the sink names the method.
-  s.notify("workspace/didChangeWorkspaceFolders",
-           R"({"event":{"added":[{"uri":"file:///b","name":"b"}],"removed":[]}})");
+  s.notify(
+      "workspace/didChangeWorkspaceFolders",
+      R"({"event":{"added":[{"uri":"file:///b","name":"b"}],"removed":[]}})");
   {
     std::unique_lock lock(failed->m);
     failed->told.wait_for(lock, std::chrono::seconds(30),
@@ -3048,14 +3216,19 @@ void custom_methods_reach_the_language() {
     sender.writeData(std::string("no"));
     sender.submit();
   }
-  // This request is read after the reply, whose handler has run by then.
+  // The next message reads the reply; its handler runs on the writer, which
+  // no request waits for, so the sink is waited on.
   s.request(9, "x/echo", "[1]");
   CHECK(read() == "1");
   {
-    const std::scoped_lock lock(failed->m);
-    CHECK(std::ranges::find(failed->said,
-                            "the client's reply threw: reply failed") !=
-          failed->said.end());
+    std::unique_lock lock(failed->m);
+    const auto reported = [&] {
+      return std::ranges::find(failed->said,
+                               "the client's reply threw: reply failed") !=
+             failed->said.end();
+    };
+    failed->told.wait_for(lock, std::chrono::seconds(30), reported);
+    CHECK(reported());
   }
 }
 
@@ -3165,13 +3338,15 @@ void shutdown_obeys_the_handshake() {
         "textDocument/definition", "textDocument/declaration",
         "textDocument/typeDefinition", "textDocument/implementation"};
     for (unsigned method = 0; method != 4; ++method) {
-      s.request(10 + method, methods[method],
-                R"({"textDocument":{"uri":"file:///source.ws"},"position":{"line":1,"character":2}})");
+      s.request(
+          10 + method, methods[method],
+          R"({"textDocument":{"uri":"file:///source.ws"},"position":{"line":1,"character":2}})");
       const auto answer = s.answer().get();
       CHECK(answer.result.has_value() && answer.result->isArray() &&
             answer.result->array().size() == 1);
       if (!answer.result.has_value() || !answer.result->isArray() ||
-          answer.result->array().size() != 1) continue;
+          answer.result->array().size() != 1)
+        continue;
       const auto& target = answer.result->array().front().object();
       const bool links = (mode == 2 && (method == 0 || method == 3)) ||
                          (mode == 3 && (method == 1 || method == 2));
@@ -3180,7 +3355,9 @@ void shutdown_obeys_the_handshake() {
       const auto range = target.find(links ? "targetSelectionRange" : "range");
       CHECK(range != nullptr);
       if (range != nullptr)
-        CHECK(range->object().get("start").object().get("character").integer() == 5);
+        CHECK(
+            range->object().get("start").object().get("character").integer() ==
+            5);
     }
     s.request(2, "shutdown");
     CHECK(!s.answer().get().error.has_value());
@@ -3274,7 +3451,21 @@ void answers_take_the_shapes_the_client_reads() {
                        editsOnly.result->array().size() == 1
                  : editsOnly.result->isNull());
 
-    s.request(5, "shutdown");
+    // Both resolves are routed; an item no provider deferred comes back as
+    // it went.
+    s.request(5, "codeAction/resolve", R"({"title":"Fix"})");
+    const auto action = s.answer().get();
+    CHECK(action.result.has_value() && action.result->isObject() &&
+          action.result->object().get("title").string() == "Fix");
+    s.request(
+        6, "codeLens/resolve",
+        R"({"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":1}}})");
+    const auto lens = s.answer().get();
+    CHECK(lens.result.has_value() && lens.result->isObject() &&
+          lens.result->object().contains("range") &&
+          !lens.result->object().contains("command"));
+
+    s.request(7, "shutdown");
     CHECK(!s.answer().get().error.has_value());
     s.notify("exit");
     CHECK(s.running.get() == 0);
@@ -3368,7 +3559,7 @@ void a_client_gone_mid_request_ends_the_session() {
 void a_notification_does_not_cancel_its_own_write() {
   Session s;
   s.initialize();
-  s.shared.workspaceManager->initializeWorkspace({});
+  s.shared.workspaceManager->initializeWorkspace({}, cursiv::kNoCancel);
   s.server->writeOnOpen = true;
   auto started = s.server->writeStarted.get_future();
   std::atomic<bool> first{true};
@@ -3394,35 +3585,134 @@ constexpr std::string_view kEdit =
 constexpr std::string_view kOutline =
     R"({"textDocument":{"uri":"untitled:one"}})";
 
-// A request waits for the edits sent before it, not for their build: the
-// outline is answered while the edit's validation is still running.
+// Holds the first validation until released.
+struct HeldValidation final : cursiv::BuildPhaseListener {
+  std::latch validating{1};
+  std::latch release{1};
+  std::atomic<bool> first{true};
+  void onBuildPhase(cursiv::DocumentState reached,
+                    std::span<cursiv::Document* const>,
+                    const cursiv::CancellationToken&) override {
+    if (reached != cursiv::DocumentState::Validated || !first.exchange(false))
+      return;
+    validating.count_down();
+    release.wait();
+  }
+};
+
+// A request waits for the change sent before it, not for its build: the
+// outline is answered while the validation of an edit, or of the scan's
+// initial build, is still running.
 void a_request_does_not_wait_for_the_validation_before_it() {
-  struct HeldValidation final : cursiv::BuildPhaseListener {
-    std::latch validating{1};
-    std::latch release{1};
-    std::atomic<bool> first{true};
-    void onBuildPhase(cursiv::DocumentState reached,
-                      std::span<cursiv::Document* const>,
-                      const cursiv::CancellationToken&) override {
-      if (reached != cursiv::DocumentState::Validated || !first.exchange(false))
-        return;
-      validating.count_down();
-      release.wait();
-    }
-  } held;
+  for (const auto& [method, params] :
+       {std::pair<std::string_view, std::string_view>{"textDocument/didChange",
+                                                      kEdit},
+        {"initialized", "{}"}}) {
+    HeldValidation held;
+    Session s([&](Server& server) {
+      server.shared.documentBuilder->addBuildPhaseListener(held);
+    });
+    s.initialize();
+    s.notify(method, params);
+    s.request(2, "textDocument/documentSymbol", kOutline);
+    held.validating.wait();
+    auto pending = s.answer();
+    const bool answered = pending.wait_for(2s) == std::future_status::ready;
+    CHECK(answered);
+    held.release.count_down();
+    CHECK(!pending.get().error.has_value());
+    CHECK(s.server->symbols == 1);
+    s.notify("exit");
+    CHECK(s.running.get() == 1);
+  }
+}
+
+// A request does not wait for a client's reply read before it: the reply's
+// handler runs behind the edit's validation, the outline before it ends.
+void a_request_does_not_wait_for_a_client_reply_before_it() {
+  HeldValidation held;
   Session s([&](Server& server) {
     server.shared.documentBuilder->addBuildPhaseListener(held);
   });
   s.initialize();
   s.notify("textDocument/didChange", kEdit);
-  s.request(2, "textDocument/documentSymbol", kOutline);
   held.validating.wait();
+  std::atomic<bool> replied{false};
+  s.shared.languageClient->sendRequest(
+      "x/ask", lsp::json::Object{},
+      [&replied](lsp::LSPAny) { replied = true; });
+  const auto asked = std::get<lsp::jsonrpc::Request>(
+      std::get<lsp::jsonrpc::Message>(s.client.readMessage()));
+  CHECK(asked.id.has_value());
+  if (!asked.id.has_value()) return;
+  {
+    auto sender = s.client.response(*asked.id);
+    sender.writeData(std::string("yes"));
+    sender.submit();
+  }
+  s.request(2, "textDocument/documentSymbol", kOutline);
   auto pending = s.answer();
   const bool answered = pending.wait_for(2s) == std::future_status::ready;
   CHECK(answered);
+  CHECK(!replied);
   held.release.count_down();
   CHECK(!pending.get().error.has_value());
-  CHECK(s.server->symbols == 1);
+  // `shutdown` is answered once every queued task has run.
+  s.request(3, "shutdown");
+  CHECK(!s.answer().get().error.has_value());
+  CHECK(replied);
+  s.notify("exit");
+  CHECK(s.running.get() == 0);
+}
+
+// A request sent during the scan waits for it. An edit sent during the scan
+// cuts the initial build, as one sent after it does: a request behind the edit
+// does not wait for the initial validation.
+void an_edit_during_the_scan_cuts_the_initial_build() {
+  struct HeldScan final : cursiv::DefaultWorkspaceManager {
+    using DefaultWorkspaceManager::DefaultWorkspaceManager;
+    std::latch scanning{1};
+    std::latch release{1};
+    void loadAdditionalDocuments(
+        std::span<const cursiv::WorkspaceFolder>,
+        cursiv::FunctionRef<void(std::string_view, std::string)>) override {
+      scanning.count_down();
+      release.wait();
+    }
+  };
+  HeldValidation held;
+  HeldScan* scan = nullptr;
+  Session s([&](Server& server) {
+    auto manager = std::make_unique<HeldScan>(server.shared);
+    scan = manager.get();
+    server.shared.workspaceManager = std::move(manager);
+    server.shared.documentBuilder->addBuildPhaseListener(held);
+  });
+  s.server->release.count_down();
+  s.initialize();
+  s.notify("initialized");
+  scan->scanning.wait();
+  s.request(4, "textDocument/documentSymbol", kOutline);
+  s.notify(
+      "textDocument/didOpen",
+      R"({"textDocument":{"uri":"untitled:one","languageId":"test","version":1,"text":"x"}})");
+  // The read loop refuses a second `initialize` itself: once refused, the
+  // request and the edit before it are queued, during the scan.
+  s.request(3, "initialize",
+            R"({"processId":null,"rootUri":null,"capabilities":{}})");
+  CHECK(s.answer().get().error.has_value());
+  s.request(2, "textDocument/documentSymbol", kOutline);
+  auto first = s.answer();
+  CHECK(first.wait_for(100ms) == std::future_status::timeout);
+  scan->release.count_down();
+  const bool answered = first.wait_for(2s) == std::future_status::ready;
+  CHECK(answered);
+  auto second = s.answer();
+  const bool both = second.wait_for(2s) == std::future_status::ready;
+  CHECK(both);
+  held.release.count_down();
+  CHECK(!first.get().error.has_value());
+  CHECK(!second.get().error.has_value());
   s.notify("exit");
   CHECK(s.running.get() == 1);
 }
@@ -3436,7 +3726,7 @@ void a_custom_notification_holds_the_requests_behind_it() {
     server.onNotification("x/rebuild", [&](const lsp::LSPAny&) {
       server.shared.workspaceLock->write(
           [&](const cursiv::CancellationToken& token) {
-            server.shared.documentBuilder->build({}, {}, token);
+            server.shared.documentBuilder->build({}, token);
           });
       building.count_down();
       release.wait();
@@ -3479,7 +3769,7 @@ void a_cut_edit_releases_the_requests_behind_it() {
   Session s;
   s.initialize();
   // Scanned: an edit queued from here cancels the write in flight.
-  s.shared.workspaceManager->initializeWorkspace({});
+  s.shared.workspaceManager->initializeWorkspace({}, cursiv::kNoCancel);
   s.shared.documentBuilder->addDocumentUpdateListener(held);
   s.notify("textDocument/didChange", kEdit);
   held.first.wait();
@@ -3682,6 +3972,8 @@ void run() {
   a_client_gone_mid_request_ends_the_session();
   a_notification_does_not_cancel_its_own_write();
   a_request_does_not_wait_for_the_validation_before_it();
+  a_request_does_not_wait_for_a_client_reply_before_it();
+  an_edit_during_the_scan_cuts_the_initial_build();
   a_custom_notification_holds_the_requests_behind_it();
   a_cut_edit_releases_the_requests_behind_it();
 }
@@ -3715,7 +4007,7 @@ void register_workspace(cursiv::SharedLspServices& shared) {
 // What the binary prints for one command line. Capturing stdout needs
 // dup/dup2, which WASI does not provide: there it comes back empty.
 [[nodiscard]] std::string ran(std::vector<std::string> args,
-                            int expectedStatus = 0) {
+                              int expectedStatus = 0) {
   std::vector<char*> argv;
   argv.push_back(const_cast<char*>("srv"));
   for (std::string& arg : args) argv.push_back(arg.data());
@@ -3942,9 +4234,9 @@ void a_cst_the_engine_wrote_gets_an_answer() {
   const std::string text = R"({"a":1})";
   const std::unique_ptr<cursiv::Parser> engine =
       fdoc::generated::DocG::createParser();
-  const cursiv::ParseResult parsed = engine->parse(text);
+  const cursiv::ParseResult parsed = engine->parse(text, cursiv::kNoCancel);
   std::vector<cursiv::NextFeature> out;
-  engine->nextFeaturesAt(parsed.cst(), 5, 5, out);
+  engine->nextFeaturesAt(parsed.cst(), 5, 5, out, cursiv::kNoCancel);
   CHECK(!out.empty());
 }
 
@@ -3966,22 +4258,15 @@ void a_language_with_no_provider_misses_no_slot() {
 void a_grammar_without_references_answers_none() {
   const std::unique_ptr<cursiv::AstReflection> made =
       fdoc::generated::DocG::createAstReflection();
-  const auto* const reflection =
-      static_cast<const cursiv::DefaultAstReflection*>(made.get());
-  CHECK(!reflection->hasMultiReference());
-  std::uint16_t fields = 0;
-  for (; !reflection->propertyName(fields).empty(); ++fields) {
-    CHECK(!reflection->isMultiReference(fields));
-    CHECK(reflection->referenceNarrowTarget(fields, 0) == nullptr);
-    CHECK(reflection->referenceAccepts(fields).empty());
+  std::size_t fields = 0;
+  for (const auto* type : made->getAllTypes()) {
+    for (const auto& property : made->getTypeMetaData(type).properties) {
+      ++fields;
+      CHECK(!property->isReference());
+      CHECK(made->referenceProperty(type, property->name) == nullptr);
+    }
   }
   CHECK(fields != 0);
-  for (const cursiv::AstTypeTag* const type : reflection->getAllTypes()) {
-    CHECK(reflection->referenceIndexOf(type) == cursiv::kNoReference);
-    for (std::uint16_t f = 0; f < fields; ++f)
-      CHECK(reflection->referenceIndexOf(type, reflection->propertyName(f)) ==
-            cursiv::kNoReference);
-  }
 }
 
 void a_declaration_in_a_reference_free_grammar_has_a_definition() {
@@ -3991,7 +4276,8 @@ void a_declaration_in_a_reference_free_grammar_has_a_definition() {
   lsp::DefinitionParams params;
   params.textDocument.uri = lsp::Uri::parse(document->uri);
   params.position = {0, 4};
-  const auto links = world.shared.languageServer->definition(params);
+  const auto links =
+      world.shared.languageServer->definition(params, cursiv::kNoCancel);
   CHECK(links.size() == 1 &&
         links.front().targetUri == params.textDocument.uri &&
         links.front().targetSelectionRange.start.character == 1 &&
@@ -4030,9 +4316,7 @@ void a_position_round_trips() {
 
 }  // namespace
 
-void run() {
-  a_position_round_trips();
-}
+void run() { a_position_round_trips(); }
 
 }  // namespace position
 
@@ -4328,7 +4612,8 @@ void pulled_and_pushed_values_reach_the_listeners() {
   settings["workspace"] = lsp::LSPAny(std::string("changed"));
   change.settings = lsp::LSPAny(std::move(settings));
   provider.updateConfiguration(change);
-  CHECK(listener.sections == (std::vector<std::string>{"workspace", "workspace"}));
+  CHECK(listener.sections ==
+        (std::vector<std::string>{"workspace", "workspace"}));
   // Pushing the same value again notifies no one.
   provider.updateConfiguration(change);
   CHECK(listener.sections ==
@@ -4470,8 +4755,9 @@ struct World : support::World<cursiv::SharedLspServices> {
           [this](const cursiv::Document&, cursiv::ValidationAcceptor& accept,
                  const cursiv::CancellationToken&) {
             ++slowRuns;
-            accept.accept(cursiv::TextRange{0, 0},
-                          cursiv::DiagnosticSeverity::Warning, "slow check");
+            accept.diagnostic(cursiv::TextRange{0, 0},
+                              cursiv::DiagnosticSeverity::Warning,
+                              "slow check");
           },
           &cursiv::kSlow);
     });
@@ -4488,14 +4774,12 @@ struct World : support::World<cursiv::SharedLspServices> {
       std::string id, std::string extension,
       const std::function<void(cursiv::ValidationRegistry&)>& checks = {}) {
     (void)support::add_language<cursiv::LspServices>(
-        shared, {id, {extension}, {}},
-        ws::generated::Workspace::createParser(),
+        shared, {id, {extension}, {}}, ws::generated::Workspace::createParser(),
         ws::generated::Workspace::createAstReflection(),
         [&](cursiv::LspServices& language) {
           if (checks) checks(*language.validationRegistry);
         });
   }
-
 
   [[nodiscard]] bool warned(std::string_view uri) const {
     for (const cursiv::Diagnostic& d :
@@ -4521,9 +4805,7 @@ void a_relinked_document_keeps_its_own_languages_validation() {
 
 }  // namespace
 
-void run() {
-  a_relinked_document_keeps_its_own_languages_validation();
-}
+void run() { a_relinked_document_keeps_its_own_languages_validation(); }
 
 }  // namespace lsp_document_builder
 

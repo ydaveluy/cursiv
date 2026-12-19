@@ -5,11 +5,14 @@
 
 namespace cursiv::engine {
 
-Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work, LexVisits& visits) {
+Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work,
+                  LexVisits& visits) {
   const Tables& t = mode.m.t;
   const char* const src = mode.m.src;
   const auto len = static_cast<TextOffset>(mode.m.end - src);
-  const auto byte = [src](TextOffset i) { return static_cast<unsigned char>(src[i]); };
+  const auto byte = [src](TextOffset i) {
+    return static_cast<unsigned char>(src[i]);
+  };
   Unclosed out;
   if (p >= len || t.lexOpeners[byte(p)] == 0) return out;
   // The walk from state `s` at `i`: its longest token, and where it stops.
@@ -82,7 +85,8 @@ Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work, LexVisits&
     return w;
   };
   const Walked whole = walk(1, p, true);
-  const TextOffset read = std::max(whole.terminal != kNoToken ? whole.end : p, matched);
+  const TextOffset read =
+      std::max(whole.terminal != kNoToken ? whole.end : p, matched);
   if (work.cut) return {};
   if (lead.terminal != kNoToken && read < len) return lead;
   if (whole.halt <= read) return {};
@@ -93,7 +97,8 @@ Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work, LexVisits&
     if (i >= len || (!admits && (src[i] == '\n' || src[i] == '\r'))) {
       // Where its body read the `\r` of a CRLF, the token ends before it.
       out.body = body;
-      out.end = i - (i < len && src[i] == '\n' && i > out.open && src[i - 1] == '\r');
+      out.end =
+          i - (i < len && src[i] == '\n' && i > out.open && src[i - 1] == '\r');
       return out;
     }
     const TextOffset from = admits ? i : i + 1;

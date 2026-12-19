@@ -3,15 +3,15 @@
 #include <memory>
 #include <utility>
 
-#include "arithmetics/CoreServices.hpp"
 #include "arithmetics/ArithmeticsCodeActionProvider.hpp"
 #include "arithmetics/ArithmeticsFormatter.hpp"
+#include "arithmetics/CoreServices.hpp"
 #include "cursiv/semantic/GrammarSemanticTokenProvider.hpp"
 #include "cursiv/services/ServiceRegistry.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
+#include "cursiv/services/SharedLspServices.hpp"
 #include "cursiv/workspace/EmptyFileSystemProvider.hpp"
 #include "cursiv/workspace/FileSystemProvider.hpp"
-#include "cursiv/services/SharedLspServices.hpp"
 
 namespace arith {
 
@@ -26,14 +26,14 @@ void install_lsp_module(ArithmeticsServices& services) {
 ArithmeticsLanguage create_lsp_services(
     std::unique_ptr<cursiv::FileSystemProvider> files) {
   return cursiv::createLspLanguage<ArithmeticsServices,
-                                     ArithmeticsSharedServices,
-                                     install_core_module, install_lsp_module>(
+                                   ArithmeticsSharedServices,
+                                   install_core_module, install_lsp_module>(
       std::move(files));
 }
 
 void register_lsp_services(cursiv::SharedCoreServices& sharedServices) {
   cursiv::registerLspLanguage<ArithmeticsServices, ArithmeticsSharedServices,
-                                install_core_module, install_lsp_module>(
+                              install_core_module, install_lsp_module>(
       sharedServices);
 }
 

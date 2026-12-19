@@ -1,13 +1,3 @@
-#include "cursiv/parser/Parser.hpp"
-#include "cursiv/syntax-tree/AstReflection.hpp"
-#include "cursiv/syntax-tree/CstUtils.hpp"
-#include "cursiv/syntax-tree/ParseDiagnostic.hpp"
-#include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/workspace/Document.hpp"
-#include "cursiv/Check.hpp"
-#include "asttreelr/generated/Combined/Module.hpp"
-#include "engines/shared/DirectiveSequenceGrammar.hpp"
-#include "engines/shared/Checks.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -16,6 +6,17 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "asttreelr/generated/Combined/Module.hpp"
+#include "cursiv/Check.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/syntax-tree/AstReflection.hpp"
+#include "cursiv/syntax-tree/CstUtils.hpp"
+#include "cursiv/syntax-tree/ParseDiagnostic.hpp"
+#include "cursiv/syntax-tree/ParseResult.hpp"
+#include "cursiv/workspace/Document.hpp"
+#include "engines/shared/Checks.hpp"
+#include "engines/shared/DirectiveSequenceGrammar.hpp"
 
 namespace directive_sequence_cases {
 
@@ -32,7 +33,7 @@ const char* engine = "";
 std::string read(const cursiv::Parser& parser, std::string_view text,
                  std::string (*show)(const ast::Doc&)) {
   const std::string source = "dir:" + std::string(text);
-  const cursiv::ParseResult r = parser.parse(source);
+  const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
   const auto* const doc = r.valueAs<ast::Doc>();
   if (!r.accepted || !r.diagnostics.empty() || doc == nullptr)
     return "<refused>";
@@ -40,9 +41,10 @@ std::string read(const cursiv::Parser& parser, std::string_view text,
 }
 
 void check(const cursiv::Parser& parser, std::string_view tag,
-           std::string_view text,
-           std::string (*show)(const ast::Doc&), std::string_view expected) {
-  const std::string got = read(parser, std::string(tag) + std::string(text), show);
+           std::string_view text, std::string (*show)(const ast::Doc&),
+           std::string_view expected) {
+  const std::string got =
+      read(parser, std::string(tag) + std::string(text), show);
   same_text(engine, text, got, expected);
 }
 
@@ -76,28 +78,34 @@ std::string shouts_of(const ast::Doc& doc) {
   std::string out;
   for (const auto& shout : shouted->shouts) {
     if (!out.empty()) out += ' ';
-    out += shout.has_value() && shout->has_value() ? std::string(**shout) : "<none>";
+    out += shout.has_value() && shout->has_value() ? std::string(**shout)
+                                                   : "<none>";
   }
   return out;
 }
 void a_nest_writes_the_preceding_operand(const cursiv::Parser& parser) {
   for (std::string_view input : {"dir:nested:x!", "dir:nested:y!"}) {
     cursiv::Document doc{cursiv::TextDocument{}};
-    doc.parseResult = parser.parse(input);
+    doc.parseResult = parser.parse(input, cursiv::kNoCancel);
     const auto* root = doc.parseResult.valueAs<ast::Indexed>();
     CHECK(doc.parseResult.diagnostics.empty());
     CHECK(root && root->index && root->index->array);
     if (!root || !root->index || !root->index->array) continue;
-    const auto sites = cursiv::findNodesForProperty(*root->index, "array", &doc);
-    CHECK(sites.size() == 1 && sites.front().id == root->index->array->cstNodeId);
+    const auto sites =
+        cursiv::findNodesForProperty(*root->index, "array", &doc);
+    CHECK(sites.size() == 1 &&
+          sites.front().id == root->index->array->cstNodeId);
   }
   cursiv::Document doc{cursiv::TextDocument{}};
-  doc.parseResult = parser.parse("dir:nested:a!y");
+  doc.parseResult = parser.parse("dir:nested:a!y", cursiv::kNoCancel);
   const auto* root = doc.parseResult.valueAs<ast::Indexed>();
-  CHECK(root && root->index && root->index->items.size() == 2 && doc.parseResult.diagnostics.empty());
+  CHECK(root && root->index && root->index->items.size() == 2 &&
+        doc.parseResult.diagnostics.empty());
   if (root && root->index) {
-    const auto sites = cursiv::findNodesForProperty(*root->index, "items", &doc);
-    CHECK(sites.size() == 2 && sites[0].text() == "a" && sites[1].text() == "y");
+    const auto sites =
+        cursiv::findNodesForProperty(*root->index, "items", &doc);
+    CHECK(sites.size() == 2 && sites[0].text() == "a" &&
+          sites[1].text() == "y");
   }
 }
 std::string names_of(const ast::Doc& doc) {
@@ -180,10 +188,11 @@ void a_word_read_in_any_case_names_its_enumerator(const cursiv::Parser& p) {
   check(p, "anycase:", "equal", op_of, "equal");
   check(p, "anycase:", "EQUAL", op_of, "equal");
   check(p, "anycase:", "mixed:EQUAL", op_of, "equal");
-  const auto bounded = p.parse("dir:anycase:mixed:EQUALx");
+  const auto bounded = p.parse("dir:anycase:mixed:EQUALx", cursiv::kNoCancel);
   CHECK(bounded.accepted && bounded.diagnostics.size() == 1);
   if (bounded.diagnostics.size() == 1)
-    CHECK(bounded.diagnostics.front().kind == cursiv::DiagnosticKind::ConversionError);
+    CHECK(bounded.diagnostics.front().kind ==
+          cursiv::DiagnosticKind::ConversionError);
   check(p, "onecase:", "EQUAL", op_of, "<refused>");
   check(p, "shouts:", "!abcdefghijklmnopqrstuvwxyz !hello", shouts_of,
         "!ABCDEFGHIJKLMNOPQRSTUVWXYZ !HELLO");
@@ -237,7 +246,7 @@ struct Parsed {
 Parsed read(const cursiv::Parser& parser, std::string_view source,
             bool misspelt) {
   const std::string input = "dir:data:" + std::string(source);
-  const cursiv::ParseResult r = parser.parse(input);
+  const cursiv::ParseResult r = parser.parse(input, cursiv::kNoCancel);
   const auto* name = r.valueAs<Name>();
   const bool expected =
       misspelt ? r.diagnostics.size() == 1 &&
@@ -309,7 +318,8 @@ void a_misspelt_token_yields_no_converted_value(const cursiv::Parser& parser) {
 // A text nested deep on either side, each level answering what it read or a
 // slice of it, is kept in a few times its length: the larger side grows in
 // place, not copied again at each level.
-void a_nested_text_is_kept_in_a_few_times_its_length(const cursiv::Parser& parser) {
+void a_nested_text_is_kept_in_a_few_times_its_length(
+    const cursiv::Parser& parser) {
   constexpr unsigned kDepth = 1000;
   // The larger side second, then first; the smaller is kept text, not a view.
   // `r` answers each level whole, `s` less its first byte.
@@ -343,8 +353,8 @@ void a_nested_text_is_kept_in_a_few_times_its_length(const cursiv::Parser& parse
       end = std::max(end, to);
     }
     if (kept >= 8 * sources[side].size())
-      std::printf("  nested %sside %d keeps %zu bytes for a source of %zu\n", rule.c_str(),
-                  side, kept, sources[side].size());
+      std::printf("  nested %sside %d keeps %zu bytes for a source of %zu\n",
+                  rule.c_str(), side, kept, sources[side].size());
     CHECK(kept < 8 * sources[side].size());
   }
 }
@@ -363,9 +373,7 @@ void every_engine(const cursiv::Parser& parser) {
 
 }  // namespace
 
-void run() {
-  every_engine(*ttree::generated::Combined::createParser());
-}
+void run() { every_engine(*ttree::generated::Combined::createParser()); }
 
 }  // namespace data_parts_cases
 
@@ -417,7 +425,7 @@ std::string show_counted(const ast::Decl& d) {
 
 std::string show_turned(const ast::Decl& d) {
   return std::string(d.name) + " bang=" + yes(d.hasInit) +
-         " turn=" + yes(d.raw) + show_list(d);
+         " tight=" + yes(d.isStatic) + " turn=" + yes(d.raw) + show_list(d);
 }
 
 std::string show_dims(const ast::Decl& d) {
@@ -449,7 +457,7 @@ template <class T>
 std::string read(const cursiv::Parser& parser, std::string_view text,
                  std::string (*show)(const T&)) {
   const std::string source = "dir:" + std::string(text);
-  const cursiv::ParseResult r = parser.parse(source);
+  const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
   const auto* const root = r.valueAs<T>();
   if (!r.accepted || !r.diagnostics.empty() || root == nullptr)
     return "<refused>";
@@ -464,7 +472,7 @@ void check(const cursiv::Parser& parser, std::string_view text,
 
 std::string wrapped_tree(const Parsers& p, std::string_view text) {
   const std::string source = "dir:wrapped:" + std::string(text);
-  const cursiv::ParseResult r = p.parser->parse(source);
+  const cursiv::ParseResult r = p.parser->parse(source, cursiv::kNoCancel);
   if (!r.accepted || !r.diagnostics.empty() || r.value == nullptr)
     return "<refused>";
   const auto name = p.wrappedReflection->getTypeMetaData(r.value->type).name;
@@ -496,17 +504,20 @@ void a_flag_over_a_repetition_that_reads_nothing_still_sets(const Parsers& p) {
                    "x plus=yes minus=yes list=yes [ a b ]");
   check<ast::Decl>(*p.parser, "counted:x ----", show_counted, "<refused>");
   check<ast::Decl>(*p.parser, "turned:x", show_turned,
-                   "x bang=no turn=no [ ]");
+                   "x bang=no tight=no turn=no [ ]");
   check<ast::Decl>(*p.parser, "turned:x !", show_turned,
-                   "x bang=yes turn=no [ ]");
+                   "x bang=yes tight=no turn=no [ ]");
+  check<ast::Decl>(*p.parser, "turned:x!", show_turned,
+                   "x bang=yes tight=yes turn=no [ ]");
   check<ast::Decl>(*p.parser, "turned:x a", show_turned,
-                   "x bang=no turn=yes [ a ]");
+                   "x bang=no tight=no turn=yes [ a ]");
   check<ast::Decl>(*p.parser, "turned:x **! ~a b", show_turned,
-                   "x bang=yes turn=yes [ a b ]");
+                   "x bang=yes tight=yes turn=yes [ a b ]");
 }
 
 void a_flag_over_a_list_collects_into_the_node(const Parsers& p) {
-  check<ast::Decl>(*p.parser, "dims:x(a, b)", show_dims, "x isArray=yes [ a b ]");
+  check<ast::Decl>(*p.parser, "dims:x(a, b)", show_dims,
+                   "x isArray=yes [ a b ]");
   check<ast::Decl>(*p.parser, "dims:x(a)", show_dims, "x isArray=yes [ a ]");
   check<ast::Decl>(*p.parser, "dims:x()", show_dims, "x isArray=yes [ ]");
   check<ast::Decl>(*p.parser, "dims:x", show_dims, "x isArray=no [ ]");
@@ -514,7 +525,8 @@ void a_flag_over_a_list_collects_into_the_node(const Parsers& p) {
 }
 
 void a_flag_over_a_value_write_takes_the_value(const Parsers& p) {
-  check<ast::Decl>(*p.parser, "raw:x r 'abc'", show_raw, "x raw=yes text='abc'");
+  check<ast::Decl>(*p.parser, "raw:x r 'abc'", show_raw,
+                   "x raw=yes text='abc'");
   check<ast::Decl>(*p.parser, "raw:x", show_raw, "x raw=no text=");
   check<ast::Decl>(*p.parser, "raw:x r", show_raw, "<refused>");
 }
@@ -548,10 +560,12 @@ void a_flag_over_a_call_on_an_empty_path_adopts_the_node(const Parsers& p) {
   check<ast::Expr>(*p.parser, "outside:1", show_node_expr, "<refused>");
 }
 
-void a_flag_over_a_recursive_operand_marks_the_node_it_returns(const Parsers& p) {
+void a_flag_over_a_recursive_operand_marks_the_node_it_returns(
+    const Parsers& p) {
   check<ast::Expr>(*p.parser, "nested:1", show_node_expr, "1");
   check<ast::Expr>(*p.parser, "nested:(1)", show_node_expr, "1 parenthesized");
-  check<ast::Expr>(*p.parser, "nested:((1))", show_node_expr, "1 parenthesized");
+  check<ast::Expr>(*p.parser, "nested:((1))", show_node_expr,
+                   "1 parenthesized");
   check<ast::Expr>(*p.parser, "nested:((1)", show_node_expr, "<refused>");
 }
 
@@ -569,10 +583,12 @@ void a_flag_inside_a_flag_sets_its_own_member(const Parsers& p) {
                    "x isArray=no hasInit=no init=<null>");
   check<ast::Decl>(*p.parser, "doubled:x(=)", show_doubled, "<refused>");
   for (const bool closed : {false, true}) {
-    const std::string source = closed ? "dir:doubled:x(= 1)?" : "dir:doubled:x(= 1";
-    const auto repaired = p.parser->parse(source);
+    const std::string source =
+        closed ? "dir:doubled:x(= 1)?" : "dir:doubled:x(= 1";
+    const auto repaired = p.parser->parse(source, cursiv::kNoCancel);
     const auto* decl = repaired.valueAs<ast::Decl>();
-    CHECK(repaired.cst().recovered() && decl && decl->hasInit && decl->isArray == closed);
+    CHECK(repaired.cst().recovered() && decl && decl->hasInit &&
+          decl->isArray == closed);
   }
 }
 

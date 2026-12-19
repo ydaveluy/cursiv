@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,13 +12,9 @@
 #include "cursiv/text/TextRange.hpp"
 #include "cursiv/utils/JsonValue.hpp"
 
-// What a document reports, in the shape a client publishes it: severity, code
-// and its description, tags, related locations, a machine payload. Extensions
-// stay additive -- an empty vector or optional changes no consumer.
-
 namespace cursiv {
 
-// The values are LSP's, so publication needs no translation.
+// The values are LSP's wire values.
 enum class DiagnosticSeverity : std::uint8_t {
   Error = 1,
   Warning = 2,
@@ -75,39 +72,67 @@ struct DiagnosticRelatedInformation {
   TextRange range{};
 };
 
-// Offsets, severity and source; parsing turns a `ParseDiagnostic` into it.
-// `data` goes back untouched into `codeAction` requests, so a quick fix never
-// parses the message.
+// A plain diagnostic needs no storage for editor details. Copies own
+// independent fields, including the JSON payload.
+class DiagnosticDetails {
+ public:
+  struct Fields {
+    std::optional<std::string> codeDescription;
+    std::vector<DiagnosticTag> tags;
+    std::vector<DiagnosticRelatedInformation> relatedInformation;
+    std::optional<JsonValue> data;
+  };
+
+  DiagnosticDetails() = default;
+  DiagnosticDetails(DiagnosticDetails&&) noexcept = default;
+  DiagnosticDetails(const DiagnosticDetails& other) {
+    if (other._fields) _fields = std::make_unique<Fields>(*other._fields);
+  }
+  DiagnosticDetails& operator=(DiagnosticDetails other) noexcept {
+    _fields.swap(other._fields);
+    return *this;
+  }
+
+  [[nodiscard]] const Fields& read() const noexcept {
+    static const Fields empty;
+    return _fields ? *_fields : empty;
+  }
+  [[nodiscard]] Fields& edit() {
+    if (!_fields) _fields = std::make_unique<Fields>();
+    return *_fields;
+  }
+
+ private:
+  std::unique_ptr<Fields> _fields;
+};
+
 struct Diagnostic {
   TextRange range{};
   DiagnosticSeverity severity = DiagnosticSeverity::Error;
   std::string message;
   std::string_view source;  // the language name, static
   std::optional<DiagnosticCode> code = {};
-  std::optional<std::string> codeDescription = {};
-  std::vector<DiagnosticTag> tags = {};
-  std::vector<DiagnosticRelatedInformation> relatedInformation = {};
-  std::optional<JsonValue> data = {};
+  DiagnosticDetails details = {};
+
+  [[nodiscard]] const JsonValue* dataField(std::string_view key) const {
+    const auto& data = details.read().data;
+    return data ? data->field(key) : nullptr;
+  }
 };
 
-// The key in `data` that code actions match a diagnostic by. `code` is shown to
-// the user; these internal codes are not.
+// The internal action identifier is independent of the displayed code.
 inline constexpr std::string_view kDataCode = "code";
 
-// The code `data` carries, empty where it carries none.
 [[nodiscard]] inline std::string_view dataCode(const Diagnostic& d) {
-  if (!d.data.has_value() || !d.data->isObject()) return {};
-  const auto at = d.data->object().find(std::string(kDataCode));
-  return at != d.data->object().end() && at->second.isString()
-             ? std::string_view(at->second.string())
-             : std::string_view{};
+  const auto* code = d.dataField(kDataCode);
+  return code && code->isString() ? std::string_view(code->string())
+                                  : std::string_view{};
 }
 
-// Adds it to what `data` already holds.
 inline void setDataCode(Diagnostic& d, std::string_view code) {
-  if (!d.data.has_value() || !d.data->isObject())
-    d.data = JsonValue(JsonValue::Object{});
-  d.data->object().insert_or_assign(std::string(kDataCode), std::string(code));
+  auto& data = d.details.edit().data;
+  if (!data || !data->isObject()) data.emplace(JsonValue::Object{});
+  data->object().insert_or_assign(std::string(kDataCode), std::string(code));
 }
 
 }  // namespace cursiv

@@ -25,7 +25,7 @@ class SignatureHelpProvider {
   // from a first request. Called under the workspace read lock.
   [[nodiscard]] virtual std::optional<lsp::SignatureHelp> provideSignatureHelp(
       const Document& document, const lsp::SignatureHelpParams& params,
-      const CancellationToken& = {}) const = 0;
+      const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

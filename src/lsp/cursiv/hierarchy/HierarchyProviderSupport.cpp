@@ -10,12 +10,12 @@
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/CstNodeView.hpp"
+#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
-#include "cursiv/text/LspPosition.hpp"
 
 namespace cursiv {
 
@@ -30,10 +30,10 @@ std::vector<const AstNode*> hierarchyNodesAt(
 }
 
 const AstNode* hierarchyNodeOfItem(const Documents& store,
-                                      const References& references,
-                                      const lsp::DocumentUri& uri,
-                                      lsp::Position selection,
-                                      const CancellationToken& cancelToken) {
+                                   const References& references,
+                                   const lsp::DocumentUri& uri,
+                                   lsp::Position selection,
+                                   const CancellationToken& cancelToken) {
   const std::shared_ptr<Document> document = store.getDocument(uri.toString());
   if (document == nullptr) return nullptr;
   const std::vector<const AstNode*> targets =

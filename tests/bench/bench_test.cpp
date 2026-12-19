@@ -5,9 +5,9 @@
 #include <string_view>
 #include <utility>
 
+#include "cursiv/Check.hpp"
 #include "cursiv/LanguageBench.hpp"
 #include "cursiv/parser/Parser.hpp"
-#include "cursiv/Check.hpp"
 #include "cursiv/validation/DefaultValidationRegistry.hpp"
 #include "workspace/lsp/LspModule.hpp"
 
@@ -34,6 +34,21 @@ PerfSample hybrid(PerfReading core, PerfReading atom) {
   s.pmuCount = 2;
   s.pmu = {core, atom};
   return s;
+}
+
+void clock_samples_only_stage_boundaries() {
+  using enum cursiv::DocumentState;
+  cursiv::bench::detail::PhaseClock clock;
+  clock.start();
+  for (auto state : {Changed, Parsed, Linked}) {
+    clock.onBuildPhase(state, {}, cursiv::kNoCancel);
+    CHECK(!clock.reached(state));
+  }
+  for (auto state :
+       {IndexedContent, ComputedScopes, IndexedReferences, Validated}) {
+    clock.onBuildPhase(state, {}, cursiv::kNoCancel);
+    CHECK(clock.reached(state));
+  }
 }
 
 void hybrid_coverage() {
@@ -165,9 +180,9 @@ class WithoutReferences final : public cursiv::Parser {
     return parser_->getGrammar();
   }
 
-  cursiv::ParseResult parse(std::string_view text,
-                            const cursiv::CancellationToken& cancel =
-                                cursiv::kNoCancel) const override {
+  cursiv::ParseResult parse(
+      std::string_view text,
+      const cursiv::CancellationToken& cancel) const override {
     auto result = parser_->parse(text, cancel);
     CHECK(result.references && result.references->handles.empty());
     result.references.reset();
@@ -190,9 +205,12 @@ void a_parser_without_references_counts_none() {
   {
     cursiv::bench::detail::Row row;
     row.references = row.resolved = 99;
+    const cursiv::bench::detail::Source source{
+        "/* header */ datatype lowercase // end", ".ws"};
     cursiv::bench::detail::ws_stages<ws::WorkspaceSharedServices>(
-        1, false, {}, 0, "workspace", ".ws", "datatype lowercase", row,
-        register_language);
+        2, false, {}, 0, "workspace", {&source, 1}, row, register_language);
+    CHECK(row.tokens == 2);
+    CHECK(row.nodes == 2);
     CHECK(row.references == 0);
     CHECK(row.resolved == 0);
     CHECK(row.diagnostics == 1);
@@ -201,9 +219,12 @@ void a_parser_without_references_counts_none() {
   {
     cursiv::bench::detail::MultiRow row;
     row.references = row.resolved = 99;
+    const cursiv::bench::detail::Source files[] = {
+        {"datatype Text", ".ws"}, {"datatype lowercase", ".ws"}};
     cursiv::bench::detail::multi_stages<ws::WorkspaceSharedServices>(
-        1, "workspace", ".ws", {"datatype Text", "datatype lowercase"}, {0},
-        row, register_language);
+        2, {}, "workspace", files, {0}, row, register_language);
+    CHECK(row.tokens == 4);
+    CHECK(row.nodes == 4);
     CHECK(row.references == 0);
     CHECK(row.resolved == 0);
     CHECK(row.diagnostics == 1);
@@ -226,8 +247,9 @@ void register_hooked_language(cursiv::SharedCoreServices& shared) {
 
 void document_hooks_are_a_validation() {
   cursiv::bench::detail::Row row;
+  const cursiv::bench::detail::Source source{"datatype Text", ".ws"};
   cursiv::bench::detail::ws_stages<ws::WorkspaceSharedServices>(
-      1, false, {}, 0, "workspace", ".ws", "datatype Text", row,
+      1, false, {}, 0, "workspace", {&source, 1}, row,
       register_hooked_language);
   CHECK(row.diagnostics == 0);
   CHECK(row.ms[cursiv::bench::detail::kValidate] !=
@@ -252,6 +274,7 @@ void a_failed_run_returns_its_status() {
 }  // namespace
 
 int main() {
+  clock_samples_only_stage_boundaries();
   hybrid_coverage();
   cumulative_intervals();
   keep_valid_repetition();

@@ -27,8 +27,8 @@ struct Base : ::cursiv::GrammarSpec {
   struct WS : terminal<some(cr<R"( \t\n)">)> {};
   struct ID : terminal<some(cr<"a-z">)> {};
   struct NUM : terminal<some(d)> {};
-  struct Doc
-      : rule<create<ast::Doc>(many(append<&ast::Doc::items>(ref<ID>)))> {};
+  struct Doc : rule<create<ast::Doc>(many(append<&ast::Doc::items>(ref<ID>)))> {
+  };
   struct Primary : rule<create<ast::Bin>(assign<&ast::Bin::op>(ref<NUM>))> {};
   struct Sum : infix<Primary, ast::Bin, (left(lit<"+">))> {};
   struct Region

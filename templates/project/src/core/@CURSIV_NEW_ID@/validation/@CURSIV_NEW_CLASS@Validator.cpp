@@ -40,12 +40,9 @@ void @CURSIV_NEW_CLASS@Validator::checkUniquePersons(
 void register_validation_checks(@CURSIV_NEW_CLASS@CoreServices& services) {
   using V = @CURSIV_NEW_CLASS@Validator;
   services.validator = std::make_unique<const V>(services);
-  const V& validator = *services.validator;
-  services.validationRegistry->registerChecks(
-      {cursiv::ValidationRegistry::makeValidationCheck<
-           &V::checkPersonStartsWithCapital>(validator),
-       cursiv::ValidationRegistry::makeValidationCheck<&V::checkUniquePersons>(
-           validator)});
+  services.validationRegistry->registerChecks<
+      &V::checkPersonStartsWithCapital, &V::checkUniquePersons>(
+      *services.validator);
 }
 
 }  // namespace @CURSIV_NEW_ID@

@@ -15,7 +15,6 @@
 #include <utility>
 
 #include "cursiv/utils/Pause.hpp"
-#include "cursiv/utils/macros.hpp"
 
 namespace cursiv::detail {
 
@@ -93,6 +92,46 @@ class TableEpochs {
   // Frees what no reader can still hold. A table or value collects as it goes.
   static void collect() noexcept;
 
+  // One object per generation, published on demand. A clear advances the
+  // generation even when empty, so earlier providers cannot fill it.
+  template <class T, void (*Destroy)(void*)>
+  struct Storage {
+    std::atomic<T*> current{nullptr};
+    std::atomic<std::uint64_t> generation{0};
+    std::mutex writers;
+
+    ~Storage() {
+      collect();
+      if (T* object = current.load()) Destroy(object);
+    }
+
+    // Called under a guard. A racing writer may have filled the slot.
+    template <class Make>
+    [[nodiscard]] T* getOrCreate(std::uint64_t before, Make make) {
+      const std::lock_guard lock(writers);
+      if (generation.load(std::memory_order_relaxed) != before) return nullptr;
+      if (T* object = current.load()) return object;
+      T* object = make();
+      if (object) current.store(object);
+      return object;
+    }
+
+    template <class Reset>
+    void clear(Reset reset) noexcept {
+      T* old;
+      {
+        const std::lock_guard lock(writers);
+        generation.store(generation.load(std::memory_order_relaxed) + 1);
+        old = current.exchange(nullptr);
+        reset(old);
+      }
+      if (old) {
+        const Guard guard;
+        freeLater(old->pendingFree, old, Destroy);
+      }
+    }
+  };
+
   // What the outermost guard does as it leaves: give the slot back, once the
   // thread ends, and collect what the thread released while it read.
   static constexpr std::uint8_t kGiveBack = 1;
@@ -157,12 +196,7 @@ class ConcurrentTable {
       std::is_nothrow_copy_constructible_v<K> &&
       std::is_nothrow_copy_constructible_v<V> && sizeof(Slotted) <= 32;
 
-  struct Node {
-    std::uint64_t hash;
-    K key;
-    V value;
-  };
-  using Item = std::conditional_t<kInline, Slotted, Node*>;
+  using Item = std::conditional_t<kInline, Slotted, HashedPair*>;
 
   // A control byte: free, blocked by a growth, or claimed with seven bits of
   // the hash. Bit seven marks a claimed slot, bit five a blocked one; a claimed
@@ -188,16 +222,8 @@ class ConcurrentTable {
   // copies a third of its entries instead of all of them, for at most four
   // times the room it needs; past it, doubling bounds that room.
   static constexpr std::size_t kQuadrupleBelow = 4096;
-  // The generation of the closed table, which no cache reaches by counting.
-  static constexpr std::uint64_t kClosed = ~std::uint64_t{0};
-  // Marks the generation of a table no insert has passed yet.
-  static constexpr std::uint64_t kUnfilled = std::uint64_t{1} << 63;
 
-  struct alignas(64) Count {
-    std::atomic<std::uint32_t> fullGroups{0};
-  };
-
-  struct alignas(64) Group {
+  struct Group {
     std::atomic<std::uint64_t> ctrl{0};
     std::atomic<std::uint8_t> ready[kGroup]{};
     alignas(Item) unsigned char storage[kGroup * sizeof(Item)];
@@ -219,36 +245,33 @@ class ConcurrentTable {
     }
   };
 
+  // Both the header and each count leave the following groups aligned.
+  struct alignas(Group) Count {
+    std::atomic<std::uint32_t> fullGroups{0};
+  };
+
   // Header, counts and groups in one allocation.
-  struct alignas(64) Table {
-    // Read by every operation: on a line of its own. Marked `kUnfilled` until
-    // the first insert unmarks it; a clear keeps the table only while marked.
-    std::atomic<std::uint64_t> generation;
+  struct alignas(Group) Table {
+    const std::uint64_t generation;
     std::size_t mask;       // groups - 1
     std::size_t countMask;  // counts - 1
     // A growth under way: the successor, the blocks handed out, the blocks
     // copied. A successor not yet published belongs to this table and is
-    // freed with it. Its own line, as helpers write it block after block.
-    alignas(64) std::atomic<Table*> next{nullptr};
+    // freed with it.
+    std::atomic<Table*> next{nullptr};
     std::atomic<std::size_t> claimed{0};
     std::atomic<std::size_t> copied{0};
     // Written once, when a clear or a growth takes this table out.
     TableEpochs::PendingFree pendingFree;
 
     [[nodiscard]] static Table* make(std::uint64_t g, std::size_t groups) {
-      return build(::operator new(bytes(groups), std::align_val_t{64}), g,
-                   groups);
-    }
-    // The table a clear with no memory leaves: one empty group, and a
-    // generation no insert matches. Shared by every cache of this type.
-    [[nodiscard]] static Table& closed() noexcept {
-      alignas(64) static unsigned char room[bytes(1)];
-      static Table* const table = build(room, kClosed, 1);
-      return *table;
+      return build(
+          ::operator new(bytes(groups), std::align_val_t{alignof(Table)}), g,
+          groups);
     }
     static void unmake(Table* t) noexcept {
       t->~Table();
-      ::operator delete(t, std::align_val_t{64});
+      ::operator delete(t, std::align_val_t{alignof(Table)});
     }
     [[nodiscard]] std::size_t groups() const noexcept { return mask + 1; }
     [[nodiscard]] std::size_t blocks() const noexcept {
@@ -308,31 +331,33 @@ class ConcurrentTable {
   };
 
  public:
-  ConcurrentTable() : _table(Table::make(kUnfilled, kMinGroups)) {}
-  // Collects first: what was released is freed while this table still works.
-  ~ConcurrentTable() {
-    TableEpochs::collect();
-    if (Table* const t = _table.load(); t != &Table::closed())
-      destroy_with_entries(t);
-  }
-  ConcurrentTable(const ConcurrentTable&) = delete;
-  ConcurrentTable& operator=(const ConcurrentTable&) = delete;
-
   // Moved by every `clear`: an insert made for an older generation stores
   // nothing.
   [[nodiscard]] std::uint64_t generation() const noexcept {
-    return _generation.load(std::memory_order_seq_cst);
+    return _slot.generation.load(std::memory_order_seq_cst);
   }
 
   [[nodiscard]] std::optional<V> find(const K& key) const {
     const TableEpochs::Guard guard;
-    if (const V* found = lookup(key)) return *found;
+    const Table* t = _slot.current.load();
+    if (!t) return std::nullopt;
+    const std::uint64_t hash = mixed(key);
+    const std::uint8_t tag = tag_of(hash);
+    std::size_t g = static_cast<std::size_t>(hash) & t->mask;
+    for (std::size_t probes = 0; probes <= t->mask;
+         ++probes, g = (g + 1) & t->mask) {
+      const Group& group = t->group(g);
+      const std::uint64_t word = group.ctrl.load(std::memory_order_acquire);
+      for (std::uint64_t m = bytes_equal(word, tag); m != 0; m &= m - 1)
+        if (const Item* item = group.readyItem(byte_of(m)))
+          if (const V* v = value_if(*item, hash, key)) return *v;
+      if (ends(word)) return std::nullopt;
+    }
     return std::nullopt;
   }
 
-  // Stores `value` under `key` unless the key already has one, which is then
-  // the answer. Nothing, with `value` left in place, when a `clear` has
-  // passed since `generation` was read.
+  // The first stored value wins. A clear since `generation` or a failed
+  // initial allocation leaves `value` in place and returns nothing.
   [[nodiscard]] std::optional<V> insert(std::uint64_t generation, const K& key,
                                         V& value) {
     const TableEpochs::Guard guard;
@@ -355,52 +380,23 @@ class ConcurrentTable {
     return computed;
   }
 
-  // Takes every entry out of new readers' reach, freed once old readers
-  // leave. `keepCapacity` keeps the size for a refill. With no memory for a
-  // table, the cache is closed: it keeps nothing until a later clear.
+  // Takes every entry out of reach; with `keepCapacity`, the next table is
+  // sized as this one.
   void clear(bool keepCapacity = false) noexcept {
-    // Guarded too: a growth may release the current table while it is read.
-    const TableEpochs::Guard guard;
-    Table* old = nullptr;
-    {
-      const std::scoped_lock lock(_writers);
-      // Sequentially consistent, as a read's: a growth may release this table
-      // meanwhile, and the guard keeps it only for loads in that order.
-      Table* const current = _table.load(std::memory_order_seq_cst);
-      const std::uint64_t now = _generation.load(std::memory_order_relaxed);
-      const std::size_t groups =
-          keepCapacity ? std::max(current->groups(), kMinGroups) : kMinGroups;
-      // A table of that size no insert has passed stays, a generation on: an
-      // insert that read the older generation can no longer unmark it.
-      std::uint64_t unfilled = now | kUnfilled;
-      const bool kept = current->groups() == groups &&
-                        current->generation.compare_exchange_strong(
-                            unfilled, (now + 1) | kUnfilled,
-                            std::memory_order_relaxed);
-      _generation.store(now + 1, std::memory_order_seq_cst);
-      if (kept) return;
-      Table* fresh = &Table::closed();
-      try {
-        fresh = Table::make((now + 1) | kUnfilled, groups);
-      } catch (const std::bad_alloc&) {
-        // The cache is closed.
-      }
-      // An exchange: a growth may publish a successor meanwhile, and the table
-      // taken out is the one whose entries go.
-      old = _table.exchange(fresh, std::memory_order_seq_cst);
-    }
-    // Released with no lock held: a value the collection frees may use this
-    // table.
-    if (old != &Table::closed())
-      TableEpochs::freeLater(old->pendingFree, old,
-                             &destroy_with_entries_erased);
+    _slot.clear([&](const Table* old) {
+      if (!keepCapacity)
+        _groups = kMinGroups;
+      else if (old)
+        _groups = old->groups();
+    });
   }
 
   // Every value, in no particular order.
   template <class Fn>
   void forEach(Fn&& fn) const {
     const TableEpochs::Guard guard;
-    const Table* t = _table.load(std::memory_order_seq_cst);
+    const Table* t = _slot.current.load(std::memory_order_seq_cst);
+    if (!t) return;
     for (std::size_t g = 0; g <= t->mask; ++g) {
       const Group& group = t->group(g);
       const std::uint64_t word = group.ctrl.load(std::memory_order_acquire);
@@ -411,24 +407,6 @@ class ConcurrentTable {
   }
 
  private:
-  // What `key` holds, read under the caller's guard.
-  [[nodiscard]] const V* lookup(const K& key) const {
-    const std::uint64_t hash = mixed(key);
-    const std::uint8_t tag = tag_of(hash);
-    const Table* t = _table.load(std::memory_order_seq_cst);
-    std::size_t g = static_cast<std::size_t>(hash) & t->mask;
-    for (std::size_t probes = 0; probes <= t->mask;
-         ++probes, g = (g + 1) & t->mask) {
-      const Group& group = t->group(g);
-      const std::uint64_t word = group.ctrl.load(std::memory_order_acquire);
-      for (std::uint64_t m = bytes_equal(word, tag); m != 0; m &= m - 1)
-        if (const Item* item = group.readyItem(byte_of(m)))
-          if (const V* v = value_if(*item, hash, key)) return v;
-      if (ends(word)) return nullptr;
-    }
-    return nullptr;
-  }
-
   // `insert` under the caller's guard: what it returns stays readable for
   // that guard, but its address is no identity, a growth may give the same
   // key another.
@@ -436,12 +414,18 @@ class ConcurrentTable {
     const std::uint64_t hash = mixed(key);
     const std::uint8_t tag = tag_of(hash);
     // Allocated before a slot is claimed: a claimed slot always ends ready.
-    std::unique_ptr<Node> fresh;
+    std::unique_ptr<HashedPair> fresh;
     for (;;) {
-      Table* t = _table.load(std::memory_order_seq_cst);
-      if (const std::uint64_t seen =
-              t->generation.load(std::memory_order_relaxed);
-          seen != generation && !unmark(t->generation, seen, generation)) {
+      Table* t = _slot.current.load(std::memory_order_seq_cst);
+      if (!t) [[unlikely]]
+        t = _slot.getOrCreate(generation, [&]() -> Table* {
+          try {
+            return Table::make(generation, _groups);
+          } catch (const std::bad_alloc&) {
+            return nullptr;
+          }
+        });
+      if (!t || t->generation != generation) {
         if constexpr (!kInline)
           if (fresh) value = std::move(fresh->value);
         return nullptr;
@@ -467,7 +451,8 @@ class ConcurrentTable {
             if (free == 0) break;
             const std::size_t at = byte_of(free);
             if constexpr (!kInline)
-              if (!fresh) fresh.reset(new Node{hash, key, std::move(value)});
+              if (!fresh)
+                fresh.reset(new HashedPair{hash, key, std::move(value)});
             const std::uint64_t claimed =
                 word | (std::uint64_t{tag} << (8 * at));
             if (!group.ctrl.compare_exchange_weak(word, claimed,
@@ -514,18 +499,6 @@ class ConcurrentTable {
       if (crowded) startGrowth(t, true);
       help(t);
     }
-  }
-
-  // Whether an insert for `generation` passes a table whose generation was
-  // `seen`: the first insert of a generation unmarks it, unless a clear has
-  // moved it first.
-  CURSIV_COLD CURSIV_NOINLINE static bool unmark(
-      std::atomic<std::uint64_t>& own, std::uint64_t seen,
-      std::uint64_t generation) noexcept {
-    return seen == (generation | kUnfilled) &&
-           (own.compare_exchange_strong(seen, generation,
-                                        std::memory_order_relaxed) ||
-            seen == generation);
   }
 
   // Mixed first: a standard hash of an integer is often the value itself.
@@ -602,17 +575,16 @@ class ConcurrentTable {
   // lock taken only to start one.
   bool startGrowth(Table* t, bool full = false) {
     const auto refused = [&] {
-      return _table.load(std::memory_order_relaxed) != t ||
+      return _slot.current.load(std::memory_order_relaxed) != t ||
              (!full && t->fullGroups() * 4 <= t->groups());
     };
     if (t->next.load(std::memory_order_acquire) != nullptr) return true;
     if (refused()) return false;
-    const std::scoped_lock lock(_writers);
+    const std::scoped_lock lock(_slot.writers);
     if (t->next.load(std::memory_order_relaxed) != nullptr) return true;
     if (refused()) return false;
     const std::size_t factor = t->groups() < kQuadrupleBelow ? 4 : 2;
-    t->next.store(Table::make(t->generation.load(std::memory_order_relaxed),
-                              factor * t->groups()),
+    t->next.store(Table::make(t->generation, factor * t->groups()),
                   std::memory_order_release);
     return true;
   }
@@ -623,14 +595,15 @@ class ConcurrentTable {
     Table* const bigger = t->next.load(std::memory_order_acquire);
     if (bigger == nullptr) return;
     const std::size_t blocks = t->blocks();
-    while (_table.load(std::memory_order_acquire) == t) {
+    while (_slot.current.load(std::memory_order_acquire) == t) {
       const std::size_t b = t->claimed.fetch_add(1, std::memory_order_relaxed);
       if (b >= blocks) break;
       copyBlock(*t, *bigger, b);
       if (t->copied.fetch_add(1, std::memory_order_acq_rel) + 1 == blocks)
         publish(t, bigger);
     }
-    for (unsigned spins = 0; _table.load(std::memory_order_acquire) == t;)
+    for (unsigned spins = 0;
+         _slot.current.load(std::memory_order_acquire) == t;)
       relax(spins);
   }
 
@@ -687,21 +660,19 @@ class ConcurrentTable {
   // and the unpublished successor goes with it.
   void publish(Table* t, Table* bigger) {
     Table* expected = t;
-    if (_table.compare_exchange_strong(expected, bigger,
-                                       std::memory_order_seq_cst))
+    if (_slot.current.compare_exchange_strong(expected, bigger,
+                                              std::memory_order_seq_cst))
       TableEpochs::freeLater(t->pendingFree, t, &destroy_table_erased);
   }
 
   static void destroy_table_erased(void* t) {
     Table::unmake(static_cast<Table*>(t));
   }
-  static void destroy_with_entries_erased(void* t) {
-    destroy_with_entries(static_cast<Table*>(t));
-  }
   // A table that is current or was taken out by a `clear`: its successor, if
   // one was started, was never published, and goes too. The entries are the
   // successor's as well; they are freed once.
-  static void destroy_with_entries(Table* t) {
+  static void destroy_with_entries(void* object) {
+    auto* t = static_cast<Table*>(object);
     if (Table* pending = t->next.load(std::memory_order_relaxed))
       Table::unmake(pending);
     if constexpr (!kInline)
@@ -714,12 +685,8 @@ class ConcurrentTable {
     Table::unmake(t);
   }
 
-  // Read by every operation: kept off the line the lock writes.
-  alignas(64) std::atomic<Table*> _table;
-  std::atomic<std::uint64_t> _generation{0};
-  // Starting a growth, and clearing; a read never takes it, an insert only
-  // to start a growth.
-  alignas(64) std::mutex _writers;
+  TableEpochs::Storage<Table, destroy_with_entries> _slot;
+  std::size_t _groups = kMinGroups;
 };
 
 }  // namespace cursiv::detail

@@ -14,8 +14,8 @@ namespace {
 
 constexpr auto kRegister =
     &cursiv::registerLanguage<arith::ArithmeticsCoreServices,
-                               arith::ArithmeticsSharedCoreServices,
-                               arith::install_core_module>;
+                              arith::ArithmeticsSharedCoreServices,
+                              arith::install_core_module>;
 
 int eval(const cursiv::Document& document, std::string_view path,
          std::optional<std::string_view>) {

@@ -1,7 +1,7 @@
 valid.statemachine	acc=1 cov=1 rec=0 tok=51/51 inv=0
 01_typo1.statemachine	acc=1 cov=1 rec=1 tok=51/51 inv=1 rep:state@241<Expecting 'state' but found 'stat'.>
 02_typo2.statemachine	acc=1 cov=1 rec=1 tok=51/51 inv=1 rep:state@358<Expecting 'state' but found 'staet'.>
-03_closer_block.statemachine	acc=1 cov=1 rec=1 tok=52/51 inv=2 ins:}@319<Expecting '}'.>
+03_closer_block.statemachine	acc=1 cov=1 rec=1 tok=51/51 inv=1 ins:}@300<Expecting '}'.>
 04_closer_eof.statemachine	acc=1 cov=1 rec=1 tok=51/51 inv=1 ins:end@524<Expecting 'end'.>
 05_extra_token.statemachine	acc=1 cov=1 rec=1 tok=51/51 inv=1 rep:=>@232<Expecting '=>' but found '==>'.>
 06_truncated.statemachine	acc=1 cov=1 rec=1 tok=48/51 inv=2 ins:ID@497<Expecting ID.>

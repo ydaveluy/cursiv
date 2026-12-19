@@ -26,12 +26,12 @@ struct Base : cursiv::GrammarSpec {
   // The final required X and an iteration of many(X) can shift the same
   // token. Only the next position reads a token; completing the repetition
   // must not impose its inside configuration on the outside closing token.
-  struct Required : rule<create<Document>(
-      lit<"required:"> + tight(lit<"["> + many(item) + item) +
-      lit<"]"> + lit<".">)> {};
-  struct Nonempty : rule<create<Document>(
-      lit<"some:"> + tight(lit<"["> + some(item)) +
-      lit<"]"> + lit<".">)> {};
+  struct Required : rule<create<Document>(lit<"required:"> +
+                                          tight(lit<"["> + many(item) + item) +
+                                          lit<"]"> + lit<".">)> {};
+  struct Nonempty
+      : rule<create<Document>(lit<"some:"> + tight(lit<"["> + some(item)) +
+                              lit<"]"> + lit<".">)> {};
   struct AtLeastTwo
       : rule<create<Document>(
             lit<"two:"> +
@@ -39,106 +39,121 @@ struct Base : cursiv::GrammarSpec {
             lit<"]"> + lit<".">)> {};
   // The empty arm ends the region immediately after '['. The decision may
   // inspect ']' through caller trivia, but a chosen X still reads tightly.
-  struct Optional : rule<create<Document>(
-      lit<"optional:"> + tight(lit<"["> + option(item)) +
-      lit<"]"> + lit<".">)> {};
-  struct Fixed : rule<create<Document>(
-      lit<"fixed:"> + tight(lit<"["> + item + item) +
-      lit<"]"> + lit<".">)> {};
-  struct ClosingInside : rule<create<Document>(
-      lit<"inside:"> + tight(lit<"["> + many(item) + lit<"]">) +
-      lit<".">)> {};
+  struct Optional : rule<create<Document>(lit<"optional:"> +
+                                          tight(lit<"["> + option(item)) +
+                                          lit<"]"> + lit<".">)> {};
+  struct Fixed
+      : rule<create<Document>(lit<"fixed:"> + tight(lit<"["> + item + item) +
+                              lit<"]"> + lit<".">)> {};
+  struct ClosingInside
+      : rule<create<Document>(lit<"inside:"> +
+                              tight(lit<"["> + many(item) + lit<"]">) +
+                              lit<".">)> {};
   struct Run : rule<many(item) + item> {};
-  struct Called : rule<
-      lit<"called:"> + tight(lit<"["> + ref<Run>) +
-      lit<"]"> + lit<".">> {};
+  struct Called : rule<lit<"called:"> + tight(lit<"["> + ref<Run>) + lit<"]"> +
+                       lit<".">> {};
   struct OptionalRun : rule<option(item)> {};
-  struct CalledOptional : rule<
-      lit<"called-option:"> + tight(lit<"["> + ref<OptionalRun>) +
-      lit<"]"> + lit<".">> {};
-  struct CalledEntry : rule<
-      lit<"called-entry:"> + tight(ref<OptionalRun>) + lit<"]"> + lit<".">> {};
+  struct CalledOptional
+      : rule<lit<"called-option:"> + tight(lit<"["> + ref<OptionalRun>) +
+             lit<"]"> + lit<".">> {};
+  struct CalledEntry : rule<lit<"called-entry:"> + tight(ref<OptionalRun>) +
+                            lit<"]"> + lit<".">> {};
   // A rule before what the region's tail may leave out ends the region on its
   // last token when that part is absent.
-  struct CalledTail : rule<
-      lit<"called-tail:"> + tight(lit<"["> + ref<Run> + option(lit<"!">)) +
-      lit<"]"> + lit<".">> {};
-  struct CalledMany : rule<
-      lit<"called-many:"> + tight(lit<"["> + ref<Run> + many(lit<"!">)) +
-      lit<"]"> + lit<".">> {};
-  struct CalledUnordered : rule<
-      lit<"called-unordered:"> +
-      tight(lit<"["> + unordered(ref<Run>, option(lit<"!">))) + lit<"]"> +
-      lit<".">> {};
+  struct CalledTail : rule<lit<"called-tail:"> +
+                           tight(lit<"["> + ref<Run> + option(lit<"!">)) +
+                           lit<"]"> + lit<".">> {};
+  struct CalledMany
+      : rule<lit<"called-many:"> + tight(lit<"["> + ref<Run> + many(lit<"!">)) +
+             lit<"]"> + lit<".">> {};
+  struct CalledUnordered
+      : rule<lit<"called-unordered:"> +
+             tight(lit<"["> + unordered(ref<Run>, option(lit<"!">))) +
+             lit<"]"> + lit<".">> {};
   struct OptionalBang : rule<option(lit<"!">)> {};
-  struct CalledNullable : rule<
-      lit<"called-nullable:"> + tight(lit<"["> + ref<Run> + ref<OptionalBang>) +
-      lit<"]"> + lit<".">> {};
+  struct CalledNullable : rule<lit<"called-nullable:"> +
+                               tight(lit<"["> + ref<Run> + ref<OptionalBang>) +
+                               lit<"]"> + lit<".">> {};
   // An unchanged trivia configuration introduces no region boundary, even
   // when its last item is optional.
   struct Same : rule<create<Document>(
-      lit<"same:"> + skip(ignore<WS>, hide<NOTE>,
-                          lit<"["> + option(item)) +
-      lit<"]"> + lit<".">)> {};
+                    lit<"same:"> +
+                    skip(ignore<WS>, hide<NOTE>, lit<"["> + option(item)) +
+                    lit<"]"> + lit<".">)> {};
   // Sharing a first byte, or a proper prefix, does not make two tokens the
   // same. Caller trivia "az" also starts with that byte but hides no item.
-  struct SameHead : rule<skip(ignore<WS>, hide<NOTE, AZ>, create<Document>(
-      lit<"same-head:"> +
-      tight(lit<"["> + option(append<&Document::items>(lit<"aa">))) +
-      lit<"ab"> + lit<".">))> {};
-  struct PatternHead : rule<skip(ignore<WS>, hide<NOTE, AZ>, create<Document>(
-      lit<"pattern-head:"> +
-      tight(lit<"["> + many(append<&Document::items>(ref<AC>))) +
-      lit<"ab"> + lit<".">))> {};
-  struct ShortItem : rule<create<Document>(
-      lit<"short-item:"> +
-      tight(lit<"["> + option(append<&Document::items>(lit<"a">))) +
-      lit<"ab"> + lit<".">)> {};
-  struct LongItem : rule<create<Document>(
-      lit<"long-item:"> +
-      tight(lit<"["> + option(append<&Document::items>(lit<"ab">))) +
-      lit<"a"> + lit<".">)> {};
+  struct SameHead
+      : rule<skip(
+            ignore<WS>, hide<NOTE, AZ>,
+            create<Document>(
+                lit<"same-head:"> +
+                tight(lit<"["> + option(append<&Document::items>(lit<"aa">))) +
+                lit<"ab"> + lit<".">))> {};
+  struct PatternHead
+      : rule<skip(
+            ignore<WS>, hide<NOTE, AZ>,
+            create<Document>(
+                lit<"pattern-head:"> +
+                tight(lit<"["> + many(append<&Document::items>(ref<AC>))) +
+                lit<"ab"> + lit<".">))> {};
+  struct ShortItem
+      : rule<create<Document>(
+            lit<"short-item:"> +
+            tight(lit<"["> + option(append<&Document::items>(lit<"a">))) +
+            lit<"ab"> + lit<".">)> {};
+  struct LongItem
+      : rule<create<Document>(
+            lit<"long-item:"> +
+            tight(lit<"["> + option(append<&Document::items>(lit<"ab">))) +
+            lit<"a"> + lit<".">)> {};
   // A nest that opens a region: the gap before its first token is the
   // caller's, as before any other first token of a region.
-  struct NestHead : rule<
-      lit<"nest-head:"> + create<Document>(item) +
-      tight(nest<&Document::in>(lit<"."> + item) | nest<&Document::in>(lit<":"> + item)) + lit<";">> {};
+  struct NestHead : rule<lit<"nest-head:"> + create<Document>(item) +
+                         tight(nest<&Document::in>(lit<"."> + item) |
+                               nest<&Document::in>(lit<":"> + item)) +
+                         lit<";">> {};
   // A commit's loop that ends a region: the gap after its last iteration is the
   // caller's, as after a plain loop.
-  struct CommitTail : rule<create<Document>(
-      lit<"commit-tail:"> + tight(many(commit(lit<",">, item))) + lit<";">)> {};
-  struct CommitNote : rule<create<Document>(
-      lit<"commit-note:"> +
-      skip(ignore<WS>, hide<>, lit<"["> + many(commit(lit<",">, item))) +
-      lit<";">)> {};
+  struct CommitTail
+      : rule<create<Document>(lit<"commit-tail:"> +
+                              tight(many(commit(lit<",">, item))) + lit<";">)> {
+  };
+  struct CommitNote
+      : rule<create<Document>(
+            lit<"commit-note:"> +
+            skip(ignore<WS>, hide<>, lit<"["> + many(commit(lit<",">, item))) +
+            lit<";">)> {};
   // Left-recursive runs that may read nothing open a region: each keeps its
   // own write.
   struct Commas : rule<(ref<Commas> + lit<",">) | option(lit<"y">)> {};
   struct Bangs : rule<(ref<Bangs> + lit<"!">) | option(lit<"z">)> {};
   struct Dots : rule<(ref<Dots> + lit<".">) | option(lit<"w">)> {};
-  struct LeadingRuns : rule<create<Document>(
-      lit<"runs:"> +
-      tight(append<&Document::items>(ref<Commas>) +
-            append<&Document::items>(ref<Bangs>) +
-            append<&Document::items>(ref<Dots>) + lit<";">))> {};
+  struct LeadingRuns
+      : rule<create<Document>(lit<"runs:"> +
+                              tight(append<&Document::items>(ref<Commas>) +
+                                    append<&Document::items>(ref<Bangs>) +
+                                    append<&Document::items>(ref<Dots>) +
+                                    lit<";">))> {};
   // A condition skips the note its caller reads here as a token, however many
   // stand before the name it looks for.
   struct SkipHas : rule<create<Document>(
-      lit<"skip-has:"> +
-      ((&lit<"x"> + many(lit<"~">) + (item | lit<"z">)) |
-       (many(lit<"~">) + lit<"y">)) +
-      lit<".">)> {};
+                       lit<"skip-has:"> +
+                       ((&lit<"x"> + many(lit<"~">) + (item | lit<"z">)) |
+                        (many(lit<"~">) + lit<"y">)) +
+                       lit<".">)> {};
   // ...and as far past the end of the record that asks it.
   struct SkipInner : rule<create<Document>(lit<"a"> + !lit<"x">)> {};
-  struct SkipRecord : rule<create<Document>(
-      lit<"skip-rec:"> + assign<&Document::in>(ref<SkipInner>) +
-      many(lit<"~">) + option(item) + lit<".">)> {};
-  struct SkipNested : rule<create<Document>(
-      lit<"skip-nested:"> + &(!lit<"y"> + (lit<"x"> | lit<"y">)) +
-      many(lit<"~">) + (item | lit<"y">) + lit<".">)> {};
-  struct SkipNot : rule<create<Document>(
-      lit<"skip-not:"> + !lit<"x"> + many(lit<"~">) + option(item) +
-      lit<".">)> {};
+  struct SkipRecord
+      : rule<create<Document>(lit<"skip-rec:"> +
+                              assign<&Document::in>(ref<SkipInner>) +
+                              many(lit<"~">) + option(item) + lit<".">)> {};
+  struct SkipNested
+      : rule<create<Document>(lit<"skip-nested:"> +
+                              &(!lit<"y"> + (lit<"x"> | lit<"y">)) +
+                              many(lit<"~">) + (item | lit<"y">)+lit<".">)> {};
+  struct SkipNot
+      : rule<create<Document>(lit<"skip-not:"> + !lit<"x"> + many(lit<"~">) +
+                              option(item) + lit<".">)> {};
   // Only the second arm skips blanks alone: line ends typed behind `<` run on
   // to the `?` there, and stop at the blank in the first arm.
   struct LINES : terminal<some(lit<"\n">)> {};
@@ -158,31 +173,45 @@ struct Base : cursiv::GrammarSpec {
   struct A : terminal<lit<"a">> {};
   struct Space : terminal<lit<" ">> {};
   static constexpr auto gate = &(gap::is(lit<" ">) + lit<"b">);
-  struct GapCache : rule<create<Document>(
-      (skip(ignore<A>, hide<>, ref<P1> + ref<Space>) + gate + lit<"b">) |
-      (ref<P2> + ref<A> + gate + append<&Document::items>(lit<"b">)))> {};
-  // A comment to the line end that only this rule reads: elsewhere it is no trivia.
+  struct GapCache
+      : rule<create<Document>(
+            (skip(ignore<A>, hide<>, ref<P1> + ref<Space>) + gate + lit<"b">) |
+            (ref<P2> + ref<A> + gate + append<&Document::items>(lit<"b">)))> {};
+  // A comment to the line end that only this rule reads: elsewhere it is no
+  // trivia.
   struct HASH : terminal<lit<"#"> + many(cr<"^\n">)> {};
-  struct Hashed : rule<skip(ignore<WS>, hide<NOTE, HASH>, create<Document>(
-      lit<"hash:"> + tight(lit<"["> + some(item)) + lit<"]"> + lit<".">))> {};
+  struct Hashed
+      : rule<skip(ignore<WS>, hide<NOTE, HASH>,
+                  create<Document>(lit<"hash:"> + tight(lit<"["> + some(item)) +
+                                   lit<"]"> + lit<".">))> {};
   // A comment this rule hides, which opens on a token its region reads.
   struct SLASHES : terminal<lit<"//"> + many(cr<"^\n">)> {};
-  struct Slashed : rule<skip(ignore<WS>, hide<NOTE, SLASHES>, create<Document>(
-      lit<"slash:"> + tight(lit<"["> + some(item | lit<"/">)) + lit<"]"> + lit<".">))> {};
+  struct Slashed
+      : rule<skip(ignore<WS>, hide<NOTE, SLASHES>,
+                  create<Document>(lit<"slash:"> +
+                                   tight(lit<"["> + some(item | lit<"/">)) +
+                                   lit<"]"> + lit<".">))> {};
   // A keyword in a region with no blanks.
   struct Worded : rule<create<Document>(
-      lit<"word:"> + tight(lit<"["> + some(item | kw<"ab">)) + lit<"]"> + lit<".">)> {};
+                      lit<"word:"> + tight(lit<"["> + some(item | kw<"ab">)) +
+                      lit<"]"> + lit<".">)> {};
   // Items, then a run of them in parentheses.
-  struct Nested : rule<create<Document>(
-      lit<"nest:"> + tight(lit<"["> + some(item) + option(lit<"("> + many(item) + lit<")">)) +
-      lit<"]"> + lit<".">)> {};
+  struct Nested
+      : rule<create<Document>(lit<"nest:"> +
+                              tight(lit<"["> + some(item) +
+                                    option(lit<"("> + many(item) + lit<")">)) +
+                              lit<"]"> + lit<".">)> {};
   // Quotes among items: a quote reads no line end.
-  struct Quoted : rule<create<Document>(
-      lit<"quote:"> + many(tight(lit<"'"> + many(item) + lit<"'">) | item) + lit<".">)> {};
+  struct Quoted
+      : rule<create<Document>(
+            lit<"quote:"> +
+            many(tight(lit<"'"> + many(item) + lit<"'">) | item) + lit<".">)> {
+  };
   struct Root
       : rule<(lit<"gap-cache:"> + ref<GapCache>) |
              (lit<"section:"> + section<Words>(lit<"[">, lit<"]">)) |
-             create<Document>(lit<"host:"> + kw<"foo"> + (lit<"$"> | lit<"_">)) |
+             create<Document>(lit<"host:"> + kw<"foo"> +
+                              (lit<"$"> | lit<"_">)) |
              ref<Required> | ref<Nonempty> | ref<AtLeastTwo> | ref<Optional> |
              ref<Fixed> | ref<ClosingInside> | ref<Called> |
              ref<CalledOptional> | ref<CalledEntry> | ref<CalledTail> |
@@ -190,8 +219,8 @@ struct Base : cursiv::GrammarSpec {
              ref<Same> | ref<SameHead> | ref<PatternHead> | ref<ShortItem> |
              ref<LongItem> | ref<NestHead> | ref<CommitTail> | ref<CommitNote> |
              ref<LeadingRuns> | ref<SkipHas> | ref<SkipNot> | ref<SkipNested> |
-             ref<SkipRecord> | ref<Lines> | ref<Hashed> | ref<Slashed> | ref<Worded> |
-             ref<Nested> | ref<Quoted>> {};
+             ref<SkipRecord> | ref<Lines> | ref<Hashed> | ref<Slashed> |
+             ref<Worded> | ref<Nested> | ref<Quoted>> {};
   using entry = Root;
   using ignored = WS;
   using hidden = NOTE;
@@ -223,9 +252,9 @@ struct Base : cursiv::GrammarSpec {
   struct Owned
       : rule<create<Document>(lit<"owned:"> + tight(lit<"["> + optionalBlock) +
                               lit<"]"> + lit<".">)> {};
-  struct Nonempty
-      : rule<create<Document>(lit<"block-some:"> + tight(lit<"["> + nonemptyBlock) +
-                              lit<"]"> + lit<".">)> {};
+  struct Nonempty : rule<create<Document>(lit<"block-some:"> +
+                                          tight(lit<"["> + nonemptyBlock) +
+                                          lit<"]"> + lit<".">)> {};
 
   // Without an opening token inside tight(), the first item's leading gap
   // belongs to the caller. All gaps between later items remain tight.

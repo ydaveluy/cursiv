@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "cursiv/GrammarActions.hpp"
 #include "cursiv/grammar/ElementId.hpp"
 #include "cursiv/grammar/Grammar.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
@@ -17,7 +18,6 @@
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/GrammarActions.hpp"
 #include "recovery_metric/support/AstOverlap.hpp"
 #include "recovery_metric/support/FaultPairing.hpp"
 #include "recovery_metric/support/FaultWindow.hpp"
@@ -69,7 +69,8 @@ struct RepairJudge {
 
     if (reflection != nullptr && twin.result.value != nullptr) {
       const auto touched = [&](const AstNode& n) {
-        if (n.cstNodeId == kNoNode || n.cstNodeId >= twinCst.size()) return true;
+        if (n.cstNodeId == kNoNode || n.cstNodeId >= twinCst.size())
+          return true;
         const CstNode& s = twinCst[n.cstNodeId];
         for (const FaultWindow& w : windows)
           if (w.from < w.to ? s.begin < w.to && w.from < s.end

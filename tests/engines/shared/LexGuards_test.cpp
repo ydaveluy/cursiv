@@ -8,8 +8,9 @@
 #include <string_view>
 #include <vector>
 
-#include "cursiv/parser/Parser.hpp"
 #include "cursiv/Check.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "engines/shared/CaretOffers.hpp"
 #include "engines/shared/LexGuardsGrammar.hpp"
 #include "lexblankheadlr/generated/BlankHead/Module.hpp"
 #include "lexguardslr/generated/Main/Module.hpp"
@@ -21,7 +22,7 @@ using Items = std::vector<std::string>;
 
 // The items a parser reads, or one mark where it refuses the text.
 Items items(const cursiv::Parser& parser, std::string_view text,
-            const cursiv::CancellationToken& stop = cursiv::kNoCancel) {
+            const cursiv::CancellationToken& stop) {
   const auto r = parser.parse(text, stop);
   const auto* doc = r.valueAs<tlexguards::Doc>();
   if (!r.accepted || !r.diagnostics.empty() || doc == nullptr)
@@ -32,56 +33,56 @@ Items items(const cursiv::Parser& parser, std::string_view text,
 // A keyword's guard keeps the complement of its word boundary: it is not the
 // literal that refuses the class the boundary leaves out.
 void a_keyword_keeps_a_complemented_boundary(const cursiv::Parser& p) {
-  CHECK(items(p, "go;") == Items{"go;"});
-  CHECK(items(p, "go ;") == Items{"go;"});
-  CHECK(items(p, "go!") == Items{"go!"});
-  CHECK(items(p, "go; go!") == (Items{"go;", "go!"}));
-  CHECK(items(p, "go!go;") == (Items{"go!", "go;"}));
+  CHECK(items(p, "go;", cursiv::kNoCancel) == Items{"go;"});
+  CHECK(items(p, "go ;", cursiv::kNoCancel) == Items{"go;"});
+  CHECK(items(p, "go!", cursiv::kNoCancel) == Items{"go!"});
+  CHECK(items(p, "go; go!", cursiv::kNoCancel) == (Items{"go;", "go!"}));
+  CHECK(items(p, "go!go;", cursiv::kNoCancel) == (Items{"go!", "go;"}));
 }
 
 // A letter lets `if` pass, and a match ending on it stands where the longer one
 // is refused by the scalar after it.
 void a_passable_refusal_keeps_the_shorter_match(const cursiv::Parser& p) {
-  CHECK(items(p, "xifaλ") == (Items{"xif", "aλ"}));
-  CHECK(items(p, "xifa") == Items{"xifa"});
-  CHECK(items(p, "xabcλ") == (Items{"xab", "cλ"}));
-  CHECK(items(p, "xif") == Items{"refused"});
-  CHECK(items(p, "xif aλ") == Items{"refused"});
+  CHECK(items(p, "xifaλ", cursiv::kNoCancel) == (Items{"xif", "aλ"}));
+  CHECK(items(p, "xifa", cursiv::kNoCancel) == Items{"xifa"});
+  CHECK(items(p, "xabcλ", cursiv::kNoCancel) == (Items{"xab", "cλ"}));
+  CHECK(items(p, "xif", cursiv::kNoCancel) == Items{"refused"});
+  CHECK(items(p, "xif aλ", cursiv::kNoCancel) == Items{"refused"});
 }
 
 // A choice of more words than a recognizer tests one by one is read as data.
 // The word a byte opens may still not be there: `λ` opens as `α` does.
 void an_assertion_reads_a_choice_of_many_words(const cursiv::Parser& p) {
-  CHECK(items(p, "uαz") == Items{"uαz"});
-  CHECK(items(p, "uсz") == Items{"uсz"});
-  CHECK(items(p, "uz") == Items{"refused"});
-  CHECK(items(p, "uλz") == Items{"refused"});
-  CHECK(items(p, "u") == Items{"refused"});
-  CHECK(items(p, "u\xCE") == Items{"refused"});
+  CHECK(items(p, "uαz", cursiv::kNoCancel) == Items{"uαz"});
+  CHECK(items(p, "uсz", cursiv::kNoCancel) == Items{"uсz"});
+  CHECK(items(p, "uz", cursiv::kNoCancel) == Items{"refused"});
+  CHECK(items(p, "uλz", cursiv::kNoCancel) == Items{"refused"});
+  CHECK(items(p, "u", cursiv::kNoCancel) == Items{"refused"});
+  CHECK(items(p, "u\xCE", cursiv::kNoCancel) == Items{"refused"});
 }
 
 // A run of more refusals than a recognizer tests one by one is read as data:
 // each word refused, short of the letter that lets it pass.
 void an_assertion_reads_a_run_of_many_refusals(const cursiv::Parser& p) {
-  CHECK(items(p, "vqz") == Items{"vqz"});
-  CHECK(items(p, "vqλz") == Items{"vqλz"});
-  CHECK(items(p, "vq") == Items{"vq"});
-  CHECK(items(p, "vqαz") == Items{"refused"});
-  CHECK(items(p, "vqс") == Items{"refused"});
-  CHECK(items(p, "vz") == Items{"refused"});
-  CHECK(items(p, "wqz") == Items{"wqz"});
-  CHECK(items(p, "wqa") == Items{"wqa"});
-  CHECK(items(p, "wqa0z") == Items{"wqa0z"});
-  CHECK(items(p, "wqd2z") == Items{"wqd2z"});
-  CHECK(items(p, "wqa0") == Items{"refused"});
-  CHECK(items(p, "wqa0!") == Items{"refused"});
-  CHECK(items(p, "wqd2") == Items{"refused"});
+  CHECK(items(p, "vqz", cursiv::kNoCancel) == Items{"vqz"});
+  CHECK(items(p, "vqλz", cursiv::kNoCancel) == Items{"vqλz"});
+  CHECK(items(p, "vq", cursiv::kNoCancel) == Items{"vq"});
+  CHECK(items(p, "vqαz", cursiv::kNoCancel) == Items{"refused"});
+  CHECK(items(p, "vqс", cursiv::kNoCancel) == Items{"refused"});
+  CHECK(items(p, "vz", cursiv::kNoCancel) == Items{"refused"});
+  CHECK(items(p, "wqz", cursiv::kNoCancel) == Items{"wqz"});
+  CHECK(items(p, "wqa", cursiv::kNoCancel) == Items{"wqa"});
+  CHECK(items(p, "wqa0z", cursiv::kNoCancel) == Items{"wqa0z"});
+  CHECK(items(p, "wqd2z", cursiv::kNoCancel) == Items{"wqd2z"});
+  CHECK(items(p, "wqa0", cursiv::kNoCancel) == Items{"refused"});
+  CHECK(items(p, "wqa0!", cursiv::kNoCancel) == Items{"refused"});
+  CHECK(items(p, "wqd2", cursiv::kNoCancel) == Items{"refused"});
 }
 
 // The links a parser reads, `from>to` where a link goes on, or one mark
 // where it refuses the text.
 Items links(const cursiv::Parser& parser, std::string_view text) {
-  const auto r = parser.parse(text);
+  const auto r = parser.parse(text, cursiv::kNoCancel);
   const auto* doc = r.valueAs<tlexguards::Links>();
   if (!r.accepted || !r.diagnostics.empty() || doc == nullptr)
     return {"refused"};
@@ -106,25 +107,27 @@ void an_assertion_decides_no_unexpected_token(const cursiv::Parser& p) {
 // A token behind an assertion takes the blanks it starts with: no ignored
 // run is crossed ahead of the walk that launches the assertion.
 void an_asserted_token_keeps_its_leading_blanks(const cursiv::Parser& p) {
-  CHECK(items(p, "  !") == Items{"  !"});
-  CHECK(items(p, "a  !") == (Items{"a", "  !"}));
-  CHECK(items(p, "a b !") == (Items{"a", "b", " !"}));
-  CHECK(items(p, "a  b") == (Items{"a", "b"}));
+  CHECK(items(p, "  !", cursiv::kNoCancel) == Items{"  !"});
+  CHECK(items(p, "a  !", cursiv::kNoCancel) == (Items{"a", "  !"}));
+  CHECK(items(p, "a b !", cursiv::kNoCancel) == (Items{"a", "b", " !"}));
+  CHECK(items(p, "a  b", cursiv::kNoCancel) == (Items{"a", "b"}));
 }
 
 // A byte that goes on what dropped bytes began is read with them where the
 // watch for a stop stands between, and each dropped byte is read once.
 void dropped_bytes_keep_what_goes_on_them(const cursiv::Parser& p) {
-  CHECK(items(p, "a\t\t!b") == (Items{"a", "b"}));
+  CHECK(items(p, "a\t\t!b", cursiv::kNoCancel) == (Items{"a", "b"}));
   const std::string tabs((std::size_t{1} << 20) - 1, '\t');
   std::stop_source stop;
   for (const std::string_view before : {"", "a", "ab"})
     CHECK(items(p, std::string(before) + tabs + "!b", stop.get_token()) ==
           (before.empty() ? Items{"b"} : Items{std::string(before), "b"}));
   const auto begin = std::chrono::steady_clock::now();
-  CHECK(items(p, "a" + tabs + "!b") == (Items{"a", "b"}));
-  std::printf("  1 MiB of dropped tabs before the byte that goes on the last: %.3fs\n",
-              std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
+  CHECK(items(p, "a" + tabs + "!b", cursiv::kNoCancel) == (Items{"a", "b"}));
+  std::printf(
+      "  1 MiB of dropped tabs before the byte that goes on the last: %.3fs\n",
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - begin)
+          .count());
 }
 
 }  // namespace
@@ -139,6 +142,17 @@ int main() {
   const auto overtake = tlexguards::generated::Overtake::createParser();
   an_assertion_decides_no_unexpected_token(*overtake);
   const auto blank = tlexguards::generated::BlankHead::createParser();
+  CHECK(caret_offers::offered(*blank, "@if", 3) == Items{"Tail"});
+  CHECK(caret_offers::offered(*blank, "#if", 3) == Items{"Greek"});
+  CHECK(caret_offers::offered(*blank, "#ifβ", 3) == Items{"Greek"});
+  CHECK(caret_offers::offered(*blank, "<a> ", 4) == Items{"::="});
+  CHECK(caret_offers::offered(*blank, "<a> ::= b", 4, 3) == Items{"::="});
+  CHECK(caret_offers::offered(*blank, "[0:]", 2, 1) == Items{":"});
+  CHECK(caret_offers::offered(*blank, "title:x", 6, 1) == Items{"NAME"});
+  CHECK(caret_offers::offered(*blank, "title:", 6) == Items{"NAME"});
+  CHECK(caret_offers::offered(*blank, "a &\nb", 4, 1) == Items{"NAME"});
+  CHECK(caret_offers::offered(*blank, "!\n  b", 4, 1) == (Items{":", "NAME"}));
+  CHECK(caret_offers::offered(*blank, "!\n  ", 4) == (Items{":", "NAME"}));
   an_asserted_token_keeps_its_leading_blanks(*blank);
   dropped_bytes_keep_what_goes_on_them(*blank);
   return cursiv::test::report("LexGuards_test");

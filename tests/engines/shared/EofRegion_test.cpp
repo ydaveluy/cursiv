@@ -1,16 +1,18 @@
-#include "engines/shared/EofRegionAst.hpp"
-#include "engines/shared/Checks.hpp"
-#include "cursiv/grammar/Grammar.hpp"
-#include "cursiv/parser/Parser.hpp"
-#include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/Check.hpp"
-#include "eofpurelr/generated/PureBase/Module.hpp"
-#include "eofregionaux/generated/Aux/Module.hpp"
-#include "eofregionlr/generated/Suite/Module.hpp"
 #include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
+
+#include "cursiv/Check.hpp"
+#include "cursiv/grammar/Grammar.hpp"
+#include "cursiv/parser/Parser.hpp"
+#include "cursiv/syntax-tree/ParseResult.hpp"
+#include "engines/shared/CaretOffers.hpp"
+#include "engines/shared/Checks.hpp"
+#include "engines/shared/EofRegionAst.hpp"
+#include "eofpurelr/generated/PureBase/Module.hpp"
+#include "eofregionaux/generated/Aux/Module.hpp"
+#include "eofregionlr/generated/Suite/Module.hpp"
 
 namespace eof_region_cases {
 
@@ -21,7 +23,7 @@ void run() {
     for (const std::string_view source :
          {"a <? x ?> b", "a <? x   ", "a <?   "}) {
       const std::string input = "island:" + std::string(source);
-      const auto result = parser->parse(input);
+      const auto result = parser->parse(input, cursiv::kNoCancel);
       CHECK(result.accepted && !result.cst().recovered() &&
             result.diagnostics.empty());
       const auto* document = result.valueAs<teofregion::Document>();
@@ -41,16 +43,17 @@ void run() {
       if (count == 3)
         CHECK(std::get<std::string_view>(document->parts[2]) == " b");
     }
-    const auto rejected = parser->parse("island:<? x bad");
+    const auto rejected = parser->parse("island:<? x bad", cursiv::kNoCancel);
     CHECK(!rejected.diagnostics.empty() || rejected.cst().recovered() ||
           !rejected.accepted);
   }
   for (const auto* parser : {lr.get(), aux.get()}) {
     for (const std::string_view source :
          {"inner", "inner   ", "ref-inner   ", "node   ", "directx", "callx",
-          "choice:", "choice:x", "choice:#", "choice:x##", "choice: y", "more: "}) {
+          "choice:", "choice:x", "choice:#", "choice:x##", "choice: y",
+          "more: "}) {
       const std::string input = "chain:" + std::string(source);
-      const auto result = parser->parse(input);
+      const auto result = parser->parse(input, cursiv::kNoCancel);
       CHECK(result.accepted && !result.cst().recovered() &&
             result.diagnostics.empty());
       const auto* doc = result.valueAs<teofregion::ChainDocument>();
@@ -58,38 +61,42 @@ void run() {
       if (doc && source.starts_with("node")) {
         CHECK(doc->empty && doc->empty->parent == doc);
         if (doc->empty)
-          CHECK(!parser->getGrammar().recordIsLiteral(result.cst()[doc->empty->cstNodeId]));
+          CHECK(!parser->getGrammar().recordIsLiteral(
+              result.cst()[doc->empty->cstNodeId]));
       }
     }
     for (const std::string_view source :
-         {"outer   ", "ref-outer   ", "directx   ", "callx   ", "choice: ", "choice:# ",
-          "choice: #", "choice:y ", "more:"}) {
+         {"outer   ", "ref-outer   ", "directx   ", "callx   ",
+          "choice: ", "choice:# ", "choice: #", "choice:y ", "more:"}) {
       const std::string input = "chain:" + std::string(source);
-      const auto result = parser->parse(input);
+      const auto result = parser->parse(input, cursiv::kNoCancel);
       CHECK(!result.accepted || result.cst().recovered() ||
             !result.diagnostics.empty());
     }
     // A line end and the blanks behind it, which no mode on the stack reads,
     // go in one deletion before the end.
-    const auto blanks = parser->parse("chain:choice: y\n     ");
+    const auto blanks =
+        parser->parse("chain:choice: y\n     ", cursiv::kNoCancel);
     CHECK(blanks.accepted && blanks.diagnostics.size() == 1 &&
           blanks.diagnostics[0].kind == cursiv::DiagnosticKind::Deleted &&
           blanks.diagnostics[0].begin == 15 && blanks.diagnostics[0].end == 21);
-    // A keyword misspelt is read again, and the blank the end refuses goes alone.
-    const auto misspelt = parser->parse("chain:choe:# ");
+    // A keyword misspelt is read again, and the blank the end refuses goes
+    // alone.
+    const auto misspelt = parser->parse("chain:choe:# ", cursiv::kNoCancel);
     CHECK(misspelt.accepted && misspelt.diagnostics.size() == 2 &&
           misspelt.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced &&
           misspelt.diagnostics[1].kind == cursiv::DiagnosticKind::Deleted &&
-          misspelt.diagnostics[1].begin == 12 && misspelt.diagnostics[1].end == 13);
+          misspelt.diagnostics[1].begin == 12 &&
+          misspelt.diagnostics[1].end == 13);
   }
   const auto pure = teofregion::generated::PureBase::createParser();
   for (const std::string_view source : {"", " ", "   "}) {
-    const auto result = pure->parse(source);
+    const auto result = pure->parse(source, cursiv::kNoCancel);
     CHECK(result.accepted && !result.cst().recovered() &&
           result.diagnostics.empty());
     CHECK(result.valueAs<teofregion::ChainDocument>());
   }
-  const auto invalid = pure->parse(" x");
+  const auto invalid = pure->parse(" x", cursiv::kNoCancel);
   CHECK(!invalid.accepted || invalid.cst().recovered() ||
         !invalid.diagnostics.empty());
 }
@@ -106,7 +113,7 @@ void run() {
          {"", "  # empty\n", "1", "\"#{}\"", "\"#{ 1 }\"",
           "\"#{# comment\n 1}\"", "\"#{\"#{2}\"}\""}) {
       const std::string input = "nullable:" + std::string(source) + "@END@";
-      const auto r = parser->parse(input);
+      const auto r = parser->parse(input, cursiv::kNoCancel);
       CHECK(r.accepted && !r.cst().recovered() && r.diagnostics.empty());
       const auto* root = r.valueAs<tnullableregion::Block>();
       CHECK(root);
@@ -144,7 +151,7 @@ void run() {
     for (std::string_view source :
          {"x", "\"#{1 2}\"", "\"#{1} x\"", "\"#{1} \"", "\"#{1}"}) {
       const std::string input = "nullable:" + std::string(source) + "@END@";
-      const auto r = parser->parse(input);
+      const auto r = parser->parse(input, cursiv::kNoCancel);
       CHECK(!r.accepted || r.cst().recovered() || !r.diagnostics.empty());
     }
   }
@@ -174,7 +181,7 @@ void run() {
   };
   for (const auto& test : cases) {
     const std::string input = "regional:" + std::string(test.source);
-    const auto result = lr->parse(input);
+    const auto result = lr->parse(input, cursiv::kNoCancel);
     CHECK(result.accepted);
     CHECK(!result.cst().recovered());
     CHECK(result.diagnostics.empty());
@@ -184,8 +191,7 @@ void run() {
     const std::size_t count = 1u + prefix + !test.suffix.empty();
     CHECK(document && document->items.size() == count);
     if (!document || document->items.size() != count) continue;
-    const auto check_text = [&](std::size_t index,
-                                std::string_view expected) {
+    const auto check_text = [&](std::size_t index, std::string_view expected) {
       const auto* text =
           cursiv::ast_cast<tregionalreadmode::Text>(document->items[index]);
       CHECK(text && text->name == expected && text->parent == document);
@@ -224,7 +230,7 @@ namespace {
 std::string read(const cursiv::Parser& parser, std::string_view text,
                  bool inside = false) {
   const std::string source = "bytecond:" + std::string(text);
-  const cursiv::ParseResult r = parser.parse(source);
+  const cursiv::ParseResult r = parser.parse(source, cursiv::kNoCancel);
   const auto* doc = r.valueAs<tbytecond::ast::Doc>();
   if (inside) {
     const auto* section = r.valueAs<tbytecond::ast::Section>();
@@ -278,6 +284,42 @@ void exercise(const cursiv::Parser& parser) {
   // ...and in a section, where the section ends.
   r("<ab>", "ab", true);
   r("<a>", "a", true);
+  r("<$>", "$", true);
+  r("<?>", "<refused>", true);
+  r("<!>", "!", true);
+  r("<#abcde>", "<refused>", true);
+  r("<@x>", "<refused>", true);
+  r("<%x>", "%x", true);
+  r("<^x>>", "^x>", true);
+  r("<^@x>>", "^@x>", true);
+  r("<^%x>>", "<refused>", true);
+  r("<,@x>", "<refused>", true);
+  r("<.@x>>", ".@x>", true);
+  r("<^#abcde>>", "^#abcde>", true);
+  r("<&(a>b)>", "&(a>b)", true);
+  r("<=x>", "=x", true);
+  r("<=y>", "<refused>", true);
+  r("<(a>b)>", "(a>b)", true);
+  r("[a~", "a", true);
+  r("[a~~", "<refused>", true);
+  r("{[a~}", "a", true);
+  r("{[$~}", "$", true);
+  r("{{[$~}}", "$", true);
+  r("{[a~~}", "<refused>", true);
+  r("{(a~}}", "a", true);
+  r("{(a~}", "<refused>", true);
+  CHECK(caret_offers::offered(parser, "bytecond:{[a}", 12) ==
+        std::vector<std::string>{"Host::Close"});
+  CHECK(caret_offers::offered(parser, "bytecond:{(a}", 12) ==
+        std::vector<std::string>{"Host::Pair"});
+  CHECK(caret_offers::offered(parser, "bytecond:</if>", 13) ==
+        std::vector<std::string>{"Inner::Tail"});
+  const auto repaired = parser.parse("bytecond:<:ba>", cursiv::kNoCancel);
+  const auto* section = repaired.valueAs<tbytecond::ast::Section>();
+  CHECK(repaired.accepted && repaired.diagnostics.size() == 1 &&
+        repaired.diagnostics[0].kind == cursiv::DiagnosticKind::Replaced);
+  CHECK(section && section->doc && section->doc->items.size() == 1 &&
+        section->doc->items.front()->number == -1);
   r("<>", "<refused>", true);
   r("<ab", "<refused>", true);
   r("<ab>>", "<refused>", true);

@@ -20,7 +20,7 @@ class FoldingRangeProvider {
   // Called under the workspace read lock. Both line and column bounds are sent;
   // a client that folds by line ignores the columns.
   [[nodiscard]] virtual std::vector<lsp::FoldingRange> getFoldingRanges(
-      const Document& document, const CancellationToken& = {}) const = 0;
+      const Document& document, const CancellationToken&) const = 0;
 };
 
 using FoldingRangeAcceptor = FunctionRef<void(lsp::FoldingRange)>;

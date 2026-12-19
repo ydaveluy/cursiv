@@ -15,17 +15,17 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/formatting/FormattingAction.hpp"
+#include "cursiv/formatting/LineTerminator.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
+#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/text/scalar_at.hpp"
 #include "cursiv/text/unicode/UnicodeRanges.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
-#include "cursiv/formatting/FormattingAction.hpp"
-#include "cursiv/formatting/LineTerminator.hpp"
-#include "cursiv/text/LspPosition.hpp"
 
 namespace cursiv::detail {
 
@@ -107,8 +107,11 @@ constexpr std::uint32_t kMaxTabSize = 64;
 // document when there is none.
 [[nodiscard]] TextSpan gap_before(const FormatContext& context, NodeId previous,
                                   NodeId node) {
-  return {.begin = previous == kNoNode ? 0u : context.cst[previous].end,
-          .end = context.cst[node].begin,
+  const std::string_view text = context.cst.text();
+  return {.begin = previous == kNoNode
+                       ? 0u
+                       : outside_crlf(text, context.cst[previous].end),
+          .end = outside_crlf(text, context.cst[node].begin),
           .lines = std::nullopt,
           .text = &context.document.textDocument()};
 }
@@ -340,6 +343,7 @@ void emit_hidden_edits(NodeId previous, NodeId hidden, const TextSpan& gap,
                        std::int32_t level, const std::string* replacement,
                        const FormatContext& context, EditSink& sink) {
   const CstNode& node = context.cst[hidden];
+  const TextOffset nodeEnd = outside_crlf(context.cst.text(), node.end);
   const TextDocument& document = context.document.textDocument();
   const std::uint32_t startLine = gap.range().end.line;
   const TextOffset lineStart = document.offsetAt(Position{startLine, 0});
@@ -372,7 +376,7 @@ void emit_hidden_edits(NodeId previous, NodeId hidden, const TextSpan& gap,
     std::string text = reindent_text(*replacement, expected, context.options);
     if (!foldedIndent.empty()) text.insert(0, foldedIndent);
     sink.push(PendingEdit{
-        .begin = node.begin, .end = node.end, .newText = std::move(text)});
+        .begin = node.begin, .end = nodeEnd, .newText = std::move(text)});
     return;
   }
 
@@ -381,7 +385,8 @@ void emit_hidden_edits(NodeId previous, NodeId hidden, const TextSpan& gap,
   // Margin only, one column-0 edit per line of the comment. No whole-node
   // replacement, so there is no offset to collide with -- and the comment's own
   // bytes are never rewritten.
-  const std::string_view text = context.cst.text(hidden);
+  const std::string_view text =
+      context.cst.text().substr(node.begin, nodeEnd - node.begin);
   std::uint32_t lineIndex = 0;
   std::size_t cursor = 0;
   // Use the same line boundaries as TextDocument, including a lone '\r'.
@@ -673,9 +678,8 @@ std::vector<lsp::TextEdit> run_formatting(
       if (const NodeId next = next_node(); next == kNoNode) {
         // nothing follows: there is no gap to format
       } else if (cst[next].isHidden()) {
-        pendingAppend = PendingAppend{.target = next,
-                                      .source = id,
-                                      .indentation = context.indentation};
+        pendingAppend = PendingAppend{
+            .target = next, .source = id, .indentation = context.indentation};
       } else {
         const std::int32_t before = context.indentation;
         emit_gap_edits(id, next, *append, context, sink);

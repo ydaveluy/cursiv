@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -30,13 +31,18 @@
 #include "cursiv/McpServer.hpp"
 #include "cursiv/McpToolKit.hpp"
 #include "cursiv/formatting/Formatter.hpp"
+#include "cursiv/hover/HoverProvider.hpp"
 #include "cursiv/mcp/LspMcpService.hpp"
+#include "cursiv/navigation/DefinitionProvider.hpp"
+#include "cursiv/navigation/ReferencesProvider.hpp"
+#include "cursiv/navigation/RenameProvider.hpp"
 #include "cursiv/references/DefaultLinker.hpp"
 #include "cursiv/references/DefaultScopeComputation.hpp"
 #include "cursiv/references/ScopeProvider.hpp"
 #include "cursiv/runtime/LanguageClient.hpp"
 #include "cursiv/runtime/LanguageServer.hpp"
 #include "cursiv/services/CoreServices.hpp"
+#include "cursiv/symbols/DocumentSymbolProvider.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/UriUtils.hpp"
 #include "cursiv/validation/DocumentValidator.hpp"
@@ -65,7 +71,7 @@ namespace json = lsp::json;
 
 std::optional<std::string> send_request(
     cursiv::McpServer& server, std::string_view text,
-    const cursiv::CancellationToken& token = {}) {
+    const cursiv::CancellationToken& token) {
   auto message = json::parse(text);
   auto& params = message.object()["params"];
   if (params.isNull()) params = json::Object{};
@@ -77,9 +83,45 @@ std::optional<std::string> send_request(
 }
 
 json::Value ask(cursiv::McpServer& server, std::string_view text) {
-  const auto answer = send_request(server, text);
+  const auto answer = send_request(server, text, cursiv::kNoCancel);
   CHECK(answer.has_value());
   return answer ? json::parse(*answer) : json::Value{};
+}
+
+struct Answer {
+  std::string text;
+  bool isError = false;
+};
+
+Answer call_tool(cursiv::McpServer& server, std::string_view name,
+                 std::string_view argumentsJson,
+                 const cursiv::CancellationToken& token) {
+  std::string request = R"({"jsonrpc":"2.0","id":1,"method":"tools/call",)";
+  request += R"("params":{"name":")";
+  request += name;
+  request += R"(","arguments":)";
+  request += argumentsJson;
+  request += "}}";
+  const std::optional<std::string> raw = send_request(server, request, token);
+  CHECK(raw.has_value());
+  if (!raw.has_value()) return {};
+  const json::Value reply = json::parse(*raw);
+  const json::Value* const result = reply.object().find("result");
+  CHECK(result != nullptr);
+  if (result == nullptr) return {};
+  Answer answer;
+  if (const json::Value* const isError = result->object().find("isError"))
+    answer.isError = isError->boolean();
+  const json::Value* const content = result->object().find("content");
+  CHECK(content != nullptr && content->isArray() && !content->array().empty());
+  if (content == nullptr || !content->isArray() || content->array().empty())
+    return answer;
+  answer.text = content->array().front().object().get("text").string();
+  return answer;
+}
+
+bool contains(const std::string& text, std::string_view needle) {
+  return text.find(needle) != std::string::npos;
 }
 }  // namespace
 
@@ -135,7 +177,7 @@ void metadata_is_checked_on_each_request() {
       auto text :
       {R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})",
        R"({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}})"}) {
-    const auto answer = server.handle(json::parse(text));
+    const auto answer = server.handle(json::parse(text), cursiv::kNoCancel);
     CHECK(answer->object().get("error").object().get("code").integer() ==
           -32602);
   }
@@ -154,29 +196,35 @@ void legacy_handshakes_share_tools_with_modern_requests() {
       R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
   for (const auto& version : std::span(kSupportedVersions).subspan(1)) {
     init.object().get("params").object()["protocolVersion"] = version;
-    const auto reply = server.handle(init);
+    const auto reply = server.handle(init, cursiv::kNoCancel);
     const auto& result = reply->object().get("result").object();
     CHECK(result.get("protocolVersion") == version);
     CHECK(result.get("serverInfo").object().get("name").string() ==
           "test-server");
     CHECK(result.get("capabilities").object().contains("tools"));
     CHECK(!result.contains("resultType"));
-    CHECK(server.handle(ping)->object().get("result").object().isEmpty());
+    CHECK(server.handle(ping, cursiv::kNoCancel)
+              ->object()
+              .get("result")
+              .object()
+              .isEmpty());
     CHECK(server
               .handle(json::parse(
-                  R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"))
+                          R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"),
+                      cursiv::kNoCancel)
               ->object()
               .get("result")
               .object()
               .contains("tools"));
-    CHECK(
-        !server.handle(json::parse(R"({"jsonrpc":"2.0","id":3,"result":{}})")));
-    const auto answer = server.handle(batch);
+    CHECK(!server.handle(json::parse(R"({"jsonrpc":"2.0","id":3,"result":{}})"),
+                         cursiv::kNoCancel));
+    const auto answer = server.handle(batch, cursiv::kNoCancel);
     if (version.string() == "2025-03-26") {
       CHECK(answer->array().size() == 1 &&
             answer->array().front().object().get("id").integer() == 2);
-      CHECK(!server.handle(json::Array{batch.array().back()}));
-      CHECK(server.handle(json::Array{batch})
+      CHECK(
+          !server.handle(json::Array{batch.array().back()}, cursiv::kNoCancel));
+      CHECK(server.handle(json::Array{batch}, cursiv::kNoCancel)
                 ->array()
                 .front()
                 .object()
@@ -188,7 +236,7 @@ void legacy_handshakes_share_tools_with_modern_requests() {
     }
   }
   init.object().get("params").object()["protocolVersion"] = "2099-01-01";
-  CHECK(server.handle(init)
+  CHECK(server.handle(init, cursiv::kNoCancel)
             ->object()
             .get("result")
             .object()
@@ -205,9 +253,13 @@ void legacy_handshakes_share_tools_with_modern_requests() {
             .get("result")
             .object()
             .contains("resultType"));
-  CHECK(server.handle(batch, {}, "2025-03-26")->isArray());
-  CHECK(server.handle(batch)->object().contains("error"));
-  CHECK(server.handle(ping)->object().get("result").object().isEmpty());
+  CHECK(server.handle(batch, cursiv::kNoCancel, "2025-03-26")->isArray());
+  CHECK(server.handle(batch, cursiv::kNoCancel)->object().contains("error"));
+  CHECK(server.handle(ping, cursiv::kNoCancel)
+            ->object()
+            .get("result")
+            .object()
+            .isEmpty());
 }
 
 void an_unregistered_server_lists_no_tools() {
@@ -325,17 +377,20 @@ void a_notification_answers_nothing() {
   cursiv::McpServer server = make();
   CHECK(!server
              .handleText(
-                 R"({"jsonrpc":"2.0","method":"notifications/initialized"})")
+                 R"({"jsonrpc":"2.0","method":"notifications/initialized"})",
+                 cursiv::kNoCancel)
              .has_value());
   CHECK(!server
              .handleText(
-                 R"({"jsonrpc":"2.0","method":"notifications/cancelled"})")
+                 R"({"jsonrpc":"2.0","method":"notifications/cancelled"})",
+                 cursiv::kNoCancel)
              .has_value());
 }
 
 void malformed_json_is_a_parse_error() {
   cursiv::McpServer server = make();
-  const std::optional<std::string> answer = server.handleText("{nope");
+  const std::optional<std::string> answer =
+      server.handleText("{nope", cursiv::kNoCancel);
   CHECK(answer.has_value());
   if (!answer.has_value()) return;
   const json::Value reply = json::parse(*answer);
@@ -350,7 +405,8 @@ void malformed_json_is_a_parse_error() {
 void batches_are_refused() {
   auto server = make();
   const auto reply = server.handle(
-      json::parse(R"([{"jsonrpc":"2.0","id":1,"method":"tools/list"}])"));
+      json::parse(R"([{"jsonrpc":"2.0","id":1,"method":"tools/list"}])"),
+      cursiv::kNoCancel);
   CHECK(reply->object().get("error").object().get("code").integer() == -32600);
 }
 
@@ -583,8 +639,9 @@ struct World : support::World<> {
                 [message = std::move(diagnostic)](
                     const cursiv::Document&, cursiv::ValidationAcceptor& accept,
                     const cursiv::CancellationToken&) {
-                  accept.accept(cursiv::TextRange{0, 0},
-                                cursiv::DiagnosticSeverity::Warning, message);
+                  accept.diagnostic(cursiv::TextRange{0, 0},
+                                    cursiv::DiagnosticSeverity::Warning,
+                                    message);
                 });
           if (tweak) tweak(language);
         });
@@ -611,42 +668,6 @@ struct World : support::World<> {
   }
 };
 
-struct Answer {
-  std::string text;
-  bool isError = false;
-};
-
-Answer call_tool(cursiv::McpServer& server, std::string_view name,
-                 std::string_view argumentsJson,
-                 const cursiv::CancellationToken& token = {}) {
-  std::string request = R"({"jsonrpc":"2.0","id":1,"method":"tools/call",)";
-  request += R"("params":{"name":")";
-  request += name;
-  request += R"(","arguments":)";
-  request += argumentsJson;
-  request += "}}";
-  const std::optional<std::string> raw = send_request(server, request, token);
-  CHECK(raw.has_value());
-  if (!raw.has_value()) return {};
-  const json::Value reply = json::parse(*raw);
-  const json::Value* const result = reply.object().find("result");
-  CHECK(result != nullptr);
-  if (result == nullptr) return {};
-  Answer answer;
-  if (const json::Value* const isError = result->object().find("isError"))
-    answer.isError = isError->boolean();
-  const json::Value* const content = result->object().find("content");
-  CHECK(content != nullptr && content->isArray() && !content->array().empty());
-  if (content == nullptr || !content->isArray() || content->array().empty())
-    return answer;
-  answer.text = content->array().front().object().get("text").string();
-  return answer;
-}
-
-bool contains(const std::string& text, std::string_view needle) {
-  return text.find(needle) != std::string::npos;
-}
-
 // One workspace for the whole test: building it is slow, and the tools only
 // read it.
 World& world() {
@@ -669,13 +690,15 @@ cursiv::McpServer make_server() {
 
 void diagnostics_report_the_broken_documents_only() {
   cursiv::McpServer server = make_server();
-  const Answer answer = call_tool(server, "get-diagnostics", "{}");
+  const Answer answer =
+      call_tool(server, "get-diagnostics", "{}", cursiv::kNoCancel);
   CHECK(!answer.isError);
   CHECK(contains(answer.text, "b.ws"));
   CHECK(contains(answer.text, "[error at 1:"));
   CHECK(!contains(answer.text, "a.ws"));
-  CHECK(call_tool(server, "get-diagnostics", R"({"directory":""})").text ==
-        answer.text);
+  CHECK(call_tool(server, "get-diagnostics", R"({"directory":""})",
+                  cursiv::kNoCancel)
+            .text == answer.text);
 }
 
 // A fix the validator attached reaches a caller with no editor: the
@@ -685,7 +708,8 @@ void diagnostics_name_the_fixes_they_carry() {
   own.build({{"file:///w/f.ws", "datatype String\nentity F { x : Strng }\n"}});
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   cursiv::McpServer server = std::move(*service.createServer());
-  const Answer answer = call_tool(server, "get-diagnostics", "{}");
+  const Answer answer =
+      call_tool(server, "get-diagnostics", "{}", cursiv::kNoCancel);
   CHECK(!answer.isError);
   CHECK(contains(answer.text, "-- fix: Replace with 'String'"));
 }
@@ -708,7 +732,8 @@ void diagnostics_spell_one_budget_per_answer() {
   });
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   cursiv::McpServer server = std::move(*service.createServer());
-  const Answer answer = call_tool(server, "get-diagnostics", "{}");
+  const Answer answer =
+      call_tool(server, "get-diagnostics", "{}", cursiv::kNoCancel);
   const auto count = [&](std::string_view needle) {
     std::size_t found = 0;
     for (std::size_t at = answer.text.find(needle); at != std::string::npos;
@@ -723,12 +748,13 @@ void diagnostics_spell_one_budget_per_answer() {
 
 void symbols_list_the_exported_names() {
   cursiv::McpServer server = make_server();
-  const Answer all = call_tool(server, "symbols", "{}");
+  const Answer all = call_tool(server, "symbols", "{}", cursiv::kNoCancel);
   CHECK(!all.isError);
   CHECK(contains(all.text, "D (DataType)"));
   CHECK(contains(all.text, "A (Entity)"));
   CHECK(contains(all.text, "a.ws:"));
-  const Answer filtered = call_tool(server, "symbols", R"({"query":"d"})");
+  const Answer filtered =
+      call_tool(server, "symbols", R"({"query":"d"})", cursiv::kNoCancel);
   CHECK(contains(filtered.text, "D (DataType)"));
   CHECK(!contains(filtered.text, "A (Entity)"));
 
@@ -741,19 +767,21 @@ void symbols_list_the_exported_names() {
   auto unicode = service.createServer();
   for (const std::string_view query :
        {R"({"query":"\u00e9cole"})", R"({"query":"\u00c9COLE"})"}) {
-    const Answer found = call_tool(*unicode, "symbols", query);
+    const Answer found =
+        call_tool(*unicode, "symbols", query, cursiv::kNoCancel);
     CHECK(contains(found.text, "\xC3\x89\x63ole (DataType)"));
     CHECK(!contains(found.text, "(Entity)"));
   }
-  const Answer zebra = call_tool(*unicode, "symbols", R"({"query":"Z\u00c8"})");
+  const Answer zebra = call_tool(*unicode, "symbols", R"({"query":"Z\u00c8"})",
+                                 cursiv::kNoCancel);
   CHECK(contains(zebra.text, "Z\xC3\xA8\x62re (Entity)"));
 }
 
 void references_answer_declaration_and_uses() {
   cursiv::McpServer server = make_server();
-  const Answer answer =
-      call_tool(server, "references",
-                R"({"file":"file:///w/a.ws","line":1,"column":10})");
+  const Answer answer = call_tool(
+      server, "references", R"({"file":"file:///w/a.ws","line":1,"column":10})",
+      cursiv::kNoCancel);
   CHECK(!answer.isError);
   CHECK(contains(answer.text, "'D'"));
   CHECK(contains(answer.text, "a.ws:2:"));
@@ -761,9 +789,9 @@ void references_answer_declaration_and_uses() {
 
 void expected_at_names_the_member_being_filled() {
   cursiv::McpServer server = make_server();
-  const Answer answer =
-      call_tool(server, "expected-at",
-                R"({"file":"file:///w/c.ws","line":1,"column":16})");
+  const Answer answer = call_tool(
+      server, "expected-at",
+      R"({"file":"file:///w/c.ws","line":1,"column":16})", cursiv::kNoCancel);
   CHECK(!answer.isError);
   CHECK(contains(answer.text, "fills 'type'"));
   CHECK(!contains(answer.text, "in place of"));
@@ -782,9 +810,9 @@ void expected_at_answers_in_place_of_the_word_typed() {
   });
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   cursiv::McpServer server = std::move(*service.createServer());
-  const Answer answer =
-      call_tool(server, "expected-at",
-                R"({"file":"file:///w/w.ws","line":2,"column":4})");
+  const Answer answer = call_tool(
+      server, "expected-at", R"({"file":"file:///w/w.ws","line":2,"column":4})",
+      cursiv::kNoCancel);
   CHECK(!answer.isError);
   CHECK(contains(answer.text, "in place of 'ent'"));
   CHECK(contains(answer.text, "'entity'"));
@@ -807,7 +835,8 @@ void expected_at_spells_the_words_of_a_terminal() {
        {"file:///w/b.words", "file:///w/w.words", "file:///w/r.words"}) {
     const Answer answer = call_tool(
         server, "expected-at",
-        R"({"file":")" + std::string(uri) + R"(","line":2,"column":3})");
+        R"({"file":")" + std::string(uri) + R"(","line":2,"column":3})",
+        cursiv::kNoCancel);
     CHECK(!answer.isError);
     CHECK(contains(answer.text, "'TRUE'"));
     CHECK(contains(answer.text, "'FALSE'"));
@@ -817,9 +846,9 @@ void expected_at_spells_the_words_of_a_terminal() {
 
 void scope_candidates_answer_the_scope() {
   cursiv::McpServer server = make_server();
-  const Answer answer =
-      call_tool(server, "scope-candidates",
-                R"({"file":"file:///w/c.ws","line":1,"column":16})");
+  const Answer answer = call_tool(
+      server, "scope-candidates",
+      R"({"file":"file:///w/c.ws","line":1,"column":16})", cursiv::kNoCancel);
   CHECK(!answer.isError);
   CHECK(contains(answer.text, "candidates for member 'type'"));
   CHECK(contains(answer.text, "D (DataType)"));
@@ -827,7 +856,7 @@ void scope_candidates_answer_the_scope() {
 
 void documents_list_the_store() {
   cursiv::McpServer server = make_server();
-  const Answer answer = call_tool(server, "documents", "{}");
+  const Answer answer = call_tool(server, "documents", "{}", cursiv::kNoCancel);
   CHECK(!answer.isError);
   CHECK(contains(answer.text, "a.ws  closed"));
   CHECK(contains(answer.text, "b.ws"));
@@ -844,17 +873,20 @@ void text_document_content_serves_the_held_text() {
              {"x://host/library.ws", "entity L { }\n"}});
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   cursiv::McpServer server = std::move(*service.createServer());
-  const Answer untitled = call_tool(server, "text-document-content",
-                                    R"({"file":"untitled:Note.ws"})");
+  const Answer untitled =
+      call_tool(server, "text-document-content",
+                R"({"file":"untitled:Note.ws"})", cursiv::kNoCancel);
   CHECK(!untitled.isError && untitled.text == "entity N { }\n");
   // One letter then an authority is a scheme; one letter then a path, a drive.
-  const Answer lettered = call_tool(server, "text-document-content",
-                                    R"({"file":"x://host/library.ws"})");
+  const Answer lettered =
+      call_tool(server, "text-document-content",
+                R"({"file":"x://host/library.ws"})", cursiv::kNoCancel);
   CHECK(!lettered.isError && lettered.text == "entity L { }\n");
   CHECK(cursiv::toolFileUri("C:/w/a.ws").starts_with("file:"));
   CHECK(cursiv::toolFileUri("C:\\w\\a.ws").starts_with("file:"));
-  const Answer text = call_tool(server, "text-document-content",
-                                R"({"file":"file:///w/a.ws"})");
+  const Answer text =
+      call_tool(server, "text-document-content", R"({"file":"file:///w/a.ws"})",
+                cursiv::kNoCancel);
   CHECK(!text.isError);
   CHECK(text.text == "datatype D\nentity A { x : D }\n");
   std::vector<std::string_view> spellings{
@@ -863,11 +895,13 @@ void text_document_content_serves_the_held_text() {
   if (std::filesystem::path::preferred_separator != '\\')
     spellings.push_back(R"({"file":"/w/a#b?c%d.ws"})");
   for (const std::string_view arguments : spellings) {
-    const Answer special = call_tool(server, "text-document-content", arguments);
+    const Answer special = call_tool(server, "text-document-content", arguments,
+                                     cursiv::kNoCancel);
     CHECK(!special.isError && special.text == "entity P { }\n");
   }
-  const Answer missing = call_tool(server, "text-document-content",
-                                   R"({"file":"file:///w/zzz.ws"})");
+  const Answer missing =
+      call_tool(server, "text-document-content",
+                R"({"file":"file:///w/zzz.ws"})", cursiv::kNoCancel);
   CHECK(missing.isError);
   CHECK(contains(missing.text, "'documents' tool"));
 }
@@ -875,7 +909,8 @@ void text_document_content_serves_the_held_text() {
 void document_symbols_answer_the_outline() {
   cursiv::McpServer server = make_server();
   const Answer outline =
-      call_tool(server, "document-symbols", R"({"file":"file:///w/a.ws"})");
+      call_tool(server, "document-symbols", R"({"file":"file:///w/a.ws"})",
+                cursiv::kNoCancel);
   CHECK(!outline.isError);
   CHECK(contains(outline.text, "D (DataType)"));
   CHECK(contains(outline.text, "A (Entity)"));
@@ -885,15 +920,16 @@ void document_symbols_answer_the_outline() {
 void hover_describes_the_declaration() {
   cursiv::McpServer server = make_server();
   const Answer answer = call_tool(
-      server, "hover", R"({"file":"file:///w/a.ws","line":2,"column":16})");
+      server, "hover", R"({"file":"file:///w/a.ws","line":2,"column":16})",
+      cursiv::kNoCancel);
   CHECK(!answer.isError);
   CHECK(contains(answer.text, "'D' (DataType)"));
   CHECK(contains(answer.text, "declared at"));
   CHECK(contains(answer.text, "a.ws:1:"));
   // A position is a number with no fractional part, however it is written.
-  const Answer spelled =
-      call_tool(server, "hover",
-                R"({"file":"file:///w/a.ws","line":2.0,"column":1.6e1})");
+  const Answer spelled = call_tool(
+      server, "hover", R"({"file":"file:///w/a.ws","line":2.0,"column":1.6e1})",
+      cursiv::kNoCancel);
   CHECK(!spelled.isError && spelled.text == answer.text);
   for (const std::string_view position :
        {R"("line":1.5,"column":1)", R"("line":0.0,"column":1)",
@@ -901,7 +937,8 @@ void hover_describes_the_declaration() {
         R"("line":"1","column":1)"}) {
     const Answer refused =
         call_tool(server, "hover",
-                  R"({"file":"file:///w/a.ws",)" + std::string(position) + "}");
+                  R"({"file":"file:///w/a.ws",)" + std::string(position) + "}",
+                  cursiv::kNoCancel);
     CHECK(refused.isError && contains(refused.text, "is 1-based"));
   }
 }
@@ -910,14 +947,16 @@ void rename_lists_every_edit_and_applies_nothing() {
   cursiv::McpServer server = make_server();
   const Answer answer = call_tool(
       server, "rename",
-      R"({"file":"file:///w/a.ws","line":1,"column":10,"newName":"E"})");
+      R"({"file":"file:///w/a.ws","line":1,"column":10,"newName":"E"})",
+      cursiv::kNoCancel);
   CHECK(!answer.isError);
   CHECK(contains(answer.text,
                  "replace 'D' with 'E' at (1-based, end-exclusive):"));
   CHECK(contains(answer.text, "a.ws:1:10-1:11"));
   CHECK(contains(answer.text, "a.ws:2:16-2:17"));
-  const Answer content = call_tool(server, "text-document-content",
-                                   R"({"file":"file:///w/a.ws"})");
+  const Answer content =
+      call_tool(server, "text-document-content", R"({"file":"file:///w/a.ws"})",
+                cursiv::kNoCancel);
   CHECK(contains(content.text, "datatype D"));
 }
 
@@ -927,10 +966,12 @@ void validate_links_against_the_workspace() {
   cursiv::McpServer server = make_server();
   const Answer valid =
       call_tool(server, "validate",
-                R"({"text":"entity E { v : D }\n","languageId":"workspace"})");
+                R"({"text":"entity E { v : D }\n","languageId":"workspace"})",
+                cursiv::kNoCancel);
   CHECK(!valid.isError);
   CHECK(contains(valid.text, "No diagnostics"));
-  const Answer symbols = call_tool(server, "symbols", R"({"query":"E"})");
+  const Answer symbols =
+      call_tool(server, "symbols", R"({"query":"E"})", cursiv::kNoCancel);
   CHECK(contains(symbols.text, "No symbols found."));
 }
 
@@ -940,10 +981,12 @@ void validate_uses_the_explicit_language() {
   own.addLanguage("other", {".shared"}, "other language checked");
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
-  for (const std::string_view arguments : {
-           R"({"text":"datatype D\n","languageId":"requested"})",
-           R"({"text":"datatype D\n","languageId":"requested","file":"other.ws"})"}) {
-    const Answer result = call_tool(*server, "validate", arguments);
+  for (
+      const std::string_view arguments :
+      {R"({"text":"datatype D\n","languageId":"requested"})",
+       R"({"text":"datatype D\n","languageId":"requested","file":"other.ws"})"}) {
+    const Answer result =
+        call_tool(*server, "validate", arguments, cursiv::kNoCancel);
     CHECK(!result.isError);
     CHECK(contains(result.text, "requested language checked"));
     CHECK(!contains(result.text, "other language checked"));
@@ -951,7 +994,8 @@ void validate_uses_the_explicit_language() {
   }
   const Answer unknown = call_tool(
       *server, "validate",
-      R"({"text":"datatype D\n","languageId":"missing","file":"valid.ws"})");
+      R"({"text":"datatype D\n","languageId":"missing","file":"valid.ws"})",
+      cursiv::kNoCancel);
   CHECK(unknown.isError);
   CHECK(contains(unknown.text, "no language is registered as 'missing'"));
   CHECK(own.shared.documents->all().empty());
@@ -959,7 +1003,8 @@ void validate_uses_the_explicit_language() {
   for (const std::string_view arguments :
        {R"({"text":"datatype D\n","languageId":"requested","file":".."})",
         R"({"text":"datatype D\n","languageId":"requested","file":"a/."})"}) {
-    const Answer dot = call_tool(*server, "validate", arguments);
+    const Answer dot =
+        call_tool(*server, "validate", arguments, cursiv::kNoCancel);
     CHECK(dot.isError && contains(dot.text, "'file' names a file"));
   }
   CHECK(own.shared.documents->all().empty());
@@ -972,15 +1017,16 @@ void validate_accepts_an_extension_without_a_dot_or_no_mapping() {
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
 
-  const Answer bare = call_tool(
-      *server, "validate",
-      R"({"text":"datatype D\n","languageId":"bare-extension"})");
+  const Answer bare =
+      call_tool(*server, "validate",
+                R"({"text":"datatype D\n","languageId":"bare-extension"})",
+                cursiv::kNoCancel);
   CHECK(!bare.isError);
   CHECK(contains(bare.text, "bare extension checked"));
 
   const Answer unmapped = call_tool(
-      *server, "validate",
-      R"({"text":"datatype D\n","languageId":"id-only"})");
+      *server, "validate", R"({"text":"datatype D\n","languageId":"id-only"})",
+      cursiv::kNoCancel);
   CHECK(!unmapped.isError);
   CHECK(contains(unmapped.text, "id-only language checked"));
   CHECK(own.shared.documents->all().empty());
@@ -1015,7 +1061,8 @@ void validate_discards_the_scratch_after_an_initial_build_failure() {
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
   const Answer failed = call_tool(
-      *server, "validate", R"({"text":"datatype D\n","file":"failure.ws"})");
+      *server, "validate", R"({"text":"datatype D\n","file":"failure.ws"})",
+      cursiv::kNoCancel);
   own.shared.documentBuilder->removeBuildPhaseListener(failure);
   CHECK(failure.thrown);
   CHECK(failed.isError);
@@ -1027,7 +1074,8 @@ void validate_discards_the_scratch_after_an_initial_build_failure() {
   CHECK(!dependent->hasLinkingErrors());
 
   const Answer retry = call_tool(
-      *server, "validate", R"({"text":"datatype D\n","file":"failure.ws"})");
+      *server, "validate", R"({"text":"datatype D\n","file":"failure.ws"})",
+      cursiv::kNoCancel);
   CHECK(!retry.isError);
   CHECK(contains(retry.text, "No diagnostics"));
   CHECK(own.shared.documents->all().size() == 2);
@@ -1043,9 +1091,10 @@ void validate_keeps_a_document_it_did_not_install() {
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
 
-  const Answer result = call_tool(
-      *server, "validate",
-      R"({"text":"datatype Replacement\n","file":"reserved.ws"})");
+  const Answer result =
+      call_tool(*server, "validate",
+                R"({"text":"datatype Replacement\n","file":"reserved.ws"})",
+                cursiv::kNoCancel);
   CHECK(result.isError);
   CHECK(contains(result.text, "already present"));
   CHECK(own.shared.documents->all().size() == 2);
@@ -1058,8 +1107,8 @@ void validate_reports_a_language_service_failure() {
   struct Broken final : cursiv::DocumentValidator {
     void validateDocument(const cursiv::Document&,
                           std::vector<cursiv::Diagnostic>&,
-                          const cursiv::ValidationOptions&,
-                          const cursiv::CancellationToken&) const override {
+                          const cursiv::CancellationToken&,
+                          const cursiv::ValidationOptions&) const override {
       throw std::runtime_error("test validator");
     }
   };
@@ -1072,7 +1121,8 @@ void validate_reports_a_language_service_failure() {
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
   const Answer result = call_tool(
-      *server, "validate", R"({"text":"datatype B","languageId":"broken"})");
+      *server, "validate", R"({"text":"datatype B","languageId":"broken"})",
+      cursiv::kNoCancel);
   CHECK(result.isError &&
         contains(result.text, "Validation failed: test validator"));
   CHECK(own.shared.documents->all().size() == 1);
@@ -1082,14 +1132,17 @@ void validate_reports_the_broken_text_and_pollutes_nothing() {
   cursiv::McpServer server = make_server();
   const Answer broken =
       call_tool(server, "validate",
-                R"({"text":"entity E { v : Nope }\n","file":"gen#?%.ws"})");
+                R"({"text":"entity E { v : Nope }\n","file":"gen#?%.ws"})",
+                cursiv::kNoCancel);
   CHECK(!broken.isError);
   CHECK(contains(broken.text, "[error at 1:"));
-  const Answer diagnostics = call_tool(server, "get-diagnostics", "{}");
+  const Answer diagnostics =
+      call_tool(server, "get-diagnostics", "{}", cursiv::kNoCancel);
   CHECK(contains(diagnostics.text, "b.ws"));
   CHECK(!contains(diagnostics.text, "scratch"));
   const Answer unknown =
-      call_tool(server, "validate", R"({"text":"x","languageId":"nope"})");
+      call_tool(server, "validate", R"({"text":"x","languageId":"nope"})",
+                cursiv::kNoCancel);
   CHECK(unknown.isError);
   CHECK(contains(unknown.text, "no language is registered as 'nope'"));
 
@@ -1109,7 +1162,8 @@ void validate_reports_the_broken_text_and_pollutes_nothing() {
   const cursiv::LspMcpService service(*language.shared, {"test-mcp", "0"});
   auto editorServer = service.createServer();
   (void)call_tool(*editorServer, "validate",
-                  R"({"text":"entity E { v : Nope }\n","file":"gen#?%.ws"})");
+                  R"({"text":"entity E { v : Nope }\n","file":"gen#?%.ws"})",
+                  cursiv::kNoCancel);
   CHECK(published.size() == 2);
   if (published.size() == 2) {
     CHECK(!published.front().diagnostics.empty());
@@ -1125,10 +1179,10 @@ void validate_reuses_one_scratch_identity() {
   cursiv::McpServer server = make_server();
   for (int i = 0; i < 3; ++i)
     (void)call_tool(server, "validate",
-                    R"({"text":"datatype D\n","file":"again.ws"})");
+                    R"({"text":"datatype D\n","file":"again.ws"})",
+                    cursiv::kNoCancel);
   const cursiv::Documents& store = *world().shared.documents;
-  CHECK(!store.hasDocument(
-      cursiv::pathToFileUri("/.mcp-scratch/0/again.ws")));
+  CHECK(!store.hasDocument(cursiv::pathToFileUri("/.mcp-scratch/0/again.ws")));
   CHECK(store.getDocumentId(cursiv::pathToFileUri(
             "/.mcp-scratch/1/again.ws")) == cursiv::kNoDocument);
 }
@@ -1136,11 +1190,14 @@ void validate_reuses_one_scratch_identity() {
 void the_grammar_resource_serves_the_golden_text() {
   cursiv::McpServer server = make_server();
   const std::optional<std::string> listed = send_request(
-      server, R"({"jsonrpc":"2.0","id":1,"method":"resources/list"})");
+      server, R"({"jsonrpc":"2.0","id":1,"method":"resources/list"})",
+      cursiv::kNoCancel);
   CHECK(listed.has_value() && contains(*listed, "cursiv://grammar/workspace"));
-  const std::optional<std::string> raw = send_request(
-      server, R"({"jsonrpc":"2.0","id":2,"method":"resources/read",)"
-              R"("params":{"uri":"cursiv://grammar/workspace"}})");
+  const std::optional<std::string> raw =
+      send_request(server,
+                   R"({"jsonrpc":"2.0","id":2,"method":"resources/read",)"
+                   R"("params":{"uri":"cursiv://grammar/workspace"}})",
+                   cursiv::kNoCancel);
   CHECK(raw.has_value());
   if (!raw.has_value()) return;
   const json::Value reply = json::parse(*raw);
@@ -1171,7 +1228,8 @@ void languages_list_the_registry() {
   own.addLanguage("..", {".dot"});
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
-  const Answer answer = call_tool(*server, "languages", "{}");
+  const Answer answer =
+      call_tool(*server, "languages", "{}", cursiv::kNoCancel);
   CHECK(!answer.isError);
   CHECK(contains(answer.text, "workspace"));
   CHECK(contains(answer.text, ".ws"));
@@ -1180,7 +1238,8 @@ void languages_list_the_registry() {
   CHECK(contains(answer.text, uri));
   CHECK(contains(answer.text, "cursiv://grammar/?id=.."));
   const auto listed = send_request(
-      *server, R"({"jsonrpc":"2.0","id":2,"method":"resources/list"})");
+      *server, R"({"jsonrpc":"2.0","id":2,"method":"resources/list"})",
+      cursiv::kNoCancel);
   CHECK(listed && contains(*listed, uri));
   const auto read = ask(
       *server,
@@ -1193,16 +1252,16 @@ void languages_list_the_registry() {
 // same whatever the workspace holds.
 void the_grammar_tool_serves_the_text() {
   cursiv::McpServer server = make_server();
-  const Answer named =
-      call_tool(server, "grammar", R"({"languageId":"workspace"})");
+  const Answer named = call_tool(
+      server, "grammar", R"({"languageId":"workspace"})", cursiv::kNoCancel);
   CHECK(!named.isError);
   CHECK(contains(named.text, "grammar Workspace"));
   CHECK(contains(named.text, "entry"));
-  const Answer bare = call_tool(server, "grammar", "{}");
+  const Answer bare = call_tool(server, "grammar", "{}", cursiv::kNoCancel);
   CHECK(bare.isError);
   CHECK(contains(bare.text, "'languageId' names the grammar"));
-  const Answer stranger =
-      call_tool(server, "grammar", R"({"languageId":"nope"})");
+  const Answer stranger = call_tool(
+      server, "grammar", R"({"languageId":"nope"})", cursiv::kNoCancel);
   CHECK(stranger.isError);
   CHECK(contains(stranger.text, "no grammar is served for 'nope'"));
   CHECK(contains(stranger.text, "served: workspace"));
@@ -1211,12 +1270,14 @@ void the_grammar_tool_serves_the_text() {
 void the_rule_tool_answers_the_closure() {
   cursiv::McpServer server = make_server();
   const Answer closure = call_tool(
-      server, "rule", R"({"name":"FeatureRule","languageId":"workspace"})");
+      server, "rule", R"({"name":"FeatureRule","languageId":"workspace"})",
+      cursiv::kNoCancel);
   CHECK(!closure.isError);
   CHECK(contains(closure.text, "FeatureRule"));
   CHECK(contains(closure.text, "QualifiedName"));
   const Answer missing =
-      call_tool(server, "rule", R"({"name":"Nope","languageId":"workspace"})");
+      call_tool(server, "rule", R"({"name":"Nope","languageId":"workspace"})",
+                cursiv::kNoCancel);
   CHECK(missing.isError);
   CHECK(contains(missing.text, "no rule named 'Nope'"));
   CHECK(contains(missing.text, "EntityRule"));
@@ -1224,21 +1285,27 @@ void the_rule_tool_answers_the_closure() {
 
 void a_wrong_call_reports_inside_the_result() {
   cursiv::McpServer server = make_server();
-  const Answer missing = call_tool(server, "references", "{}");
+  const Answer missing =
+      call_tool(server, "references", "{}", cursiv::kNoCancel);
   CHECK(missing.isError);
   CHECK(contains(missing.text, "'file' names the document"));
-  const Answer stranger =
-      call_tool(server, "references",
-                R"({"file":"file:///w/nope.ws","line":1,"column":1})");
+  const Answer stranger = call_tool(
+      server, "references",
+      R"({"file":"file:///w/nope.ws","line":1,"column":1})", cursiv::kNoCancel);
   CHECK(stranger.isError);
   CHECK(contains(stranger.text, "not in the workspace"));
-  CHECK(call_tool(server, "get-diagnostics", R"({"directory":false})").isError);
-  CHECK(call_tool(server, "symbols", R"({"query":17})").isError);
-  CHECK(call_tool(server, "validate",
-                  R"({"text":"","file":"draft.ws","languageId":false})")
+  CHECK(call_tool(server, "get-diagnostics", R"({"directory":false})",
+                  cursiv::kNoCancel)
+            .isError);
+  CHECK(call_tool(server, "symbols", R"({"query":17})", cursiv::kNoCancel)
             .isError);
   CHECK(call_tool(server, "validate",
-                  R"({"text":"","languageId":"workspace","file":null})")
+                  R"({"text":"","file":"draft.ws","languageId":false})",
+                  cursiv::kNoCancel)
+            .isError);
+  CHECK(call_tool(server, "validate",
+                  R"({"text":"","languageId":"workspace","file":null})",
+                  cursiv::kNoCancel)
             .isError);
 }
 
@@ -1266,7 +1333,8 @@ void a_tool_that_read_nothing_says_so() {
   lock.reads = 0;
   lock.before = [](int rank) { return rank != 3; };
   const Answer refused = call_tool(
-      *server, "hover", R"({"file":"file:///w/a.ws","line":2,"column":16})");
+      *server, "hover", R"({"file":"file:///w/a.ws","line":2,"column":16})",
+      cursiv::kNoCancel);
   CHECK(refused.isError && contains(refused.text, "cancelled"));
 
   // A workspace tool reads once.
@@ -1276,7 +1344,8 @@ void a_tool_that_read_nothing_says_so() {
         std::pair{"text-document-content", R"({"file":"file:///w/a.ws"})"}}) {
     lock.reads = 0;
     lock.before = [](int rank) { return rank != 1; };
-    const Answer unread = call_tool(*server, tool, arguments);
+    const Answer unread =
+        call_tool(*server, tool, arguments, cursiv::kNoCancel);
     CHECK(unread.isError && contains(unread.text, "cancelled"));
   }
 
@@ -1284,7 +1353,8 @@ void a_tool_that_read_nothing_says_so() {
   lock.before = [](int rank) { return rank != 3; };
   const Answer broken = call_tool(
       *server, "validate",
-      R"({"text":"entity E { v : Nope }\n","languageId":"workspace"})");
+      R"({"text":"entity E { v : Nope }\n","languageId":"workspace"})",
+      cursiv::kNoCancel);
   CHECK(!broken.isError && contains(broken.text, "[error at 1:"));
 
   at_admission([&] {
@@ -1295,7 +1365,8 @@ void a_tool_that_read_nothing_says_so() {
         });
   });
   const Answer removed = call_tool(
-      *server, "hover", R"({"file":"file:///w/b.ws","line":1,"column":10})");
+      *server, "hover", R"({"file":"file:///w/b.ws","line":1,"column":10})",
+      cursiv::kNoCancel);
   CHECK(removed.isError && contains(removed.text, "not in the workspace"));
 
   at_admission([&] {
@@ -1306,7 +1377,8 @@ void a_tool_that_read_nothing_says_so() {
     });
   });
   const Answer reset = call_tool(
-      *server, "hover", R"({"file":"file:///w/c.ws","line":1,"column":10})");
+      *server, "hover", R"({"file":"file:///w/c.ws","line":1,"column":10})",
+      cursiv::kNoCancel);
   CHECK(reset.isError);
   lock.before = {};
 }
@@ -1365,9 +1437,9 @@ void references_wait_for_the_whole_workspace() {
   });
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
-  const Answer answer =
-      call_tool(*server, "references",
-                R"({"file":"file:///w/a.ws","line":1,"column":10})");
+  const Answer answer = call_tool(
+      *server, "references",
+      R"({"file":"file:///w/a.ws","line":1,"column":10})", cursiv::kNoCancel);
   release.join();
   writer.join();
   lock.after = {};
@@ -1384,16 +1456,17 @@ void validate_runs_every_category() {
         language.validationRegistry->registerAfterDocument(
             [](const cursiv::Document&, cursiv::ValidationAcceptor& accept,
                const cursiv::CancellationToken&) {
-              accept.accept(cursiv::TextRange{0, 0},
-                            cursiv::DiagnosticSeverity::Warning,
-                            "slow check ran");
+              accept.diagnostic(cursiv::TextRange{0, 0},
+                                cursiv::DiagnosticSeverity::Warning,
+                                "slow check ran");
             },
             &cursiv::kSlow);
       });
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
   const Answer answer = call_tool(
-      *server, "validate", R"({"text":"datatype D\n","languageId":"slowed"})");
+      *server, "validate", R"({"text":"datatype D\n","languageId":"slowed"})",
+      cursiv::kNoCancel);
   CHECK(!answer.isError && contains(answer.text, "slow check ran"));
   CHECK(own.shared.documents->all().empty());
 }
@@ -1456,9 +1529,9 @@ void validate_sets_nothing_back_under_an_admitted_reader() {
               [&](const cursiv::Document&, cursiv::ValidationAcceptor& accept,
                   const cursiv::CancellationToken&) {
                 watch.slowRuns();
-                accept.accept(cursiv::TextRange{0, 0},
-                              cursiv::DiagnosticSeverity::Warning,
-                              "slow check ran");
+                accept.diagnostic(cursiv::TextRange{0, 0},
+                                  cursiv::DiagnosticSeverity::Warning,
+                                  "slow check ran");
               },
               &cursiv::kSlow);
         });
@@ -1481,7 +1554,7 @@ void validate_sets_nothing_back_under_an_admitted_reader() {
       }
       // As an editor request does: the state, then a read beside the build.
       if (own.shared.documentBuilder->waitUntil(
-              cursiv::DocumentState::Validated, id) !=
+              cursiv::DocumentState::Validated, id, cursiv::kNoCancel) !=
           cursiv::WaitOutcome::Reached)
         return;
       (void)lock.read(
@@ -1502,13 +1575,13 @@ void validate_sets_nothing_back_under_an_admitted_reader() {
             watch.inside = false;
             changedUnderReader = document->diagnostics.size() != seen;
           },
-          {}, cursiv::WorkspaceLock::ReadPriority::Immediate);
+          cursiv::kNoCancel, cursiv::WorkspaceLock::ReadPriority::Immediate);
     });
     const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
     auto server = service.createServer();
-    const Answer answer =
-        call_tool(*server, "validate",
-                  R"({"text":"datatype D\n","languageId":"slowed"})");
+    const Answer answer = call_tool(
+        *server, "validate", R"({"text":"datatype D\n","languageId":"slowed"})",
+        cursiv::kNoCancel);
     reader.join();
     lock.asking = {};
     own.shared.documentBuilder->removeDocumentPhaseListener(watch);
@@ -1570,9 +1643,9 @@ void validate_answers_calls_made_at_once() {
                const cursiv::CancellationToken&) {
               // Long enough for another call to queue its write.
               std::this_thread::sleep_for(std::chrono::milliseconds(2));
-              accept.accept(cursiv::TextRange{0, 0},
-                            cursiv::DiagnosticSeverity::Warning,
-                            "slow check ran");
+              accept.diagnostic(cursiv::TextRange{0, 0},
+                                cursiv::DiagnosticSeverity::Warning,
+                                "slow check ran");
             },
             &cursiv::kSlow);
       });
@@ -1594,10 +1667,10 @@ void validate_answers_calls_made_at_once() {
     std::vector<std::thread> callers;
     for (std::size_t i = 0; i < calls; ++i)
       callers.emplace_back([&, i] {
-        answers[i] = call_tool(
-            *server, "validate",
-            R"({"text":"datatype D\n","languageId":"slowed"})",
-            stops[i].get_token());
+        answers[i] =
+            call_tool(*server, "validate",
+                      R"({"text":"datatype D\n","languageId":"slowed"})",
+                      stops[i].get_token());
       });
     for (std::thread& caller : callers) caller.join();
     {
@@ -1641,20 +1714,21 @@ void validate_answers_whatever_stops_its_listing() {
       return inner->visitScopeEntries(context, name, visitor);
     }
   };
-  own.addLanguage(
-      "stopping", {".stopping"}, {}, {}, [&](cursiv::CoreServices& language) {
-        auto stopping = std::make_unique<Stopping>();
-        stopping->inner = std::move(language.scopeProvider);
-        stopping->once = &once;
-        language.scopeProvider = std::move(stopping);
-      });
+  own.addLanguage("stopping", {".stopping"}, {}, {},
+                  [&](cursiv::CoreServices& language) {
+                    auto stopping = std::make_unique<Stopping>();
+                    stopping->inner = std::move(language.scopeProvider);
+                    stopping->once = &once;
+                    language.scopeProvider = std::move(stopping);
+                  });
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
   constexpr std::string_view kMisspelt =
       R"({"text":"datatype String\nentity E { x : Strng }\n",)"
       R"("languageId":"stopping"})";
   once = [&] { own.shared.workspaceLock->cancelWrite(); };
-  const Answer listed = call_tool(*server, "validate", kMisspelt);
+  const Answer listed =
+      call_tool(*server, "validate", kMisspelt, cursiv::kNoCancel);
   CHECK(!once);
   CHECK(!listed.isError &&
         contains(listed.text, "-- fix: Replace with 'String'"));
@@ -1686,7 +1760,8 @@ void hover_reads_the_language_the_document_was_opened_with() {
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
   const Answer answer = call_tool(
-      *server, "hover", R"({"file":"file:///w/bare","line":3,"column":16})");
+      *server, "hover", R"({"file":"file:///w/bare","line":3,"column":16})",
+      cursiv::kNoCancel);
   CHECK(!answer.isError && contains(answer.text, "The data type."));
 }
 
@@ -1714,8 +1789,8 @@ void symbols_name_a_symbol_without_a_record() {
   own.build({{"file:///w/s.syn", "datatype D\n"}});
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
-  const Answer answer =
-      call_tool(*server, "symbols", R"({"query":"Synthetic"})");
+  const Answer answer = call_tool(
+      *server, "symbols", R"({"query":"Synthetic"})", cursiv::kNoCancel);
   CHECK(!answer.isError);
   CHECK(answer.text == "Synthetic  file:///w/s.syn\n");
 }
@@ -1735,15 +1810,16 @@ void a_site_two_targets_share_is_listed_once() {
       ++n;
     return n;
   };
-  const Answer references =
-      call_tool(*server, "references",
-                R"({"file":"file:///w/q.mref","line":1,"column":8})");
+  const Answer references = call_tool(
+      *server, "references",
+      R"({"file":"file:///w/q.mref","line":1,"column":8})", cursiv::kNoCancel);
   CHECK(!references.isError && contains(references.text, "2 target(s)"));
   CHECK(count(references.text, "q.mref:1:8\n") == 1);
   CHECK(count(references.text, "q.mref:") == 3);
   const Answer rename = call_tool(
       *server, "rename",
-      R"({"file":"file:///w/q.mref","line":1,"column":8,"newName":"u"})");
+      R"({"file":"file:///w/q.mref","line":1,"column":8,"newName":"u"})",
+      cursiv::kNoCancel);
   CHECK(!rename.isError && count(rename.text, "q.mref:1:8-1:9") == 1);
   CHECK(count(rename.text, "q.mref:") == 3);
 }
@@ -1763,12 +1839,14 @@ void document_symbols_nest_through_unnamed_containers() {
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
   const Answer nested =
-      call_tool(*server, "document-symbols", R"({"file":"file:///w/n.doc"})");
+      call_tool(*server, "document-symbols", R"({"file":"file:///w/n.doc"})",
+                cursiv::kNoCancel);
   CHECK(!nested.isError);
   CHECK(contains(nested.text, "\"a\" (Member)  1:2\n  \"b\" (Member)  1:8\n"));
   CHECK(contains(nested.text, "\"c\" (Member)  1:17\n  \"d\" (Member)"));
-  const Answer cut = call_tool(*server, "document-symbols",
-                               R"({"file":"file:///w/deep.doc"})");
+  const Answer cut =
+      call_tool(*server, "document-symbols", R"({"file":"file:///w/deep.doc"})",
+                cursiv::kNoCancel);
   CHECK(!cut.isError);
   CHECK(contains(cut.text, "... 3 nested declaration(s) not shown\n"));
 }
@@ -1789,13 +1867,15 @@ void scope_candidates_read_every_site_through_its_own_class() {
     return R"({"file":")" + std::string(uri) + R"(","line":1,"column":)" +
            std::to_string(text.find(after) + after.size() + 1) + "}";
   };
-  const Answer either = call_tool(*server, "scope-candidates",
-                                  at("file:///w/e.caret", kEither, "either "));
+  const Answer either =
+      call_tool(*server, "scope-candidates",
+                at("file:///w/e.caret", kEither, "either "), cursiv::kNoCancel);
   CHECK(!either.isError);
   CHECK(contains(either.text, "candidates for member 'alpha':\na (Alpha)\n"));
   CHECK(contains(either.text, "candidates for member 'beta':\nb (Beta)\n"));
-  const Answer tie = call_tool(*server, "scope-candidates",
-                               at("file:///w/n.caret", kNested, "tie "));
+  const Answer tie =
+      call_tool(*server, "scope-candidates",
+                at("file:///w/n.caret", kNested, "tie "), cursiv::kNoCancel);
   CHECK(!tie.isError);
   CHECK(contains(tie.text, "b (Beta)"));
   CHECK(!contains(tie.text, "a (Alpha)"));
@@ -1809,14 +1889,15 @@ void scope_candidates_read_every_site_through_its_own_class() {
   after.build({{"file:///w/after.caret", kAfter}});
   const cursiv::DefaultMcpService afterService(after.shared, {"test-mcp", "0"});
   auto afterServer = afterService.createServer();
-  const Answer atEnd = call_tool(*afterServer, "scope-candidates",
-                                 at("file:///w/after.caret", kAfter, "'xy"));
+  const Answer atEnd =
+      call_tool(*afterServer, "scope-candidates",
+                at("file:///w/after.caret", kAfter, "'xy"), cursiv::kNoCancel);
   CHECK(!atEnd.isError && contains(atEnd.text, "a (Alpha)"));
   CHECK(!contains(atEnd.text, "c (Beta)"));
   for (const std::string_view inside : {"'x", "'", "} "}) {
-    const Answer within =
-        call_tool(*afterServer, "scope-candidates",
-                  at("file:///w/after.caret", kAfter, inside));
+    const Answer within = call_tool(*afterServer, "scope-candidates",
+                                    at("file:///w/after.caret", kAfter, inside),
+                                    cursiv::kNoCancel);
     CHECK(!contains(within.text, "c (Beta)"));
     CHECK(within.text == atEnd.text);
   }
@@ -1846,12 +1927,14 @@ void validate_abandons_a_slot_it_could_not_empty() {
   const cursiv::DefaultMcpService service(own.shared, {"test-mcp", "0"});
   auto server = service.createServer();
   armed = true;
-  const Answer failed = call_tool(
-      *server, "validate", R"({"text":"datatype D\n","file":"kept.ws"})");
+  const Answer failed = call_tool(*server, "validate",
+                                  R"({"text":"datatype D\n","file":"kept.ws"})",
+                                  cursiv::kNoCancel);
   armed = false;
   CHECK(failed.isError && contains(failed.text, "unlink failed"));
   const Answer retry = call_tool(*server, "validate",
-                                 R"({"text":"datatype D\n","file":"kept.ws"})");
+                                 R"({"text":"datatype D\n","file":"kept.ws"})",
+                                 cursiv::kNoCancel);
   CHECK(!retry.isError && contains(retry.text, "No diagnostics"));
 }
 
@@ -1886,11 +1969,13 @@ void run() {
   the_rule_tool_answers_the_closure();
   a_wrong_call_reports_inside_the_result();
   a_tool_that_read_nothing_says_so();
-  references_wait_for_the_whole_workspace();
   validate_runs_every_category();
-  validate_sets_nothing_back_under_an_admitted_reader();
   validate_stops_when_its_request_is_cancelled();
-  validate_answers_calls_made_at_once();
+  if (support::kHasThreads) {
+    references_wait_for_the_whole_workspace();
+    validate_sets_nothing_back_under_an_admitted_reader();
+    validate_answers_calls_made_at_once();
+  }
   validate_answers_whatever_stops_its_listing();
   hover_reads_the_language_the_document_was_opened_with();
   symbols_name_a_symbol_without_a_record();
@@ -1902,8 +1987,8 @@ void run() {
 
 }  // namespace default_mcp_service
 
-// The LSP MCP service: the default tools plus the formatter's, over the
-// workspace fixture.
+// The LSP MCP service over the workspace fixture: the tools the language's
+// editor providers answer, and format.
 namespace lsp_mcp_service {
 
 namespace {
@@ -1938,14 +2023,17 @@ cursiv::McpServer make_server() {
   return std::move(*service.createServer());
 }
 
-bool contains(const std::string& text, std::string_view needle) {
-  return text.find(needle) != std::string::npos;
+// The arguments naming a 1-based position in the fixture's document.
+std::string position_arguments(int line, int column) {
+  return R"({"file":"file:///w/messy.ws","line":)" + std::to_string(line) +
+         R"(,"column":)" + std::to_string(column) + "}";
 }
 
 void the_lsp_service_extends_the_default_set() {
   cursiv::McpServer server = make_server();
   const std::optional<std::string> tools =
-      send_request(server, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
+      send_request(server, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})",
+                   cursiv::kNoCancel);
   CHECK(tools.has_value());
   CHECK(tools.has_value() && contains(*tools, "\"format\""));
   CHECK(tools.has_value() && contains(*tools, "get-diagnostics"));
@@ -2035,6 +2123,277 @@ void format_names_the_document_to_the_formatter() {
   }
 }
 
+// The rename tool lists the edits of the language's rename provider, as an
+// editor reads them.
+void rename_answers_the_language_rename_provider() {
+  struct Recording final : cursiv::RenameProvider {
+    lsp::Position* seen;
+    explicit Recording(lsp::Position* into) : seen(into) {}
+    [[nodiscard]] std::optional<lsp::Range> prepareRename(
+        const cursiv::Document&, lsp::Position,
+        const cursiv::CancellationToken&) const override {
+      return std::nullopt;
+    }
+    [[nodiscard]] std::optional<lsp::WorkspaceEdit> rename(
+        const cursiv::Document& document, lsp::Position position,
+        std::string_view newName,
+        const cursiv::CancellationToken&) const override {
+      *seen = position;
+      if (newName == "refused") return std::nullopt;
+      const auto uri = lsp::DocumentUri::parse(document.uri);
+      lsp::TextEdit qualified{{{4, 13}, {4, 19}},
+                              "pkg." + std::string(newName)};
+      lsp::AnnotatedTextEdit declaration;
+      declaration.range = {{0, 9}, {0, 15}};
+      declaration.newText = std::string(newName);
+      lsp::WorkspaceEdit edit;
+      if (newName == "Created") {
+        lsp::CreateFile create;
+        create.uri = uri;
+        edit.documentChanges.emplace().emplace_back(std::move(create));
+      } else if (newName == "Snippet") {
+        lsp::TextDocumentEdit rows;
+        rows.textDocument.uri = uri;
+        rows.edits.emplace_back(
+            lsp::SnippetTextEdit{.range = declaration.range});
+        edit.documentChanges.emplace().emplace_back(std::move(rows));
+      } else if (newName == "Inserted") {
+        auto& rows = edit.changes.emplace()[uri];
+        for (int i = 0; i < 32; ++i)
+          rows.push_back({{{0, 0}, {0, 0}}, "i" + std::to_string(i) + ";"});
+      } else if (newName == "Versioned") {
+        lsp::TextDocumentEdit rows;
+        rows.textDocument.uri = uri;
+        rows.edits.emplace_back(std::move(qualified));
+        rows.edits.emplace_back(std::move(declaration));
+        lsp::TextDocumentEdit other;
+        other.textDocument.uri = lsp::DocumentUri::parse("file:///w/a~b.ws");
+        other.edits.emplace_back(lsp::TextEdit{{{2, 0}, {2, 1}}, "other"});
+        auto& changes = edit.documentChanges.emplace();
+        changes.emplace_back(std::move(rows));
+        changes.emplace_back(std::move(other));
+        edit.changes.emplace()[uri].push_back({{{2, 0}, {2, 1}}, "ignored"});
+      } else {
+        auto& rows = edit.changes.emplace()[uri];
+        rows.push_back(std::move(qualified));
+        rows.push_back(std::move(declaration));
+      }
+      return edit;
+    }
+  };
+  World own;
+  lsp::Position seen{};
+  own.services.language.renameProvider = std::make_unique<Recording>(&seen);
+  const cursiv::LspMcpService service(*own.services.shared,
+                                      {"test-lsp-mcp", "0"});
+  cursiv::McpServer server = std::move(*service.createServer());
+  const auto rename = [&](std::string_view newName, bool error = false) {
+    const json::Value reply = ask(
+        server,
+        R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rename","arguments":{"file":"file:///w/messy.ws","line":1,"column":10,"newName":")" +
+            std::string(newName) + R"("}}})");
+    const json::Object& result = reply.object().get("result").object();
+    CHECK((result.find("isError") != nullptr) == error);
+    return result.get("content").array().front().object().get("text").string();
+  };
+  for (const std::string_view newName : {"Human", "Versioned"}) {
+    const std::string text = rename(newName);
+    CHECK(seen.line == 0 && seen.character == 9);
+    CHECK(contains(text, "file:///w/messy.ws:1:10-1:16 '" +
+                             std::string(newName) +
+                             "'\nfile:///w/messy.ws:5:14-5:20 'pkg." +
+                             std::string(newName) + "'\n"));
+    CHECK(!contains(text, "ignored"));
+  }
+  // Sorted by document first, each named as the workspace names it.
+  const std::string versioned = rename("Versioned");
+  CHECK(contains(versioned,
+                 "file:///w/a~b.ws:3:1-3:2 'other'\nfile:///w/messy.ws"));
+  std::string inserted;
+  for (int i = 0; i < 32; ++i)
+    inserted += "file:///w/messy.ws:1:1-1:1 'i" + std::to_string(i) + ";'\n";
+  CHECK(contains(rename("Inserted"), inserted));
+  CHECK(contains(rename("refused"), "refuses"));
+  CHECK(contains(rename("Created", true), "file operation"));
+  CHECK(contains(rename("Snippet", true), "snippet"));
+  own.services.language.renameProvider.reset();
+  CHECK(contains(rename("Human", true), "installs no rename provider"));
+}
+
+// The references tool lists the places the language's references provider
+// gives, declaration included, as the editor lists them.
+void references_answer_the_language_references_provider() {
+  struct Recording final : cursiv::ReferencesProvider {
+    lsp::Position* seen;
+    bool* declaration;
+    Recording(lsp::Position* at, bool* included)
+        : seen(at), declaration(included) {}
+    [[nodiscard]] std::vector<lsp::Location> findReferences(
+        const cursiv::Document& document, lsp::Position position,
+        bool includeDeclaration,
+        const cursiv::CancellationToken&) const override {
+      *seen = position;
+      *declaration = includeDeclaration;
+      if (position.line != 0) return {};
+      return {{lsp::DocumentUri::parse(document.uri), {{0, 9}, {0, 15}}},
+              {lsp::DocumentUri::parse("file:///w/a~b.ws"), {{2, 0}, {2, 1}}}};
+    }
+  };
+  World own;
+  lsp::Position seen{};
+  bool declaration = false;
+  own.services.language.referencesProvider =
+      std::make_unique<Recording>(&seen, &declaration);
+  const cursiv::LspMcpService service(*own.services.shared,
+                                      {"test-lsp-mcp", "0"});
+  cursiv::McpServer server = std::move(*service.createServer());
+  const Answer listed = call_tool(server, "references",
+                                  position_arguments(1, 10), cursiv::kNoCancel);
+  CHECK(!listed.isError);
+  CHECK(seen.line == 0 && seen.character == 9);
+  CHECK(declaration);
+  CHECK(listed.text ==
+        "references, declaration included:\nfile:///w/messy.ws:1:10\n"
+        "file:///w/a~b.ws:3:1\n");
+  const Answer none = call_tool(server, "references", position_arguments(3, 1),
+                                cursiv::kNoCancel);
+  CHECK(!none.isError && contains(none.text, "resolves to"));
+  own.services.language.referencesProvider.reset();
+  const Answer missing = call_tool(
+      server, "references", position_arguments(1, 10), cursiv::kNoCancel);
+  CHECK(missing.isError &&
+        contains(missing.text, "installs no references provider"));
+}
+
+// The hover tool shows where the language's go to definition leads, then the
+// language's hover text.
+void hover_answers_the_language_hover_and_definition() {
+  struct Hovering final : cursiv::HoverProvider {
+    lsp::Position* seen;
+    explicit Hovering(lsp::Position* into) : seen(into) {}
+    [[nodiscard]] std::optional<lsp::Hover> getHoverContent(
+        const cursiv::Document&, lsp::Position position,
+        const cursiv::CancellationToken&) const override {
+      *seen = position;
+      lsp::Hover hover;
+      if (position.line == 0)
+        hover.contents = lsp::MarkupContent{.value = "the **Person** entity"};
+      else if (position.line == 1)
+        hover.contents = lsp::MarkedString(std::string("plain"));
+      else
+        return std::nullopt;
+      return hover;
+    }
+  };
+  struct Defining final : cursiv::DefinitionProvider {
+    [[nodiscard]] std::optional<std::vector<lsp::LocationLink>> getDefinition(
+        const cursiv::Document&, lsp::Position position,
+        const cursiv::CancellationToken&) const override {
+      if (position.line != 0) return std::nullopt;
+      return std::vector<lsp::LocationLink>{
+          {.targetUri = lsp::DocumentUri::parse("file:///w/a~b.ws"),
+           .targetRange = {{4, 0}, {4, 19}}}};
+    }
+  };
+  World own;
+  lsp::Position seen{};
+  own.services.language.hoverProvider = std::make_unique<Hovering>(&seen);
+  own.services.language.definitionProvider = std::make_unique<Defining>();
+  const cursiv::LspMcpService service(*own.services.shared,
+                                      {"test-lsp-mcp", "0"});
+  cursiv::McpServer server = std::move(*service.createServer());
+  const Answer hovered =
+      call_tool(server, "hover", position_arguments(1, 10), cursiv::kNoCancel);
+  CHECK(!hovered.isError);
+  CHECK(seen.line == 0 && seen.character == 9);
+  CHECK(hovered.text ==
+        "declared at file:///w/a~b.ws:5:1\nthe **Person** entity\n");
+  CHECK(call_tool(server, "hover", position_arguments(3, 1), cursiv::kNoCancel)
+            .text == "the language shows nothing at this position");
+  const Answer marked =
+      call_tool(server, "hover", position_arguments(2, 1), cursiv::kNoCancel);
+  CHECK(marked.isError && contains(marked.text, "MarkedString"));
+  own.services.language.definitionProvider.reset();
+  CHECK(call_tool(server, "hover", position_arguments(1, 10), cursiv::kNoCancel)
+            .text == "the **Person** entity\n");
+  own.services.language.hoverProvider.reset();
+  const Answer missing =
+      call_tool(server, "hover", position_arguments(1, 10), cursiv::kNoCancel);
+  CHECK(missing.isError &&
+        contains(missing.text, "installs no hover provider"));
+}
+
+// The document-symbols tool prints the outline of the language's document
+// symbol provider, with the detail it gives each symbol, cut 16 levels down.
+void document_symbols_answer_the_language_outline() {
+  struct Outlining final : cursiv::DocumentSymbolProvider {
+    std::string* seen;
+    const bool* none;
+    Outlining(std::string* into, const bool* empty) : seen(into), none(empty) {}
+    [[nodiscard]] std::vector<lsp::DocumentSymbol> getSymbols(
+        const cursiv::Document& document,
+        const cursiv::CancellationToken&) const override {
+      *seen = document.uri;
+      if (*none) return {};
+      lsp::DocumentSymbol person{
+          .name = "Person", .range = {{0, 0}, {3, 1}}, .detail = "entity"};
+      auto& members = person.children.emplace();
+      members.push_back(
+          {.name = "name", .range = {{1, 0}, {1, 14}}, .detail = "String"});
+      members.push_back({.name = "age", .range = {{2, 5}, {2, 15}}});
+      lsp::DocumentSymbol chain{.name = "k", .range = {{4, 0}, {4, 1}}};
+      for (int i = 1; i < 20; ++i) {
+        lsp::DocumentSymbol outer{.name = "k", .range = {{4, 0}, {4, 1}}};
+        outer.children.emplace().push_back(std::move(chain));
+        chain = std::move(outer);
+      }
+      return {std::move(person), std::move(chain)};
+    }
+  };
+  World own;
+  std::string seen;
+  bool none = false;
+  own.services.language.documentSymbolProvider =
+      std::make_unique<Outlining>(&seen, &none);
+  const cursiv::LspMcpService service(*own.services.shared,
+                                      {"test-lsp-mcp", "0"});
+  cursiv::McpServer server = std::move(*service.createServer());
+  const std::string file = R"({"file":"file:///w/messy.ws"})";
+  std::string chain;
+  for (std::size_t depth = 0; depth <= 16; ++depth)
+    chain += std::string(2 * depth, ' ') + "k  5:1\n";
+  chain += std::string(34, ' ') + "... 3 nested declaration(s) not shown\n";
+  const Answer outline =
+      call_tool(server, "document-symbols", file, cursiv::kNoCancel);
+  CHECK(!outline.isError);
+  CHECK(seen == kUri);
+  CHECK(outline.text ==
+        "Person (entity)  1:1\n  name (String)  2:1\n  age  3:6\n" + chain);
+  none = true;
+  CHECK(call_tool(server, "document-symbols", file, cursiv::kNoCancel).text ==
+        "this document declares no symbol");
+  own.services.language.documentSymbolProvider.reset();
+  const Answer missing =
+      call_tool(server, "document-symbols", file, cursiv::kNoCancel);
+  CHECK(missing.isError &&
+        contains(missing.text, "installs no document symbol provider"));
+}
+
+// With the default providers, the tools answer what the editor shows.
+void the_default_providers_answer_as_the_editor() {
+  cursiv::McpServer server = make_server();
+  CHECK(call_tool(server, "document-symbols",
+                  R"({"file":"file:///w/messy.ws"})", cursiv::kNoCancel)
+            .text == "Person  1:1\n  name  2:1\n  age  3:6\nString  5:1\n");
+  CHECK(call_tool(server, "hover", position_arguments(2, 9), cursiv::kNoCancel)
+            .text == "declared at file:///w/messy.ws:5:1\n");
+  const Answer references = call_tool(
+      server, "references", position_arguments(2, 9), cursiv::kNoCancel);
+  CHECK(contains(references.text, "file:///w/messy.ws:5:14\n"));
+  CHECK(contains(references.text, "file:///w/messy.ws:2:9\n"));
+  CHECK(contains(references.text, "file:///w/messy.ws:3:10\n"));
+}
+
 // The `file` argument, as a uri.
 std::string file_argument(const json::Value& arguments) {
   const json::Value* const file = cursiv::toolArgument(arguments, "file");
@@ -2066,7 +2425,7 @@ struct BlogMcpService final : cursiv::LspMcpService {
          .description = "how many bytes a document holds",
          .inputSchema = schema},
         [&shared = sharedServices](const json::Value& arguments,
-                            const cursiv::CancellationToken& token) {
+                                   const cursiv::CancellationToken& token) {
           return cursiv::routeDocumentTool(
               shared, file_argument(arguments), cursiv::DocumentState::Parsed,
               token,
@@ -2082,7 +2441,7 @@ struct BlogMcpService final : cursiv::LspMcpService {
          .description = "whether every document's references are indexed",
          .inputSchema = schema},
         [&shared = sharedServices](const json::Value& arguments,
-                            const cursiv::CancellationToken& token) {
+                                   const cursiv::CancellationToken& token) {
           return cursiv::routeDocumentTool(
               shared, file_argument(arguments),
               cursiv::WorkspaceState::kIndexedReferences, token,
@@ -2104,7 +2463,8 @@ void a_language_extends_and_prunes_the_set() {
   const BlogMcpService service(*world().services.shared, {"blog-mcp", "0"});
   cursiv::McpServer server = std::move(*service.createServer());
   const std::optional<std::string> tools =
-      send_request(server, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
+      send_request(server, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})",
+                   cursiv::kNoCancel);
   CHECK(tools.has_value());
   if (!tools.has_value()) return;
   CHECK(contains(*tools, "byte-count"));
@@ -2145,6 +2505,11 @@ void run() {
   the_lsp_service_extends_the_default_set();
   format_answers_the_shaped_text();
   format_names_the_document_to_the_formatter();
+  rename_answers_the_language_rename_provider();
+  references_answer_the_language_references_provider();
+  hover_answers_the_language_hover_and_definition();
+  document_symbols_answer_the_language_outline();
+  the_default_providers_answer_as_the_editor();
   a_language_extends_and_prunes_the_set();
 }
 

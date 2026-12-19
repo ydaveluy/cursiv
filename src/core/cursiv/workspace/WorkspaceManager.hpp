@@ -23,9 +23,8 @@ class WorkspaceManager {
   // Scans `folders`, adds every claimed document to the store and builds the
   // whole store, even after a failed scan, whose error it then rethrows. It
   // takes no workspace lock: a caller inside a write passes that write's token.
-  virtual void initializeWorkspace(
-      std::span<const WorkspaceFolder> folders,
-      const CancellationToken& cancelToken = kNoCancel) = 0;
+  virtual void initializeWorkspace(std::span<const WorkspaceFolder> folders,
+                                   const CancellationToken& cancelToken) = 0;
 
   // The folders of the last scan, empty before the first one: what
   // `initializeWorkspace` was given, kept. What a hook needs in order to
@@ -45,7 +44,7 @@ class WorkspaceManager {
   // a directory walk -- a manifest, a build system -- replaces this alone.
   [[nodiscard]] virtual std::vector<std::string> searchFolder(
       std::string_view folderUri,
-      const CancellationToken& cancelToken = kNoCancel) const = 0;
+      const CancellationToken& cancelToken) const = 0;
 
   // What the scan descends into and what it keeps: the manager's question and
   // never the provider's. A refused directory is never entered.
@@ -62,7 +61,7 @@ class WorkspaceManager {
   [[nodiscard]] virtual bool isReady() const noexcept = 0;
   // Waits for it. False when `cancelToken` stops the wait first.
   [[nodiscard]] virtual bool waitUntilReady(
-      const CancellationToken& cancelToken = kNoCancel) const = 0;
+      const CancellationToken& cancelToken) const = 0;
 };
 
 }  // namespace cursiv

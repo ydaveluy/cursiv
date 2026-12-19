@@ -37,6 +37,7 @@
 #include "cursiv/workspace/DocumentBuilder.hpp"
 #include "cursiv/workspace/DocumentFactory.hpp"
 #include "cursiv/workspace/Documents.hpp"
+#include "cursiv/workspace/NameQuery.hpp"
 #include "support/PendingTables.hpp"
 #include "support/Throws.hpp"
 #include "support/WorkspaceWorld.hpp"
@@ -56,9 +57,7 @@ static_assert(CURSIV_VERSION_MAJOR * 10000 + CURSIV_VERSION_MINOR * 100 +
                   CURSIV_VERSION_PATCH >=
               200);
 
-// The folded comparison and hash across every split a word boundary
-// makes: the hash reads the last word of a name a word long overlapping the
-// one before it.
+// The same spelling rules apply across word boundaries and partial tails.
 namespace case_fold {
 
 namespace {
@@ -66,18 +65,23 @@ namespace {
 // At every length and every byte, a case change keeps the name and any other
 // change loses it.
 void every_byte_is_compared_folded() {
+  using cursiv::detail::name_match;
+  using cursiv::detail::NameMatch;
+  CHECK(name_match({}, {}) == NameMatch::Exact);
   for (std::size_t size = 1; size <= 24; ++size) {
     std::string name;
     for (std::size_t i = 0; i < size; ++i)
       name += static_cast<char>('a' + static_cast<char>(i % 26));
+    const cursiv::NameQuery exact{name, true};
+    CHECK(exact.matches(std::string(name)));
+    CHECK(!exact.matches(name.substr(1)));
     for (std::size_t at = 0; at < size; ++at) {
       std::string upper = name;
       upper[at] = static_cast<char>(upper[at] - 'a' + 'A');
+      CHECK(!exact.matches(upper));
       CHECK(cursiv::foldedEqual(name, upper));
-      CHECK(cursiv::detail::name_match(name, upper) ==
-            cursiv::detail::NameMatch::Folded);
-      CHECK(cursiv::detail::name_match(name, std::string(name)) ==
-            cursiv::detail::NameMatch::Exact);
+      CHECK(name_match(name, upper) == NameMatch::Folded);
+      CHECK(name_match(name, std::string(name)) == NameMatch::Exact);
       CHECK(cursiv::foldedHash(name) == cursiv::foldedHash(upper));
       std::string other = name;
       other[at] = '_';
@@ -91,6 +95,8 @@ void every_byte_is_compared_folded() {
 // nothing else.
 void every_case_of_a_letter_is_one_name() {
   const auto same = [](std::string_view a, std::string_view b) {
+    const cursiv::NameQuery exact{a, true};
+    CHECK(exact.matches(b) == (a == b));
     CHECK(cursiv::foldedEqual(a, b));
     CHECK(cursiv::foldedEqual(b, a));
     CHECK(cursiv::foldedHash(a) == cursiv::foldedHash(b));
@@ -100,25 +106,37 @@ void every_case_of_a_letter_is_one_name() {
     CHECK(!cursiv::foldedEqual(b, a));
   };
   same("École", "éCOLE");
+  same("abcdefgΣ1234567z", "ABCDEFGς1234567Z");
+  same("aaaaaaaAabcdefghΣ", "AAAAAAAaABCDEFGHς");
+  apart("abcdefgh@ABCDEFG", "ABCDEFGH`abcdefg");
+  apart("abcdefgh[ABCDEFG", "ABCDEFGH{abcdefg");
   same("ΣΟΦΊΑ", "σοφία");
   same("ΤΈΛΟΣ", "τέλοσ");  // a final sigma is a sigma
   // Cases starting on different bytes, past the first eight.
   same("ΣΣΣΣΣxyz", "σσσσςXYZ");
   same("abcdefghΣ", "ABCDEFGHς");
   same("\U00010400\U00010401abc", "\U00010428\U00010429ABC");
-  same("\xff\xfe" "A", "\xff\xfe" "a");  // bytes that are no letter stay
+  same(
+      "\xff\xfe"
+      "A",
+      "\xff\xfe"
+      "a");  // bytes that are no letter stay
   apart("abcdefgxΣ", "ABCDEFGHς");
   apart("STRASSE", "straße");  // one letter never matches two
   // Cases of another length in UTF-8 match only themselves.
   apart("Straße", "STRAẞE");
-  apart("Ωmega", "\u2126MEGA");  // the Ohm sign
+  apart("Ωmega", "\u2126MEGA");    // the Ohm sign
   apart("\u212Aelvin", "kelvin");  // the Kelvin sign
   apart("cla\u017F\u017F", "class");
   apart("\u023A\u023Axyz", "\u2C65\u2C65XYZ");
   apart("İstanbul", "istanbul");
   apart("ı", "i");
   apart("e\u0301", "é");  // no normalization
-  apart("\xff" "A", "\xfe" "a");
+  apart(
+      "\xff"
+      "A",
+      "\xfe"
+      "a");
 }
 
 // A scalar's other cases are every other scalar that folds as it does: the
@@ -198,7 +216,7 @@ void a_reference_result_is_never_a_temporary() {
   const auto byValue = [] { return std::string("made"); };
   static_assert(!std::is_constructible_v<Reads, decltype(byValue)&>);
   static_assert(!std::is_constructible_v<Reads, std::string (*)()>);
-  static_assert(!std::is_constructible_v<cursiv::FunctionRef<std::string&&()>,
+  static_assert(!std::is_constructible_v<cursiv::FunctionRef<std::string && ()>,
                                          decltype(byValue)&>);
   int number = 1;
   const auto widened = [&number]() -> int& { return number; };
@@ -393,8 +411,8 @@ void a_single_slash_names_the_same_file() {
   CHECK(cursiv::normalizeUri("file:a/b") == "file:///a/b");
 }
 
-// A name is read with its escapes decoded: an escaped dot is still the dot of an
-// extension.
+// A name is read with its escapes decoded: an escaped dot is still the dot of
+// an extension.
 void an_escape_does_not_hide_an_extension() {
   CHECK(cursiv::uriExtension("file:///a/b%2Ecalc") == ".calc");
   CHECK(cursiv::uriFileName("file:///a/b%2Ecalc") == "b.calc");
@@ -415,9 +433,8 @@ void a_host_is_lower_case() {
 }
 
 void an_empty_path_names_no_file() {
-  CHECK(support::throws<std::invalid_argument>([&] {
-    (void)cursiv::pathToFileUri("");
-  }));
+  CHECK(support::throws<std::invalid_argument>(
+      [&] { (void)cursiv::pathToFileUri(""); }));
 }
 
 void uri_suffixes_are_not_file_names() {
@@ -442,8 +459,7 @@ void a_path_makes_a_uri_and_back() {
           "c:\\a\\b.txt");
     CHECK(cursiv::normalizeUri("file:///w/a.ws") == "file:///w/a.ws");
     CHECK(cursiv::fileUriToPath("file://localhost/c:/a").value() == "c:\\a");
-    CHECK(cursiv::fileUriToPath("file://local%68ost/c:/a").value() ==
-          "c:\\a");
+    CHECK(cursiv::fileUriToPath("file://local%68ost/c:/a").value() == "c:\\a");
     // A share: the host stands first, and its drive-like name is no drive.
     CHECK(cursiv::fileUriToPath("file://server/share/a.ws").value() ==
           "\\\\server\\share\\a.ws");
@@ -548,6 +564,8 @@ void a_uri_has_one_spelling() {
       {R"(untitled:Untitled-1)", R"(untitled:Untitled-1)"},
       {R"(untitled:C:/x)", R"(untitled:c%3A/x)"},
       {R"(mem:///a b)", R"(mem:/a%20b)"},
+      {R"(mem:/w//a.ws)", R"(mem:/w//a.ws)"},
+      {R"(mem://Host//a.ws)", R"(mem://host//a.ws)"},
   };
   for (const auto& [uri, canonical] : spelled) {
     CHECK(cursiv::normalizeUri(uri) == canonical);
@@ -558,6 +576,10 @@ void a_uri_has_one_spelling() {
   }
   // Text, not a path: what `..` names is for the file system to say.
   CHECK(cursiv::normalizeUri("file:///a/./b/../c") == "file:///a/./b/../c");
+  for (const auto uri : {"mem:////Foo/file.ws", "mem:/%2FExample/a.ws",
+                         "mem:%2f%2FExample/a.ws", "file:////Foo/file.ws"})
+    CHECK(support::throws<std::invalid_argument>(
+        [&] { (void)cursiv::normalizeUri(uri); }));
 }
 
 // One file, one key.
@@ -602,7 +624,8 @@ void a_relative_path_walks_back_up() {
   // absolute target.
   CHECK(cursiv::relativeUri("file:///a/b%20c", "file:///a/d%20e") == "../d e");
   CHECK(cursiv::relativeUri("file:///c%3A/a", "file:///C:/a/b") == "b");
-  CHECK(cursiv::relativeUri("file:///c%3A/a", "file:///d%3A/b%20c") == "d:/b c");
+  CHECK(cursiv::relativeUri("file:///c%3A/a", "file:///d%3A/b%20c") ==
+        "d:/b c");
   CHECK(cursiv::relativeUri("http://x/a", "file:///a/b") == "file:///a/b");
   CHECK(cursiv::relativeUri("//first.host/a", "//second.host/b") ==
         "//second.host/b");
@@ -834,13 +857,15 @@ void a_failed_provider_can_be_retried() {
   CHECK(cache.get(1, [] { return 42; }) == 42);
 }
 
-
 // A value memo has no key, and nullptr is a computed answer rather than a
 // miss. Consumers borrow the owning value without a copy/reference count.
 void a_value_cache_keeps_null_and_borrows_without_copying() {
   cursiv::SimpleCache<const int*> empty;
   int computed = 0;
-  const auto null = [&]() -> const int* { ++computed; return nullptr; };
+  const auto null = [&]() -> const int* {
+    ++computed;
+    return nullptr;
+  };
   CHECK(empty.get(null) == nullptr);
   empty.withValue(null, [&](const int* value) { CHECK(value == nullptr); });
   CHECK(computed == 1);
@@ -860,17 +885,19 @@ void a_value_cache_keeps_null_and_borrows_without_copying() {
 void value_providers_and_consumers_can_reenter() {
   cursiv::SimpleCache<int> cache;
   CHECK(cache.get([&] { return cache.get([] { return 5; }) + 1; }) == 5);
-  cache.withValue([] { return 0; }, [&](const int& value) {
-    CHECK(value == 5);
-    cache.clear();
-    CHECK(cache.get([] { return 7; }) == 7);
-    CHECK(value == 5);  // released while this consumer still holds its guard
-  });
+  cache.withValue(
+      [] { return 0; },
+      [&](const int& value) {
+        CHECK(value == 5);
+        cache.clear();
+        CHECK(cache.get([] { return 7; }) == 7);
+        CHECK(value ==
+              5);  // released while this consumer still holds its guard
+      });
   CHECK(cache.get([] { return 0; }) == 7);
   CHECK(support::throws<std::runtime_error>([&] {
-    cache.withValue([] { return 0; }, [](const int&) {
-      throw std::runtime_error("consumer");
-    });
+    cache.withValue([] { return 0; },
+                    [](const int&) { throw std::runtime_error("consumer"); });
   }));
   CHECK(cache.get([] { return 0; }) == 7);
 
@@ -1061,23 +1088,23 @@ void a_workspace_value_uses_the_same_invalidation_lifecycle() {
   World world;
   cursiv::Document* const document = world.add("file:///a.ws", "datatype A\n");
   cursiv::Document* const set[] = {document};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   cursiv::WorkspaceCache<int> unstaged(world.shared);
   cursiv::WorkspaceCache<int> linked(world.shared,
-                                          cursiv::DocumentState::Linked);
+                                     cursiv::DocumentState::Linked);
   int first = 0, second = 0;
   const auto a = [&] { return ++first; };
   const auto b = [&] { return ++second; };
   CHECK(unstaged.get(a) == 1);
   CHECK(linked.get(b) == 1);
-  world.shared.documentBuilder->build({});
+  world.shared.documentBuilder->build({}, cursiv::kNoCancel);
   CHECK(unstaged.get(a) == 2);
   CHECK(linked.get(b) == 2);
   const std::string_view changed[] = {"file:///a.ws"};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   CHECK(unstaged.get(a) == 3);
   CHECK(linked.get(b) == 3);
-  world.shared.documentBuilder->update({}, changed);
+  world.shared.documentBuilder->update({}, changed, cursiv::kNoCancel);
   CHECK(unstaged.get(a) == 4);
   CHECK(linked.get(b) == 4);
 }
@@ -1095,8 +1122,8 @@ void single_value_caches_do_not_require_hashable_values() {
   cursiv::WorkspaceCache<UnhashedValue> workspace(world.shared);
   const auto provider = [] { return UnhashedValue{42}; };
   CHECK(simple.get(provider).number == 42);
-  simple.withValue(provider,
-                   [](const UnhashedValue& value) { CHECK(value.number == 42); });
+  simple.withValue(
+      provider, [](const UnhashedValue& value) { CHECK(value.number == 42); });
   CHECK(workspace.get(provider).number == 42);
   workspace.withValue(
       provider, [](const UnhashedValue& value) { CHECK(value.number == 42); });
@@ -1113,18 +1140,16 @@ void a_document_value_is_partitioned_and_can_be_read_without_computing() {
   CHECK(!cache.get(a).has_value());
   CHECK(!cache.get(cursiv::kNoDocument).has_value());
   CHECK(cache.get(a, provider).number == 1);
-  cache.withValue(a, provider, [](const UnhashedValue& value) {
-    CHECK(value.number == 1);
-  });
+  cache.withValue(a, provider,
+                  [](const UnhashedValue& value) { CHECK(value.number == 1); });
   CHECK(cache.get(b, provider).number == 2);
   CHECK(cache.get(a)->number == 1);
   CHECK(computed == 2);
   cache.clear(a);
   CHECK(!cache.get(a).has_value());
   CHECK(cache.get(b)->number == 2);
-  cache.withValue(a, provider, [](const UnhashedValue& value) {
-    CHECK(value.number == 3);
-  });
+  cache.withValue(a, provider,
+                  [](const UnhashedValue& value) { CHECK(value.number == 3); });
   cache.clear();
   CHECK(!cache.get(a).has_value());
   CHECK(!cache.get(b).has_value());
@@ -1148,11 +1173,12 @@ void a_document_value_is_partitioned_and_can_be_read_without_computing() {
 
   cursiv::DocumentCache<std::shared_ptr<int>> owned(world.shared);
   (void)owned.get(a, [] { return std::make_shared<int>(42); });
-  owned.withValue(a, [] { return std::make_shared<int>(0); },
-                  [](const std::shared_ptr<int>& value) {
-                    CHECK(*value == 42);
-                    CHECK(value.use_count() == 1);
-                  });
+  owned.withValue(
+      a, [] { return std::make_shared<int>(0); },
+      [](const std::shared_ptr<int>& value) {
+        CHECK(*value == 42);
+        CHECK(value.use_count() == 1);
+      });
 }
 
 // A change clears an unstaged answer when the update is reported, and a staged
@@ -1166,7 +1192,7 @@ void document_values_follow_updates_states_and_deletions() {
     cursiv::Document* const a = world.add("file:///a.ws", "datatype A\n");
     cursiv::Document* const b = world.add("file:///b.ws", "datatype B\n");
     cursiv::Document* const documents[] = {a, b};
-    world.shared.documentBuilder->build(documents);
+    world.shared.documentBuilder->build(documents, cursiv::kNoCancel);
     const cursiv::DocumentId own = a->id, other = b->id;
     cursiv::DocumentCache<int> plain(world.shared);
     cursiv::DocumentCache<int> staged(world.shared, eviction);
@@ -1203,7 +1229,7 @@ void document_values_follow_updates_states_and_deletions() {
     } observer(plain, staged, own, eviction);
     world.shared.documentBuilder->addDocumentPhaseListener(observer);
     const std::string_view changed[] = {"file:///a.ws"};
-    world.shared.documentBuilder->update(changed, {});
+    world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
     CHECK(observer.before == 1);
     CHECK(observer.reached == 1);
     CHECK(!plain.get(own).has_value());
@@ -1212,7 +1238,7 @@ void document_values_follow_updates_states_and_deletions() {
     CHECK(staged.get(other) == 22);
     CHECK(plain.get(own, [] { return 13; }) == 13);
     CHECK(staged.get(own, [] { return 23; }) == 23);
-    world.shared.documentBuilder->update({}, changed);
+    world.shared.documentBuilder->update({}, changed, cursiv::kNoCancel);
     world.shared.documentBuilder->removeDocumentPhaseListener(observer);
     CHECK(!plain.get(own).has_value());
     CHECK(!staged.get(own).has_value());
@@ -1234,7 +1260,7 @@ void a_staged_value_goes_when_its_document_goes_back() {
     cursiv::Document* const b =
         world.add("file:///b.ws", "entity B { x: A }\n");
     cursiv::Document* const documents[] = {a, b};
-    world.shared.documentBuilder->build(documents);
+    world.shared.documentBuilder->build(documents, cursiv::kNoCancel);
     cursiv::DocumentCache<int> perDocument(world.shared, eviction);
     cursiv::WorkspaceCache<int> whole(world.shared, eviction);
 
@@ -1262,7 +1288,7 @@ void a_staged_value_goes_when_its_document_goes_back() {
     // From the state the build left `b` at.
     CHECK(perDocument.get(b->id, [] { return 1; }) == 1);
     CHECK(whole.get([] { return 1; }) == 1);
-    world.shared.documentBuilder->update(changed, {});
+    world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
     CHECK(observer.told == 1);
 
     // From `ComputedScopes`, where `b` stays: its value may still read `a`.
@@ -1270,7 +1296,7 @@ void a_staged_value_goes_when_its_document_goes_back() {
         *b, cursiv::DocumentState::ComputedScopes);
     CHECK(perDocument.get(b->id, [] { return 1; }) == 1);
     CHECK(whole.get([] { return 1; }) == 1);
-    world.shared.documentBuilder->update(changed, {});
+    world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
     CHECK(observer.told == 2);
     world.shared.documentBuilder->removeDocumentPhaseListener(observer);
   }
@@ -1284,7 +1310,7 @@ void a_value_goes_with_the_tree_it_read() {
   cursiv::Document* const a = world.add("file:///a.ws", "datatype A\n");
   cursiv::Document* const b = world.add("file:///b.ws", "datatype B\n");
   cursiv::Document* const documents[] = {a, b};
-  world.shared.documentBuilder->build(documents);
+  world.shared.documentBuilder->build(documents, cursiv::kNoCancel);
   cursiv::DocumentCache<int> cache(world.shared);
   struct Resets : cursiv::DocumentUpdateListener {
     cursiv::DocumentBuilder& builder;
@@ -1299,7 +1325,7 @@ void a_value_goes_with_the_tree_it_read() {
   CHECK(cache.get(b->id, [] { return 1; }) == 1);
   world.shared.documentBuilder->addDocumentUpdateListener(resets);
   const std::string_view changed[] = {"file:///a.ws"};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   world.shared.documentBuilder->removeDocumentUpdateListener(resets);
   CHECK(!cache.get(b->id).has_value());
 }
@@ -1368,17 +1394,16 @@ void a_failed_subscription_leaves_no_listener() {
   auto builder = std::make_unique<ThrowingBuilder>(shared);
   const auto* const tracked = builder.get();
   shared.documentBuilder = std::move(builder);
-  CHECK(support::throws<std::runtime_error>([&] {
-    cursiv::WorkspaceCache<int, int> cache(shared);
-  }));
+  CHECK(support::throws<std::runtime_error>(
+      [&] { cursiv::WorkspaceCache<int, int> cache(shared); }));
   CHECK(tracked->buildListeners == 0);
-  CHECK(support::throws<std::runtime_error>([&] {
-    cursiv::WorkspaceCache<int> cache(shared);
-  }));
+  CHECK(support::throws<std::runtime_error>(
+      [&] { cursiv::WorkspaceCache<int> cache(shared); }));
   CHECK(tracked->buildListeners == 0);
 
   CHECK(support::throws<std::runtime_error>([&] {
-    cursiv::DocumentCache<int, int> cache(shared, cursiv::DocumentState::Linked);
+    cursiv::DocumentCache<int, int> cache(shared,
+                                          cursiv::DocumentState::Linked);
   }));
   CHECK(tracked->documentListeners == 0);
   CHECK(support::throws<std::runtime_error>([&] {
@@ -1392,14 +1417,14 @@ void a_stateless_workspace_cache_empties_on_any_update() {
   World world;
   cursiv::Document* const a = world.add("file:///a.ws", "datatype A\n");
   cursiv::Document* const set[] = {a};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
 
   cursiv::WorkspaceCache<int, int> cache(world.shared);
   int computed = 0;
   const auto provider = [&] { return ++computed; };
   CHECK(cache.get(1, provider) == 1);
   const std::string_view changed[] = {"file:///a.ws"};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   CHECK(cache.get(1, provider) == 2);  // the update emptied it
 }
 
@@ -1411,7 +1436,7 @@ void a_staged_workspace_cache_empties_at_its_state() {
   World world;
   cursiv::Document* const a = world.add("file:///a.ws", "datatype A\n");
   cursiv::Document* const set[] = {a};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
 
   cursiv::WorkspaceCache<int, int> cache(world.shared,
                                          cursiv::DocumentState::Linked);
@@ -1419,11 +1444,11 @@ void a_staged_workspace_cache_empties_at_its_state() {
   const auto provider = [&] { return ++computed; };
   CHECK(cache.get(1, provider) == 1);
   const std::string_view changed[] = {"file:///a.ws"};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   CHECK(cache.get(1, provider) == 2);
   (void)cache.get(1, provider);
   const std::string_view gone[] = {"file:///a.ws"};
-  world.shared.documentBuilder->update({}, gone);
+  world.shared.documentBuilder->update({}, gone, cursiv::kNoCancel);
   CHECK(cache.get(1, provider) == 3);
 }
 
@@ -1434,7 +1459,7 @@ void a_document_cache_evicts_per_document() {
   cursiv::Document* const a = world.add("file:///a.ws", "datatype A\n");
   cursiv::Document* const b = world.add("file:///b.ws", "datatype B\n");
   cursiv::Document* const set[] = {a, b};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
 
   cursiv::DocumentCache<int, int> cache(world.shared);
   int computed = 0;
@@ -1442,7 +1467,7 @@ void a_document_cache_evicts_per_document() {
   CHECK(cache.get(a->id, 1, provider) == 1);
   CHECK(cache.get(b->id, 1, provider) == 2);
   const std::string_view changed[] = {"file:///a.ws"};
-  world.shared.documentBuilder->update(changed, {});
+  world.shared.documentBuilder->update(changed, {}, cursiv::kNoCancel);
   CHECK(cache.get(a->id, 1, provider) == 3);  // a's entry died with a
   CHECK(cache.get(b->id, 1, provider) == 2);  // b's survived
 
@@ -1541,7 +1566,7 @@ void a_document_cache_keeps_out_what_a_deletion_overtakes() {
   World world;
   cursiv::Document* const a = world.add("file:///a.ws", "datatype A\n");
   cursiv::Document* const set[] = {a};
-  world.shared.documentBuilder->build(set);
+  world.shared.documentBuilder->build(set, cursiv::kNoCancel);
   const cursiv::DocumentId id = a->id;
 
   cursiv::DocumentCache<int, int> plain(world.shared);
@@ -1550,7 +1575,7 @@ void a_document_cache_keeps_out_what_a_deletion_overtakes() {
   const std::string_view gone[] = {"file:///a.ws"};
   const int seen = plain.get(id, 1, [&] {
     return staged.get(id, 1, [&] {
-      world.shared.documentBuilder->update({}, gone);
+      world.shared.documentBuilder->update({}, gone, cursiv::kNoCancel);
       CHECK(plain.get(id, 2, [] { return 20; }) == 20);
       CHECK(staged.get(id, 2, [] { return 20; }) == 20);
       return 1;
@@ -1673,7 +1698,7 @@ void a_table_keeps_every_key_through_growth(Make make) {
 // Copying a value into its slot picks the copy constructor, never one that
 // takes a non-const reference and may throw: a reserved slot is always
 // published, so a second insert of the key does not wait forever.
-struct PickyValue {
+struct alignas(16) PickyValue {
   int payload = 0;
   PickyValue() = default;
   explicit PickyValue(int p) : payload(p) {}
@@ -1694,6 +1719,9 @@ void a_slot_is_filled_by_the_copy_constructor() {
   PickyValue second(2);
   CHECK(table.insert(table.generation(), 7, first)->payload == 1);
   CHECK(table.insert(table.generation(), 7, second)->payload == 1);
+  table.forEach([](const PickyValue& value) {
+    CHECK(reinterpret_cast<std::uintptr_t>(&value) % alignof(PickyValue) == 0);
+  });
 }
 
 // Nor one that takes the value as a temporary: the slot's members are built

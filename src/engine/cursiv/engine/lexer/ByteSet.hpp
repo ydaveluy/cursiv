@@ -10,7 +10,9 @@ namespace cursiv::engine::gen {
 struct ByteSet {
   std::array<std::uint64_t, 4> words{};
 
-  constexpr void add(unsigned b) { words[b >> 6] |= std::uint64_t{1} << (b & 63); }
+  constexpr void add(unsigned b) {
+    words[b >> 6] |= std::uint64_t{1} << (b & 63);
+  }
   [[nodiscard]] constexpr bool has(unsigned b) const {
     return ((words[b >> 6] >> (b & 63)) & 1) != 0;
   }

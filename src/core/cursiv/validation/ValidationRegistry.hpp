@@ -1,16 +1,20 @@
 #pragma once
 
 #include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <exception>
 #include <functional>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string_view>
-#include <type_traits>
+#include <utility>
 
 #include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/syntax-tree/OwnedNodes.hpp"
 #include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/utils/typelist.hpp"
 #include "cursiv/validation/ValidationAcceptor.hpp"
 #include "cursiv/validation/ValidationCategory.hpp"
 
@@ -21,16 +25,15 @@
 namespace cursiv {
 
 struct Document;
-struct ValidationCheckRegistration;
 
 // One check, erased. The acceptor is non-const because that is the shape a
 // discovered method takes, and bridging the two would need a `const_cast`.
 using ValidationCheck = std::function<void(const AstNode&, ValidationAcceptor&,
                                            const CancellationToken&)>;
 
-// A document-level check, run once per pass around the per-node walk. A check
-// that must see the whole document at once, such as duplicate names, goes
-// here, with its state on its own stack.
+// A check of the whole document, such as duplicate names, run once per pass
+// around the per-node walk with its state on its own stack. It also runs when
+// the parse built no tree: `document.parseResult.value` may be null.
 using DocumentCheck = std::function<void(const Document&, ValidationAcceptor&,
                                          const CancellationToken&)>;
 
@@ -60,6 +63,40 @@ struct ValidationCheckRegistration {
   // a base means.
   bool exactTypeOnly = false;
   ValidationCheck check;
+
+  // A plugin can also bind a method before it has a registry to file it in.
+  template <auto Method, class V>
+  [[nodiscard]] static ValidationCheckRegistration bind(
+      V& validator, bool exactTypeOnly = false) {
+    const auto bindCheck =
+        [&]<class Owner, std::derived_from<AstNode> Node, class... Extra>(
+            void (Owner::*)(const Node&, ValidationAcceptor&, Extra...)
+                const) -> ValidationCheckRegistration
+      requires std::derived_from<V, Owner> &&
+               (sizeof...(Extra) == 0 ||
+                std::same_as<TypeList<Extra...>,
+                             TypeList<const CancellationToken&>>)
+    {
+      return {std::same_as<Node, AstNode> ? nullptr : &kAstTypeTag<Node>,
+              exactTypeOnly,
+              [held = std::addressof(std::as_const(validator))](
+                  const AstNode& node, ValidationAcceptor& accept,
+                  const CancellationToken& token) {
+                const auto& typed =
+                    *detail::ast_cast_unchecked<const Node>(&node);
+                if constexpr (sizeof...(Extra) == 0)
+                  (held->*Method)(typed, accept);
+                else
+                  (held->*Method)(typed, accept, token);
+              }};
+    };
+    constexpr bool valid = requires { bindCheck(Method); };
+    static_assert(
+        valid,
+        "a check must be void (const Node&, ValidationAcceptor&[, const "
+        "CancellationToken&]) const");
+    if constexpr (valid) return bindCheck(Method);
+  }
 };
 
 // Which categories a pass runs. Empty is every one, which is what the build
@@ -88,32 +125,26 @@ class ValidationRegistry {
   virtual void registerCheck(ValidationCheckRegistration,
                              const ValidationCategory* category = &kFast) = 0;
 
-  // A language's whole table in one call, under one category.
-  void registerChecks(std::initializer_list<ValidationCheckRegistration> checks,
+  // The validator must outlive the registry. Methods run in registration
+  // order on their declared node type and its subtypes.
+  template <auto... Methods, class V>
+    requires(sizeof...(Methods) > 0)
+  void registerChecks(V& validator,
                       const ValidationCategory* category = &kFast) {
-    for (const ValidationCheckRegistration& check : checks)
-      registerCheck(check, category);
+    (registerCheck(ValidationCheckRegistration::bind<Methods>(validator),
+                   category),
+     ...);
   }
 
-  // The instance is the container's, bound by address and never copied. The
-  // rvalue overloads are deleted, so a temporary cannot bind and dangle.
-  template <auto Method, class Object>
-  [[nodiscard]] static ValidationCheckRegistration makeValidationCheck(
-      const Object& validator) {
-    return makeCheck<Method>(validator, /*exactTypeOnly=*/false);
+  // Restrict each method to its declared type.
+  template <auto... Methods, class V>
+    requires(sizeof...(Methods) > 0)
+  void registerExactChecks(V& validator,
+                           const ValidationCategory* category = &kFast) {
+    (registerCheck(ValidationCheckRegistration::bind<Methods>(validator, true),
+                   category),
+     ...);
   }
-  template <auto Method, class Object>
-  static ValidationCheckRegistration makeValidationCheck(const Object&&) =
-      delete;
-
-  template <auto Method, class Object>
-  [[nodiscard]] static ValidationCheckRegistration makeExactValidationCheck(
-      const Object& validator) {
-    return makeCheck<Method>(validator, /*exactTypeOnly=*/true);
-  }
-  template <auto Method, class Object>
-  static ValidationCheckRegistration makeExactValidationCheck(const Object&&) =
-      delete;
 
   // `kBuiltIn` is refused: it names the runtime's own half. Same rule as
   // `registerCheck`: registered once, on one thread, then only read.
@@ -128,10 +159,9 @@ class ValidationRegistry {
   [[nodiscard]] virtual std::span<const DocumentCheckEntry> checksAfter()
       const noexcept = 0;
 
-  // Every check applicable to `node` whose category `categories` admits; one
-  // that throws does not abort the pass. Const and shared, the documents of a
-  // build being validated in parallel against this one registry.
-  virtual void runChecks(const AstNode& node, ValidationAcceptor&,
+  // Run the selected checks in node order. The scheduler may dispatch several
+  // runs concurrently, each with its own acceptor.
+  virtual void runChecks(OwnedNodes nodes, ValidationAcceptor&,
                          ValidationCategories,
                          const CancellationToken&) const = 0;
 
@@ -143,74 +173,14 @@ class ValidationRegistry {
                                ValidationAcceptor& accept,
                                const AstNode* node) const = 0;
 
-  // Zero is a real answer a caller acts on: a language with no check has no AST
-  // walk to pay for.
-  [[nodiscard]] virtual std::size_t checkCount() const noexcept = 0;
+  // Number of node checks in the selection. An empty selection means all.
+  [[nodiscard]] virtual std::size_t checkCount(
+      ValidationCategories categories = {}) const noexcept = 0;
 
   // The category names in use, deduplicated, in first-registration order. What
   // a client is offered when it asks what it may ask for.
   [[nodiscard]] virtual std::span<const ValidationCategory* const> categories()
       const noexcept = 0;
-
- private:
-  // A check's shape, read off its pointer: the third parameter is a token for a
-  // check that walks a subtree, absent for one that looks at a single node.
-  template <class M>
-  struct check_traits {};
-  template <class V, class Node>
-  struct check_traits<void (V::*)(const Node&, ValidationAcceptor&) const> {
-    using validator = V;
-    using node = Node;
-    static constexpr bool interruptible = false;
-  };
-  template <class V, class Node>
-  struct check_traits<void (V::*)(const Node&, ValidationAcceptor&,
-                                  const CancellationToken&) const> {
-    using validator = V;
-    using node = Node;
-    static constexpr bool interruptible = true;
-  };
-
-  template <class M>
-  static constexpr bool is_check = requires {
-    typename check_traits<M>::node;
-    requires std::is_base_of_v<AstNode, typename check_traits<M>::node>;
-  };
-
-  // One discovered check. It is read from several documents at once, so what
-  // the validator carries must be safe to read concurrently: the check holds it
-  // by address, and any memo behind it answers for its own threading.
-  template <auto M, class V>
-  [[nodiscard]] static ValidationCheckRegistration makeCheck(
-      const V& held, bool exactTypeOnly) {
-    static_assert(
-        is_check<decltype(M)>,
-        "this looks like a validation check and is not shaped like one. A "
-        "check is a CONST member function taking `(const T&, "
-        "cursiv::ValidationAcceptor&)` -- optionally followed by `const "
-        "cursiv::CancellationToken&` -- where T is an AST class of the "
-        "grammar");
-
-    using Traits = check_traits<decltype(M)>;
-    using Node = typename Traits::node;
-
-    // The base itself is "every node": the one target no grammar names, and
-    // the entry carries a null tag rather than its own.
-    constexpr bool kEveryNode = std::same_as<Node, AstNode>;
-
-    return ValidationCheckRegistration{
-        kEveryNode ? nullptr : &cursiv::kAstTypeTag<Node>, exactTypeOnly,
-        [held = &held](const AstNode& node, ValidationAcceptor& accept,
-                       const CancellationToken& token) {
-          // The downcast is the filing's proof: the registry put this closure
-          // under the tags of `Node`'s family and nowhere else.
-          const auto& typed = *detail::ast_cast_unchecked<const Node>(&node);
-          if constexpr (Traits::interruptible)
-            (held->*M)(typed, accept, token);
-          else
-            (held->*M)(typed, accept);
-        }};
-  }
 };
 
 }  // namespace cursiv

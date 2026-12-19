@@ -51,8 +51,7 @@ class WorkspaceLock {
                      WriteMode mode = WriteMode::Supersedable) = 0;
   // False when `action` did not run: the wait was cancelled, or the lock is
   // being destroyed.
-  [[nodiscard]] virtual bool read(ReadAction action,
-                                  const CancellationToken& = {},
+  [[nodiscard]] virtual bool read(ReadAction action, const CancellationToken&,
                                   ReadPriority = ReadPriority::Normal) = 0;
   // Called from inside a write: `Immediate` reads may now run beside it, and
   // a `Protected` write may now be cancelled. The caller resets no document

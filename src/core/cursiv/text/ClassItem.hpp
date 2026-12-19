@@ -3,8 +3,8 @@
 // is read as UTF-8.
 #pragma once
 
-#include <iterator>
 #include <cstddef>
+#include <iterator>
 #include <string_view>
 
 #include "cursiv/text/scalar_at.hpp"
@@ -163,10 +163,10 @@ constexpr void class_escape_ranges(char klass, Sink sink) {
   };
   constexpr Span kDigit[] = {{'0', '9'}};
   constexpr Span kWord[] = {{'0', '9'}, {'A', 'Z'}, {'_', '_'}, {'a', 'z'}};
-  constexpr Span kSpace[] = {{0x09, 0x0D},     {0x20, 0x20},     {0xA0, 0xA0},
-                             {0x1680, 0x1680}, {0x2000, 0x200A}, {0x2028, 0x2029},
-                             {0x202F, 0x202F}, {0x205F, 0x205F}, {0x3000, 0x3000},
-                             {0xFEFF, 0xFEFF}};
+  constexpr Span kSpace[] = {
+      {0x09, 0x0D},     {0x20, 0x20},     {0xA0, 0xA0},     {0x1680, 0x1680},
+      {0x2000, 0x200A}, {0x2028, 0x2029}, {0x202F, 0x202F}, {0x205F, 0x205F},
+      {0x3000, 0x3000}, {0xFEFF, 0xFEFF}};
   const auto lower = static_cast<char>(klass | 0x20);
   const Span* r = lower == 'd' ? kDigit : lower == 'w' ? kWord : kSpace;
   const std::size_t n = lower == 'd'   ? std::size(kDigit)

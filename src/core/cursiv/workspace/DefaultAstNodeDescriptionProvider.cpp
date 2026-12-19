@@ -17,12 +17,9 @@ DefaultAstNodeDescriptionProvider::createDescription(
   if (document == nullptr) return std::nullopt;
 
   if (name.empty()) {
-    const std::optional<std::string_view> declared =
-        services.nameProvider->getName(node);
-    if (!declared.has_value()) return std::nullopt;
-    name = *declared;
+    name = services.nameProvider->getName(node).value_or(std::string_view{});
+    if (name.empty()) return std::nullopt;
   }
-  if (name.empty()) return std::nullopt;
 
   return AstNodeDescription{.name = name,
                             .type = node.type,

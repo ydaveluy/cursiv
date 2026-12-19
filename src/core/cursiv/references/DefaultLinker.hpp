@@ -12,7 +12,7 @@ class DefaultLinker : public Linker, protected DefaultCoreService {
   using DefaultCoreService::DefaultCoreService;
 
   void link(Document& document,
-            const CancellationToken& cancelToken = kNoCancel) const override;
+            const CancellationToken& cancelToken) const override;
   void unlink(Document& document) const override;
 
   [[nodiscard]] const AstNodeDescription* getCandidate(
@@ -22,7 +22,7 @@ class DefaultLinker : public Linker, protected DefaultCoreService {
 
   [[nodiscard]] LinkingError createLinkingError(
       const ReferenceInfo& reference,
-      LinkingFailure why = LinkingFailure::NotFound,
+      LinkingErrorKind why = LinkingErrorKind::NotFound,
       const AstNodeDescription* targetDescription = nullptr) const override;
 
   ~DefaultLinker() noexcept override = default;

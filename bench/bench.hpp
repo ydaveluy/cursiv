@@ -1,6 +1,7 @@
 // The corpus generators, one per shipped grammar.
 #pragma once
 
+#include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -185,11 +186,13 @@ inline std::string generateArithmeticsSource(std::size_t targetBytes) {
 }
 
 }  // namespace bench
-// Domain-model source: a chain of entities in one package, each extending the
-// previous one and holding a feature that names it. Names are sequential, so
+// Domain-model source: entities in one package, in hierarchies four deep, each
+// holding a feature that names the previous entity. Names are sequential, so
 // the source is always the same.
 
 namespace bench {
+
+inline constexpr std::size_t kDomainModelHierarchy = 4;
 
 // Generates a valid domain-model source of approximately `targetBytes`. The
 // last entity is emitted whole, so the result overshoots the target by at most
@@ -203,7 +206,8 @@ inline std::string generateDomainModelSource(std::size_t targetBytes) {
   std::size_t index = 0;
   while (out.size() < targetBytes) {
     out += "  entity Entity" + std::to_string(index);
-    if (index > 0) out += " extends Entity" + std::to_string(index - 1);
+    if (index % kDomainModelHierarchy != 0)
+      out += " extends Entity" + std::to_string(index - 1);
     out += " {\n";
     out += "    name: String\n";
     if (index > 0) out += "    prev: Entity" + std::to_string(index - 1) + "\n";
@@ -256,9 +260,9 @@ inline std::string multidocStatemachineFile(std::size_t fileIndex,
   return out;
 }
 
-// domainmodel, intra: one package per file, a chain of entities each
-// extending the previous one and holding a feature that names it -- every
-// reference is a walk up this file's own containment.
+// domainmodel, intra: one package per file, entities in hierarchies four deep,
+// each holding a feature that names the previous entity -- every reference is
+// a walk up this file's own containment.
 inline std::string multidocDomainModelFile(std::size_t fileIndex,
                                            std::size_t targetBytes) {
   const std::string tag = std::to_string(fileIndex);
@@ -269,7 +273,8 @@ inline std::string multidocDomainModelFile(std::size_t fileIndex,
   std::size_t index = 0;
   while (out.size() < targetBytes) {
     out += "  entity Entity" + std::to_string(index);
-    if (index > 0) out += " extends Entity" + std::to_string(index - 1);
+    if (index % kDomainModelHierarchy != 0)
+      out += " extends Entity" + std::to_string(index - 1);
     out += " {\n    name: String" + tag + "\n";
     if (index > 0) out += "    prev: Entity" + std::to_string(index - 1) + "\n";
     out += "  }\n";
@@ -351,6 +356,36 @@ inline std::string generateRequirementsSource(std::size_t targetBytes) {
   return out;
 }
 
+// The tests beside a requirements source: each covers the next two
+// requirements, as in the example, so every requirement is covered.
+inline std::string requirementsTests(std::string_view text) {
+  std::string out;
+  out.reserve(text.size() / 3);
+  std::string_view pending;
+  const auto test = [&](std::string_view first, std::string_view second) {
+    out.append("tst T").append(first).append(" tests ").append(first);
+    if (!second.empty()) out.append(", ").append(second);
+    out += '\n';
+  };
+  for (std::size_t line = 0; line < text.size();) {
+    std::size_t end = text.find('\n', line);
+    if (end == std::string_view::npos) end = text.size();
+    const std::string_view row = text.substr(line, end - line);
+    if (row.starts_with("req ")) {
+      const std::string_view name = row.substr(4, row.find(' ', 4) - 4);
+      if (pending.empty()) {
+        pending = name;
+      } else {
+        test(pending, name);
+        pending = {};
+      }
+    }
+    line = end + 1;
+  }
+  if (!pending.empty()) test(pending, {});
+  return out;
+}
+
 }  // namespace bench
 // Synthetic statemachine-source generator, shared by the throughput benches and
 // the recovery metric.
@@ -388,16 +423,19 @@ inline std::string generateStatemachineSource(std::size_t targetBytes) {
   }
   out += "\n";
 
-  out += "initialState s0\n\n";
+  out += "initialState S0\n\n";
 
-  // State names are created lazily on first reference (either as the state
-  // being emitted, or as a transition target ahead of the current state).
+  // State names are created on first use, as the state emitted or as a target
+  // ahead of it, and start with a capital, as the language asks.
   std::vector<std::string> stateNames;
   auto stateName = [&](std::size_t i) -> const std::string& {
     while (stateNames.size() <= i) {
       std::size_t idx = stateNames.size();
-      stateNames.push_back(idx == 0 ? std::string("s0")
-                                    : bench::makeIdent("s", idx, 3000 + idx));
+      std::string name =
+          idx == 0 ? std::string("S0") : bench::makeIdent("s", idx, 3000 + idx);
+      name[0] =
+          static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+      stateNames.push_back(std::move(name));
     }
     return stateNames[i];
   };
@@ -429,6 +467,10 @@ inline std::string generateStatemachineSource(std::size_t targetBytes) {
 
     ++i;
   }
+  // The states named ahead by the last transitions lead back to the first.
+  for (; i < stateNames.size(); ++i)
+    statesText +=
+        "state " + stateNames[i] + "\n  " + eventNames[0] + " => S0\nend\n\n";
 
   out += statesText;
   return out;

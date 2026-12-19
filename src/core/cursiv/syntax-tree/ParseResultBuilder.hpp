@@ -10,11 +10,12 @@
 #include <utility>
 #include <vector>
 
-#include "cursiv/syntax-tree/AstArena.hpp"
 #include "cursiv/syntax-tree/AstBuildError.hpp"
 #include "cursiv/syntax-tree/AstMetaData.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/syntax-tree/BlockArena.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
+#include "cursiv/syntax-tree/CstBuilder.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
 #include "cursiv/utils/macros.hpp"
@@ -37,10 +38,12 @@ class ParseResultBuilder {
 
   // A new node of `T` for record `id`, on the result's list.
   template <class T>
-  CURSIV_NOINLINE T* createNode(NodeId id) {
-    T* const node = _arena.make<T>();
-    node->AstNode::cstNodeId = id;
+  T* createNode(NodeId id) {
     auto& nodes = _tree.nodes;
+    T* const node = _tree.pool()->make<T>();
+    detail::set_type_tag(*node);
+    node->AstNode::cstNodeId = id;
+    holdsNode(id, true);
     if (nodes.size() == nodes.capacity()) [[unlikely]]
       more(node);
     else
@@ -52,6 +55,9 @@ class ParseResultBuilder {
     if (node.cstNodeId == id) return;
     if (filled) _tree.origins.push_back({node.cstNodeId, &node});
     if (&node != _tree.nodes.back()) _unsorted = true;
+    holdsNode(node.cstNodeId, false);
+    holdsNode(id, true);
+    _resync = true;
     node.cstNodeId = id;
   }
   // A member of `parent` took `child`.
@@ -62,27 +68,27 @@ class ParseResultBuilder {
 
   // `parts` joined, as text that lives as long as the tree, which `last`
   // then holds: grown in place from `last` where that is one of them.
-  using Joined = ParseResult::Tree::Joined;
-  [[nodiscard]] std::string_view keepText(std::span<const std::string_view> parts,
-                                          Joined* last = nullptr) const {
-    return _tree.keepText(parts, last);
+  using Joined = detail::JoinedText;
+  [[nodiscard]] std::string_view keepText(
+      std::span<const std::string_view> parts, Joined* last = nullptr) const {
+    return detail::keepJoined(*_tree.pool(), parts, last);
   }
 
-  // Binds the reference `slot`, member `member` of `owner` and element
-  // `index` of it where the member is a list, to the name `name` read at
-  // record `at`. `narrow` says which of the member's narrowings its site
-  // states.
+  // The handle identifies the writing site even if a list moves the slot.
   template <class Slot>
-  CURSIV_ALWAYS_INLINE void bindReference(Slot& slot, AstNode* owner, std::uint16_t member,
-                                          std::uint32_t index, NodeId at, std::string_view name,
-                                          std::uint8_t narrow) {
-    detail::RefAccess::bind(slot, at, name, narrow);
-    detail::RefAccess::resolver(slot) = _resolver;
-    detail::RefAccess::handle(slot) = static_cast<std::uint32_t>(_handles->size());
-    _handles->emplace_back(owner, member, index);
+  CURSIV_ALWAYS_INLINE void bindReference(Slot& slot, detail::RefHandle site,
+                                          TextRange span,
+                                          std::string_view name) {
+    detail::RefAccess::bind(slot, span, name);
+    auto& ref = detail::RefAccess::of(slot);
+    ref.resolver = _resolver;
+    ref.handle = static_cast<std::uint32_t>(_handles->size());
+    _handles->push_back(site);
   }
 
-  void report(ParseDiagnostic diagnostic) { _out.diagnostics.push_back(std::move(diagnostic)); }
+  void report(ParseDiagnostic diagnostic) {
+    _out.diagnostics.push_back(std::move(diagnostic));
+  }
 
   // Ends the result, `root` its value: the nodes no member ties to it are
   // destroyed, and the list is in record order.
@@ -91,12 +97,15 @@ class ParseResultBuilder {
  private:
   // Grows the list to take `node`, which is destroyed where that throws.
   CURSIV_NOINLINE void more(AstNode* node);
+  // Marks record `id`; a node made by hand may have no record.
+  void holdsNode(NodeId id, bool value) {
+    auto& records = CstBuilder(_tree.cst).stream();
+    if (id < records.records()) records.at(id).setHoldsNode(value);
+  }
   void prune(AstNode* root);
 
   ParseResult& _out;
   ParseResult::Tree& _tree;
-  // Where the next node is made, on the tree's pool.
-  detail::AstArena _arena;
   // What answers the references and lists them: null for a language with no
   // reference member.
   const detail::RefResolver* _resolver = nullptr;
@@ -105,6 +114,8 @@ class ParseResultBuilder {
   std::size_t _attached = 0;
   // A node took a later record while others were listed after it.
   bool _unsorted = false;
+  // A node left its record, which another node may still hold.
+  bool _resync = false;
 };
 
 }  // namespace cursiv

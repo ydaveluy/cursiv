@@ -14,7 +14,7 @@
 #include <variant>
 #include <vector>
 
-#include "cursiv/utils/Utf8.hpp"
+#include "cursiv/utils/JsonString.hpp"
 
 namespace cursiv {
 namespace {
@@ -24,56 +24,8 @@ void append_indent(std::string& out, std::size_t count) {
 }
 
 void append_escaped_json_string(std::string& out, std::string_view text) {
-  static constexpr char kHex[] = "0123456789ABCDEF";
   out.push_back('"');
-  for (std::size_t at = 0; at < text.size();) {
-    const auto c = static_cast<unsigned char>(text[at]);
-    if (c >= 0x80) {
-      // JSON text is UTF-8: a scalar is written as it stands, each maximal
-      // ill-formed subpart as one U+FFFD.
-      const detail::Utf8Step step =
-          detail::utf8_step(text.data() + at, text.size() - at);
-      if (step.wellFormed)
-        out.append(text.substr(at, step.bytes));
-      else
-        out += "\xEF\xBF\xBD";
-      at += step.bytes;
-      continue;
-    }
-    ++at;
-    switch (c) {
-      case '\"':
-        out += R"(\")";
-        break;
-      case '\\':
-        out += R"(\\)";
-        break;
-      case '\b':
-        out += R"(\b)";
-        break;
-      case '\f':
-        out += R"(\f)";
-        break;
-      case '\n':
-        out += R"(\n)";
-        break;
-      case '\r':
-        out += R"(\r)";
-        break;
-      case '\t':
-        out += R"(\t)";
-        break;
-      default:
-        if (c < 0x20) {
-          out += "\\u00";
-          out.push_back(kHex[c >> 4]);
-          out.push_back(kHex[c & 0x0F]);
-        } else {
-          out.push_back(static_cast<char>(c));
-        }
-        break;
-    }
-  }
+  detail::escape_json_string(text, [&](std::string_view s) { out += s; });
   out.push_back('"');
 }
 

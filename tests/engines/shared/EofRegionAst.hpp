@@ -15,7 +15,7 @@ struct Empty : cursiv::Extends<cursiv::AstNode> {};
 struct ChainDocument : cursiv::Extends<cursiv::AstNode> {
   Empty* empty;
 };
-}
+}  // namespace teofregion
 
 namespace tnullableregion {
 struct Expr : cursiv::Extends<cursiv::AstNode> {};
@@ -28,7 +28,7 @@ struct Block : cursiv::Extends<Expr> {
 struct String : cursiv::Extends<Expr> {
   Block* hole;
 };
-}
+}  // namespace tnullableregion
 
 namespace tregionalreadmode {
 struct Node : cursiv::Extends<cursiv::AstNode> {
@@ -44,11 +44,12 @@ struct Echo : cursiv::Extends<Node> {};
 struct Doc : cursiv::Extends<cursiv::AstNode> {
   vector<Node*> items;
 };
-}
+}  // namespace tregionalreadmode
 
 namespace tbytecond::ast {
 struct Item : cursiv::Extends<cursiv::AstNode> {
   string_view text;
+  int number = -1;
 };
 struct Doc : cursiv::Extends<cursiv::AstNode> {
   vector<Item*> items;
@@ -56,4 +57,4 @@ struct Doc : cursiv::Extends<cursiv::AstNode> {
 struct Section : cursiv::Extends<cursiv::AstNode> {
   Doc* doc = nullptr;
 };
-}
+}  // namespace tbytecond::ast

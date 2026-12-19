@@ -4,9 +4,9 @@
 
 #include <vector>
 
+#include "cursiv/actions/CodeActionProvider.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/actions/CodeActionProvider.hpp"
 
 // The default quick fixes: the edit rows of a diagnostic's `data` and the
 // spelling fixes of a linking error, as client edits. Reads the document's own
@@ -20,7 +20,7 @@ class DefaultCodeActionProvider : public CodeActionProvider {
 
   [[nodiscard]] std::vector<lsp::CodeAction> getCodeActions(
       const Document&, const lsp::CodeActionParams&,
-      const CancellationToken& = {}) const override;
+      const CancellationToken&) const override;
 
  protected:
   // Called after the runtime's own, whatever kinds the request asks for: a

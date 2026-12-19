@@ -22,7 +22,7 @@ class DefaultReferencesProvider : public ReferencesProvider,
 
   [[nodiscard]] std::vector<lsp::Location> findReferences(
       const Document& document, lsp::Position position, bool includeDeclaration,
-      const CancellationToken& token = {}) const override;
+      const CancellationToken& token) const override;
 };
 
 }  // namespace cursiv
