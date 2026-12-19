@@ -288,7 +288,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/merge-main
-      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         with:
           msystem: CLANG64
           update: true
@@ -538,7 +538,7 @@ jobs:
       - run: mkdocs build --strict
       - run: cmake -DOUT=site/cursiv-new.cmake -P cmake/GenerateScaffold.cmake
       - run: tools/build-demo.sh language-servers site/demo
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
 
