@@ -105,7 +105,7 @@ builder and remove it when the service is destroyed. In `onUpdate`, identify
 the affected documents and call
 `resetToState(document, DocumentState::IndexedReferences)` on those already
 validated. The builder keeps their links and includes them in the current
-build. The [Requirements example](../../examples/requirements/src/core/requirements/TestCoverage.cpp)
+build. The [Requirements example](https://github.com/ydaveluy/cursiv/blob/main/examples/requirements/src/core/requirements/TestCoverage.cpp)
 uses this for test coverage.
 
 For changes that affect linking, extend
