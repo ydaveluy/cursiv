@@ -61,7 +61,7 @@ A zero denominator gives `n/a`. Phases with no work are omitted from the table.
 
 On 19 December 2026, all three targets ran the same generated inputs on an
 Intel Core i9-13900K under Linux. Each used a Release build with mimalloc.
-[Measured revision of `main` (`TODO`)](https://github.com/ydaveluy/cursiv/commit/TODO).
+[Measured revision of `main` (`9560f829`)](https://github.com/ydaveluy/cursiv/commit/9560f8293468b8a7f2ee28eb6ca5647e7594b94a).
 
 Build throughput is the actual input size in MiB (1,048,576 bytes per MiB)
 divided by elapsed seconds. Each target ran the commands below five times, and
