@@ -50,6 +50,7 @@ struct Main : cursiv::GrammarSpec {
   struct USCORE : terminal<some(cr<"_">)> {};
   struct ATERM : terminal<&lit<"a"> + ref<NAME>> {};
   struct Pair : rule<lit<"a"> + lit<"b">> {};
+  struct Nested : rule<lit<"["> + option(ref<Nested>) + lit<"]">> {};
   struct Root
       : rule<create<Holder>(
                  (kw<"spec1"> + &(ref<ID> + lit<"b">)+ref<ID> + lit<"b">) |
@@ -118,6 +119,8 @@ struct Main : cursiv::GrammarSpec {
                  (kw<"pair"> + &ref<Pair> + lit<"a"> + lit<"b">) |
                  (kw<"notpair"> + !ref<Pair> +
                   (lit<"!"> | lit<"ab"> | (lit<"a"> + (lit<"c"> | lit<"b">)))) |
+                 (kw<"nested"> + (!(ref<Nested> + lit<"!">)) +
+                  many(lit<"["> | lit<"]">) + lit<"!">) |
                  (kw<"expand"> + many(lit<"<"> + lit<"x">) + !lit<"<"> +
                   lit<"<<">) |
                  (kw<"arrow"> + lit<"->">) |

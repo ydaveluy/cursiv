@@ -287,11 +287,12 @@ struct Counted : Base {
 };
 
 struct Turned : Base {
+  struct Glued : rule<gap::none> {};
   struct Root
       : rule<create<ast::Decl>(
                  assign<&ast::Decl::name>(ref<ID>) +
                  option(flag<&ast::Decl::hasInit>(many(lit<"*">)) +
-                        (flag<&ast::Decl::isStatic>(gap::none) | !gap::none) +
+                        (flag<&ast::Decl::isStatic>(ref<Glued>) | !gap::none) +
                         lit<"!">) +
                  option(flag<&ast::Decl::raw>(
                      some(many(lit<"~">) +

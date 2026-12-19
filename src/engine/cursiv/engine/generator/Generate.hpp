@@ -24,9 +24,9 @@ struct LanguageNames {
   std::string_view fileNames;
 };
 
-// Runs a generator's command line, `[--textmate=<file>] <directory>`: writes
-// the language's sources there and answers the process's exit status. A
-// grammar the engine does not read is said on the error stream.
+// Runs `[--max-states=<count>] [--textmate=<file>] <directory>`: writes the
+// language's sources there and answers the exit status. A grammar the engine
+// does not read is said on the error stream.
 int generate(GrammarImage& image, const LowerDesc& desc,
              const LanguageNames& names, int argc, char** argv);
 

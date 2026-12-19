@@ -32,8 +32,6 @@ struct Routes;
 // Shared stacks, identified by one node. Between clears an instance either
 // shares the stacks of the same states (`intern`), or keeps a node per state,
 // parent, place and token in hand, with the ways readings made it (`push`).
-// The nodes `push` made alike but for their parents stand together: readings
-// stand on the first of them, which is the parent of what they push.
 class Cactus {
  public:
   static constexpr TextOffset kNoHeldEnd = kNoStack;
@@ -137,10 +135,9 @@ class Cactus {
   [[nodiscard]] std::uint32_t revision() const {
     return static_cast<std::uint32_t>(_ways.size());
   }
-  // Descend from the top of a reading. A reduction keeps its children, while
-  // a guard inspects the same path without taking any frames off the stack.
-  // Where a node stands for others the way down is the one `routes` pins,
-  // else its own.
+  // Descends from the top of a reading. A reduction keeps its children; a guard
+  // inspects the same path without taking frames off the stack. Where a node
+  // stands for others the way down is the one `routes` pins, else its own.
   template <bool Inspect = false>
   CURSIV_ALWAYS_INLINE std::uint32_t down(std::uint32_t node,
                                           std::uint32_t count, Routes* routes,
@@ -362,10 +359,8 @@ class Cactus {
   CURSIV_NOINLINE Pushed add_way(std::uint32_t node, Derivation made,
                                  std::size_t count);
   // The rest of a walk down from `top`, `done` nodes down: `count` nodes
-  // from `node`, where nodes stand for others, a guard inspects, or the walk
-  // follows a way pinned. It takes the way `routes` pins, else each node's
-  // own, and has the other ways read from the reduction again; a reduction
-  // takes them along where they are plain.
+  // from `node`. It takes the way `routes` pins, else each node's own, and
+  // has the other ways read again; a reduction takes the plain ones along.
   CURSIV_NOINLINE std::uint32_t descend(std::uint32_t top, std::uint32_t node,
                                         std::uint32_t count, std::uint32_t done,
                                         Routes& routes, bool keep,
@@ -405,8 +400,8 @@ class Cactus {
   std::vector<Seen> _seen;
   std::unordered_multimap<std::uint64_t, std::uint32_t> _walkIndex;
   std::vector<std::uint32_t> _seenLinks, _seenOf;
-  // Each member follows its own stack below the first fork, for _groupRest more
-  // nodes.
+  // Each member follows its own stack below the fork the reduction shares,
+  // for _groupRest more nodes.
   struct Member {
     std::uint32_t node, under;
   };

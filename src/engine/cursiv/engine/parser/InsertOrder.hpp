@@ -1,7 +1,6 @@
 // The order a repair tries the terminals a state acts on: as a top-down,
 // left-to-right reading of the grammar reaches them from the state's items,
-// innermost first. A rule that can end hands over to the states it returns
-// to.
+// innermost first. A rule that can end hands over to the states it returns to.
 #pragma once
 
 #include <cstdint>

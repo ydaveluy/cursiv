@@ -1282,6 +1282,19 @@ int main() {
   CHECK(hidden(keptEnd, "a:# ") == std::vector<std::size_t>{3});
   CHECK(hidden(keptEnd, "a:# .") == std::vector<std::size_t>{3});
   CHECK(hidden(keptEnd, "a:#. ").empty());
+  const Entry mixedTest{"mixedtest:"};
+  expect(mixedTest, "x: b", true);
+  expect(mixedTest, "x: c", true);
+  expect(mixedTest, "x: a", false);
+  expect(mixedTest, "x:\na", true);
+  const Entry fallback{"fallback:"};
+  expect(fallback, "x:\nb c d", true);
+  expect(fallback, "x:\nb e", true);
+  expect(fallback, "x:\nb c x", false);
+  const Entry tiedFallback{"tiedfallback:"};
+  expect(tiedFallback, "x:\nb c d", true);
+  expect(tiedFallback, "x:\nB c x", true);
+  expect(tiedFallback, "x:\nb c x", false);
   // The argument, the base of the outer fold, reads its own turns first.
   tree<ast::Call>(Entry{"inloop:"}, "@ a b . c", [](const ast::Call& n) {
     const auto* arg = cursiv::ast_cast<ast::Binary>(n.argument);

@@ -225,10 +225,9 @@ struct GrammarImage {
   // The one part of sequence `seq` that reads, the others only testing the
   // text around it; `seq.count` where none or several do.
   std::uint32_t reading_part(const ImageNode& seq);
-  // The paths of `body` through its choices and past the parts that only test,
-  // on three sides by the node each ends at: one keyword, one other literal,
-  // anything else. A side is one node, none where no path takes it; where its
-  // paths go round, a cycle of `kSideCycle` nodes, made once for all bodies.
+  // The paths of `body` through its choices, past parts that only test, by
+  // where they end: a keyword, another literal, anything else. A side is one
+  // node, none if unused, or the shared `kSideCycle` cycle where paths loop.
   std::array<ImageId, 3> paths(ImageId body);
 
  private:

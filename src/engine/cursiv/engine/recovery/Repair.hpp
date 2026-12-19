@@ -11,10 +11,9 @@ namespace cursiv::engine {
 
 struct Machine;
 
-// Reads on from the token `machine` was refused to the end of its text, and
-// notes each fault repaired on `builder`. False where no repair reads the
-// text through. With `whole`, the machine's text ends at a caret and goes on
-// up to `whole`: a search reads all of it, and no edit is made past the caret.
+// Reads on from the token `machine` was refused to the end of its text, noting
+// each fault repaired on `builder`; false where no repair reads through. With
+// `whole`, the text ends at a caret and goes on to `whole`: no edit past it.
 bool repair(Machine& machine, CstBuilder& builder, const char* whole = nullptr);
 
 }  // namespace cursiv::engine

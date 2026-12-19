@@ -39,7 +39,6 @@ keyword, use `option(flag<&Decl::isStatic>(kw<"static">))`.
 | `an implied token cannot be a bracket named by indent_open` | Spell the opening and closing indentation brackets in the input. |
 | `a gap test's pattern is not regular` | Simplify the pattern that tests the text between tokens. |
 | `that they cannot test` | In `gap::has` and `gap::is`, use literals, classes, `any`, sequences, alternatives or repetitions. A gap pattern cannot contain `through` or `eof`. |
-| `with its tag is not set on every path` | Put a matching `mark<Tag>` before `same<Tag>` in the same terminal on every path. |
 | `a token is settled too far past its end` | Shorten the assertion that looks beyond the end of the token. |
 
 A message containing `cannot be read (` includes the terminal name and the reason
@@ -50,8 +49,7 @@ in parentheses. The following excerpts identify the part to simplify.
 | `a call to a rule`, `a construct only a rule reads` | Move that expression into a parser rule. A terminal matches a single token. |
 | `more than four tags of marks in one terminal`, `a mark in a repetition counted past what the lexer unrolls` | Use fewer capture tags or move the capture outside the counted repetition. |
 | `conditions nested too deep`, `a condition that reads too far past the token` | Flatten nested lookaheads or shorten the tested text. |
-| `a condition with unbounded lookahead` | Shorten the lookahead or test it once in the enclosing rule. |
-| `too many conditions left to read`, `an end reached while a condition waits` | Reduce overlapping lookaheads or move the condition to a rule. |
+| `too many conditions left to read` | Reduce overlapping lookaheads or move the condition to a rule. |
 
 ## Sections and conditions
 
@@ -64,7 +62,6 @@ in parentheses. The following excerpts identify the part to simplify.
 | `the grammar uses indentation and embeds a grammar`, `cannot use indentation` | Use indentation-free grammars on both sides of a section. |
 | `a section is parsed by rules` | Give the embedded grammar an entry rule. |
 | `is allowed in a rule, not in a condition`, `is allowed in a rule, not in a terminal` | Read the section in a rule. Test its opening token when you need a condition. |
-| `a condition cannot test a data rule that calls itself` | Test the first tokens of the recursive rule instead. |
 | `this condition of an implied token`, `asks two things of one text` | Use `eof`, a gap test or a lookahead. A conjunction can combine one gap test with one token test. Use a choice for alternatives. |
 
 A **warning** containing `but the generator could not check that` means it
@@ -129,10 +126,10 @@ for examples.
 | `the grammar has too many nonterminals`, `a production has too many symbols` | Factor repeated expressions into named rules. After lowering, the grammar can hold up to 65535 nonterminals and a production can hold up to 65535 symbols. |
 | `the grammar has too many terminals`, `the grammar has too many sets of terminals`, `the grammar has too many lexer modes` | Reuse terminal definitions and simplify alternatives that expect different sets of tokens. |
 | `the grammar has too many trivia scopes` | Reduce the number of distinct trivia configurations. The grammar can hold up to 65535 trivia scopes. |
-| `the terminals are too large for one lexer`, `the terminals need more than 65534 lexer states`, `the terminals end in too many ways for one lexer`, `the automaton has too many transitions` | Simplify overlapping terminal patterns or move choices between tokens into rules. |
+| `the terminals are too large for one lexer`, `the terminals need more than 65534 lexer states`, `the terminals end in too many ways for one lexer`, `the automaton has too many transitions`, `too many places for the matcher to read from`, `too many exits for the matcher` | Simplify overlapping terminal patterns or move choices between tokens into rules. |
 | `the terminals start in too many ways for one lexer` | Reuse terminal definitions and reduce the literals and keywords that begin with different text. |
 | `the grammar has too many ties of terminals` | Reduce the terminals that can read the same text in one place. |
-| `the grammar has too many kernels`, `the grammar takes too many kinds of steps`, `the grammar takes too many unit reductions`, `a rule is called from too many kinds of places`, `a state has too many actions on one token`, `the grammar predicts its splits in too many ways` | The parser tables are full. Lower the [state limit](cmake.md#cursiv_generate_language), or merge rules that differ only in the node they build. |
+| `the grammar has too many kernels`, `the grammar takes too many kinds of steps`, `the grammar takes too many unit reductions`, `a rule is called from too many kinds of places`, `a state has too many actions on one token`, `the grammar predicts its splits in too many ways`, `too many arms in a prediction cell`, `too many prediction shifts`, `too many prediction arms` | The parser tables are full. Lower the [state limit](cmake.md#cursiv_generate_language), or merge rules that differ only in the node they build. |
 | `the grammar has too many records`, `the grammar publishes too many actions`, `the grammar names too many members and rules`, `the grammar names too many AST classes or members` | The grammar holds more rules, properties or directives than the tables can number; a grammar publishes at most 16384 actions. Factor repeated directives into named rules. |
 
 For a limit on rules, properties or actions, factor repeated directives into

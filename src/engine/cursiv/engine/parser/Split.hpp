@@ -1,7 +1,6 @@
-// A state with several actions for its token: each is read ahead, on a
-// reading of its own that writes no tree, until one reading is left. Where
-// readings meet they go on as one; the tokens they read, then the grammar's
-// order, elect among what they derived.
+// A state with several actions for its token: each is read ahead, on a reading
+// of its own that writes no tree, until one is left. Readings that meet go on
+// as one; the tokens they read, then the grammar's order, elect among them.
 #pragma once
 
 #include <algorithm>
@@ -200,10 +199,9 @@ inline Followed followed(Machine& text, Cactus& stacks, const Reading& from,
       rereads == 0 || takes(text, stacks, from, first, count - rereads));
 }
 
-// The action the machine goes on from where a split stopped it: the next of
-// its plan, the text read ahead where it has none for this split; none where
-// the text refuses every reading. A caller requesting a prediction receives
-// its evidence; `owed` is `resolve`'s.
+// The action the machine goes on from where a split stopped it: the next of its
+// plan, else the text read ahead; none where the text refuses every reading.
+// `prediction` receives its evidence if given; `owed` is `resolve`'s.
 std::uint32_t arm(Machine& m, Prediction* prediction = nullptr,
                   Owed* owed = nullptr);
 
@@ -212,10 +210,9 @@ std::uint32_t arm(Machine& m, Prediction* prediction = nullptr,
 // plan.
 bool follow_furthest(Machine& m);
 
-// Runs to the next stop, a split where `stops` holds included. With `retry`,
-// predicts where it can and tells a split as soon as one reading is left;
-// `retry` then reports a text it refuses that must be read again with the
-// full elections before it is repaired.
+// Runs to the next stop, a split where `stops` holds included. With `retry`, it
+// predicts where it can and tells a split once one reading is left, and sets
+// `retry` for a refused text to read again with full elections first.
 Exit run(
     Machine& m, bool* retry = nullptr,
     FunctionRef<bool()> stops = [] { return false; });

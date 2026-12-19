@@ -852,8 +852,8 @@ parents' converters differ. See [Reuse a grammar](../recipes/reuse-a-grammar.md)
 | `lit`, `kw`, `ikw`, classes, `any`, `byte`, `eol` | Adjacent input | One token | Allowed |
 | `eof` | Test | Test | Allowed |
 | `ref<T>`, terminal `T` | Inline body | Token `T` | Text of `T`, under [Conditions](#conditions) |
-| `ref<D>`, data rule `D` | Refused | Value of `D` | Allowed unless recursive |
-| `ref<R>`, AST rule `R` | Refused | Node of `R` | Can test the text of a non-recursive rule without building its node |
+| `ref<D>`, data rule `D` | Refused | Value of `D` | Allowed |
+| `ref<R>`, AST rule `R` | Refused | Node of `R` | Tests the text of `R` without building its node |
 | `+`, `|`, `option`, `many`, `some`, `repeat` | Allowed | Allowed | Allowed |
 | `commit(p, b)` | Refused | Direct item of a quantifier that may stop early | Same restriction |
 | `unordered(…)` | Refused | Allowed | Allowed |

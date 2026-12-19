@@ -28,11 +28,9 @@ inline constexpr std::uint32_t kNoProduction = 0xFFFFFFFFu;
 // Some production, which one is not told.
 inline constexpr std::uint32_t kSomeProduction = 0xFFFFFFFEu;
 
-// What must hold for a terminal to have read a token: that no word goes on
-// past the token's end, that the input ends where the lexer stands, or what
-// the conditions of a list of `Tables::waits` say of the text from there on.
-// With `match`, the automaton read the token's first bytes only: the matcher
-// reads it from its first byte.
+// What must hold for a terminal to have read a token: `word`, no word goes on
+// past it; `eof`, the input ends there; `waits`, a list of `Tables::waits`
+// conditions holds after it; `match`, the matcher reads it from its first byte.
 enum class LexTest : std::uint8_t { none, match, word, eof, waits };
 
 // One terminal ending in a state.
@@ -78,10 +76,9 @@ struct LexResolution {
   friend auto operator<=>(const LexResolution&, const LexResolution&) = default;
 };
 
-// A small automaton over bytes that a condition reads text with: state 0 is
-// dead and state 1 the start. `flags[state]` has bit 0 where a match ends in
-// the text read, bit 1 where one does if the input ends there, and bit 2 where
-// the whole text read is one if the input ends there.
+// A small byte automaton a condition reads text with: state 0 is dead, state 1
+// the start. `flags[state]` bit 0: a match ends in the text read; bit 1: one
+// does if the input ends there; bit 2: the whole text is one if it ends there.
 struct TextMonitor {
   const std::uint8_t* byteClass = nullptr;
   const std::uint16_t* next = nullptr;
@@ -183,10 +180,9 @@ struct Token;
 // follows its continuation. A split supplies the actions to resume from.
 enum class Exit : std::uint8_t { accepted, refused, shifted, split, joined };
 
-// The token a state of `mode` reads at `p`: the first past the trivia there.
-// A reader that reads none ends at a watched stop, or where the walk reads
-// on: over as many dropped bytes as the high half of the head counts. One
-// that reads a trivia it does not drop hands it back, its terminal above.
+// The token a state of `mode` reads at `p` past the trivia; none gives
+// `kLexStop` at a watched stop, or `kLexWalk` where the walk reads on over the
+// dropped bytes the head's high half counts; a kept trivia, `kLexTrivia`.
 using Reader = Token (*)(Machine&, const char* p, std::uint32_t mode);
 inline constexpr std::uint16_t kLexTrivia = 0xFFFD;
 inline constexpr std::uint16_t kLexStop = 0xFFFE;
@@ -389,10 +385,9 @@ struct Take {
 };
 inline constexpr std::size_t kMostTakes = 4;
 
-// A reduction as its step reads it: `production` of `size` symbols, which the
-// machine never reads, its nonterminal's goto column `column`, its record
-// `records` and fuse row `fuse`, or with `bySite` where its records by site
-// begin, each with its fuse row.
+// A reduction as its step reads it: `production` of `size` symbols, its
+// nonterminal's goto column `column`, its record `records` and fuse row `fuse`,
+// or with `bySite` where its records by site begin, each with its fuse row.
 struct Reduction {
   std::uint32_t production;
   std::uint32_t column;
@@ -541,10 +536,9 @@ struct Tables {
                                             const char* limit) const;
   std::uint16_t lexClassCount = 0;
 
-  // Per terminal: how it stands among the tokens, its rank where several end
-  // at one place, the lowest winning, and the entry of its leaf where no
-  // directive stands over it, `kNoElement` for none. In the first two, the
-  // terminal past the last stands for text no terminal reads.
+  // Per terminal, and one more for text no terminal reads: its standing among
+  // the tokens and its rank, the lowest winning where several end together.
+  // `terminalEntry`: its leaf's entry, `kNoElement` under a directive.
   const Trivia* terminalTrivia = nullptr;
   const std::uint8_t* terminalRank = nullptr;
   const std::uint16_t* terminalEntry = nullptr;
@@ -570,10 +564,9 @@ struct Tables {
   const std::uint64_t* terminalSets = nullptr;
   const std::uint16_t* followOf = nullptr;
   std::uint32_t followWords = 0;
-  // Per state, one more than its list of `insertWord`, 0 for none: list `k`
-  // is `insertWord[insertAt[k]]` up to `insertWord[insertAt[k + 1]]`. A repair
-  // inserts the terminals of `followOf` but the end of input, in its list's
-  // order, or by number where it has none.
+  // Per state, one more than its list of `insertWord` (0 for none): list `k`
+  // runs from `insertAt[k]` to `insertAt[k + 1]`. A repair inserts the
+  // terminals of `followOf` but the end of input in that order, else by number.
   const std::uint32_t* insertOf = nullptr;
   const std::uint32_t* insertAt = nullptr;
   const std::uint16_t* insertWord = nullptr;
@@ -582,11 +575,9 @@ struct Tables {
   // Per state, the keyword it acts on where it acts on nothing else and the
   // keyword is spelled as a word; `kNoToken` for none.
   const std::uint16_t* forced = nullptr;
-  // Per state, its kernel's list of items as `KernelCost`s; per nonterminal a
-  // kernel item reads, those its derivations begin with that one completes,
-  // ascending, with the fewest tokens past it (`nonterminal | tokens << 16`),
-  // and the fewest tokens it reads: what the fewest tokens that complete a
-  // stack are read from.
+  // What the fewest tokens that complete a stack are read from: per state, its
+  // kernel's `KernelCost` items; per nonterminal a kernel item reads, those it
+  // begins with that complete it (`nonterminal | tokens << 16`); its `yields`.
   const std::uint16_t* kernelOf = nullptr;
   const std::uint32_t* kernelAt = nullptr;
   const std::uint64_t* kernels = nullptr;
@@ -673,11 +664,9 @@ struct Tables {
                                               : 0};
     return hit.list;
   }
-  // Per state, what a symbol read into it over the left operand of a left
-  // recursion begins: `kNoProduction` for no turn of that recursion; else
-  // the turn, and the production of the turn's second symbol it begins,
-  // `kNoProduction` where it is that symbol itself. `kSomeProduction` where
-  // the state does not tell.
+  // Per state, the turn of a left recursion that a symbol read into it over its
+  // left operand begins (`kNoProduction` for none, `kSomeProduction` if
+  // unknown), and in `turnVia` the production of the turn's second symbol.
   const std::uint32_t* turnOf = nullptr;
   const std::uint32_t* turnVia = nullptr;
   // Per state, the one production that reduces the symbol read into it;

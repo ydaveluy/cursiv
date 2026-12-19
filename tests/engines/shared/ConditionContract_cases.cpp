@@ -137,6 +137,9 @@ void run() {
   reads(p, "notpair ab", true);
   reads(p, "notpair a c", true);
   reads(p, "notpair a b", false);
+  reads(p, "nested [[[]]]!", false);
+  reads(p, "nested [[]!", true);
+  reads(p, "nested []]!", true);
   reads(p, "paren (", true);
   reads(p, "sepend x:1,end", false);
   reads(p, "sepend x:1 , end", false);

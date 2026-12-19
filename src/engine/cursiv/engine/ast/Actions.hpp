@@ -86,9 +86,8 @@ bool convert_parts(AstBuilder& b, NodeId id,
 }
 
 // The templates below take a language's `Does`, which names its rows as
-// `Does::rows`, never the rows themselves: a compiler hashes a template's
-// arguments, and the rows hold the whole grammar.
-// The rule the conversion `I` of the rows is of, and its converter.
+// `Does::rows`, never the rows themselves. `rule_at` and `converter_at` give
+// the rule of conversion `I` and its converter.
 template <class Does, std::uint16_t I>
 using rule_at = typename detail::tl_at_t<I, typename Does::rows>::source;
 template <class Does, std::uint16_t I>
@@ -260,10 +259,9 @@ CURSIV_ALWAYS_INLINE inline void read_value(AstBuilder& b, NodeId at,
   }
 }
 
-// What a write of `Src` reads for a member `M` that holds `X`: `X`, or for a
-// variant the alternative that takes the value. That is the member or the
-// variant whole, or the alternative of the value's own type, else the first
-// the value converts to.
+// The type a write of `Src` gives a member `M` that holds `X`: `X`, or for a
+// variant the member or variant whole, else the alternative of the value's own
+// type, else the first the value converts to.
 template <class M, class X, class Src>
 struct written_as {
   using type = X;

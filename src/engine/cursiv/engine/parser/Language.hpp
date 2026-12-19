@@ -12,11 +12,9 @@
 
 namespace cursiv::engine {
 
-// What a record's element says of the grammar. `feature` and `rule` are
-// numbers of `GrammarFacts::names`, 0 for none: the member the record writes
-// first, and the rule its text is converted by. The members it writes are
-// those of `GrammarFacts::members` from `writes` on: into the node around it
-// up to `fills`, then into its owners, outermost first, separated by 0.
+// A record's first member (`feature`) and text rule (`rule`) are `names` ids, 0
+// for none. From `writes`, `members` holds names up to `fills`, then owners
+// separated by 0; a nested member is `kNoIndex` and the action that writes it.
 struct ElementFacts {
   std::uint16_t feature = 0;
   std::uint16_t rule = 0;

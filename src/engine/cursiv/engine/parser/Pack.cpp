@@ -327,10 +327,9 @@ Bits trivia_of(const Cfg& cfg, const Bits& scopes,
   return passed;
 }
 
-// A text read as trivia of a scope there and as a token of another scope
-// goes either way where the first scope governs a token of the state other
-// than the text's own: refused. Elsewhere a token of the text wins, as over
-// any trivia.
+// Refuses a text read as trivia of one scope and as a token of another where
+// the first scope governs a token of the state other than the text's own;
+// elsewhere a token of the text wins, as over any trivia.
 void refuse_either_way(const Cfg& cfg,
                        const std::vector<std::vector<std::uint16_t>>& shared,
                        const LrState& from, const PackedState& state) {
@@ -480,10 +479,9 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
   std::vector<PackedState> states(nstates);
   const bool scoped = cfg.regions.size() > 1;
   std::vector<std::vector<std::uint16_t>> shared;
-  // Per state, the trivia a lexer may have passed before the token it acts
-  // on: its own, and where a goto reaches it, those of the states that
-  // reduce the nonterminal, which hand their token on; and the trivia sets a
-  // shift's gap is read with.
+  // Per state, the trivia a lexer may have passed before the token it acts on:
+  // its own, and where a goto reaches it, those of the states that reduce the
+  // nonterminal. `gapOf` numbers the trivia sets a shift's gap is read with.
   std::vector<Bits> passed;
   std::map<Bits, std::uint16_t> gapOf;
   if (scoped) {
@@ -534,10 +532,9 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
     states[s].kernel = std::move(needs.kernels[s]);
   }
   if (std::ranges::any_of(needs.turns, std::identity{})) {
-    // Per item of a state's kernel, the symbols that stand after a dot once
-    // it is closed: what is read next over the state. For a turn that goes
-    // on from its left operand, each with the production of the turn's
-    // second symbol it begins.
+    // Per state, the symbols read next once its kernel is closed: for a turn
+    // that goes on from its left operand, each with the production of the
+    // turn's second symbol it begins. Sets each target's `turn` and `via`.
     const std::vector<std::vector<std::uint32_t>>& of = cfg.productionsOf;
     const std::size_t nsymbols = cfg.terminals.size() + nnts;
     const auto slot = [&](Symbol symbol) {
@@ -663,9 +660,8 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
       state.through = from.through;
       state.scopes = from.scopes;
       // A token or the end of the text read under scopes that pass less than
-      // some lexer does stands after their trivia alone, which the scopes of a
-      // `shift` agree on: the gap is read again with it and with a token it may
-      // spell.
+      // some lexer does stands after their trivia alone: its gap is read again
+      // with that trivia and with a token it may spell.
       const auto own_of = [&](const Bits* governed,
                               std::uint16_t shift) -> std::optional<Bits> {
         if (!scoped || !governed) return std::nullopt;
@@ -729,10 +725,9 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
       std::ranges::stable_sort(state.actions, {}, [&](const PackedAction& a) {
         return std::pair(a.terminal, leaves_out(a));
       });
-      // An implied token is left out only where the state has nothing else
-      // to do with the token that comes: beside actions that may refuse it, by
-      // their tests or by the trivia before it, it stays, and is taken where
-      // they do.
+      // An implied token is left out only where the state has nothing else to
+      // do with the token that comes; beside actions that may refuse it, by
+      // tests or the trivia before it, it stays and is taken where they refuse.
       const auto checks = [&](const PackedAction& a) {
         return a.kind == PackedAction::Kind::reduce &&
                cfg.productions[a.value].checks();
@@ -1189,10 +1184,9 @@ Following lexer_modes(Cfg& cfg, const LexDfa& dfa,
       state.again =
           intern(std::move(without), std::move(only), section, shifts);
     }
-    // Of its doubted terminals, those it reduces on, shifts none of, and reads
-    // over the text of another it reads. Where the stack takes none of their
-    // reductions, the text is read again without them; of two such, the one
-    // read over the other's text is left out first.
+    // The doubted terminals it reduces on, shifts none of, and reads over the
+    // text of another it reads: where the stack takes none of their reductions
+    // the text is read again without them, the one read over the other first.
     if (state.doubted.empty()) continue;
     if (rivalsOf.size() <= state.mode) rivalsOf.resize(state.mode + 1);
     Bits& rivals = rivalsOf[state.mode];
@@ -1509,12 +1503,9 @@ void mode_wins(const Cfg& cfg, const LexDfa& dfa, const Following& following,
     return std::tuple(a.back, out.modeNamed[mode].test(a.term),
                       lexical_rank(cfg.terminals[a.term].trivia, a.literal));
   };
-  // The terminals of `mode` ending together in `set`, the one read first.
-  // Of two that rank alike, the one a test must let through comes first: the
-  // other is what the text reads as where the test fails. Trivia that ranks
-  // with or before a keyword that cuts it comes right after that keyword.
-  // Apart, the terminals whose first bytes only end there: the matcher reads
-  // each before the others are read.
+  // Splits the terminals of `mode` ending together in `set`: `read`, in reading
+  // order by rank, a tested one first among equals, trivia after a keyword that
+  // cuts it; and `matched`, left to the matcher.
   std::vector<LexAccept> read, matched;
   const auto ending = [&](std::uint16_t mode, std::size_t set) {
     read.clear();
@@ -1825,10 +1816,9 @@ void first_bytes(const Cfg& cfg, const LexDfa& dfa, RunSets& runs, Packed& out,
           if (out.wordBytes[b] != 1) stops[0].set(dfa.classOf[b]);
           if (out.wordBytes[b] != 0) stops[1].set(dfa.classOf[b]);
         }
-      // What `s` reads where the run stops: at the end of the input, before a
-      // byte of no word, and before one of a word. It ends a token there, or
-      // the byte leads to a sink, which wins a tie by rank; kNoToken where
-      // the walk tells.
+      // What `s` reads where the run stops: at the input's end, and before a
+      // byte of no word or of a word: the token it ends there, or a sink's the
+      // byte leads to if it wins by rank; kNoToken where the walk tells.
       const auto ends_of = [&](std::uint16_t s) {
         std::array<std::uint16_t, 3> e{};
         for (unsigned k = 0; k < 3; ++k) {
@@ -2114,10 +2104,9 @@ void check_section_ends(const Cfg& cfg, const LexDfa& dfa, Packed& out) {
   }
 }
 
-// The bytes dropped before a token: each alone reads as ignored terminals
-// only, which none of the others goes on. One that follows them otherwise
-// than it begins a token is read again by the lexer's walk, from the first
-// byte dropped.
+// The bytes dropped before a token: each alone reads as ignored terminals only,
+// which none of the others goes on. One that follows them otherwise than as a
+// token is read again by the lexer's walk, from the first byte dropped.
 void dropped_bytes(const Cfg& cfg, const LexDfa& dfa, Packed& out) {
   if (dfa.nstates() < 2) return;
   const std::size_t nterms = cfg.terminals.size();

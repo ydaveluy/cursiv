@@ -28,10 +28,9 @@
 
 namespace cursiv::engine::gen {
 
-// Per terminal `u`: in `reads`, the terminals that read as far as `u` or
-// further on some text `u` reads; in `takes`, those whose token may stand
-// where `u` reads: they read on past where `u` ends, but by a byte that goes
-// on a word where `u` is a keyword, or end there and rank before it.
+// Per terminal `u`: in `reads`, those that read as far as `u` or further on
+// some text `u` reads; in `takes`, those whose token may stand where `u` reads:
+// they end there and rank first, or read on by a word byte if `u` is a keyword.
 struct LexRivals {
   std::vector<RivalRow> reads;
   std::vector<RivalRow> takes;
@@ -44,9 +43,8 @@ LexRivals lex_rivals(const GrammarImage& image, const Cfg& cfg,
                      const LexDfa& dfa);
 
 // What a mode knows of a token from its first byte: `kFirstLiterals | index`
-// where it is the longest of a list of literals; `kFirstWord | index` where
-// it is that byte and the run of a `WordPath`; 0 where the lexer's automaton
-// reads it.
+// for the longest of a list of literals; `kFirstWord | index` for that byte and
+// the run of a `WordPath`; 0 where the lexer's automaton reads it.
 inline constexpr std::uint32_t kFirstLiterals = 1u << 30;
 inline constexpr std::uint32_t kFirstWord = 2u << 30;
 inline constexpr std::uint32_t kFirstIndex = kFirstLiterals - 1;
@@ -83,10 +81,9 @@ struct PackedAction {
   // Where it shifts, the unit productions its step takes: a list of
   // `Packed::hops`.
   std::uint32_t hops = 0;
-  // What the text before the token reads as where it shifts, accepts, reduces
-  // beside an implied token, or tests the end of the text: anything the lexer
-  // passed, nothing, or the trivia of mode `gap` alone, which reads the token
-  // too.
+  // What the text before the token reads as, where it shifts, accepts, reduces
+  // beside an implied token, or tests the end of the text: anything passed,
+  // nothing, or only the trivia of mode `gap`, which reads the token too.
   std::uint16_t gap = kAnyGap;
 
   // Other doubtful terminals the fallback lexer removed along with this one.

@@ -338,8 +338,7 @@ struct Items {
   }
   // Adds to `into` the scopes the token after production `p` is read under,
   // true where it grew: its own where it tests its scope's end, those after its
-  // nonterminal where another may come; where given, `at` and `tail` stand for
-  // them.
+  // nonterminal where another may come; `at` and `tail` stand in if given.
   bool behind(Bits& into, std::uint32_t p, const Bits* at = nullptr,
               const Bits* tail = nullptr) const {
     const Production& q = cfg.productions[p];
@@ -364,10 +363,9 @@ struct Items {
     if (grew) into.set(q.scope_at(next));
     return (next >= passFrom[p] && behind(into, p)) || grew;
   }
-  // Adds to `into` the scopes of the token after the symbol at the dot of
-  // `item` where it reads nothing, true where it grew: `at` where a token or a
-  // tested end may still come in its production, those behind it where all past
-  // may pass.
+  // Adds to `into` the scopes of the token after the symbol at `item`'s dot
+  // where it reads nothing, true where it grew: `at` while a token or tested
+  // end may come in its production, those behind it where all past may pass.
   bool beyond(Bits& into, std::uint32_t item, const Bits& at,
               const Bits& tail) const {
     const std::uint32_t p = prod[item];
@@ -536,10 +534,9 @@ class Closure {
   }
 
  private:
-  // Opens the nonterminal at the dot of `item` with what may follow it:
-  // what the item reads next, then `la` and the lookaheads `via` where that
-  // may be nothing; `here` and `viaHere` stand for them where the
-  // nonterminal reads nothing.
+  // Opens the nonterminal at the dot of `item` with what may follow it: what
+  // the item reads next, then `la` and `via` where that may be nothing; `here`
+  // and `viaHere` stand for them where the nonterminal reads nothing.
   void offer(std::uint32_t item, const Bits& la, const Bits& here,
              const Gated* via, const Gated* viaHere, const Bits& scopes,
              const Bits& tail) {
@@ -578,9 +575,8 @@ class Closure {
     return gated.empty() ? nullptr : &gated[nt];
   }
   // Adds to `into` and `through` what the symbols past the dot of `item` let
-  // follow of its lookahead `la` and of the lookaheads `via`: all of it where
-  // they may read nothing; else the tokens their gate lets through, and its
-  // marks behind that gate. True where something was added.
+  // follow of `la` and `via`: all of it where they may read nothing, else the
+  // tokens their gate lets through and its marks. True where it added any.
   bool inherit(Bits& into, Gated* through, const Bits& la, const Gated* via,
                std::uint32_t item) {
     if (_it.afterNullable[item]) {
@@ -1182,10 +1178,9 @@ std::vector<Bits> cells_of(const Items& it, Closure& closure,
   return seeds;
 }
 
-// Settles which operator an operand belongs to. Where a node of level `l`
-// is whole and a binary or postfix operator of level `m` comes, the tighter
-// level takes the operand between them; at one level its grouping tells, or
-// forbids both: the state then reads the token to refuse it.
+// Settles which operator an operand belongs to: where a node of level `l` is
+// whole and an operator of level `m` comes, the tighter level takes it; at one
+// level its grouping tells, or forbids both: the state refuses the token.
 void settle_infix(const Items& it, std::vector<LrState>& states) {
   const Cfg& cfg = it.cfg;
   if (cfg.infixes.empty()) return;
@@ -1319,12 +1314,9 @@ void settle_infix(const Items& it, std::vector<LrState>& states) {
   }
 }
 
-// The states joined wherever that changes neither a cell nor a token: the
-// coarsest partition whose parts hold states of one core that decide alike
-// on each terminal of their core's `cells` and move to one part on each
-// symbol. A state that neither acts on such a terminal nor reads a rival of
-// it decides there as the states it is grouped with do. Per state, its part;
-// parts are numbered in the order of their first state.
+// The coarsest partition of the states of one core that decide alike on each
+// terminal of their `cells` and move to one part on each symbol: joining them
+// changes no cell or token. Per state, its part, numbered by first state.
 std::vector<std::uint32_t> join_states(const Items& it,
                                        const std::vector<LrState>& states,
                                        const Graph& g,
@@ -2015,10 +2007,9 @@ static std::uint32_t target(const LrState& state, Symbol x) {
   return to ? *to : kNone;
 }
 
-// Adds the tokens gates let through to the reductions of `states` where one
-// may be in hand, and to a state's `through` those it does not read.
-// `gated` holds the reductions closed with them, or none where they add
-// nothing.
+// Adds the tokens gates let through to the reductions of `states` where one may
+// be in hand, and to a state's `through` those it does not read; `gated` holds
+// the reductions closed with them, or none where they add nothing.
 static void reduce_through_gates(
     const Items& it, std::vector<LrState>& states,
     const std::vector<decltype(LrState::reduces)>& gated) {

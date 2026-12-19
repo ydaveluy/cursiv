@@ -181,11 +181,9 @@ class LexAutomatonBuilder {
   [[nodiscard]] bool ended(const Waits& waits) const;
   // A state where what is read ends as `accept` once no test waits.
   using End = std::pair<std::uint32_t, LexAccept>;
-  // The states from `first` on, whose tests are steps the automaton cannot
-  // take, as states it can: each with the tests that wait beside it. The
-  // accepts from `inner` on are those the body gave of itself. The ends from
-  // `stops` on are a lead's, taken where they stand: the matcher reads what
-  // the tests ask.
+  // Turns the states from `first` on, whose tests are no steps, into states
+  // with the tests that wait beside them. Accepts from `inner` on are the
+  // body's own; ends from `stops` on are a lead's, where the matcher reads on.
   void expand(std::uint32_t first, const std::vector<End>& ends,
               std::size_t inner, std::size_t stops);
   // `ends` accepted: expanded where the states from `first` on hold a test.
@@ -229,10 +227,9 @@ class LexAutomatonBuilder {
   // The walk of a body keeps its calls on the heap: a grammar's depth costs no
   // native stack. The matcher's own constructs are exits where `_matching`.
   detail::Descent<Frag> compile(ImageId id, bool tail);
-  // The first bytes of `id` up to the constructs only the matcher reads: their
-  // fragment, whose out is where reading goes on past `id`, none where only the
-  // matcher does. `fresh` where no byte is read before `id`; `arm`, the state
-  // of the choice `id` ends an arm of. A stop's state goes to `_leads`.
+  // The bytes of `id` before the constructs only the matcher reads, none where
+  // only it does; `fresh` where no byte comes before `id`, `arm` the choice
+  // state `id` ends an arm of. A stop's state goes to `_leads`.
   detail::Descent<Frag> lead(ImageId id, std::uint8_t stops, std::uint32_t arm,
                              bool fresh);
   void stop(std::uint32_t at);

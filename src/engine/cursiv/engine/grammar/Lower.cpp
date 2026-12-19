@@ -909,11 +909,9 @@ class Lowering {
     return at->second;
   }
 
-  // An infix rule reads its primary, two of itself around an operator of a
-  // binary level, or itself next to an operator of a prefix or postfix level:
-  // the node's production gives each operand's record its entry. The states
-  // settle which operator an operand belongs to, from the table. A prefix
-  // operator is preferred to a primary that reads the same text.
+  // An infix rule reads its primary, itself around a binary operator, or itself
+  // beside a prefix or postfix one; its production gives each operand's record
+  // its entry, and a prefix operator wins over a primary of the same text.
   void infix(std::uint32_t rule, std::uint32_t nt,
              const ImageStageDesc& stage) {
     const bool prefixed =
@@ -1384,13 +1382,15 @@ class Lowering {
       alternative.first = tested.first + i;
       alternative.count = 1;
       Test test = co_await condition(alternative);
-      // Token alternatives share their first test in each election mode.
+      // Positive token alternatives share their first test in each election
+      // mode; a negated one stands apart.
       auto& group = groups[test.elected];
-      if (test.condition == 0 && group < all.size()) {
+      const bool tokens = test.condition == 0 && !test.unless;
+      if (tokens && group < all.size()) {
         auto& ahead = all[group].ahead;
         ahead.insert(ahead.end(), test.ahead.begin(), test.ahead.end());
       } else {
-        if (test.condition == 0) group = all.size();
+        if (tokens) group = all.size();
         all.push_back(std::move(test));
       }
     }
@@ -1420,7 +1420,7 @@ class Lowering {
     }
     // What it reads is more than a token: a production of its own reads
     // that from where the condition stands.
-    refuse_recursion(body);
+    refuse_sections(body);
     test.ahead.clear();
     Alternative read;
     co_await emit(body, read);
@@ -1433,51 +1433,28 @@ class Lowering {
     co_return test;
   }
 
-  // A condition reads ahead on no stack of its own: refused where a data
-  // rule it reads calls itself, directly or through other rules.
-  void refuse_recursion(ImageId body) {
-    // The data rules the image `id` calls, each where it is named.
-    const auto calls = [&](ImageId id) {
-      std::vector<std::uint32_t> out;
-      const auto expands = [](const ImageNode& n) {
-        return n.kind != ImageKind::embed && n.kind != ImageKind::ref;
-      };
+  // A condition reads no section, directly or through the data rules it
+  // reads.
+  void refuse_sections(ImageId body) {
+    const auto expands = [](const ImageNode& n) {
+      return n.kind != ImageKind::embed && n.kind != ImageKind::ref;
+    };
+    if (_checked.size() < _image.rules.size())
+      _checked.resize(_image.rules.size(), false);
+    for (std::vector<ImageId> todo{body}; !todo.empty();) {
+      const ImageId id = todo.back();
+      todo.pop_back();
       walk(id, expands, [&](ImageId, const ImageNode& n) {
         if (n.kind == ImageKind::embed)
           throw Refused(
               "`section<G>(open, close)` is allowed in a rule, not in a "
               "condition");
-        if (_image.stage(n.a).kind == ImageRuleKind::data) out.push_back(n.a);
+        if (_image.stage(n.a).kind == ImageRuleKind::data && !_checked[n.a]) {
+          _checked[n.a] = true;
+          todo.push_back(body_of(n.a));
+        }
         return true;
       });
-      if (_reads.size() < _image.rules.size())
-        _reads.resize(_image.rules.size(), 0);
-      return out;
-    };
-    // Depth first: a rule met again on the way down calls itself.
-    struct Down {
-      std::uint32_t rule;
-      std::vector<std::uint32_t> calls;
-      std::size_t next = 0;
-    };
-    std::vector<Down> path{{kNone, calls(body)}};
-    while (!path.empty()) {
-      Down& top = path.back();
-      if (top.next == top.calls.size()) {
-        if (top.rule != kNone) _reads[top.rule] = 2;
-        path.pop_back();
-        continue;
-      }
-      const std::uint32_t rule = top.calls[top.next++];
-      if (_reads[rule] == 2) continue;
-      if (_reads[rule] == 1)
-        throw Refused(
-            "a condition cannot test a data rule that calls itself, directly "
-            "or through "
-            "other rules: test the terminals " +
-            std::string(_image.rules[rule]->name) + " starts with");
-      _reads[rule] = 1;
-      path.push_back({rule, calls(body_of(rule))});
     }
   }
 
@@ -1997,9 +1974,8 @@ class Lowering {
   // choice's, and per marked nonterminal the fold whose prefix it carries.
   std::vector<std::uint32_t> _prefixes;
   std::uint32_t _fold = kNone;
-  // Per rule, 1 while a condition's reading of it is being followed, 2 once
-  // it is known to call itself through none.
-  std::vector<std::uint8_t> _reads;
+  // Per rule, whether a condition's reading of it is checked for sections.
+  std::vector<bool> _checked;
   // Per image node, what `spelling` knows of it.
   std::unordered_map<ImageId, std::uint32_t> _spells;
   std::uint16_t _region = 0;

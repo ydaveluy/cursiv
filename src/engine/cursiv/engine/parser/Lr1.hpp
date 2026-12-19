@@ -71,15 +71,13 @@ void shadow_tests(Cfg& cfg, const std::vector<RivalRow>& reads);
 Bits trivia_shadows(const Cfg& cfg, const Bits& scopes);
 
 // The production a state reduces whatever token comes, kNone where the token
-// decides: its one action, no bar in it, no test but conditions, which read
-// the text in their own mode, and no token the production waits for. A node
-// that reads nothing waits for the token, to stand where it begins.
+// decides: its one action, with no bar or test but conditions, and no token the
+// production waits for; a node that reads nothing waits for the token.
 std::uint32_t reduced_alone(const Cfg& cfg, const LrState& state);
 
-// Normalizes guarded prefixes, recursive omissions and token bars before
-// building. `takes` comes from `lex_rivals`; `always` names the trivia every
-// state reads. Rebuilding is stable; nonzero `maxStates` limits refinement to
-// the hottest cells.
+// Normalizes guarded prefixes, recursive omissions and token bars, then builds.
+// `takes` comes from `lex_rivals`; `always` names the trivia every state reads;
+// nonzero `maxStates` limits refinement to the hottest cells.
 LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes,
                       const Bits& always, std::uint32_t maxStates = 0);
 

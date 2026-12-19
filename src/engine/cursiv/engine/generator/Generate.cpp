@@ -608,51 +608,74 @@ void write_keywords(Outputs& files, const fs::path& path,
 
 // Warns where a flag's operand can succeed with no token and no condition.
 // Nodes come after their parts, but for the side nodes of a cycle, which no
-// flag reaches. Rule calls use LR nullability, indentation's tokens included.
+// flag reaches; rule calls are settled by passes until none changes.
 void warn_nullable_flags(const std::string& who, GrammarImage& image,
-                         const Cfg& cfg, const Packed& packed) {
+                         const Cfg& cfg) {
   if (cfg.flags.empty()) return;
-  std::vector<bool> rules(image.rules.size()), empty(image.nodes.size());
-  for (const auto& site : cfg.rules)
-    if (packed.nullable[site.nt]) rules[site.rule] = true;
-  for (ImageId id = 0; id < image.nodes.size(); ++id) {
-    const ImageNode& n = image.nodes[id];
-    const auto parts = std::span(image.children).subspan(n.first, n.count);
-    const auto nullable = [&](ImageId child) { return bool(empty[child]); };
-    switch (n.kind) {
-      case ImageKind::ref: {
-        const auto target = image.entry_rule(n.a);
-        empty[id] = target < rules.size() && rules[target];
-        break;
+  // A rule reads nothing where its body can, or an infix rule's primary.
+  const auto count = static_cast<std::uint32_t>(image.rules.size());
+  std::vector<ImageId> bodies(count, kNoImage);
+  std::vector<std::uint32_t> primaries(count, kNoImage);
+  for (std::uint32_t r = 0; r < count; ++r) {
+    const ImageStageDesc* stage = image.rules[r]->stage;
+    if (stage == nullptr || stage->kind == ImageRuleKind::terminal) continue;
+    if (stage->body != nullptr)
+      bodies[r] = image.node(*stage->body, image.folds(r));
+    if (stage->primary != nullptr)
+      primaries[r] = image.entry_rule(image.rule(*stage->primary));
+  }
+  std::vector<bool> rules(count), empty(image.nodes.size());
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (ImageId id = 0; id < image.nodes.size(); ++id) {
+      const ImageNode& n = image.nodes[id];
+      const auto parts = std::span(image.children).subspan(n.first, n.count);
+      const auto nullable = [&](ImageId child) { return bool(empty[child]); };
+      switch (n.kind) {
+        case ImageKind::ref: {
+          const auto target = image.entry_rule(n.a);
+          empty[id] = target < rules.size() && rules[target];
+          break;
+        }
+        case ImageKind::repeat:
+          empty[id] = n.m == 0 || empty[parts.front()];
+          break;
+        case ImageKind::choice:
+          empty[id] = std::ranges::any_of(parts, nullable);
+          break;
+        case ImageKind::seq:
+        case ImageKind::unordered:
+        case ImageKind::commit:
+          empty[id] = std::ranges::all_of(parts, nullable);
+          break;
+        case ImageKind::create:
+        case ImageKind::nest:
+        case ImageKind::assign:
+        case ImageKind::append:
+        case ImageKind::flag:
+        case ImageKind::skip:
+        case ImageKind::doc:
+        case ImageKind::trigger:
+        case ImageKind::embed:
+          empty[id] = empty[parts.front()];
+          break;
+        case ImageKind::epsilon:
+        case ImageKind::implied:
+          empty[id] = true;
+          break;
+        case ImageKind::notOf:
+          // The exit a commit adds to its quantifier.
+          empty[id] = image.nodes[parts.front()].kind == ImageKind::trigger;
+          break;
+        default:
+          break;
       }
-      case ImageKind::repeat:
-        empty[id] = n.m == 0 || empty[parts.front()];
-        break;
-      case ImageKind::choice:
-        empty[id] = std::ranges::any_of(parts, nullable);
-        break;
-      case ImageKind::seq:
-      case ImageKind::unordered:
-      case ImageKind::commit:
-        empty[id] = std::ranges::all_of(parts, nullable);
-        break;
-      case ImageKind::create:
-      case ImageKind::nest:
-      case ImageKind::assign:
-      case ImageKind::append:
-      case ImageKind::flag:
-      case ImageKind::skip:
-      case ImageKind::doc:
-      case ImageKind::trigger:
-      case ImageKind::embed:
-        empty[id] = empty[parts.front()];
-        break;
-      case ImageKind::epsilon:
-      case ImageKind::implied:
-        empty[id] = true;
-        break;
-      default:
-        break;
+    }
+    for (std::uint32_t r = 0; r < count; ++r) {
+      const bool blank = bodies[r] != kNoImage
+                             ? empty[bodies[r]]
+                             : primaries[r] < count && rules[primaries[r]];
+      if (blank && !rules[r]) rules[r] = changed = true;
     }
   }
   GrammarPrinter printer(image);
@@ -884,7 +907,7 @@ int generate(GrammarImage& image, const LowerDesc& desc,
     }();
     for (const std::string& warning : packed.warnings)
       std::fprintf(stderr, "%s: warning: %s\n", who.c_str(), warning.c_str());
-    warn_nullable_flags(who, image, cfg, packed);
+    warn_nullable_flags(who, image, cfg);
     const GrammarDump dump = GrammarPrinter(image).render();
     if (std::getenv("CURSIV_CONFLICTS") != nullptr)
       report_conflicts(who, image, dump, cfg, packed);

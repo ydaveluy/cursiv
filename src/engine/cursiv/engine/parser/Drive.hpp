@@ -198,10 +198,9 @@ struct Drive {
       return &reduce<M, Held, Form, Shapes, Holds, R, Prefix...>;
   }
 
-  // The state on top entered with no token: it acts on the token its mode
-  // reads, or on the indentation of a line that does not keep its level.
-  // Written for a `Mode`, the `Base` of a state's row and the `Cells` of a
-  // row of few.
+  // The state on top entered with no token acts on the token its mode reads, or
+  // on the indentation of a line that does not keep its level. Instantiated per
+  // `Mode`, per `Base` of a state's row, and for a row of few its `Cells`.
   template <class M, bool Indents, std::uint32_t Mode = kNoStack,
             std::uint32_t Base = kNoStack, std::uint32_t... Cells>
   CURSIV_PRESERVE_NONE static Exit read(M& m, const char* p, NodeCount at,
@@ -566,10 +565,9 @@ struct Drive {
         m, p, c.value, tok.end, tok.head);
   }
 
-  // Where the tests of a reduction refuse the token in hand, the state on top
-  // reads its text again without the terminals it reads only for such
-  // reductions; elsewhere, or for a token with no width, what the cell's gap
-  // reads first is refused.
+  // Where a reduction's tests refuse the token in hand, the state on top reads
+  // its text again without the terminals it reads only for them. Else, or for
+  // a token of no width, what the cell's gap reads first is refused.
   template <class M>
   CURSIV_PRESERVE_NONE static Exit again(M& m, const char* p, NodeCount at,
                                          const char* tokenEnd,

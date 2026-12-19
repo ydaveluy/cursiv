@@ -16,10 +16,9 @@ struct Closers {
   // Per state of the automaton, the first terminals of the shortest
   // completions of its kernel's items, a list's continuation aside.
   std::vector<Bits> rows;
-  // Per state its kernel, per nonterminal the nonterminals its productions
-  // begin with, each with the fewest tokens past it, and the fewest tokens it
-  // reads: what the fewest tokens that complete a stack are read from (see
-  // `Tables::kernels`).
+  // What the fewest tokens that complete a stack are read from: per state its
+  // kernel; per nonterminal what its productions begin with, each with the
+  // tokens past it, and the fewest tokens it reads (see `Tables::kernels`).
   std::vector<std::vector<std::uint64_t>> kernels;
   std::vector<std::vector<std::pair<std::uint32_t, std::uint64_t>>> begins;
   std::vector<std::uint16_t> yields;

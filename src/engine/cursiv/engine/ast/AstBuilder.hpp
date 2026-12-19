@@ -69,11 +69,9 @@ struct AstValue {
 // Writes a waiting value into an owner whose class is checked at run time.
 using AstWrite = void (*)(AstBuilder&, AstNode* owner, const Pending&);
 
-// The kinds of word a state gives a completion, in the two bits on top: a
-// terminal it shifts with, above bit 16, the action that writes what its
-// token is read for; a set of terminals that begin a rule called there and
-// the action of the call; an action whose node begins there; and, alone,
-// that a repetition led to the state.
+// The words a state gives a completion, told by the top two bits: a shifted
+// terminal and the write above bit 16; a rule called there, with its write and
+// set of terminals; a node begun there; and, alone, a repetition led to it.
 inline constexpr std::uint32_t kCaretRule = 0x80000000u;
 inline constexpr std::uint32_t kCaretNode = 0x40000000u;
 inline constexpr std::uint32_t kCaretTurn = 0xC0000000u;
@@ -107,10 +105,9 @@ struct AstTables {
   const detail::AstMetaData* meta = nullptr;
   // The grammar's answers, among them the words it reads in any letter case.
   const GrammarFacts* grammar = nullptr;
-  // What a completion reads. Per action, the member of `meta` it writes. Per
-  // state of the parser, its list of `caretWord`, 0 for none: list `k` is
-  // `caretWord[caretAt[k - 1]]` up to `caretWord[caretAt[k]]`, each word of
-  // one of the kinds below. Terminal sets have the parser table's width.
+  // What a completion reads: per action the member of `meta` it writes; per
+  // state its list `k` of the words above (`caretOf`, 0 for none), `caretWord`
+  // from `caretAt[k - 1]` to `caretAt[k]`; `caretSets` has the table's width.
   const std::uint16_t* memberOf = nullptr;
   const std::uint32_t* caretOf = nullptr;
   const std::uint32_t* caretAt = nullptr;

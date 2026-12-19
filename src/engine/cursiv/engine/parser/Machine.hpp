@@ -365,10 +365,8 @@ struct Machine {
     return p == src || p[-1] == '\n' || p[-1] == '\r';
   }
   // The token indentation makes at line start `p` for a reading at `at`: an
-  // indent over the blanks, a dedent with no text, text no terminal reads
-  // where the blanks match no level; none where they match its own, or end
-  // the line.
-  // The muted levels the line closes are let go from `at`.
+  // indent, a dedent, text no terminal reads where the blanks match no level,
+  // or none. The muted levels the line closes are let go from `at`.
   [[nodiscard]] Token indentation(const char* p, Indented& at);
   // Whether the first token `mode` reads from line start `p`, past trivia, is
   // the line's terminal, after `indentation` read the line's blanks: a byte
@@ -539,10 +537,9 @@ struct Machine {
   // Whether this terminal accepts exactly the source bytes of a committed
   // repair.
   [[nodiscard]] bool spells(Token token);
-  // Of the readings of `lexWin` word `word` for terminals that end at `q`,
-  // the first whose test holds: a plain terminal as one that asks nothing,
-  // one the matcher reads as its caller's to read; one of `kNoToken` where
-  // none holds.
+  // The first reading of `lexWin` word `word` for terminals that end at `q`
+  // whose test holds: a plain terminal asks nothing, a matcher-read one is its
+  // caller's to read. One of `kNoToken` where none holds.
   [[nodiscard]] CURSIV_ALWAYS_INLINE LexResolution
   reading(std::uint16_t word, const char* q, LexWork* work = nullptr) {
     while (word != kWinNone) {
@@ -557,10 +554,9 @@ struct Machine {
   // furthest end, or `exact` when requested. Null when no such match exists.
   [[nodiscard]] const char* match(std::uint32_t entry, const char* begin,
                                   const char* exact = nullptr);
-  // Whether the states of a condition, from `state` on, read the text past
-  // `from`, where the last token ended at indentation `indented`: all the
-  // condition names, whatever follows. Its first token is `tok`, the one
-  // that comes: one that reads less of its text reads none of it.
+  // Whether the states of a condition, from `state` on, read all the text it
+  // names past `from`, whatever follows, where the last token ended at
+  // indentation `indented`. `tok`, the token that comes, is its first.
   [[nodiscard]] bool reads(std::uint32_t state, const char* from, Token tok,
                            Indented indented);
   // The DFA state after the line ending a trivia carries to the next token.
@@ -660,11 +656,9 @@ struct Machine {
     bool named;
     bool literal = false;
   };
-  // An end a reading read past: the token that ends furthest wins, then one
-  // the parse reads over one only tests name, then the terminal of lowest
-  // rank, then the one found last, which a test let through; such an end may
-  // stand before an earlier one. A keyword wins over trivia that begins with
-  // it and reads on.
+  // Offers an end a reading read past: the furthest end wins, then a token the
+  // parse reads over one only tests name, then the lowest rank, then the last
+  // found. A keyword wins over trivia that begins with it and reads on.
   enum class Offer { skipped, tied, better };
   CURSIV_ALWAYS_INLINE Offer offer(Held& held, const LexResolution& r,
                                    const char* q) {

@@ -124,11 +124,9 @@ class CutLexer {
 // caret stands, and what may be written there.
 class Stand : private Machine::CaretTests {
  public:
-  // The text of `cst` up to `cut`: read by the states up to `from`, then by
-  // every reading at once. The token that touches the caret begins at
-  // `held`, `cut` for none; with `loose` that token is one the text before
-  // it does not read. From `gap` on, only trivia stand before the caret: a
-  // reading refused there is not repaired.
+  // Reads `cst` up to `cut`: one reading up to `from`, then all at once. The
+  // token touching the caret begins at `held` (`cut` for none), `loose` if the
+  // text before does not read it. A reading refused past `gap` is not repaired.
   Stand(const Language& language, const Cst& cst, TextOffset from,
         TextOffset held, TextOffset gap, TextOffset cut, bool loose,
         CutLexer& atCut, const CancellationToken& cancelToken)
@@ -506,10 +504,9 @@ class Stand : private Machine::CaretTests {
   [[nodiscard]] TextOffset forked() const { return _m.forked; }
   [[nodiscard]] bool stands() const { return !_roots.empty(); }
 
-  // Adds to `out` each terminal a reading shifts at the caret, the text
-  // resuming at `resume` of `text`: with the member it is read for, and only
-  // where the lexer still reads it and what stands before it once it is
-  // written.
+  // Adds to `out` each terminal a reading shifts at the caret, with the member
+  // it is read for, only where the lexer still reads it and what stands before
+  // it once it is written; `text` resumes at `resume`.
   void offer(std::string_view text, TextOffset resume,
              std::vector<NextFeature>& out) {
     Machine& m = _m;
@@ -649,10 +646,9 @@ class Stand : private Machine::CaretTests {
                      k != ast.caretAt[list]; ++k)
                   visit(ast.caretWord[k]);
             };
-            // `write` told at `node`, `above` frames under the token: its node
-            // begins with the token where a state its rule begins in is
-            // reached through frames this reading made of no text and
-            // repetitions.
+            // Offers `write` told at `node`, `above` frames under the token:
+            // its node begins with the token where its rule's state is reached
+            // through frames this reading made of no text and repetitions.
             const auto add = [&](std::uint32_t write, std::uint32_t node,
                                  std::uint32_t above) {
               NextFeature next;
@@ -912,9 +908,8 @@ class Stand : private Machine::CaretTests {
   }
 
   // Whether a token before the one touching the caret is read by a lexer that
-  // goes on to the caret: reading it read the caret, its span then `reached`,
-  // or it is read for every terminal and the automaton from it reaches the
-  // caret.
+  // goes on to the caret: its span is in `reached`, or it is read for every
+  // terminal and the automaton from it reaches the caret.
   bool reads_on(Token tok, const std::unordered_set<std::uint64_t>& reached,
                 std::uint16_t mode, std::uint32_t tests) {
     const TextOffset begin = tok.begin(_m);

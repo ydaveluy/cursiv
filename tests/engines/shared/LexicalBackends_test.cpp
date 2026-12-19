@@ -423,6 +423,8 @@ void check(const cursiv::Parser& parser, std::string_view prefix,
 }
 void exercise(const cursiv::Parser& parser) {
   check(parser, "guarded:", "/* ENDING END");
+  check(parser, "quoted:", "'ab'", true, "+'");
+  check(parser, "quoted:", "'ab\n", true, "+'");
   check(parser, "guarded:", "/*END");
   check(parser, "guarded:", "/*ENDING", false);
   check(parser, "manual:", "/**/");

@@ -236,9 +236,8 @@ std::optional<std::string> with_keyword_match(std::string_view json,
     return end;
   };
   // Each object or array still open: its closing byte, and whether it lies on
-  // `kPath`. `key` names the member being read. What comes next is a value, a
-  // key, the colon after it, or a comma or closing byte; right after an
-  // opening byte, its closing one.
+  // `kPath`. `key` names the member being read, `want` what comes next; right
+  // after an opening byte, its closing one.
   std::vector<std::pair<char, bool>> open;
   std::string_view key;
   std::optional<std::pair<std::size_t, std::size_t>> found;

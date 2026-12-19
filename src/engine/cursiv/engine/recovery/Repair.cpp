@@ -109,10 +109,9 @@ enum class Work : std::uint8_t { none, read, fork, insertions, replacement };
 
 // One edit of a path, and where it was made.
 struct Edit {
-  // A token inserted; the author's bytes read as a terminal, or as trivia
-  // the lexer refused; the token in hand dropped; the constructs open at the
-  // end of the text given up; or no edit: the action taken at a split the
-  // text read ahead left undecided.
+  // A token inserted; the author's text read as a terminal (`rep`, `substitute`
+  // if respelled) or refused trivia (`skip`); the token in hand dropped
+  // (`del`); open constructs abandoned; a split's action (`arm`).
   enum Kind : std::uint8_t {
     root,
     ins,
@@ -145,10 +144,9 @@ struct Edit {
   [[nodiscard]] bool matches(const Machine& m) const {
     return m.tok.head == tok.head && m.tok.end == tok.end && m.under() == state;
   }
-  // The token it writes, the same for the search and for the path written. It
-  // is text of the repair's: no state gives it back to be read again. An
-  // insertion holds no bytes; bytes read as a terminal are that terminal
-  // whatever they spell.
+  // The token it writes, the same for the search and the written path. It is
+  // the repair's own text, never given back to a state: an insertion holds no
+  // bytes; bytes read as a terminal are that terminal whatever they spell.
   [[nodiscard]] Token written(const Machine& m) const {
     if (kind == ins) {
       Token result = token(static_cast<TextOffset>(at - m.src), at, term);
@@ -389,7 +387,7 @@ class Repair {
     const char* const whole = m.end;
     const std::uint16_t ended = m.ended;
     auto matches = std::move(m.matchings);
-    if (m.conditions && !_plans.empty()) _plans.clear();
+    if (m.conditions && !_plans.empty()) _plans = decltype(_plans){};
     m.read_to(cut, t.terminalCount);
     const Exit exit = reads();
     m.read_to(whole, ended);
@@ -477,10 +475,9 @@ class Repair {
   }
   const std::vector<Typo>& typos_at(ModeLexer mode, TextOffset at);
   [[nodiscard]] bool rereads(const Candidate& r);
-  // Whether dropping the token reading `at` holds may cost a span: its
-  // deletion takes the caller's trivia with no line end in it, or the reading's
-  // last deletion that took no trivia dropped a token that meant nothing, with
-  // no token read since.
+  // Whether dropping the token reading `at` holds may cost a span: its deletion
+  // takes the caller's trivia with no line end, or the reading's last deletion
+  // that took no trivia dropped a token of no meaning, with none read since.
   [[nodiscard]] bool spans(std::uint32_t at) {
     const Candidate& r = _readings[at];
     if (deleted(lexer(r), r.indented, r.tok, r.node).lossless) return true;
@@ -997,10 +994,9 @@ Exit Repair::step(Candidate& r, Token* taken,
   if (exit == Exit::accepted) {
     r.done = true;
   } else if (r.pin == Pin::invented) {
-    // An invented token is no token of the author's: the fault goes on. It is
-    // due where it lowers the fewest tokens that complete the stack, or the
-    // stack the run's last insertion left; past the first of a run, a due one
-    // costs nothing.
+    // An invented token is not the author's: the fault goes on. It is due where
+    // the fewest tokens that complete the stack fall below those before it or
+    // after the run's last insertion; past a run's first, a due one is free.
     r.pin = Pin::none;
     const auto rest = completion(r.node);
     const std::uint64_t before =
@@ -1012,10 +1008,9 @@ Exit Repair::step(Candidate& r, Token* taken,
     r.edits -= goesOn ? 1u : 0u;
     r.freeInserts = r.due ? rest : 0;
   } else {
-    // The author's bytes read again are a token of theirs, but none past the
-    // edit that read them; a reading validates past an edit only, on tokens
-    // with text past the refusal, and an indent, made of blanks, validates
-    // nothing.
+    // The author's bytes read again are their token, but none past the edit
+    // that read them; a reading validates only past an edit, on tokens with
+    // text past the refusal, and an indent, made of blanks, validates nothing.
     const std::uint16_t taken = x.taken.terminal();
     if (r.pin == Pin::none && r.edits != 0 && r.shifts < kValidateShifts &&
         taken != t.indentTerminal && x.taken.end != m.src + x.taken.begin(m) &&
@@ -1247,16 +1242,18 @@ void Repair::misread(std::uint32_t at, std::uint32_t read, Exit exit) {
   _readings[at] = stopped;
 }
 
-// The actions of the split `r` stands at, from the first, and how many; none
-// where its state reads its token alone.
+// The actions the split `r` stands at reads on with, as `followed` narrows
+// them, from the first, and how many; none where its state reads its token
+// alone.
 std::pair<std::uint32_t, std::uint32_t> Repair::split_at(const Candidate& r) {
   Explorer x(m, _stacks, r);
   x.resume = 2 * _stacks.state(r.node) + 1;
   const auto before = m.explored;
-  const auto exit = x.step();
+  Followed arms{};
+  if (x.step() == Exit::split)
+    arms = followed(m, _stacks, r, x.arms, x.armCount, x.rereads);
   _work += m.explored - before;
-  if (exit != Exit::split) return {0, 0};
-  return {x.arms, x.armCount};
+  return {arms.begin, arms.end - arms.begin};
 }
 
 // The split's actions rank ahead of a repair of the word they disagree on.
@@ -1369,10 +1366,9 @@ Token Repair::mode_token(std::uint16_t mode, TextOffset at,
   return *read;
 }
 
-// What deleting `tok` takes: its own span, or where the top reads no token, the
-// unclosed token there, the caller's trivia, the fault mode's token but trivia
-// only the top reads, the fault mode's unclosed token, else the text up to a
-// blank, a line end or a token.
+// What deleting `tok` takes: its span, or where the top reads no token, the
+// unclosed token there, the caller's trivia, the fault mode's token (not trivia
+// only the top reads) or unclosed token, else text to a blank, line or token.
 Repair::Dropped Repair::deleted(ModeLexer mode, Indented at, Token tok,
                                 std::uint32_t node) {
   const TextOffset begin = tok.begin(m);
@@ -1910,15 +1906,15 @@ bool Repair::start() {
   _links.clear();
   _heap.clear();
   if (!_plans.empty()) _plans = decltype(_plans){};
-  _seen.clear();
-  _passed.clear();
-  _shifted.clear();
+  if (!_seen.empty()) _seen = decltype(_seen){};
+  if (!_passed.empty()) _passed = decltype(_passed){};
+  if (!_shifted.empty()) _shifted = decltype(_shifted){};
   _stackCosts.clear();
-  _completions.clear();
+  if (!_completions.empty()) _completions = decltype(_completions){};
   _goals.clear();
-  _under.clear();
-  _alsoOf.clear();
-  _named.clear();
+  if (!_under.empty()) _under = decltype(_under){};
+  if (!_alsoOf.empty()) _alsoOf = decltype(_alsoOf){};
+  if (!_named.empty()) _named = decltype(_named){};
   _also.clear();
   _plan.clear();
   _seq = 0;

@@ -36,11 +36,9 @@ struct MatchThread {
   friend bool operator==(const MatchThread&, const MatchThread&) = default;
 };
 
-// One search: from one thread, the furthest end of call 0, which no thread
-// calls; with `any`, its first end is enough. A thread is read once past the
-// first few. A call is of an entry at a place: its callers go on from each
-// place it ends, whenever they came. A condition a thread meets waits in
-// `asked` for a search of its own.
+// One search: from one thread, the furthest end of call 0 (`any`: its first
+// end). A call is of an entry at a place; its callers go on from each of its
+// ends. A condition a thread meets waits in `asked` for its own search.
 class Matching {
  public:
   struct Place {
@@ -180,10 +178,9 @@ class Matching {
     if (th.call == 0) _passed.push_back(key);
     return true;
   }
-  // A condition's search leaves the ends of its calls to the token's later
-  // searches. A failed search proves its visited suffixes empty and its calls
-  // read every way; on a single thread with no scanner's end, an end beyond a
-  // visited place belongs to that suffix.
+  // Leaves the ends of a condition's calls to the token's later searches. A
+  // failed search marks its visited suffixes empty and its calls fully read; on
+  // a lone thread with no scanner end, an end past a visited place is its own.
   void remember(Machine& m);
 
   std::vector<Asked> asked;

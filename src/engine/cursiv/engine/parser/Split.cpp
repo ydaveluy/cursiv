@@ -542,10 +542,9 @@ struct Cursor {
   bool operator==(const Cursor&) const = default;
 };
 
-// The order among the ways a node was made. Where they read different
-// tokens from one place, the lexer's choice at the first tells; else the
-// decisions of two ways are compared as a reading from the top down meets them,
-// and the first that differs tells.
+// The order among the ways a node was made. Where they read different tokens
+// from one place, the lexer's choice at the first tells; else the first
+// decision that differs, met by a reading from the top down, tells.
 class Election {
  public:
   Election(const Machine& text, Cactus& stacks)
@@ -673,11 +672,9 @@ class Election {
     std::reverse(out.begin() + begin, out.end());
   }
 
-  // What `shared` found of one plan. Per node: where its own actions stop
-  // matching the plan from `from`, and where those of its stack do from the
-  // first, each with whether all of them match. Then the nodes being
-  // compared, each with where it began and the children done; the nodes of a
-  // stack not compared yet; and the actions of one list of choices.
+  // What `shared` found of one plan: per node, where its own actions stop
+  // matching the plan and where those of its stack do, each with whether all
+  // match; and the work lists of the comparison (`open`, `spine`, `listed`).
   struct Compared {
     struct Node {
       std::uint32_t from = 0, to = 0, stack = 0;
@@ -939,10 +936,9 @@ class Election {
     return used != kNoStack;
   }
 
-  // The lexer's choice at the first place the nodes of `_x` and `_y` above
-  // `x` and `y` read different tokens: -1 for `_x`, 1 for `_y`, 0 where they
-  // read the same up to `last`, tie, or part at tokens that begin apart. A
-  // node made several ways is asked for, left on top.
+  // The lexer's choice where the nodes of `_x` and `_y` above `x` and `y` first
+  // read different tokens: -1 for `_x`, 1 for `_y`, 0 for a tie, equal text to
+  // `last`, or tokens that begin apart. A node of several ways goes to `_need`.
   int tokens(std::size_t x, std::size_t y, TextOffset last) {
     _need = kNoStack;
     for (;;) {
@@ -1085,8 +1081,7 @@ class Election {
 
   // Where a fold stops and another goes on with the turn `past`, each to its
   // own end under a node of state `over`: 1 where the one that goes on is
-  // preferred, -1 where the other is with what it reads on, which the state
-  // tells the beginning of; 0 where nothing tells yet.
+  // preferred, -1 where the other is, 0 where `over` does not tell yet.
   int ahead(const Cursor& past, std::uint32_t over) {
     const std::uint32_t turn = t.turnOf[over];
     if (turn == kNoProduction) return 1;
@@ -1157,10 +1152,9 @@ class Election {
                          (y.way == kNoStack && py == kNoProduction);
       if (!folded && (frame || (px != kNoProduction &&
                                 (t.productionOrder[px] & 3) != 0))) {
-        // A left recursion reads as its fold, told apart from the base on:
-        // one that goes on where the other stops is preferred. Of two folds
-        // that end apart, the bases compare first; where they tie, the one
-        // that ends further goes on.
+        // A left recursion reads as its fold, told apart from the base on: the
+        // fold that goes on where the other stops is preferred. Folds ending
+        // apart compare their bases first; if those tie, the further end wins.
         const TextOffset endX = end_of(x.node), endY = end_of(y.node);
         if (over == kNoStack && !frame && endX != endY &&
             ((t.productionOrder[px] |

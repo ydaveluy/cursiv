@@ -1528,6 +1528,26 @@ struct Suite : cursiv::GrammarSpec {
                         skip(ignore<>, hide<WS>,
                              lit<"#"> + tight(!lit<"!">) + (eof | lit<".">))> {
   };
+  // A gap test beside token tests, one negated: a token passes when it is not
+  // the negated one.
+  struct MixedTest : rule<ref<Nested::Name> + lit<":"> +
+                          (&(gap::line | !lit<"a"> | lit<"b">)) +
+                          (lit<"a"> | lit<"b"> | lit<"c">)> {};
+  // Two conditions that take the token beside an implied one at a line end:
+  // the implied token is read only where neither of them reads on.
+  struct OnLine : rule<gap::line> {};
+  struct WithBreak : rule<gap::has(lit<"\n">)> {};
+  struct Fallback : rule<ref<Nested::Name> + lit<":"> +
+                         ((ref<OnLine> + lit<"b"> + lit<"c"> + lit<"d">) |
+                          (ref<WithBreak> + lit<"b"> + lit<"e">) |
+                          (implied(lit<";">, gap::line) + lit<"b"> + lit<"c"> +
+                           lit<"x">))> {};
+  // The same where the implied token comes with a terminal that ties with
+  // the one the other way takes.
+  struct TiedFallback : rule<ref<Nested::Name> + lit<":"> +
+                             ((ref<Arms::LOW> + lit<"c"> + lit<"d">) |
+                              (implied(lit<";">, gap::line) + ref<Arms::NAME> +
+                               lit<"c"> + lit<"x">))> {};
   struct Root
       : rule<(lit<"keyword:"> + ref<Keyword::Root>) |
              (lit<"decls:"> + ref<Declarations::Root>) |
@@ -1574,6 +1594,9 @@ struct Suite : cursiv::GrammarSpec {
              (lit<"keptinner:"> + ref<KeptInner>) |
              (lit<"endtest:"> + ref<EndTest>) |
              (lit<"keptend:"> + ref<KeptEnd>) |
+             (lit<"mixedtest:"> + ref<MixedTest>) |
+             (lit<"fallback:"> + ref<Fallback>) |
+             (lit<"tiedfallback:"> + ref<TiedFallback>) |
              (lit<"chosen:"> + ref<Nested::ChosenRoot>) |
              (lit<"ordered:"> + ref<Nested::Ended<Nested::Ordered>>) |
              (lit<"inner:"> + ref<Nested::Ended<Nested::Inner>>) |

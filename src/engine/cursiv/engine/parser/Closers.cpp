@@ -33,12 +33,9 @@ Closers closers(const Cfg& cfg, const LrAutomaton& automaton) {
   if (nnts > KernelCost::kNone)
     throw Refused("the grammar has too many nonterminals");
 
-  // The fewest tokens each nonterminal reads. The cheapest one not priced yet
-  // gets no cheaper, so a production is read once, when the last nonterminal
-  // it names is priced. A condition is the text's to meet, not a repair's: an
-  // implied token costs the token it stands for, a test of the token that
-  // comes costs that token, and a test the end of input or of a section
-  // meets costs none.
+  // The fewest tokens each nonterminal reads, cheapest priced first. An
+  // implied token costs the token it stands for, and a production that only
+  // tests one costs it, unless the end of input or of a section meets the test.
   std::vector<std::uint64_t> yield(nnts, kInf);
   std::vector<bool> ending(nterms, false);
   for (const Region& region : cfg.regions) ending[region.end] = true;

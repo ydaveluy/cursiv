@@ -111,10 +111,9 @@ class Emitter {
            kind == WriteKind::close || kind == WriteKind::nest;
   }
 
-  // What a completion reads of a state: the terminals it shifts whose leaf
-  // carries a write; the rules begun there whose call carries one, each with
-  // the terminals that begin it with no write of their own on the way; the
-  // writes whose node begins there; and whether a repetition led to it.
+  // Emits what a completion reads of each state: shifted terminals whose leaf
+  // carries a write; rules begun there whose call does, with their first
+  // terminals; writes whose node begins there; whether a repetition led to it.
   void caret() {
     const std::size_t nnts = _cfg.nonterminals;
     const std::size_t nterms = _cfg.terminals.size();
@@ -157,10 +156,9 @@ class Emitter {
           written[nt] = write;
       }
     }
-    // What always reads a node of its own: a rule that builds one, or what
-    // only stands for such rules. A nonterminal found not to has the
-    // productions that stand for it read again; per nonterminal, those that
-    // use it, and the productions to read.
+    // Marks the nonterminals that always read a node of their own: those that
+    // build one, or only stand for rules that do. Where one is found not to,
+    // the productions that use it are read again.
     Worklist work(nprods);
     work.all();
     std::vector<bool> nodal(nnts, true);
@@ -776,12 +774,9 @@ class Emitter {
     table("::cursiv::engine::AstWrite", "kWrites", writes, "U");
   }
 
-  // Per element, what converts its record's text and the value it gives.
-  // An entry extends the one before it, so its conversions are told from
-  // that one: the last step of its text, the one before each, and the last
-  // that gives a value, with the text steps before it. A data rule that
-  // converts no text is a step too where a conversion reads it: its call is
-  // one part.
+  // Per element, the steps that convert its record's text and the one that
+  // gives its value, each told from the entry before it. A data rule that
+  // converts no text is a step too where a conversion reads it.
   void conversions() {
     struct Told {
       std::uint32_t lastText = kNone;

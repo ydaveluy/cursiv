@@ -103,10 +103,9 @@ bool gap_pattern(const GrammarImage& image, ImageId id) {
   return true;
 }
 
-// A lead byte read as one that starts no scalar holds only where the bytes
-// after it do not complete its sequence. What is still awaited of them: one
-// to three continuation bytes, or first one of the narrower range that
-// follows E0, ED, F0 or F4.
+// What a lead byte read as starting no scalar still awaits: one to three
+// continuation bytes, or first one of the narrower range after E0, ED, F0 or
+// F4. That reading holds only where those bytes do not complete the sequence.
 enum Pending : std::uint8_t {
   kSettled = 0,
   kOneMore,
@@ -668,11 +667,11 @@ bool LexAutomatonBuilder::add_lead(ImageId body, LexTest guard) {
     const std::uint8_t stops =
         kCalls | kEchoes | kScanner | ((needs(body) & kScanner) ? kLoop : 0);
     const Frag f = detail::descend(lead(body, stops, kNoArm, true));
-    // A lead ends past its first byte: a stop where it begins is dropped,
-    // unless it is the only one.
+    // A terminal's lead ends past its first byte: a stop where it begins is
+    // dropped, unless it is the only one. A condition's lead keeps it.
     const auto begins = [&](std::uint32_t at) { return _empty.contains(at); };
-    if (!std::ranges::all_of(_leads, begins) ||
-        (f.out != kStopped && !begins(f.out)))
+    if (guard == LexTest::match && (!std::ranges::all_of(_leads, begins) ||
+                                    (f.out != kStopped && !begins(f.out))))
       std::erase_if(_leads, begins);
     // Where a terminal's lead read the whole body and passed no condition,
     // the token ends there as the automaton read it.
@@ -905,8 +904,7 @@ LexAutomatonBuilder::attempt(ImageId id) {
   } catch (const NotRegular&) {
     _states.resize(states);
     _accepts.resize(accepts);
-    for (; _inlining.size() > inlining; _inlining.pop_back())
-      _inlined[_inlining.back()] = false;
+    while (_inlining.size() > inlining) leave();
   }
   co_return std::nullopt;
 }
@@ -1636,10 +1634,9 @@ void LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts,
   std::vector<std::vector<LexAccept>> acceptsAt(_states.size());
   for (const auto& [at, what] : _accepts) acceptsAt[at].push_back(what);
 
-  // The automaton walks threads: a state with what is awaited of the bytes
-  // after a lead it read as starting no scalar. A token that ends while that
-  // is awaited goes on as a thread of its own, past its end, until the bytes
-  // settle it: `posts`, numbered after the states' threads.
+  // A thread is a state and what it awaits after a lead read as starting no
+  // scalar. A token that ends while bytes are awaited runs on as its own
+  // thread, one of `posts` numbered after the states', until they settle it.
   const auto postBase =
       static_cast<std::uint32_t>(_states.size() * kPendingCount);
   std::vector<Post> posts;

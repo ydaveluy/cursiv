@@ -1167,10 +1167,9 @@ class Emitter {
       line(indent, "p = ", end, ";\n", indent, "continue;");
   }
 
-  // The tests that the text at `p` spells `text` past its first byte, which
-  // the case read: pieces of a power of two bytes, one load each, the last
-  // one over the end of the one before. A folded letter is read with its
-  // case bit set.
+  // Adds the tests that the text at `p` spells `text` past its first byte (the
+  // case read it): one per byte, or per piece of a power of two bytes for a
+  // longer text. A folded letter is read with its case bit set.
   static void spells(std::string_view text, bool folded,
                      std::vector<std::string>& tests) {
     if (text.size() > 2) {
@@ -1617,10 +1616,9 @@ class Emitter {
     line("  return m.walk(p, mode, state, q, last, got);");
   }
 
-  // The function that reads a token from its first byte, `state` being where
-  // that byte leads in `mode`: by the automaton where `automaton_states` has
-  // it, else where the state `steps`, by its first steps; none otherwise.
-  // Modes that read alike from there share it.
+  // The function reading a token from its first byte, which leads to `state` in
+  // `mode`: by the automaton where `automaton_states` has it, else by its first
+  // steps if `steps`, else none. Modes that read alike share it.
   std::optional<std::size_t> opening(std::uint16_t mode, std::uint32_t state,
                                      bool steps) {
     // The states written as code, over all openings.
@@ -2279,19 +2277,22 @@ class Emitter {
           const auto hit = shared.find(a.key(_cfg));
           return hit != shared.end() && hit->second == terminals.size();
         };
+        // The ordinary arms, then the implied tokens as fallbacks.
         std::vector<PackedAction> taken;
-        if (!shared.empty())
-          for (const PackedAction& a : on(state, terminals.front()))
-            if (common(a)) {
-              arm(ArmToken::held, action_cell(s, a, rowOf));
-              taken.push_back(a);
-            }
-        for (const auto t : terminals)
-          for (const PackedAction& a : on(state, t))
-            if (!common(a)) {
-              arm(ArmToken::tied, action_cell(s, a, rowOf));
-              taken.push_back(a);
-            }
+        for (const bool fallback : {false, true}) {
+          if (!shared.empty())
+            for (const PackedAction& a : on(state, terminals.front()))
+              if (common(a) && implies(a) == fallback) {
+                arm(ArmToken::held, action_cell(s, a, rowOf));
+                taken.push_back(a);
+              }
+          for (const auto t : terminals)
+            for (const PackedAction& a : on(state, t))
+              if (!common(a) && implies(a) == fallback) {
+                arm(ArmToken::tied, action_cell(s, a, rowOf));
+                taken.push_back(a);
+              }
+        }
         std::vector<std::uint16_t> retries;
         for (const auto t : terminals)
           if (retries_token(t)) retries.push_back(t);
@@ -2306,7 +2307,9 @@ class Emitter {
                .element = static_cast<std::uint16_t>(list),
                .extra = static_cast<std::uint16_t>(list >> 16)});
         }
-        const Cell split = split_cell(0, first, retries.empty() ? 0 : 1);
+        const Cell split = split_cell(
+            0, first,
+            std::ranges::count_if(taken, implies) + (retries.empty() ? 0 : 1));
         if (retries.empty())
           prefix_predictions(_prefixes, _cfg, _p, s, split.value, taken, true);
         it->second = {split.value, split.element, split.extra,

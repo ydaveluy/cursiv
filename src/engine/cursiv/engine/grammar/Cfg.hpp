@@ -73,18 +73,16 @@ struct Test {
   bool unless = false;
   // A commit's exit tests the token as the lexer elected it, not its text.
   bool elected = false;
-  // What the text between the last token and the one that comes must be,
-  // or with `gapUnless` must not be: nothing, text that holds a line ending,
-  // or text a part of which (`has`) or all of which (`is`) reads as the
-  // pattern `gapPattern`, which monitor `gapMonitor` of the lexer reads.
+  // The text between the last token and the next must (with `gapUnless` must
+  // not) be empty, hold a line end, or hold (`has`) or be (`is`) the pattern
+  // `gapPattern`, which lexer monitor `gapMonitor` reads.
   enum class Gap : std::uint8_t { any, empty, line, has, is };
   Gap gap = Gap::any;
   bool gapUnless = false;
   ImageId gapPattern = kNoImage;
   std::uint32_t gapMonitor = 0;
-  // Of a test of the token that comes, the terminals whose tokens may stand
-  // where its own alphabet, the tokens it names and the trivia, reads trivia
-  // or a token it names: where one comes, the text is read again in mode
+  // The terminals whose tokens may stand where this test reads trivia or a
+  // token it names: where one comes, the text is read again in mode
   // `alphabet`.
   std::vector<std::uint16_t> shadows;
   std::uint16_t alphabet = 0;
@@ -175,10 +173,9 @@ struct Production {
   // Its place among the productions of its nonterminal, or of its fold, where
   // two of them read one text: the lowest is preferred.
   std::uint32_t rank = 0;
-  // An unordered item, a nest repeated up to a bound or a choice that nests,
-  // built over the prefix to its left, is elected from that prefix onwards like
-  // a turn of a left recursion: `reads` where it reads that prefix, the base of
-  // the fold.
+  // An unordered item, a bounded nest or a nesting choice built over the prefix
+  // to its left is elected from there like a left-recursive turn; `reads` where
+  // it reads that prefix, the base of the fold.
   enum class PrefixTurn : std::uint8_t { none, led, reads };
   PrefixTurn prefixTurn = PrefixTurn::none;
   // Per symbol, the entry its one record takes over, none where the record
@@ -261,11 +258,9 @@ struct Infix {
 struct TurnContexts;
 
 struct Cfg {
-  // An entry is what one record carries: the actions of the records fused
-  // into it, innermost first, each by its number among those the grammar
-  // publishes. It is kept as the entry it extends, none for a first action,
-  // then its last action: entries that begin alike share what they begin
-  // with.
+  // What one record carries: the numbers of the actions fused into it,
+  // innermost first, kept as the entry it extends and its last action, so
+  // entries that begin alike share their beginning.
   struct Entry {
     std::uint32_t before = kNone;
     std::uint16_t action = 0;
@@ -275,10 +270,9 @@ struct Cfg {
   std::vector<Terminal> terminals;
   // The trivia scopes; scope 0 is the grammar's own.
   std::vector<Region> regions;
-  // The terminals indentation makes, 0 where the grammar reads none; the
-  // brackets that open with line ends muted, those that open a block where
-  // they count, those that close; the terminal that ends a line, it and the
-  // copies operators read of it, and the trivia whose line ends end one too.
+  // The indentation terminals, 0 where none; the brackets that mute line ends,
+  // open a block or close; the line terminal, it and its operator copies, and
+  // the trivia whose line ends end a line too.
   std::uint16_t indent = 0;
   std::uint16_t dedent = 0;
   std::vector<std::uint16_t> opens, blocks, closes;

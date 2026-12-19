@@ -23,7 +23,8 @@ struct Routes {
   std::uint32_t top = kNoStack;
   std::uint32_t arm = kNoStack;
   bool inspected = false;
-  // A budgeted search keeps the cost of replaying later forks.
+  // The machine's own election also groups the last fork a walk reaches
+  // along its own ways.
   bool share = false;
   // Whether this step may follow a new parent and whether it did.
   enum class Propagation { off, allowed, followed };
