@@ -37,7 +37,7 @@ class BlockArena final : public std::pmr::memory_resource {
   // The cursor stays aligned for consecutive AST nodes, even after text.
   static constexpr std::size_t kAlignment = 8;
   static constexpr std::size_t roundUp(std::size_t bytes, std::size_t align) {
-    return (bytes + align - 1) & -align;
+    return (bytes + align - 1) & ~(align - 1);
   }
 
   struct alignas(kAlignment) Block {
@@ -53,9 +53,9 @@ class BlockArena final : public std::pmr::memory_resource {
 
   void* do_allocate(std::size_t bytes, std::size_t align) override {
     if (bytes == 0) bytes = 1;
-    const auto pad = align <= kAlignment
-                         ? 0
-                         : -reinterpret_cast<std::uintptr_t>(_at) & (align - 1);
+    const auto address = reinterpret_cast<std::uintptr_t>(_at);
+    const auto pad =
+        align <= kAlignment ? 0 : roundUp(address, align) - address;
     const auto left = static_cast<std::size_t>(_end - _at);
     if (pad > left || bytes > left - pad) [[unlikely]]
       return grow(bytes, align);

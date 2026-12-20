@@ -1480,7 +1480,7 @@ void resolve(Machine& text, std::span<const Frame> stack,
         continue;
       }
       routes.pins.clear();
-      x.reading() = from;
+      x.reading() = from.reading();
       x.arm = from.arm;
       x.invented = from.invented;
       auto path = from.path;
