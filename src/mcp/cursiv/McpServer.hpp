@@ -12,6 +12,7 @@
 #include <unordered_map>
 
 #include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/utils/TransparentStringHash.hpp"
 
 // The MCP endpoint: tools and resources registered by a service, one JSON-RPC
 // message in, at most one response out. A stdio loop, an LSP tunnel and a
@@ -91,8 +92,12 @@ class McpServer {
   // connection.
   alignas(std::atomic_ref<const char*>::required_alignment) mutable const
       char* _negotiated = nullptr;
-  std::unordered_map<std::string, Entry<McpToolFunction>> _tools;
-  std::unordered_map<std::string, Entry<McpResourceFunction>> _resources;
+  std::unordered_map<std::string, Entry<McpToolFunction>,
+                     detail::TransparentStringHash, std::equal_to<>>
+      _tools;
+  std::unordered_map<std::string, Entry<McpResourceFunction>,
+                     detail::TransparentStringHash, std::equal_to<>>
+      _resources;
 
   [[nodiscard]] std::optional<lsp::json::Value> handleMessage(
       const lsp::json::Value& message, const CancellationToken& token,

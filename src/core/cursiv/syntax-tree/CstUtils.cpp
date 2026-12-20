@@ -282,7 +282,7 @@ CstLeaf detail::word_at(const Cst& cst, TextOffset offset) {
   // spelling to place a caret at either edge of that span.
   const char* caret = nullptr;
   if (const auto* translation = cst.translation())
-    if (const auto at = translation->translated(offset))
+    if (const auto at = translation->translated(offset); at.has_value())
       caret = translation->text().data() + *at;
   const auto word = [&](const CstLeaf& leaf, bool before) {
     if (leaf.hidden || leaf.begin == leaf.end) return false;

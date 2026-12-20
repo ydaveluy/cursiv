@@ -62,7 +62,7 @@ void mark_places(std::string_view line, std::vector<Place>& out) {
 void wrap_line(std::string& out, std::string_view line, std::size_t width,
                std::vector<Place>& marks) {
   const auto colon = line.find(": ");
-  const bool split = colon != line.npos;
+  const bool split = colon != std::string_view::npos;
   auto prefix = split ? line.substr(0, colon + 2) : std::string_view{};
   const auto body = line.substr(prefix.size());
   mark_places(body, marks);
@@ -187,7 +187,8 @@ void append_class_ranges(std::string& out,
       constexpr char hex[] = "0123456789abcdef";
       out += {'\\', 'x', hex[cp >> 4], hex[cp & 15]};
     } else {
-      if (cp < 128 && escaped.find(static_cast<char>(cp)) != escaped.npos)
+      if (cp < 128 &&
+          escaped.find(static_cast<char>(cp)) != std::string_view::npos)
         out += '\\';
       appendScalar(out, cp);
     }
@@ -212,7 +213,7 @@ std::string dump_wrapped(std::string_view text, std::size_t width) {
       out += line;
       out += '\n';
     }
-    if (end == text.npos) break;
+    if (end == std::string_view::npos) break;
     text.remove_prefix(end + 1);
   }
   return out;

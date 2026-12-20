@@ -45,7 +45,7 @@ DefaultNotebookDocuments::CellIndex DefaultNotebookDocuments::indexOf(
 std::optional<lsp::NotebookDocument>
 DefaultNotebookDocuments::getNotebookDocument(std::string_view uri) const {
   const std::scoped_lock lock(_mutex);
-  const auto at = _notebooks.find(std::string(uri));
+  const auto at = _notebooks.find(uri);
   if (at == _notebooks.end()) return std::nullopt;
   return at->second;
 }

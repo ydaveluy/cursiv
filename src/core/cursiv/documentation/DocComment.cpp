@@ -165,7 +165,8 @@ std::vector<Token> tokenize(std::string_view comment, DocCommentPosition base,
     std::size_t index =
         marker.empty() ? 0 : match_prefix_marker(line, marker).value_or(0);
     if (newline == std::string_view::npos && !options.end.empty()) {
-      if (const auto end = match_suffix_marker(line, options.end))
+      if (const auto end = match_suffix_marker(line, options.end);
+          end.has_value())
         line = line.substr(0, *end);
     }
 

@@ -87,7 +87,7 @@ void append_word(std::string& out, GrammarWord word) {
           cp, [&](char32_t other) { appendScalar(out, other); });
       out += ']';
     } else {
-      if (kSpecial.find(unit.front()) != kSpecial.npos) out += '\\';
+      if (kSpecial.find(unit.front()) != std::string_view::npos) out += '\\';
       out += unit;
     }
     word.text.remove_prefix(unit.size());
@@ -264,7 +264,7 @@ std::optional<std::string> with_keyword_match(std::string_view json,
       ++at;
     } else if (want == Want::key) {
       const auto end = c == '"' ? string_end() : std::nullopt;
-      if (!end) return std::nullopt;
+      if (!end.has_value()) return std::nullopt;
       key = json.substr(at + 1, *end - at - 2);
       // A key that repeats on the path hides what the earlier one held.
       if (open.size() <= kPath.size() && open.back().second &&
@@ -283,7 +283,7 @@ std::optional<std::string> with_keyword_match(std::string_view json,
       ++at;
     } else {
       const auto end = c == '"' ? string_end() : scalar_end();
-      if (!end) return std::nullopt;
+      if (!end.has_value()) return std::nullopt;
       if (c == '"' && open.size() == kPath.size() && open.back().second &&
           key_names(key, kPath.back()))
         found = {at, *end};

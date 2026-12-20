@@ -129,28 +129,30 @@ std::string extractMarkers(std::string_view text,
   while (from < text.size()) {
     const auto r = range.find(text, from), i = index.find(text, from);
     const auto open = std::min(r, i);
-    if (open == text.npos) break;
+    if (open == std::string_view::npos) break;
     output.append(text.substr(from, open - from));
     const bool indexOnly =
         i < r || (i == r && index.text.size() > range.text.size());
     const auto prefix = indexOnly ? index.text : range.text;
     from = open + prefix.size();
-    const auto re = indexOnly ? text.npos : rangeEnd.find(text, from);
+    const auto re =
+        indexOnly ? std::string_view::npos : rangeEnd.find(text, from);
     const auto ie = indexOnly || index.text == range.text
                         ? indexEnd.find(text, from)
-                        : text.npos;
+                        : std::string_view::npos;
     const auto end = std::min(re, ie);
-    if (end == text.npos) {
+    if (end == std::string_view::npos) {
       output += prefix;
       continue;
     }
     const bool caret =
         ie < re || (ie == re && indexEnd.text.size() > rangeEnd.text.size());
     const auto inner = text.substr(from, end - from);
-    const auto split = caret ? text.npos : inner.find(syntax.delimiter);
+    const auto split =
+        caret ? std::string_view::npos : inner.find(syntax.delimiter);
     const auto begin = static_cast<TextOffset>(output.size());
     if (!caret)
-      output.append(split == text.npos
+      output.append(split == std::string_view::npos
                         ? inner
                         : inner.substr(split + syntax.delimiter.size()));
     markers.push_back({std::string(inner.substr(0, split)),

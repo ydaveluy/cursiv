@@ -75,8 +75,9 @@ void ParseResultBuilder::prune(AstNode* root) {
     } else {
       *kept++ = node;
     }
-  _resync = true;
   _tree.nodes.resize(static_cast<std::size_t>(kept - nodes.data()));
+  // A kept node may hold a record a discarded one just cleared.
+  for (const AstNode* node : _tree.nodes) holdsNode(node->cstNodeId, true);
 }
 
 void ParseResultBuilder::finish(AstNode* root, AstBuildError error) {
@@ -84,9 +85,13 @@ void ParseResultBuilder::finish(AstNode* root, AstBuildError error) {
   _out.error = error;
   if (root != nullptr) {
     root->parent = nullptr;
+    holdsNode(root->cstNodeId, true);
     // Every node is on the list and at most one member took it: one more
     // than the members took is the root alone.
     if (_tree.nodes.size() != _attached + 1) prune(root);
+  } else {
+    // Without a root every node stays, taken or not.
+    for (const AstNode* node : _tree.nodes) holdsNode(node->cstNodeId, true);
   }
   if (!std::ranges::is_sorted(_tree.origins, {},
                               &ParseResult::PropertyOrigin::record))
@@ -96,8 +101,6 @@ void ParseResultBuilder::finish(AstNode* root, AstBuildError error) {
     if (!std::ranges::is_sorted(_tree.nodes, {}, record))
       std::ranges::stable_sort(_tree.nodes, {}, record);
   }
-  if (_resync)
-    for (const AstNode* node : _tree.nodes) holdsNode(node->cstNodeId, true);
 }
 
 }  // namespace cursiv

@@ -11,6 +11,7 @@
 #include "cursiv/engine/grammar/GrammarImage.hpp"
 #include "cursiv/text/unicode/UnicodeRange.hpp"
 #include "cursiv/utils/Descent.hpp"
+#include "cursiv/utils/TransparentStringHash.hpp"
 
 // Renders a grammar image as reviewable text: `{T}` marks where a node is
 // allocated, `'kw'` a literal, `"kw"` a keyword that ends at a word boundary.
@@ -86,7 +87,9 @@ class GrammarPrinter {
     std::uint32_t caller = kNoImage;
   };
   std::vector<Visit> _visits;
-  std::unordered_map<std::string, std::size_t> _names;
+  std::unordered_map<std::string, std::size_t, detail::TransparentStringHash,
+                     std::equal_to<>>
+      _names;
   std::uint32_t _current = kNoImage;
   std::size_t _synth = 0;
 };

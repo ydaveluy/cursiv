@@ -897,8 +897,8 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode,
     const auto from = static_cast<TextOffset>(held.offered - src);
     for (const Quiet& stretch : trail)
       if (stretch.lo > from)
-        stretches.emplace(stretch_place(mode, stretch.state, stretch.lo),
-                          stretch.hi);
+        stretches.try_emplace(stretch_place(mode, stretch.state, stretch.lo),
+                              stretch.hi);
     trail.clear();
   }
   // Only complete matches compete by length and rank. If none succeeded,

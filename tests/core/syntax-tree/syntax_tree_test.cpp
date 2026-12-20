@@ -4083,7 +4083,11 @@ void a_record_holds_a_node_while_one_is_built_from_it() {
   auto* inner = builder.createNode<tcstn::ast::Expr>(0);
   auto* wrapper = builder.createNode<tcstn::ast::Expr>(0);
   builder.moveNode(*wrapper, 1);
-  (void)builder.createNode<tcstn::ast::Expr>(2);
+  // A subtree no member ties to the root: one node on a record of its own,
+  // one on the record of a kept node.
+  auto* loose = builder.createNode<tcstn::ast::Expr>(2);
+  builder.attach(*builder.createNode<tcstn::ast::Expr>(2), *loose);
+  builder.attach(*builder.createNode<tcstn::ast::Expr>(0), *loose);
   auto* root = builder.createNode<tcstn::ast::Expr>(3);
   builder.attach(*inner, *wrapper);
   builder.attach(*wrapper, *root);
@@ -4137,10 +4141,30 @@ void a_property_site_belongs_to_the_node_that_took_it() {
   }
 }
 
+// Parentheses adopt the node they hold: its keywords are still found from its
+// new record, and those of the node nested in it stay that node's.
+void a_keyword_of_an_adopted_node_stays_its_own() {
+  const auto parser = tcstn::generated::InfixG::createParser();
+  cursiv::Document document{cursiv::TextDocument{}};
+  document.parseResult = parser->parse("(1+(2*3))", cursiv::kNoCancel);
+  const auto* root = document.parseResult.valueAs<tcstn::ast::Expr>();
+  CHECK(document.parseResult.diagnostics.empty());
+  CHECK(root && root->op == "+" && root->right && root->right->op == "*");
+  if (!root || !root->right) return;
+  const auto count = [&](const cursiv::AstNode& node, std::string_view word) {
+    return cursiv::findNodesForKeyword(node, word, &document).size();
+  };
+  CHECK(count(*root, "+") == 1 && count(*root, "*") == 0);
+  CHECK(count(*root, "(") == 1 && count(*root, ")") == 1);
+  CHECK(count(*root->right, "*") == 1 && count(*root->right, "+") == 0);
+  CHECK(count(*root->right, "(") == 1 && count(*root->right, ")") == 1);
+}
+
 void run() {
   only_retained_nodes_keep_their_property_origins();
   a_record_holds_a_node_while_one_is_built_from_it();
   a_property_site_belongs_to_the_node_that_took_it();
+  a_keyword_of_an_adopted_node_stays_its_own();
   deep_concrete_regions_need_no_recursive_stack();
   a_feature_is_found_and_an_owned_child_is_a_boundary();
   an_out_of_range_index_clamps();

@@ -20,6 +20,7 @@
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
+#include "cursiv/utils/TransparentStringHash.hpp"
 #include "cursiv/workspace/Document.hpp"
 
 namespace cursiv {
@@ -104,7 +105,9 @@ class AbstractSemanticTokenProvider : public SemanticTokenProvider {
     std::shared_ptr<const std::vector<lsp::Uint>> data;
   };
   mutable std::mutex _mutex;
-  mutable std::unordered_map<std::string, Answer> _answers;
+  mutable std::unordered_map<std::string, Answer, detail::TransparentStringHash,
+                             std::equal_to<>>
+      _answers;
 };
 
 }  // namespace cursiv

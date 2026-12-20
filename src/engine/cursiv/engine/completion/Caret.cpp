@@ -58,7 +58,7 @@ class CutLexer {
 
   // Visit token starts before `limit` that reach the cut, from last to first.
   template <class Visit>
-  void reaching(TextOffset limit, Visit&& visit) {
+  void reaching(TextOffset limit, Visit&& visit) const {
     if (limit == 0) return;
     using States = std::vector<std::uint16_t>;
     const auto count = static_cast<std::uint32_t>(t.lexStates.size());
@@ -768,7 +768,7 @@ class Stand : private Machine::CaretTests {
   // One check of a spelling: passed, refused, or open where a scanner it ran
   // read past the caret.
   template <class Check>
-  Fit judged(Machine& m, Check&& check) {
+  Fit judged(Machine& m, Check&& check) const {
     m.scanReach = 0;
     if (check()) return Fit::fits;
     return m.scanReach > _cut ? Fit::open : Fit::refused;
@@ -1051,7 +1051,7 @@ class Stand : private Machine::CaretTests {
   // The trivia covering the last byte before the cut, when the whole gap is
   // trivia.
   [[nodiscard]] TriviaSpan trivia_at(Machine& m, TextOffset from,
-                                     TextOffset cut, std::uint16_t mode) {
+                                     TextOffset cut, std::uint16_t mode) const {
     for (const char* p = m.src + from; p < m.src + cut;) {
       const Token tok = m.walk(p, mode, 1, p);
       if (tok.end <= p || tok.terminal() >= t.terminalCount ||

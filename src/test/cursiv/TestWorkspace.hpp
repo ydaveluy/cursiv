@@ -68,7 +68,7 @@ struct MarkedDocument {
     for (const T* node : nodes<T>()) {
       if (name && document->language->nameProvider->getName(*node) != name)
         continue;
-      if (offset) {
+      if (offset.has_value()) {
         const Cst& cst = document->parseResult.cst();
         const auto id = static_cast<const AstNode&>(*node).cstNodeId;
         if (id >= cst.size() || *offset < cst[id].begin ||

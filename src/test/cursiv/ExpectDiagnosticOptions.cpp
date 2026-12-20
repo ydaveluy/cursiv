@@ -97,9 +97,9 @@ auto matchingDiagnostics(const Document& document,
   const TextDocument& text = document.textDocument();
   if (options.property && !options.node)
     throw ExpectationError("a property filter requires a node");
-  if (options.propertyIndex && !options.property)
+  if (options.propertyIndex.has_value() && !options.property.has_value())
     throw ExpectationError("a property index requires a property");
-  if (options.length && !options.offset)
+  if (options.length && !options.offset.has_value())
     throw ExpectationError("a diagnostic length requires an offset");
   CstNodeView anchor;
   if (options.node) {
@@ -113,7 +113,7 @@ auto matchingDiagnostics(const Document& document,
     if (anchor &&
         (d.range.begin != anchor.begin() || d.range.end != anchor.end()))
       return false;
-    if (options.offset &&
+    if (options.offset.has_value() &&
         (d.range.begin != *options.offset || d.range.end < d.range.begin ||
          d.range.end - d.range.begin != options.length))
       return false;

@@ -470,12 +470,12 @@ struct Explorer : Reading {
     left = 0;
     return production;
   }
-  CURSIV_ALWAYS_INLINE void settle() {}
+  CURSIV_ALWAYS_INLINE void settle() const {}
   // Its steps write no records, and its frames grow as they are pushed.
   static constexpr bool roomy(bool, bool) { return true; }
   static constexpr bool flushed() { return true; }
   static void make_room() {}
-  CURSIV_ALWAYS_INLINE void forget(const char*) {}
+  CURSIV_ALWAYS_INLINE void forget(const char*) const {}
   // The token taken: its node is made by `shifted`, once the step has moved
   // the indentation.
   CURSIV_ALWAYS_INLINE void shift(std::uint32_t state, std::uint32_t,
@@ -486,7 +486,7 @@ struct Explorer : Reading {
     resume = 2 * state;
     taken = token;
   }
-  CURSIV_ALWAYS_INLINE void accept() {}
+  CURSIV_ALWAYS_INLINE void accept() const {}
   // Makes the node of the token taken; `Exit::joined` where what is read on
   // from it is read already.
   CURSIV_NOINLINE Exit shifted();

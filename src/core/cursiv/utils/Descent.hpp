@@ -19,8 +19,8 @@ struct DescentValue {
 };
 template <>
 struct DescentValue<void> {
-  void return_void() {}
-  void take() {}
+  void return_void() const {}
+  void take() const {}
 };
 
 template <class T>

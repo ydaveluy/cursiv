@@ -310,7 +310,7 @@ void LspMcpService::registerFormatTool(McpServer& server) const {
           throw std::invalid_argument("'file' names the document");
         const json::Value* tabSize = toolArgument(arguments, "tabSize");
         const auto width = tabSize ? detail::tool_integer(tabSize, 1) : 2;
-        if (!width)
+        if (!width.has_value())
           throw std::invalid_argument(
               "'tabSize' must be a positive 32-bit integer");
         const json::Value* spaces = toolArgument(arguments, "insertSpaces");

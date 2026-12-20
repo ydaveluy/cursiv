@@ -90,12 +90,7 @@ void LocalSymbols::index(std::vector<Part> parts) {
     const auto words = _groups.size() / 2;
     _held = std::make_unique<std::uint64_t[]>(1 + words);
     _held[0] = words * 64 - 1;
-    // One part holding one run per container is grouped already.
-    const bool grouped = parts.size() == 1 && scopes == runs.size();
-    if (grouped)
-      _entries = std::move(parts.front().entries);
-    else
-      _entries.reserve(count);
+    _entries.reserve(count);
     for (const auto start : first) {
       if (start == kNone) continue;
       const auto* container = runs[start].container;
@@ -105,13 +100,11 @@ void LocalSymbols::index(std::vector<Part> parts) {
       scope.container = container;
       const auto bit = heldBit(container, _held[0]);
       _held[1 + (bit >> 6u)] |= std::uint64_t{1} << (bit & 63u);
-      scope.begin = static_cast<std::uint32_t>(
-          grouped ? runs[start].from - _entries.data() : _entries.size());
+      scope.begin = static_cast<std::uint32_t>(_entries.size());
       for (auto i = start; i != kNone; i = runs[i].next) {
         scope.count += runs[i].size;
-        if (!grouped)
-          _entries.insert(_entries.end(), runs[i].from,
-                          runs[i].from + runs[i].size);
+        _entries.insert(_entries.end(), runs[i].from,
+                        runs[i].from + runs[i].size);
       }
     }
   }

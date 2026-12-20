@@ -96,7 +96,7 @@ bool TextBuilder::openRegion(const AstNode& node, std::string_view member,
   if (!at) return false;
   auto found = _sources.find(document->uri);
   if (found == _sources.end())
-    found = _sources.emplace(document->uri, _sources.size()).first;
+    found = _sources.try_emplace(document->uri, _sources.size()).first;
   _open.push_back({found->second, TextRange{at.begin(), at.end()},
                    document->textDocument().rangeAt(at.begin(), at.end()),
                    kNoRegion});

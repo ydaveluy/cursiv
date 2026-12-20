@@ -43,7 +43,6 @@ class ParseResultBuilder {
     T* const node = _tree.pool()->make<T>();
     detail::set_type_tag(*node);
     node->AstNode::cstNodeId = id;
-    holdsNode(id, true);
     if (nodes.size() == nodes.capacity()) [[unlikely]]
       more(node);
     else
@@ -55,14 +54,13 @@ class ParseResultBuilder {
     if (node.cstNodeId == id) return;
     if (filled) _tree.origins.push_back({node.cstNodeId, &node});
     if (&node != _tree.nodes.back()) _unsorted = true;
-    holdsNode(node.cstNodeId, false);
-    holdsNode(id, true);
-    _resync = true;
     node.cstNodeId = id;
   }
-  // A member of `parent` took `child`.
+  // A member of `parent` took `child`. A taken node no longer moves, so its
+  // record is marked here.
   CURSIV_ALWAYS_INLINE void attach(AstNode& child, AstNode& parent) noexcept {
     child.parent = &parent;
+    holdsNode(child.cstNodeId, true);
     ++_attached;
   }
 
@@ -98,7 +96,7 @@ class ParseResultBuilder {
   // Grows the list to take `node`, which is destroyed where that throws.
   CURSIV_NOINLINE void more(AstNode* node);
   // Marks record `id`; a node made by hand may have no record.
-  void holdsNode(NodeId id, bool value) {
+  void holdsNode(NodeId id, bool value) noexcept {
     auto& records = CstBuilder(_tree.cst).stream();
     if (id < records.records()) records.at(id).setHoldsNode(value);
   }
@@ -114,8 +112,6 @@ class ParseResultBuilder {
   std::size_t _attached = 0;
   // A node took a later record while others were listed after it.
   bool _unsorted = false;
-  // A node left its record, which another node may still hold.
-  bool _resync = false;
 };
 
 }  // namespace cursiv

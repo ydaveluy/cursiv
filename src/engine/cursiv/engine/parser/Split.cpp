@@ -1833,7 +1833,7 @@ bool Machine::reads(std::uint32_t state, const char* from, Token tok,
           link = static_cast<std::uint32_t>(trail.size() - 1);
         }
       }
-      if (!told) {
+      if (!told.has_value()) {
         Explorer x(*this, stacks, r);
         const Exit exit = x.step();
         observed(exit == Exit::shifted ? x.taken : x.tok);
@@ -2045,7 +2045,7 @@ bool takes(Machine& text, Cactus& stacks, const Reading& from,
       pending.push_back({std::move(q), x, answer});
       q = {x.tok, kNoToken};
       branch(x, true);
-    } else if (answer->second) {
+    } else if (answer->second.has_value()) {
       branch(x, *answer->second);
     }
   }

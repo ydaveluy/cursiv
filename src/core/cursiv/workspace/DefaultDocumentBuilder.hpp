@@ -154,7 +154,7 @@ class DefaultDocumentBuilder : public DocumentBuilder {
   // Where every document state goes down. The caches kept per state forget the
   // document even when its state stays, as its resolutions may have gone.
   void lower(Document& document, DocumentState state, bool notify = true);
-  void notifyReset(const Document& document, DocumentState state);
+  void notifyReset(const Document& document, DocumentState state) const;
 
   // One state of a phase and the work that reaches it.
   struct Step {

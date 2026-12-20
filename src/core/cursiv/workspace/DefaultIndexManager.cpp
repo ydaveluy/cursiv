@@ -146,12 +146,13 @@ void DefaultIndexManager::updateReferences(
   markImporters();
   dropReferences(document.id);
   try {
-    if (!names.empty()) _importedNames.emplace(document.id, std::move(names));
-    _references.emplace(document.id, row);
+    if (!names.empty())
+      _importedNames.try_emplace(document.id, std::move(names));
+    _references.try_emplace(document.id, row);
     if (unresolved) _unresolved.insert(document.id);
     for (const auto target : row->targets) {
       auto& block = _incoming[target][blockOf(document.id)];
-      block.sources.emplace(document.id, row);
+      block.sources.try_emplace(document.id, row);
       block.view.reset();
     }
   } catch (...) {

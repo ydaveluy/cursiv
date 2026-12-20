@@ -56,7 +56,7 @@ namespace {
 
 // `text` as a `string_view` of its own length: a NUL inside it does not end it.
 std::string quoted_view(std::string_view text) {
-  if (text.find('\0') == text.npos) return cpp_literal(text);
+  if (text.find('\0') == std::string_view::npos) return cpp_literal(text);
   return "::std::string_view(" + cpp_literal(text) + ", " +
          std::to_string(text.size()) + ")";
 }
@@ -491,6 +491,7 @@ struct Outputs {
     explicit Directory(const fs::path&) {}
 #endif
     Directory(const Directory&) = delete;
+    Directory& operator=(const Directory&) = delete;
   };
   struct File {
     const fs::path& target;

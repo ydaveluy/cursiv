@@ -23,6 +23,7 @@
 #include "cursiv/text/Range.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
+#include "cursiv/utils/TransparentStringHash.hpp"
 #include "cursiv/workspace/ConfigurationProvider.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentBuilder.hpp"
@@ -241,7 +242,9 @@ class DefaultLanguageServer : public LanguageServer,
 
   // What a write's text half moved, by URI: true when it is gone from the
   // store, false when it is rebuilt. The last event on a URI wins.
-  using TextChanges = std::unordered_map<std::string, bool>;
+  using TextChanges =
+      std::unordered_map<std::string, bool, detail::TransparentStringHash,
+                         std::equal_to<>>;
   // The text half of an open, a change and a close, made inside the write.
   void openText(const lsp::TextDocumentItem& item, TextChanges& changes);
   void changeText(const lsp::VersionedTextDocumentIdentifier& document,
@@ -263,8 +266,8 @@ class DefaultLanguageServer : public LanguageServer,
                        const CancellationToken&,
                        std::unique_ptr<const Provider> LspServices::*,
                        Item (Provider::*)(const Document&, Item,
-                                          const CancellationToken&) const)
-      const;
+                                          const CancellationToken&)
+                           const) const;
 
   // Waits outside the read, which would block the writer it waits for. False
   // means answer empty: cancelled, excluded from the build, or the build

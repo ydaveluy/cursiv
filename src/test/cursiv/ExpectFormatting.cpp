@@ -74,7 +74,7 @@ Disposable expectFormatting(const LspServices& services,
       expectedFormatting.options.value_or(defaultOptions());
 
   std::vector<lsp::TextEdit> edits;
-  if (caret) {
+  if (caret.has_value()) {
     lsp::DocumentOnTypeFormattingParams params;
     params.textDocument = textDocumentParams(*document);
     params.options = options;

@@ -44,7 +44,7 @@ struct Repairer {
   }
   // What waits is written when the token is shifted, past the reductions it
   // makes: `shift` says.
-  CURSIV_ALWAYS_INLINE void settle() {}
+  CURSIV_ALWAYS_INLINE void settle() const {}
   static constexpr bool flushed() { return true; }
   CURSIV_ALWAYS_INLINE bool roomy(bool frame, bool record) const {
     return m.roomy(frame, record);

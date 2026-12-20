@@ -661,7 +661,7 @@ struct Machine {
   // found. A keyword wins over trivia that begins with it and reads on.
   enum class Offer { skipped, tied, better };
   CURSIV_ALWAYS_INLINE Offer offer(Held& held, const LexResolution& r,
-                                   const char* q) {
+                                   const char* q) const {
     if (r.token == kNoToken ||
         (held.keyword && t.terminalTrivia[r.token] != Trivia::none) ||
         (r.named && held.terminal != t.terminalCount &&

@@ -863,7 +863,7 @@ void DefaultDocumentBuilder::lower(Document& document, DocumentState state,
 }
 
 void DefaultDocumentBuilder::notifyReset(const Document& document,
-                                         DocumentState state) {
+                                         DocumentState state) const {
   tell_every(_updateListeners, [&](DocumentUpdateListener& listener) {
     listener.onReset(document, state);
   });

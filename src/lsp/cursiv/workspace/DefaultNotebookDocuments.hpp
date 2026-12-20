@@ -66,7 +66,9 @@ class DefaultNotebookDocuments : public NotebookDocuments {
 
   lsp::NotebookDocumentSyncOptions _options;
   mutable std::mutex _mutex;
-  std::unordered_map<std::string, lsp::NotebookDocument> _notebooks;
+  std::unordered_map<std::string, lsp::NotebookDocument,
+                     detail::TransparentStringHash, std::equal_to<>>
+      _notebooks;
   CellIndex _cells;
 };
 

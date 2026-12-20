@@ -1744,11 +1744,12 @@ class Emitter {
             give(terminal, "p + 1", "        ");
             return std::string();
           });
-        } else if (const auto at = opening(
-                       mode, to,
-                       !_p.lexTrivia[to] ||
-                           (win(mode, to) < kWinNone &&
-                            trivia_of(win(mode, to)) == Trivia::none))) {
+        } else if (const auto at =
+                       opening(mode, to,
+                               !_p.lexTrivia[to] ||
+                                   (win(mode, to) < kWinNone &&
+                                    trivia_of(win(mode, to)) == Trivia::none));
+                   at.has_value()) {
           id = arm(std::uint64_t{2} << 32 | *at,
                    [&] { return "open" + std::to_string(*at); });
         }
@@ -2265,7 +2266,7 @@ class Emitter {
         std::map<PackedAction::Key, std::size_t> shared;
         if (later) {
           for (const auto& a : on(state, terminals.front()))
-            shared.emplace(a.key(_cfg), 1);
+            shared.try_emplace(a.key(_cfg), 1);
           for (std::size_t i = 1; i < terminals.size() && !shared.empty(); ++i)
             for (const auto& a : on(state, terminals[i])) {
               const auto hit = shared.find(a.key(_cfg));
@@ -3139,7 +3140,7 @@ class Emitter {
   PrefixPredictions _prefixes;
   // The code that leaves out the arms whose tests fail, and the cells it
   // guards, ascending: cells guarded alike share it.
-  std::map<std::string, std::vector<std::uint32_t>> _guards;
+  std::map<std::string, std::vector<std::uint32_t>, std::less<>> _guards;
   // Per production asked, its tests as function `holds` writes them: empty
   // for none.
   std::map<std::uint32_t, std::string> _holds;
@@ -3151,7 +3152,7 @@ class Emitter {
   // and the reductions in the order they were first reached, with and
   // without a token in hand.
   std::vector<std::string> _steps;
-  std::map<std::string, std::uint16_t> _stepOf;
+  std::map<std::string, std::uint16_t, std::less<>> _stepOf;
   std::vector<std::pair<std::uint32_t, bool>> _reduces;
   // Per production, its reduction number and steps. Per number, its production
   // and table entry.
@@ -3210,7 +3211,7 @@ class Emitter {
   std::vector<bool> _givesBack;
   // The functions that read a token by the automaton's first steps: each
   // body once, numbered in the order met.
-  std::map<std::string, std::size_t> _openings;
+  std::map<std::string, std::size_t, std::less<>> _openings;
   std::vector<const std::string*> _openingBodies;
   // The automaton states the openings write as code.
   std::size_t _automatonStates = 0;

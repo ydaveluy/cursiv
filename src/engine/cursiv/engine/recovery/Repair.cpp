@@ -1319,7 +1319,7 @@ Unclosed Repair::unclosed_at(ModeLexer mode, TextOffset at) {
         if (spent()) return {};
       }
     }
-    hit = _unclosed.emplace(key, found).first;
+    hit = _unclosed.try_emplace(key, found).first;
   }
   Unclosed found = hit->second;
   if (found.body != 0) found.terminal = mode.leads_to(found.body);
@@ -1362,7 +1362,7 @@ Token Repair::mode_token(std::uint16_t mode, TextOffset at,
     return x.walk(m.src + at, mode, start, m.src + at);
   });
   if (!read) return token(at, m.src + at, t.terminalCount);
-  _modeTokens.emplace(key, *read);
+  _modeTokens.try_emplace(key, *read);
   return *read;
 }
 
@@ -1473,7 +1473,7 @@ Repair::Dropped Repair::deleted(ModeLexer mode, Indented at, Token tok,
   const Dropped result{
       token(begin, m.src + end, terminal),
       run > begin && !m.line_between(m.src + begin, m.src + run, at)};
-  if (!spent()) _unread.emplace(key, result);
+  if (!spent()) _unread.try_emplace(key, result);
   return result;
 }
 
