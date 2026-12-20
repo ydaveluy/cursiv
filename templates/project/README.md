@@ -72,7 +72,7 @@ Native GCC/Clang presets run the native server. WASI presets run a WebAssembly
 server through Node; `cmake -P tools/fetch-wasi-sdk.cmake` installs the SDK they
 need. See
 [Editor integration](https://ydaveluy.github.io/cursiv/learn/editor-integration/)
-for customization and packaging.
+for customization, packaging and VS Code for the Web.
 
 ## Measure performance
 

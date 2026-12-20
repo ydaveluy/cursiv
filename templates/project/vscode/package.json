@@ -16,6 +16,7 @@
     "onLanguage:@CURSIV_NEW_ID@"
   ],
   "main": "./out/extension.js",
+  "browser": "./out/extension.web.js",
   "contributes": {
     "languages": [
       {
@@ -49,7 +50,8 @@
     "mcpServerDefinitionProviders": [
       {
         "id": "cursiv.@CURSIV_NEW_ID@.mcp",
-        "label": "cursiv @CURSIV_NEW_CLASS@"
+        "label": "cursiv @CURSIV_NEW_CLASS@",
+        "when": "!isWeb || remoteName"
       }
     ]
   },
@@ -69,6 +71,7 @@
     "syntaxes"
   ],
   "dependencies": {
+    "@vscode/wasm-wasi": "^1.0.2",
     "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {

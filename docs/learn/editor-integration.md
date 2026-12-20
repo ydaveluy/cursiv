@@ -110,6 +110,37 @@ packaged. Check the contents with `npx vsce ls --no-dependencies`.
 For a WebAssembly-only extension, set `engines.vscode` to `^1.101.0` in
 `vscode/package.json`. The scaffold's `^1.91.0` allows native servers.
 
+## Run in VS Code for the Web
+
+The same `.vsix` runs in VS Code for the Web, such as vscode.dev and
+github.dev. There, `src/extension.web.ts` runs `server/<id>_lsp.wasm` on VS
+Code's WASI host, the `ms-vscode.wasm-wasi-core` extension. The server reads
+the workspace folders through it, including a GitHub repository opened in the
+browser. On the desktop, the client still runs the server as described above.
+
+The extension offers to install `ms-vscode.wasm-wasi-core` the first time,
+then reloads the window.
+
+To try it locally, build the WASI server into `vscode/server/`, then serve VS
+Code for the Web with the extension and open <http://localhost:3000>:
+
+```bash
+cd vscode
+npm run compile
+npx @vscode/test-web --coi --browser none --extensionDevelopmentPath=. \
+    --extensionId ms-vscode.wasm-wasi-core ../example
+```
+
+`--coi` isolates the page, which the server's threads need. To try it on
+vscode.dev before publishing, see [Test your web extension in
+vscode.dev](https://code.visualstudio.com/api/extension-guides/web-extensions#test-your-web-extension-in-vscode.dev).
+
+In VS Code for the Web:
+
+- the server runs only in a trusted workspace;
+- adding a folder to the workspace needs a window reload;
+- there is no MCP integration.
+
 ## MCP integration
 
 The client also connects Model Context Protocol (MCP) clients to the

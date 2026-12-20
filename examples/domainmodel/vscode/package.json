@@ -13,9 +13,10 @@
     "Programming Languages"
   ],
   "activationEvents": [
-    "onLanguage:domainmodel"
+    "onLanguage:domain-model"
   ],
   "main": "./out/extension.js",
+  "browser": "./out/extension.web.js",
   "contributes": {
     "languages": [
       {
@@ -55,7 +56,8 @@
     "mcpServerDefinitionProviders": [
       {
         "id": "cursiv.domainmodel.mcp",
-        "label": "cursiv Domainmodel"
+        "label": "cursiv Domainmodel",
+        "when": "!isWeb || remoteName"
       }
     ]
   },
@@ -75,14 +77,15 @@
     "syntaxes"
   ],
   "dependencies": {
+    "@vscode/wasm-wasi": "^1.0.2",
     "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
     "@types/vscode": "~1.91.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
-    "typescript": "^7.0.2",
-    "@vscode/vsce": "^4.1.1"
+    "typescript": "^7.0.2"
   },
   "vsce": {
     "dependencies": false
