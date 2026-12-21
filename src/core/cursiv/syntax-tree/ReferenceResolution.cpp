@@ -54,7 +54,7 @@ struct Frame {
   // The reference's state byte, unique per reference; null for a root.
   const RefState* ref = nullptr;
   // The phase's token: a root's own, inherited by every resolution under it.
-  const CancellationToken* cancelToken = &kNoCancel;
+  const CancellationToken& cancelToken;
   Frame* prev = nullptr;
   // A driving resolution's: what its nest put off.
   const PutOffs* putOffs = nullptr;
@@ -86,7 +86,7 @@ Waits& waits() {
 
 // The root every thread's frames start from: outside a phase, nothing cancels
 // a resolution.
-Frame no_phase;
+Frame no_phase{.cancelToken = kNoCancel};
 
 thread_local Frame* newest = &no_phase;
 
@@ -157,7 +157,7 @@ CURSIV_COLD CURSIV_NOINLINE RefState wait_for_reference(RefState& state) {
   }
 
   auto& shared = waits();
-  Wait request{state, chain, *chain->cancelToken, {}};
+  Wait request{state, chain, chain->cancelToken, {}};
   // Construct before locking: an already cancelled token invokes this inline.
   // Destruction joins any callback after the unique_lock below has unlocked,
   // and before the condition variable is destroyed.
@@ -221,7 +221,7 @@ CURSIV_ALWAYS_INLINE inline RefState settle(const RefAccess& ref,
                                             Compute compute) {
   auto& state = ref.state;
   try {
-    throwIfCancelled(*frame.cancelToken);
+    throwIfCancelled(frame.cancelToken);
     RefState result = compute();
     if (frame.cycle.load(std::memory_order_relaxed) && hasError(result))
       result = RefState::ErrorCycle;
@@ -298,7 +298,7 @@ namespace cursiv {
 void DefaultDocumentReferences::force(std::span<const detail::RefHandle> which,
                                       const CancellationToken& cancelToken) {
   if (which.empty()) return;
-  detail::Frame root{.cancelToken = &cancelToken};
+  detail::Frame root{.cancelToken = cancelToken};
   const detail::Filed filed(root);
   for (const detail::RefHandle& h : which) {
     if (h.owner == nullptr) continue;

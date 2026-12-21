@@ -108,7 +108,7 @@ class DocumentCache : private DocumentPhaseListener,
   void clear(DocumentId document) { clear(document, true); }
 
   void clear() {
-    _documents.forEach([](Values* values) { values->clear(); });
+    _documents.forEach([](const auto&, Values* values) { values->clear(); });
   }
 
  private:

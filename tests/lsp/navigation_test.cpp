@@ -164,7 +164,8 @@ void a_hierarchy_item_keeps_the_selected_overload() {
         *targets[index], cursiv::kNoCancel);
     CHECK(name);
     if (!name) continue;
-    const auto position = documents[0]->textDocument().positionAt(name.begin());
+    const auto position = documents[0]->textDocument().positionAt(
+        name.begin(), cursiv::kNoCancel);
     const auto* selected = cursiv::hierarchyNodeOfItem(
         *world.shared.documents, *world.language->references,
         lsp::Uri::parse(documents[0]->uri),

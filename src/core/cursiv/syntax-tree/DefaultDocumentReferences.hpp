@@ -39,13 +39,15 @@ struct DefaultDocumentReferences : DocumentReferences {
                const CancellationToken& cancelToken) override;
 
   void visitResolved(std::span<const detail::RefHandle> which,
+                     const CancellationToken& token,
                      ResolvedReferenceVisitor visitor) const override;
 
   [[nodiscard]] bool anyUnresolved() const noexcept override;
 
-  void visitUnresolved(UnresolvedReferenceVisitor visitor) const override;
+  void visitUnresolved(const CancellationToken& token,
+                       UnresolvedReferenceVisitor visitor) const override;
 
-  void visitIn(TextOffset begin, TextOffset end,
+  void visitIn(TextOffset begin, TextOffset end, const CancellationToken& token,
                ResolvedReferenceVisitor resolved,
                UnresolvedReferenceVisitor unresolved) const override;
 
@@ -54,6 +56,7 @@ struct DefaultDocumentReferences : DocumentReferences {
  private:
   // One reference's share of `visitResolved` and `visitUnresolved`.
   void forEachResolved(const detail::RefHandle& h,
+                       const CancellationToken& token,
                        const ResolvedReferenceVisitor& visitor) const;
   CURSIV_ALWAYS_INLINE inline void forEachUnresolved(
       const detail::RefHandle& h,
@@ -66,14 +69,16 @@ struct DefaultDocumentReferences : DocumentReferences {
     std::uint32_t rank;
   };
   [[nodiscard]] std::span<const NameAt> namesIn(
-      TextOffset begin, TextOffset end, std::vector<NameAt>& sorted) const;
-  void indexNames() const;
+      TextOffset begin, TextOffset end, const CancellationToken& token,
+      std::vector<NameAt>& sorted) const;
+  void indexNames(const CancellationToken& token) const;
 
   const detail::AstMetaData& _f;
   const Cst& _cst;
   mutable std::vector<NameAt> _names;
   // A tree can bind one translation, changing the offsets of its names.
-  mutable std::once_flag _indexing[2];
+  mutable std::timed_mutex _indexMutex;
+  mutable std::atomic<bool> _indexed[2]{};
   // One bit per contiguous block of ranks, cleared together on unlink.
   mutable std::atomic<std::uint64_t> _failedBlocks{0};
   [[nodiscard]] std::size_t blockSize() const noexcept {

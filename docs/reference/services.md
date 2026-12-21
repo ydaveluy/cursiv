@@ -81,6 +81,12 @@ framework, the module generated from your grammar, or nothing.
 | `taskScheduler` | Share workers across builds, rename, highlights, document symbols and semantic tokens. Set `CURSIV_WORKERS=0` to run inline | Framework |
 | `observabilitySink` | Report problems that are not document diagnostics, such as an unreadable file or a check that threw | Standard error |
 
+For a span, `taskScheduler->parallelFor(token, items, minRun, task)` calls
+`task(run, index)`. Allocate one result per run with
+`TaskScheduler::runCount(items.size(), minRun)`. Indices start at zero and
+follow input order even when runs finish out of order. The last run takes
+the remainder. Only pool workers may pick up work from another caller.
+
 ### Language core services
 
 | Service | Purpose | Default |
@@ -179,6 +185,13 @@ The resolve method gets the same document and the item's own `data`. If the
 document changed in between, the item comes back unresolved. A client that
 cannot resolve the item gets it filled in with the first answer.
 
+## Convert positions in a request
+
+Pass the request token to `lineCount`, `offsetAt`, `positionAt`, `rangeAt`,
+`getText(range, token)` and the `TextDocument::Cursor` constructor. The first
+conversion builds the line index. A cancelled reader can leave while another
+request builds it. Cancelling the builder lets the next reader retry.
+
 ## Customize references
 
 Find references, document highlight, rename and the MCP tools ask the
@@ -191,14 +204,32 @@ override:
 |---|---|
 | `findDeclarations` | What a position in a document names |
 | `findReferences` | Where the targets are named |
-| `getSelfNodes` | The group a declaration stands for: by default, all the targets of a `multi_reference<T>` that names it |
-| `getSelfReferences` | Where the declarations of that group are written |
+| `getSelfNodes` | The members represented by a declaration, given its first incoming multi-reference if any |
+| `getSelfReferences` | The declaration sites for the supplied group of members |
 
 With `includeDeclaration`, the default `findReferences` asks once per group.
-`getSelfNodes` and `getSelfReferences` must agree for all its members.
+`getSelfNodes` must return the same group for each of its members.
+The service passes those members directly to `getSelfReferences`.
 Several members can contribute the same site. `findReferences` keeps the
 first row for each site and returns the rows in document order. Overrides
 must do the same.
+
+A reference description provider returns `ReferenceDescriptions` for one
+source document. Add vectors of `ReferenceSite` to `byTarget[targetDocumentId]`
+in traversal order. A provider can supply a single vector for each file.
+The index keeps ordered batches in place and returns matches in source document
+and offset order. The visitor receives both IDs and can use `row.isLocal()`.
+
+Pass `{targetDocument, targetSymbol, sourceDocument}` as the query to
+`IndexManager::visitReferences`. Omit the source to search all documents.
+A declaration group can be defined by a multi-reference in another document,
+so declaration lookups need the full search even for document highlights.
+
+Pass the request token before the visitor in `IndexManager::visitReferences`
+and in `DocumentReferences::visitResolved`, `visitUnresolved` and `visitIn`.
+Both `visitReferences` and `visitIn` can build an index on first use.
+Cancelling that build allows a later call to retry. Copy any row you need
+after the visit.
 
 ## Customize rename
 

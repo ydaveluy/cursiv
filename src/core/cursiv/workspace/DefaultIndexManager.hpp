@@ -61,7 +61,7 @@ class DefaultIndexManager : public IndexManager,
       const override;
 
   [[nodiscard]] bool visitReferences(
-      DocumentId targetDocument, NodeId targetSymbol,
+      const ReferenceQuery& query, const CancellationToken& token,
       cursiv::FunctionRef<bool(const ReferenceDescription&)> visitor)
       const override;
 
@@ -115,34 +115,21 @@ class DefaultIndexManager : public IndexManager,
     void fill(std::size_t at) const;
   };
 
-  struct Referenced {
-    std::vector<DocumentId> targets;
-    ReferenceDescriptions descriptions;
-  };
-  using Source = std::shared_ptr<const Referenced>;
-
-  // A visit pins the sources before grouping their references outside the lock.
+  // One source and target file per group. Readers keep the group alive
+  // while a concurrent update replaces it.
   struct Incoming {
-    std::vector<Source> sources;
-    mutable std::once_flag grouped;
-    using Symbols =
-        std::unordered_map<NodeId, std::vector<ReferenceDescription>>;
-    mutable Symbols symbols;
+    DocumentId source;
+    mutable ReferenceBatches batches;
+    mutable std::timed_mutex mutex;
+    mutable std::atomic<bool> ordered = false;
 
-    [[nodiscard]] std::span<const ReferenceDescription> references(
-        DocumentId document, NodeId symbol) const;
+    void order(const CancellationToken& token) const;
+    [[nodiscard]] bool visit(
+        const ReferenceQuery& query, const CancellationToken& token,
+        FunctionRef<bool(const ReferenceDescription&)> visitor) const;
   };
-  using IncomingView = std::vector<std::shared_ptr<const Incoming>>;
-
-  // A write invalidates only its block of sources in each target document.
-  struct SourceBlock {
-    std::map<DocumentId, Source> sources;
-    mutable std::shared_ptr<const Incoming> view;
-  };
-  static constexpr std::uint32_t blockOf(DocumentId id) noexcept {
-    constexpr std::uint32_t kBlockSize = 64;
-    return static_cast<std::uint32_t>(id) / kBlockSize;
-  }
+  using Group = std::shared_ptr<const Incoming>;
+  using IncomingView = std::vector<Group>;
 
   // The write side, guarding the tables only: two workers of a phase insert at
   // once. Exports and references are computed before it is taken.
@@ -151,9 +138,8 @@ class DefaultIndexManager : public IndexManager,
   // The two halves are separate because two phases fill them, and a change may
   // invalidate one without the other.
   std::unordered_map<DocumentId, std::shared_ptr<Exported>> _exported;
-  std::unordered_map<DocumentId, Source> _references;
-  std::unordered_map<DocumentId, std::map<std::uint32_t, SourceBlock>>
-      _incoming;
+  std::unordered_map<DocumentId, std::vector<DocumentId>> _references;
+  std::unordered_map<DocumentId, std::map<DocumentId, Group>> _incoming;
 
   // The sorted hashes each document looked up, and the exported hashes changed
   // since they were last matched against them.
@@ -182,7 +168,6 @@ class DefaultIndexManager : public IndexManager,
   // These take `_mutex` themselves.
   [[nodiscard]] Shards::Read namesView(std::size_t at) const;
   void fillShard(std::size_t at, const Names& names) const;
-  [[nodiscard]] IncomingView incomingView(DocumentId target) const;
 };
 
 }  // namespace cursiv

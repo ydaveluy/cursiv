@@ -49,7 +49,7 @@ void append_targets(const MarkedDocument& file, std::string_view label,
   for (const auto& m : file.markers)
     if (!m.caret && m.label == label)
       targets.push_back({uri, toLsp(file.document->textDocument().rangeAt(
-                                  m.range.begin, m.range.end))});
+                                  m.range.begin, m.range.end, kNoCancel))});
 }
 
 const LspServices& editor(const Document& doc) {
@@ -64,7 +64,7 @@ TextRange MarkedDocument::range(std::string_view label) const {
 }
 lsp::Range MarkedDocument::lspRange(std::string_view label) const {
   const auto [begin, end] = range(label);
-  return toLsp(document->textDocument().rangeAt(begin, end));
+  return toLsp(document->textDocument().rangeAt(begin, end, kNoCancel));
 }
 
 lsp::CompletionList MarkedDocument::completion(
@@ -275,8 +275,8 @@ void TestWorkspace::rename(std::string_view uri, std::string_view label,
   const auto& source = at(uri);
   const auto& provider = editor(*source.document).renameProvider;
   if (!provider) throw ExpectationError("missing rename provider");
-  const auto pos =
-      source.document->textDocument().positionAt(source.range(label).begin);
+  const auto pos = source.document->textDocument().positionAt(
+      source.range(label).begin, cancel);
   auto edit = provider->rename(*source.document, toLsp(pos), newName, cancel);
   if (!edit)
     throw ExpectationError("rename refused in " + source.document->uri);
@@ -313,10 +313,10 @@ void TestWorkspace::rename(std::string_view uri, std::string_view label,
       if (!plain)
         throw ExpectationError("expected a plain text edit in rename");
       const auto range = fromLsp(plain->range);
-      const auto begin = before.offsetAt(range.start),
-                 end = before.offsetAt(range.end);
-      if (begin > end || before.positionAt(begin) != range.start ||
-          before.positionAt(end) != range.end)
+      const auto begin = before.offsetAt(range.start, cancel),
+                 end = before.offsetAt(range.end, cancel);
+      if (begin > end || before.positionAt(begin, cancel) != range.start ||
+          before.positionAt(end, cancel) != range.end)
         throw ExpectationError("invalid rename range in " + file.document->uri);
       converted.push_back({range, plain->newText});
       spans.push_back(

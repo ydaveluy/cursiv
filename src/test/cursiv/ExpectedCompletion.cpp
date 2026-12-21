@@ -40,7 +40,8 @@ Disposable expectCompletion(const LspServices& services,
       caret != nullptr && services.completionProvider != nullptr) {
     lsp::CompletionParams params;
     params.textDocument.uri = lsp::Uri::parse(document->uri);
-    params.position = toLsp(document->textDocument().positionAt(*caret));
+    params.position =
+        toLsp(document->textDocument().positionAt(*caret, kNoCancel));
     completions = services.completionProvider->getCompletion(*document, params,
                                                              kNoCancel);
   }

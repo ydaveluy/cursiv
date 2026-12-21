@@ -118,7 +118,7 @@ std::shared_ptr<Document> DefaultDocuments::deleteDocument(DocumentId id) {
   const bool unreferenced = _shared.indexManager->visitElements(
       nullptr, self, [&](const AstNodeDescription& symbol) {
         return _shared.indexManager->visitReferences(
-            id, symbol.symbolId,
+            {id, symbol.symbolId}, kNoCancel,
             [](const ReferenceDescription&) { return false; });
       });
   assert(unreferenced &&

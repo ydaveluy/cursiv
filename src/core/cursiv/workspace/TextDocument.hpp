@@ -76,28 +76,33 @@ class TextDocument {
   }
   [[nodiscard]] std::int64_t version() const noexcept { return _version; }
   [[nodiscard]] std::string_view getText() const noexcept { return _text; }
-  [[nodiscard]] std::string_view getText(const Range& range) const;
+  [[nodiscard]] std::string_view getText(const Range& range,
+                                         const CancellationToken& token) const;
 
-  [[nodiscard]] std::uint32_t lineCount() const;
+  [[nodiscard]] std::uint32_t lineCount(const CancellationToken& token) const;
 
   // Clamped at both ends: an offset past the text answers the last position,
   // and one that would fall between the `\r` and the `\n` of a pair answers
   // the end of the line before it -- there is no position inside a terminator.
-  [[nodiscard]] Position positionAt(TextOffset offset) const;
+  [[nodiscard]] Position positionAt(TextOffset offset,
+                                    const CancellationToken& token) const;
 
   // The inverse over everything `positionAt` can produce: a line past the end
   // answers the end of the text, a column past its line the end of that line.
-  [[nodiscard]] TextOffset offsetAt(const Position& position) const;
+  [[nodiscard]] TextOffset offsetAt(const Position& position,
+                                    const CancellationToken& token) const;
 
   // The pair every diagnostic is published as, with `end` before `begin` read
   // as an empty range at `begin`.
-  [[nodiscard]] Range rangeAt(TextOffset begin, TextOffset end) const;
+  [[nodiscard]] Range rangeAt(TextOffset begin, TextOffset end,
+                              const CancellationToken& token) const;
 
   // `positionAt` over ascending offsets in one pass, for semantic tokens. It
   // starts at the first offset, so a range never walks its document's prefix.
   class Cursor {
    public:
-    explicit Cursor(const TextDocument& document, TextOffset first = 0);
+    Cursor(const TextDocument& document, TextOffset first,
+           const CancellationToken& token);
     [[nodiscard]] Position positionAt(TextOffset offset);
     [[nodiscard]] bool crossesLine(TextOffset offset) const noexcept;
     [[nodiscard]] Position lineEnd();
@@ -151,16 +156,17 @@ class TextDocument {
                                        std::uint32_t units,
                                        TextOffset to) const;
 
-  // Built on the first question, then patched by ranged changes. Read actions
-  // run on many threads, hence the mutex.
-  void ensureLineIndex() const;
+  // Publish only a complete index. A cancelled build leaves it available for
+  // retry.
+  void ensureLineIndex(const CancellationToken& token) const;
   // Scan from a line start to the next unchanged line or, when last, EOF.
   // Append subsequent starts and record non-ASCII and malformed lines from bit
   // 0.
   void scanLines(TextOffset from, TextOffset to, bool last,
                  std::vector<TextOffset>& starts,
                  std::vector<std::uint64_t>& nonAscii,
-                 std::vector<std::uint64_t>& malformed) const;
+                 std::vector<std::uint64_t>& malformed,
+                 const CancellationToken& token) const;
 
   // The offset the line's content ends at, its terminator excluded -- both
   // bytes of it when the line ends `\r\n`.
@@ -184,7 +190,7 @@ class TextDocument {
   mutable std::vector<std::uint64_t> _malformedLines;
   // By line, under the index's lock, and dropped with any change.
   mutable std::unordered_map<std::uint32_t, std::vector<Mark>> _marks;
-  mutable std::mutex _lineIndexMutex;
+  mutable std::timed_mutex _lineIndexMutex;
   mutable std::atomic<bool> _lineIndexReady = false;
 };
 

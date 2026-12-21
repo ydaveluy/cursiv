@@ -30,7 +30,8 @@ class DefaultDocumentSymbolProvider : public DocumentSymbolProvider {
   // a declared name that matched nothing; the name node's text stands in.
   [[nodiscard]] virtual lsp::DocumentSymbol createSymbol(
       const Document& document, const AstNode& node, TextRange span,
-      CstNodeView nameNode, std::string_view computedName) const;
+      CstNodeView nameNode, std::string_view computedName,
+      const CancellationToken& token) const;
 
   const LspServices& services;
 };

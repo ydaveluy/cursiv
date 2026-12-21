@@ -11,6 +11,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -72,6 +73,29 @@
 #include "workspace/core/references/WorkspaceScopeProvider.hpp"
 #include "workspace/generated/Workspace/Module.hpp"
 #include "workspace/generated/Workspace/Table.hpp"
+
+namespace {
+
+struct CountingReferences final : cursiv::DefaultReferences {
+  using DefaultReferences::DefaultReferences;
+  mutable int nodes = 0;
+  mutable int sites = 0;
+  std::vector<const cursiv::AstNode*> getSelfNodes(
+      const cursiv::AstNode& node,
+      const std::optional<cursiv::ReferenceDescription>& group,
+      const cursiv::CancellationToken& token) const override {
+    ++nodes;
+    return DefaultReferences::getSelfNodes(node, group, token);
+  }
+  std::vector<cursiv::ReferenceDescription> getSelfReferences(
+      std::span<const cursiv::AstNode* const> members,
+      const cursiv::CancellationToken& token) const override {
+    ++sites;
+    return DefaultReferences::getSelfReferences(members, token);
+  }
+};
+
+}  // namespace
 
 // What a name points at. Reading a reference resolves it, through the linker.
 namespace linker {
@@ -351,28 +375,11 @@ struct ChasingProvider final : cursiv::DefaultScopeProvider {
 // the queries follow: the declaration answers with its group, and a reference
 // search lists the declaration sites it gives.
 void the_self_hooks_take_effect() {
-  struct Hooked final : cursiv::DefaultReferences {
-    using DefaultReferences::DefaultReferences;
-    mutable int nodes = 0;
-    mutable int sites = 0;
-    std::vector<const cursiv::AstNode*> getSelfNodes(
-        const cursiv::AstNode& node,
-        const cursiv::CancellationToken& token) const override {
-      ++nodes;
-      return DefaultReferences::getSelfNodes(node, token);
-    }
-    std::vector<cursiv::ReferenceDescription> getSelfReferences(
-        const cursiv::AstNode& node,
-        const cursiv::CancellationToken& token) const override {
-      ++sites;
-      return DefaultReferences::getSelfReferences(node, token);
-    }
-  };
   World world;
   const auto document =
       world.scoped("datatype String\nentity P { age : String }\n");
   world.ws->linker->link(*document, cursiv::kNoCancel);
-  const Hooked references(*world.ws);
+  const CountingReferences references(*world.ws);
   const auto text = document->textDocument().getText();
   const auto at = static_cast<cursiv::TextOffset>(text.find("String"));
   const cursiv::Declaration found =
@@ -381,7 +388,7 @@ void the_self_hooks_take_effect() {
   if (found.targets.empty()) return;
   (void)references.findReferences(found.targets, {.includeDeclaration = true},
                                   cursiv::kNoCancel);
-  CHECK(references.sites == 1);
+  CHECK(references.nodes == 2 && references.sites == 1);
 }
 
 // A provider reading through its own resolution says cycle, not "not found",
@@ -572,11 +579,13 @@ void a_throwing_provider_fails_only_its_reference() {
   CHECK(sound.type.get() != nullptr);
   // Said as a failure of the lookup, not as a name nobody declares.
   std::vector<std::string> messages;
-  refs.visitUnresolved([&](cursiv::LinkingErrorKind why, cursiv::TextOffset,
-                           cursiv::TextOffset,
-                           const cursiv::ReferenceInfo& site) {
-    messages.push_back(world.ws->linker->createLinkingError(site, why).message);
-  });
+  refs.visitUnresolved(
+      cursiv::kNoCancel,
+      [&](cursiv::LinkingErrorKind why, cursiv::TextOffset, cursiv::TextOffset,
+          const cursiv::ReferenceInfo& site) {
+        messages.push_back(
+            world.ws->linker->createLinkingError(site, why).message);
+      });
   CHECK(messages ==
         std::vector<std::string>{
             "An error occurred while resolving reference to 'Boom': provider "
@@ -784,11 +793,12 @@ void sparse_failures_keep_rank_order_across_relinks() {
   auto& refs = *document->parseResult.references;
   const auto failures = [&] {
     std::vector<std::string> names;
-    refs.visitUnresolved([&](cursiv::LinkingErrorKind, cursiv::TextOffset,
-                             cursiv::TextOffset,
-                             const cursiv::ReferenceInfo& site) {
-      names.emplace_back(site.referenceText);
-    });
+    refs.visitUnresolved(
+        cursiv::kNoCancel,
+        [&](cursiv::LinkingErrorKind, cursiv::TextOffset, cursiv::TextOffset,
+            const cursiv::ReferenceInfo& site) {
+          names.emplace_back(site.referenceText);
+        });
     return names;
   };
   world.ws->linker->link(*document, cursiv::kNoCancel);
@@ -801,13 +811,15 @@ void sparse_failures_keep_rank_order_across_relinks() {
   CHECK(failures() == missing);
 
   // One row per resolved name, in rank order, and a site listed twice across
-  // the seam of two runs is still one row. Only workers split the list.
+  // the seam of two runs is still one row. Runs have the same boundaries with
+  // or without workers.
   world.shared.taskScheduler = std::make_unique<cursiv::TaskScheduler>(1);
   const auto& provider = *world.ws->referenceDescriptionProvider;
   const auto rows = provider.createDescriptions(*document, cursiv::kNoCancel);
   CHECK(rows.size() == refs.handles.size() - missing.size());
-  CHECK(std::ranges::is_sorted(rows, {},
-                               &cursiv::ReferenceDescription::sourceBegin));
+  CHECK(
+      std::ranges::is_sorted(rows.byTarget.at(document->id) | std::views::join,
+                             {}, &cursiv::ReferenceSite::sourceBegin));
   refs.handles[cursiv::detail::kReferenceRun] =
       refs.handles[cursiv::detail::kReferenceRun - 1];
   CHECK(provider.createDescriptions(*document, cursiv::kNoCancel).size() ==
@@ -898,7 +910,7 @@ void a_failed_narrowing_draws_no_edge() {
 
   bool seen = false;
   const auto& refs = *document->parseResult.references;
-  refs.visitResolved(refs.handles,
+  refs.visitResolved(refs.handles, cursiv::kNoCancel,
                      [&](cursiv::TextOffset, cursiv::TextOffset,
                          const cursiv::AstNode&, bool) { seen = true; });
   CHECK(!seen);
@@ -1307,9 +1319,10 @@ struct WiderSiteReferences final : cursiv::DocumentReferences {
     inner->forceAt(offset, token);
   }
   void visitResolved(std::span<const cursiv::detail::RefHandle> which,
+                     const cursiv::CancellationToken& token,
                      cursiv::ResolvedReferenceVisitor visitor) const override {
     std::optional<cursiv::TextOffset> first;
-    inner->visitResolved(which,
+    inner->visitResolved(which, token,
                          [&](cursiv::TextOffset begin, cursiv::TextOffset end,
                              const cursiv::AstNode& target, bool multi) {
                            if (multi && !first) first = begin;
@@ -1324,15 +1337,17 @@ struct WiderSiteReferences final : cursiv::DocumentReferences {
     return inner->anyUnresolved();
   }
   void visitUnresolved(
+      const cursiv::CancellationToken& token,
       cursiv::UnresolvedReferenceVisitor visitor) const override {
-    inner->visitUnresolved(visitor);
+    inner->visitUnresolved(token, visitor);
   }
   // The wider site too, where the whole visit draws it.
   void visitIn(cursiv::TextOffset from, cursiv::TextOffset to,
+               const cursiv::CancellationToken& token,
                cursiv::ResolvedReferenceVisitor resolved,
                cursiv::UnresolvedReferenceVisitor unresolved) const override {
-    inner->visitIn(from, to, resolved, unresolved);
-    visitResolved(inner->handles,
+    inner->visitIn(from, to, token, resolved, unresolved);
+    visitResolved(inner->handles, token,
                   [&](cursiv::TextOffset begin, cursiv::TextOffset end,
                       const cursiv::AstNode& target, bool multi) {
                     if (&target == other && begin <= to && end >= from)
@@ -1372,12 +1387,14 @@ struct NestedFailureReferences final : cursiv::DocumentReferences {
              const cursiv::CancellationToken&) override {}
   void forceAt(cursiv::TextOffset, const cursiv::CancellationToken&) override {}
   void visitResolved(std::span<const cursiv::detail::RefHandle>,
+                     const cursiv::CancellationToken&,
                      cursiv::ResolvedReferenceVisitor visitor) const override {
     visitor(0, 10, *target, false);
   }
   void reset() noexcept override {}
   [[nodiscard]] bool anyUnresolved() const noexcept override { return true; }
   void visitUnresolved(
+      const cursiv::CancellationToken&,
       cursiv::UnresolvedReferenceVisitor visitor) const override {
     static constexpr cursiv::PropertyMetaData property{"inner"};
     cursiv::ReferenceInfo site;
@@ -1385,10 +1402,11 @@ struct NestedFailureReferences final : cursiv::DocumentReferences {
     visitor(cursiv::LinkingErrorKind::NotFound, 3, 6, site);
   }
   void visitIn(cursiv::TextOffset, cursiv::TextOffset,
+               const cursiv::CancellationToken& token,
                cursiv::ResolvedReferenceVisitor resolved,
                cursiv::UnresolvedReferenceVisitor unresolved) const override {
-    visitResolved(handles, resolved);
-    visitUnresolved(unresolved);
+    visitResolved(handles, token, resolved);
+    visitUnresolved(token, unresolved);
   }
 };
 
@@ -1480,12 +1498,25 @@ void navigation_resolves_a_reference_at_computed_scopes() {
       cursiv::kNoCancel);
 }
 
+void cancelled_visits_stop_even_without_a_target() {
+  const World world;
+  const auto& refs = *world.built("SELECT x FROM t")->parseResult.references;
+  CHECK(refs.anyUnresolved());
+  cursiv::CancellationTokenSource stop;
+  stop.request_stop();
+  const auto ignore = [](const auto&...) {};
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { refs.visitResolved(refs.handles, stop.get_token(), ignore); }));
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { refs.visitUnresolved(stop.get_token(), ignore); }));
+}
+
 void unlinking_during_a_visit_drops_the_remaining_targets() {
   const World world;
   cursiv::Document* const document = world.built("SELECT t FROM t, t");
   auto& refs = *document->parseResult.references;
   unsigned visited = 0;
-  refs.visitResolved(refs.handles,
+  refs.visitResolved(refs.handles, cursiv::kNoCancel,
                      [&](auto, auto, const cursiv::AstNode&, bool) {
                        ++visited;
                        world.mref->linker->unlink(*document);
@@ -1515,8 +1546,8 @@ void a_declaration_stands_for_its_group() {
   CHECK(rows.size() == 3);
   if (rows.size() != 3) return;
   CHECK(rows[0].sourceBegin == 7 && rows[0].multiReference);
-  CHECK(rows[1].sourceBegin == 14 && rows[1].local);
-  CHECK(rows[2].sourceBegin == 17 && rows[2].local);
+  CHECK(rows[1].sourceBegin == 14 && rows[1].isLocal());
+  CHECK(rows[2].sourceBegin == 17 && rows[2].isLocal());
 
   // ...and the editor is answered those same three sites, from that caret.
   (void)ct::expectFindReferences(*world.mref,
@@ -1592,9 +1623,10 @@ void a_wide_group_draws_each_declaration_once() {
       world.mref->references->findDeclarations(*document, 7, cursiv::kNoCancel);
   CHECK(found.targets.size() == kMembers);
   if (found.targets.size() != kMembers) return;
-  const std::vector<cursiv::ReferenceDescription> rows =
-      world.mref->references->findReferences(
-          found.targets, {.includeDeclaration = true}, cursiv::kNoCancel);
+  const CountingReferences references(*world.mref);
+  const auto rows = references.findReferences(
+      found.targets, {.includeDeclaration = true}, cursiv::kNoCancel);
+  CHECK(references.nodes == 1 && references.sites == 1);
   CHECK(rows.size() == kMembers + 1);
   if (rows.size() != kMembers + 1) return;
   CHECK(rows[0].sourceBegin == 7 && rows[0].multiReference);
@@ -1672,6 +1704,7 @@ void many_targets_answer_as_each_target_alone() {
     using DefaultReferences::DefaultReferences;
     std::vector<const cursiv::AstNode*> getSelfNodes(
         const cursiv::AstNode& node,
+        const std::optional<cursiv::ReferenceDescription>&,
         const cursiv::CancellationToken&) const override {
       return {&node};
     }
@@ -1696,6 +1729,17 @@ void many_targets_answer_as_each_target_alone() {
   const cursiv::Document& b = *set[1];
 
   const cursiv::DefaultReferences plain(*world.mref);
+  // Only another file names these declarations as members of a group.
+  const auto* model = set[2]->parseResult.valueAs<fmulti::ast::Model>();
+  const cursiv::AstNode* exported = model->query->items.front();
+  const auto declarations = plain.findReferences(
+      {&exported, 1}, {.includeDeclaration = true, .documentId = set[2]->id},
+      cursiv::kNoCancel);
+  CHECK(declarations.size() == 2);
+  CHECK(plain
+            .findReferences({&exported, 1}, {.documentId = set[2]->id},
+                            cursiv::kNoCancel)
+            .empty());
   const Split split(*world.mref);
   using Options = cursiv::FindReferencesOptions;
   const Options asks[] = {{.includeDeclaration = true},
@@ -2001,6 +2045,12 @@ void a_reference_to_one_node_of_a_record_is_not_the_others() {
       only(srm->references->findReferences(inner, {}, cursiv::kNoCancel), *a));
   CHECK(
       only(srm->references->findReferences(outer, {}, cursiv::kNoCancel), *b));
+  CHECK(srm->references
+            ->findReferences(outer, {.documentId = a->id}, cursiv::kNoCancel)
+            .empty());
+  CHECK(only(srm->references->findReferences(outer, {.documentId = b->id},
+                                             cursiv::kNoCancel),
+             *b));
 }
 
 // A window's visit is the whole table's, kept to the names that touch it, in
@@ -2023,7 +2073,7 @@ void a_window_visits_what_touches_it(const cursiv::Document& document) {
                                       cursiv::TextOffset end) {
         return begin <= to && end >= from;
       };
-      table.visitResolved(table.handles,
+      table.visitResolved(table.handles, cursiv::kNoCancel,
                           [&](cursiv::TextOffset begin, cursiv::TextOffset end,
                               const cursiv::AstNode& target, bool) {
                             if (touches(begin, end))
@@ -2031,13 +2081,14 @@ void a_window_visits_what_touches_it(const cursiv::Document& document) {
                           });
       // A failure whose name is gone is drawn at 0..0 and touches no window.
       table.visitUnresolved(
+          cursiv::kNoCancel,
           [&](cursiv::LinkingErrorKind, cursiv::TextOffset begin,
               cursiv::TextOffset end, const cursiv::ReferenceInfo& site) {
             if (end != 0 && touches(begin, end))
               whole.emplace_back(false, begin, end, site.container);
           });
       table.visitIn(
-          from, to,
+          from, to, cursiv::kNoCancel,
           [&](cursiv::TextOffset begin, cursiv::TextOffset end,
               const cursiv::AstNode& target,
               bool) { in.emplace_back(true, begin, end, &target); },
@@ -2075,10 +2126,11 @@ void every_window_visits_what_touches_it() {
     names.emplace_back(begin, end);
   };
   const cursiv::DocumentReferences& table = *twice->parseResult.references;
-  table.visitResolved(table.handles,
+  table.visitResolved(table.handles, cursiv::kNoCancel,
                       [&](cursiv::TextOffset begin, cursiv::TextOffset end,
                           const cursiv::AstNode&, bool) { note(begin, end); });
   table.visitUnresolved(
+      cursiv::kNoCancel,
       [&](cursiv::LinkingErrorKind, cursiv::TextOffset begin,
           cursiv::TextOffset end,
           const cursiv::ReferenceInfo&) { note(begin, end); });
@@ -2115,6 +2167,7 @@ void every_window_visits_what_touches_it() {
 }  // namespace
 
 void run() {
+  cancelled_visits_stop_even_without_a_target();
   unlinking_during_a_visit_drops_the_remaining_targets();
   an_unresolved_reference_names_every_type_it_accepts();
   reading_a_multi_reference_before_scopes_keeps_it_pending();
@@ -2617,7 +2670,7 @@ void global_aliases_keep_local_precedence_and_track_the_indexed_name() {
   auto& imported = local->parseResult.references->importedNames;
   const auto* first = provider.getScopeEntry(context, "T");
   CHECK(first && first->documentId == local->id);
-  CHECK(imported.snapshot().empty());
+  CHECK(imported.snapshot(cursiv::kNoCancel).empty());
   std::vector<std::string_view> names;
   const auto collect = [&](const cursiv::AstNodeDescription& entry) {
     names.push_back(entry.name);
@@ -2625,7 +2678,8 @@ void global_aliases_keep_local_precedence_and_track_the_indexed_name() {
   };
   CHECK(provider.visitScopeEntries(context, "T", collect));
   CHECK((names == std::vector<std::string_view>{"T", "Target"}));
-  CHECK(imported.snapshot() == std::vector{cursiv::foldedHash("Target")});
+  CHECK(imported.snapshot(cursiv::kNoCancel) ==
+        std::vector{cursiv::foldedHash("Target")});
   names.clear();
   CHECK(provider.visitScopeEntries(context, collect));
   CHECK(std::ranges::count(names, "Target") == 1);

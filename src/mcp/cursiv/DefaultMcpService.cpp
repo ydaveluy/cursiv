@@ -90,18 +90,20 @@ McpToolResult at_position(SharedCoreServices& shared, const McpToolPosition& at,
       [&](const Document& document, const CoreServices& language,
           std::string& out) {
         render(document, language,
-               document.textDocument().offsetAt({at.line, at.column}), out);
+               document.textDocument().offsetAt({at.line, at.column}, token),
+               out);
         if (out.empty()) out = empty;
       });
 }
 
 void append_location(std::string& out, const Document& document,
-                     const AstNode* node) {
+                     const AstNode* node, const CancellationToken& token) {
   out += document.uri;
   const NodeId record = node->cstNodeId;
   if (record == kNoNode) return;
   out += ':';
-  appendToolPosition(out, document, document.parseResult.cst()[record].begin);
+  appendToolPosition(out, document, document.parseResult.cst()[record].begin,
+                     token);
 }
 
 // `spelt` counts the sites the answer has spelt, over every document it lists.
@@ -119,7 +121,7 @@ void append_diagnostics(std::string& out, const Document& document,
     out += '[';
     out += kSeverities[static_cast<unsigned>(diagnostic.severity) - 1];
     out += " at ";
-    appendToolPosition(out, document, diagnostic.range.begin);
+    appendToolPosition(out, document, diagnostic.range.begin, token);
     out += "] ";
     out += diagnostic.message;
     if (!diagnostic.source.empty()) {
@@ -697,7 +699,7 @@ void DefaultMcpService::registerSymbolsTool(McpServer& server) const {
                               at != kNoNode && at < cst.size()) {
                             out += ':';
                             appendToolPosition(out, *owningDocument,
-                                               cst[at].begin);
+                                               cst[at].begin, token);
                           }
                         }
                         out += '\n';
@@ -757,7 +759,8 @@ void DefaultMcpService::registerReferencesTool(McpServer& server) const {
                 if (owningDocument == nullptr) continue;
                 out += owningDocument->uri;
                 out += ':';
-                appendToolPosition(out, *owningDocument, reference.sourceBegin);
+                appendToolPosition(out, *owningDocument, reference.sourceBegin,
+                                   token);
                 out += '\n';
               }
             });
@@ -801,7 +804,7 @@ void DefaultMcpService::registerHoverTool(McpServer& server) const {
                 const Document* const owningDocument = target->getDocument();
                 if (owningDocument != nullptr) {
                   out += "  declared at ";
-                  append_location(out, *owningDocument, target);
+                  append_location(out, *owningDocument, target, token);
                 }
                 out += '\n';
                 // The prose is the declaration's language's: a global
@@ -862,9 +865,9 @@ void DefaultMcpService::registerRenameTool(McpServer& server) const {
                                     TextOffset begin, TextOffset end) {
                 out += owningDocument.uri;
                 out += ':';
-                appendToolPosition(out, owningDocument, begin);
+                appendToolPosition(out, owningDocument, begin, token);
                 out += '-';
-                appendToolPosition(out, owningDocument, end);
+                appendToolPosition(out, owningDocument, end, token);
                 out += '\n';
               };
               // A typo that resolved to nothing still renames itself.
@@ -1024,7 +1027,7 @@ void DefaultMcpService::registerDocumentSymbolsTool(McpServer& server) const {
                         named.nameNodes[i].text()),
                     node.type == nullptr ? std::string_view{} : node.type->name,
                     document.textDocument().positionAt(
-                        cst[node.cstNodeId].begin));
+                        cst[node.cstNodeId].begin, token));
                 if (owned[i].empty()) return;
                 if (depth == detail::kMaxOutlineDepth) {
                   detail::append_outline_cut(out, depth, below[i]);

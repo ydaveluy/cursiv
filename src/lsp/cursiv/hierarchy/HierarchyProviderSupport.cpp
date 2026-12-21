@@ -23,9 +23,10 @@ std::vector<const AstNode*> hierarchyNodesAt(
     const References& references, const Document& document,
     lsp::Position position, const CancellationToken& cancelToken) {
   return references
-      .findDeclarations(document,
-                        document.textDocument().offsetAt(fromLsp(position)),
-                        cancelToken)
+      .findDeclarations(
+          document,
+          document.textDocument().offsetAt(fromLsp(position), cancelToken),
+          cancelToken)
       .targets;
 }
 
@@ -39,7 +40,7 @@ const AstNode* hierarchyNodeOfItem(const Documents& store,
   const std::vector<const AstNode*> targets =
       hierarchyNodesAt(references, *document, selection, cancelToken);
   const TextOffset offset =
-      document->textDocument().offsetAt(fromLsp(selection));
+      document->textDocument().offsetAt(fromLsp(selection), cancelToken);
   // A declaration's own name can resolve to its whole overload set.
   const AstNode* selected = nullptr;
   TextOffset selectedWidth = 0;

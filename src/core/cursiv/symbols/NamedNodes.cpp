@@ -39,11 +39,11 @@ detail::NamedNodes detail::collect_named_nodes(const Document& document,
   std::vector opens(records, kNone);
   using Match = std::pair<std::uint32_t, CstNodeView>;
   std::vector<std::vector<Match>> runs(
-      std::max<std::size_t>(1, all.size() / kSymbolRun));
+      TaskScheduler::runCount(all.size(), kSymbolRun));
   services.shared().taskScheduler->parallelFor(
-      token, all, kSymbolRun, [&](OwnedNodes run) {
-        auto at = static_cast<std::uint32_t>(run.data() - all.data());
-        auto& matches = runs[at / kSymbolRun];
+      token, all, kSymbolRun, [&](OwnedNodes run, std::size_t index) {
+        auto at = static_cast<std::uint32_t>(index * kSymbolRun);
+        auto& matches = runs[index];
         for (const AstNode* node : run) {
           throwIfCancelled(token);
           if (const NodeId record = node->cstNodeId; record < records) {

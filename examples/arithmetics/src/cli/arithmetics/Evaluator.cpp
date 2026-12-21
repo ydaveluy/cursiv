@@ -40,7 +40,7 @@ int eval_document(const cursiv::Document& document, std::string_view path,
     if (!evaluation->expression) continue;
     const cursiv::CstNode& span =
         document.parseResult.cst()[evaluation->expression->cstNodeId];
-    const auto line = text.positionAt(span.begin).line + 1;
+    const auto line = text.positionAt(span.begin, cursiv::kNoCancel).line + 1;
     const std::string_view source =
         text.getText().substr(span.begin, span.end - span.begin);
     // A valid module can still divide by a zero that a parameter brings: the

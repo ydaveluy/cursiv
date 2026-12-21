@@ -62,7 +62,8 @@ class FormattingActions final : public FormattingCollector {
 // lines compares offsets and converts no span to a position.
 class RangeLines {
  public:
-  RangeLines(const TextDocument& text, const lsp::Range& range);
+  RangeLines(const TextDocument& text, const lsp::Range& range,
+             const CancellationToken& token);
 
   [[nodiscard]] static std::uint32_t lastLine(const lsp::Range& range) {
     return range.end.character == 0 && range.end.line > range.start.line

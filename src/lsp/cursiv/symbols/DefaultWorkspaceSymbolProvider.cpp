@@ -64,8 +64,8 @@ DefaultWorkspaceSymbolProvider::getWorkspaceSymbol(
   symbol.kind = _shared.nodeKindProvider->getSymbolKind(astDescription);
   lsp::Location location;
   location.uri = lsp::Uri::parse(document->uri);
-  location.range =
-      toLsp(document->textDocument().rangeAt(nameNode.begin(), nameNode.end()));
+  location.range = toLsp(document->textDocument().rangeAt(
+      nameNode.begin(), nameNode.end(), cancelToken));
   symbol.location = std::move(location);
   return symbol;
 }

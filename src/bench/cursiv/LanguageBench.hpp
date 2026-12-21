@@ -442,7 +442,7 @@ inline void dump_document(std::FILE* out, const cursiv::Document& d) {
   const DocumentReferences* const references = d.parseResult.references.get();
   if (references == nullptr) return;
   references->visitResolved(
-      references->handles,
+      references->handles, cursiv::kNoCancel,
       [&](TextOffset begin, TextOffset end, const AstNode& target, bool multi) {
         const Document* const targetDocument = target.getDocument();
         const CstNode* const at =
@@ -456,12 +456,13 @@ inline void dump_document(std::FILE* out, const cursiv::Document& d) {
             target.type->name.data(), at != nullptr ? at->begin : 0,
             at != nullptr ? at->end : 0);
       });
-  references->visitUnresolved([&](LinkingErrorKind why, TextOffset begin,
-                                  TextOffset end, const ReferenceInfo& site) {
-    std::fprintf(out, "unresolved %d %u %u %.*s\n", static_cast<int>(why),
-                 begin, end, static_cast<int>(site.referenceText.size()),
-                 site.referenceText.data());
-  });
+  references->visitUnresolved(
+      cursiv::kNoCancel, [&](LinkingErrorKind why, TextOffset begin,
+                             TextOffset end, const ReferenceInfo& site) {
+        std::fprintf(out, "unresolved %d %u %u %.*s\n", static_cast<int>(why),
+                     begin, end, static_cast<int>(site.referenceText.size()),
+                     site.referenceText.data());
+      });
 }
 
 inline void dump_build(const std::string& name,

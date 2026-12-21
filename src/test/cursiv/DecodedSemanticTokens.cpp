@@ -73,9 +73,10 @@ DecodedSemanticTokensWithRanges decodeTokens(
     if (deltaLine != 0) character = 0;
     character += static_cast<std::uint32_t>(encoded.data[at + 1]);
     const auto length = static_cast<std::uint32_t>(encoded.data[at + 2]);
-    const TextOffset begin = textDocument.offsetAt(Position{line, character});
+    const TextOffset begin =
+        textDocument.offsetAt(Position{line, character}, cancel);
     const TextOffset end =
-        textDocument.offsetAt(Position{line, character + length});
+        textDocument.offsetAt(Position{line, character + length}, cancel);
     const auto type = static_cast<std::size_t>(encoded.data[at + 3]);
     out.tokens.emplace_back(
         begin, type < types.size() ? types[type] : std::string(),

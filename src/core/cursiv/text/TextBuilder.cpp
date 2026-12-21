@@ -72,7 +72,7 @@ std::string TextBuilder::take() {
                           written.sourceSpan,
                           written.sourceRange,
                           {begin, end},
-                          target.rangeAt(begin, end),
+                          target.rangeAt(begin, end, kNoCancel),
                           {}});
       path.emplace_back(r, &siblings.back());
     }
@@ -98,9 +98,10 @@ bool TextBuilder::openRegion(const AstNode& node, std::string_view member,
   auto found = _sources.find(document->uri);
   if (found == _sources.end())
     found = _sources.try_emplace(document->uri, _sources.size()).first;
-  _open.push_back({found->second, TextRange{at.begin(), at.end()},
-                   document->textDocument().rangeAt(at.begin(), at.end()),
-                   kNoRegion});
+  _open.push_back(
+      {found->second, TextRange{at.begin(), at.end()},
+       document->textDocument().rangeAt(at.begin(), at.end(), kNoCancel),
+       kNoRegion});
   return true;
 }
 

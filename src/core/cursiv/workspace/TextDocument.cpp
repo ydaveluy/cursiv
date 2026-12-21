@@ -20,6 +20,7 @@
 #include "cursiv/text/ByteLanes.hpp"
 #include "cursiv/text/Position.hpp"
 #include "cursiv/text/TextOffset.hpp"
+#include "cursiv/utils/LazyIndex.hpp"
 #include "cursiv/utils/Utf8.hpp"
 
 namespace cursiv {
@@ -138,8 +139,8 @@ TextDocument& TextDocument::update(
       continue;
     }
     // An inverted range is straightened, never shrunk to an insertion.
-    std::size_t from = document.offsetAt(c.range->start);
-    std::size_t to = document.offsetAt(c.range->end);
+    std::size_t from = document.offsetAt(c.range->start, kNoCancel);
+    std::size_t to = document.offsetAt(c.range->end, kNoCancel);
     if (to < from) std::swap(from, to);
     document.replaceText(from, to, c.text);
   }
@@ -163,8 +164,8 @@ std::string TextDocument::applyEdits(const TextDocument& document,
     throwIfCancelled(token);
     Range range = e.range;
     if (range.end < range.start) std::swap(range.start, range.end);
-    order.emplace_back(range.start, document.offsetAt(range.start),
-                       document.offsetAt(range.end), e.newText);
+    order.emplace_back(range.start, document.offsetAt(range.start, token),
+                       document.offsetAt(range.end, token), e.newText);
   }
   // Ascending stable sort: two insertions at the same point stay in array
   // order. The result is then laid down front to back, every byte once.
@@ -192,9 +193,10 @@ std::string TextDocument::applyEdits(const TextDocument& document,
   return out;
 }
 
-std::string_view TextDocument::getText(const Range& range) const {
-  std::size_t from = offsetAt(range.start);
-  std::size_t to = offsetAt(range.end);
+std::string_view TextDocument::getText(const Range& range,
+                                       const CancellationToken& token) const {
+  std::size_t from = offsetAt(range.start, token);
+  std::size_t to = offsetAt(range.end, token);
   if (to < from) std::swap(from, to);
   return std::string_view(_text).substr(from, to - from);
 }
@@ -203,17 +205,19 @@ std::string_view TextDocument::getText(const Range& range) const {
 // 32 bits.
 static_assert(kMaxDocument + 1 <= std::numeric_limits<std::uint32_t>::max());
 
-std::uint32_t TextDocument::lineCount() const {
-  ensureLineIndex();
+std::uint32_t TextDocument::lineCount(const CancellationToken& token) const {
+  ensureLineIndex(token);
   return static_cast<std::uint32_t>(_lineStarts.size());
 }
 
-Position TextDocument::positionAt(TextOffset offset) const {
-  return Cursor(*this, offset).positionAt(offset);
+Position TextDocument::positionAt(TextOffset offset,
+                                  const CancellationToken& token) const {
+  return Cursor(*this, offset, token).positionAt(offset);
 }
 
-TextOffset TextDocument::offsetAt(const Position& position) const {
-  ensureLineIndex();
+TextOffset TextDocument::offsetAt(const Position& position,
+                                  const CancellationToken& token) const {
+  ensureLineIndex(token);
   if (position.line >= _lineStarts.size()) return size();
   const TextOffset begin = _lineStarts[position.line];
   const TextOffset end = lineEnd(position.line);
@@ -240,10 +244,11 @@ TextOffset TextDocument::offsetAt(const Position& position) const {
   return at;
 }
 
-Range TextDocument::rangeAt(TextOffset begin, TextOffset end) const {
+Range TextDocument::rangeAt(TextOffset begin, TextOffset end,
+                            const CancellationToken& token) const {
   // The end is mostly on the line of the start or the next one, which the
   // cursor reaches without a second search.
-  Cursor cursor(*this, begin);
+  Cursor cursor(*this, begin, token);
   const Position from = cursor.positionAt(begin);
   return {from, end < begin ? from : cursor.positionAt(end)};
 }
@@ -298,7 +303,8 @@ void TextDocument::patchLineIndex(TextOffset from, TextOffset to,
   std::vector<TextOffset> fresh;
   std::vector<std::uint64_t> nonAscii;
   std::vector<std::uint64_t> malformed;
-  scanLines(starts[first], end, next == lines, fresh, nonAscii, malformed);
+  scanLines(starts[first], end, next == lines, fresh, nonAscii, malformed,
+            kNoCancel);
   const std::size_t added = fresh.size() + 1;
   const std::size_t removed = next - first;
   splice_flags(_nonAsciiLines, lines, first, removed, nonAscii, added);
@@ -384,22 +390,22 @@ std::uint32_t TextDocument::columnAt(std::uint32_t line, TextOffset& from,
   return units + advanceUtf16(from, to, wellFormedLine(line));
 }
 
-void TextDocument::ensureLineIndex() const {
-  if (_lineIndexReady.load(std::memory_order_acquire)) return;
-  const std::scoped_lock lock(_lineIndexMutex);
-  if (_lineIndexReady.load(std::memory_order_relaxed)) return;
-  _lineStarts.clear();
-  _lineStarts.push_back(0);
-  _nonAsciiLines.clear();
-  _malformedLines.clear();
-  scanLines(0, size(), true, _lineStarts, _nonAsciiLines, _malformedLines);
-  _lineIndexReady.store(true, std::memory_order_release);
+void TextDocument::ensureLineIndex(const CancellationToken& token) const {
+  detail::ensure_index(_lineIndexReady, _lineIndexMutex, token, [&] {
+    _lineStarts.clear();
+    _lineStarts.push_back(0);
+    _nonAsciiLines.clear();
+    _malformedLines.clear();
+    scanLines(0, size(), true, _lineStarts, _nonAsciiLines, _malformedLines,
+              token);
+  });
 }
 
 void TextDocument::scanLines(TextOffset from, TextOffset to, bool last,
                              std::vector<TextOffset>& starts,
                              std::vector<std::uint64_t>& nonAscii,
-                             std::vector<std::uint64_t>& malformed) const {
+                             std::vector<std::uint64_t>& malformed,
+                             const CancellationToken& token) const {
   const char* const p = _text.data();
   unsigned high = 0;
   struct BreakBlock {
@@ -407,9 +413,9 @@ void TextDocument::scanLines(TextOffset from, TextOffset to, bool last,
     unsigned breaks;
     unsigned highBytes;
   };
-  const auto nextBlock = [&](TextOffset at) -> BreakBlock {
+  const auto nextBlock = [&](TextOffset at, TextOffset limit) -> BreakBlock {
 #if defined(__SSE2__) || defined(__wasm_simd128__)
-    for (; to - at >= 16; at += 16) {
+    for (; limit - at >= 16; at += 16) {
       const auto bytes = detail::load_lanes(p + at);
       const unsigned breaks =
           detail::lane_bits((bytes == '\r') | (bytes == '\n'));
@@ -418,14 +424,14 @@ void TextDocument::scanLines(TextOffset from, TextOffset to, bool last,
       high |= highBytes;
     }
 #else
-    for (; to - at >= 8; at += 8) {
+    for (; limit - at >= 8; at += 8) {
       const std::uint64_t w = load_word(p + at);
       if ((zero_byte(w ^ (kOnes * '\n')) | zero_byte(w ^ (kOnes * '\r'))) != 0)
         break;
       high |= (w & kHighs) != 0;
     }
 #endif
-    for (; at < to && p[at] != '\n' && p[at] != '\r'; ++at)
+    for (; at < limit && p[at] != '\n' && p[at] != '\r'; ++at)
       high |= static_cast<unsigned char>(p[at]) & 0x80u;
     return {at, 1, 0};
   };
@@ -440,15 +446,24 @@ void TextDocument::scanLines(TextOffset from, TextOffset to, bool last,
     if (high != 0) {
       const std::uint64_t bit = std::uint64_t{1} << (line % 64);
       nonAscii.back() |= bit;
-      if (!detail::utf8_well_formed({p + start, end - start}))
+      if (!detail::utf8_well_formed({p + start, end - start}, token))
         malformed.back() |= bit;
       high = 0;
     }
     ++line;
   };
+  constexpr TextOffset kBlockSize = 16 * 1024;
+  TextOffset limit = from;
   for (TextOffset at = from; at < to;) {
-    auto [base, breaks, highBytes] = nextBlock(at);
-    if (base == to) break;
+    if (at >= limit) {
+      throwIfCancelled(token);
+      limit = at + std::min(to - at, kBlockSize);
+    }
+    auto [base, breaks, highBytes] = nextBlock(at, limit);
+    if (base == limit) {
+      at = limit;
+      continue;
+    }
     do {
       const unsigned first = std::countr_zero(breaks);
       const unsigned before = (1u << first) - 1;
@@ -521,9 +536,10 @@ std::uint32_t TextDocument::lineOf(TextOffset clamped) const noexcept {
       begin - 1);
 }
 
-TextDocument::Cursor::Cursor(const TextDocument& document, TextOffset first)
+TextDocument::Cursor::Cursor(const TextDocument& document, TextOffset first,
+                             const CancellationToken& token)
     : _document(document) {
-  _document.ensureLineIndex();
+  _document.ensureLineIndex(token);
   _lastOffset = std::min(first, _document.size());
   _line = _document.lineOf(_lastOffset);
   selectLine();

@@ -91,12 +91,13 @@ std::vector<lsp::Position> positions(const Document& document,
   cst.visitLeaves([&](const CstLeaf& leaf) {
     if (!is_token(leaf)) return;
     if (result.size() < count && rank_of(result.size()) == rank)
-      result.push_back(toLsp(document.textDocument().positionAt(leaf.begin)));
+      result.push_back(toLsp(
+          document.textDocument().positionAt(leaf.begin, cursiv::kNoCancel)));
     ++rank;
   });
   const auto text = document.textDocument().getText();
   result.push_back(toLsp(document.textDocument().positionAt(
-      static_cast<TextOffset>(text.size()))));
+      static_cast<TextOffset>(text.size()), cursiv::kNoCancel)));
   return result;
 }
 
@@ -108,7 +109,8 @@ void lsp_stages(int iterations, SharedLspServices& shared,
   const auto carets = positions(document, row.tokens);
   // What an editor asks a range request for: the lines a screen shows, here
   // eighty from the middle of the document.
-  const std::uint32_t lines = document.textDocument().lineCount();
+  const std::uint32_t lines =
+      document.textDocument().lineCount(cursiv::kNoCancel);
   const std::uint32_t top = lines > 80 ? (lines - 80) / 2 : 0;
   const lsp::Range range{lsp::Position{top, 0},
                          lsp::Position{std::min(lines, top + 80), 0}};
@@ -264,7 +266,7 @@ void lsp_stages(int iterations, SharedLspServices& shared,
   for (const Diagnostic& diagnostic : document.diagnostics) {
     lsp::Diagnostic converted;
     converted.range = toLsp(document.textDocument().rangeAt(
-        diagnostic.range.begin, diagnostic.range.end));
+        diagnostic.range.begin, diagnostic.range.end, cursiv::kNoCancel));
     converted.message = diagnostic.message;
     actions.context.diagnostics.push_back(std::move(converted));
   }

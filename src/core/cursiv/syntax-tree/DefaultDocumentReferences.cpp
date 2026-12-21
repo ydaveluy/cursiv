@@ -24,6 +24,7 @@
 #include "cursiv/syntax-tree/SourceTranslation.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/utils/LazyIndex.hpp"
 #include "cursiv/utils/macros.hpp"
 #include "cursiv/workspace/AstNodeDescription.hpp"
 #include "cursiv/workspace/Document.hpp"
@@ -137,18 +138,22 @@ RefState DefaultDocumentReferences::resolve(const detail::RefAccess& ref) const
 void DefaultDocumentReferences::forceAt(TextOffset offset,
                                         const CancellationToken& cancelToken) {
   std::vector<NameAt> sorted;
-  for (const auto& name : namesIn(offset, offset, sorted))
+  for (const auto& name : namesIn(offset, offset, cancelToken, sorted))
     force(std::span(handles).subspan(name.rank, 1), cancelToken);
 }
 
 void DefaultDocumentReferences::visitResolved(
-    std::span<const detail::RefHandle> which,
+    std::span<const detail::RefHandle> which, const CancellationToken& token,
     ResolvedReferenceVisitor visitor) const {
-  for (const detail::RefHandle& h : which) forEachResolved(h, visitor);
+  for (std::size_t i = 0; i < which.size(); ++i) {
+    if ((i & 0x3ff) == 0) throwIfCancelled(token);
+    forEachResolved(which[i], token, visitor);
+  }
 }
 
 CURSIV_ALWAYS_INLINE inline void DefaultDocumentReferences::forEachResolved(
-    const detail::RefHandle& h, const ResolvedReferenceVisitor& visitor) const {
+    const detail::RefHandle& h, const CancellationToken& token,
+    const ResolvedReferenceVisitor& visitor) const {
   if (h.owner == nullptr) return;
   const auto& ref = _f.reference(h);
   if (ref.load() != RefState::Resolved) return;
@@ -160,6 +165,7 @@ CURSIV_ALWAYS_INLINE inline void DefaultDocumentReferences::forEachResolved(
   }
   const auto count = ref.items().size();
   for (std::size_t i = 0; i < count; ++i) {
+    if ((i & 0x3f) == 0x3f) throwIfCancelled(token);
     // A visitor can unlink or move a list between targets.
     const auto& current = i ? _f.reference(h) : ref;
     if (i &&
@@ -181,13 +187,16 @@ bool DefaultDocumentReferences::anyUnresolved() const noexcept {
 }
 
 void DefaultDocumentReferences::visitUnresolved(
-    UnresolvedReferenceVisitor visitor) const {
+    const CancellationToken& token, UnresolvedReferenceVisitor visitor) const {
   auto blocks = _failedBlocks.load(std::memory_order_acquire);
   const auto width = blockSize();
   for (; blocks; blocks &= blocks - 1) {
     const auto first = std::countr_zero(blocks) * width;
     const auto end = std::min(first + width, handles.size());
-    for (auto i = first; i < end; ++i) forEachUnresolved(handles[i], visitor);
+    for (auto i = first; i < end; ++i) {
+      if (((i - first) & 0x3ff) == 0) throwIfCancelled(token);
+      forEachUnresolved(handles[i], visitor);
+    }
   }
 }
 
@@ -223,56 +232,80 @@ void DefaultDocumentReferences::keepFailure(std::uint32_t rank,
 }
 
 void DefaultDocumentReferences::visitIn(
-    TextOffset begin, TextOffset end, ResolvedReferenceVisitor resolved,
+    TextOffset begin, TextOffset end, const CancellationToken& token,
+    ResolvedReferenceVisitor resolved,
     UnresolvedReferenceVisitor unresolved) const {
   std::vector<NameAt> sorted;
-  const auto names = namesIn(begin, end, sorted);
-  for (const auto& name : names) forEachResolved(handles[name.rank], resolved);
+  const auto names = namesIn(begin, end, token, sorted);
+  unsigned visited = 0;
+  for (const auto& name : names) {
+    if ((++visited & 0x3f) == 0) throwIfCancelled(token);
+    forEachResolved(handles[name.rank], token, resolved);
+  }
   if (anyUnresolved())
-    for (const auto& name : names)
+    for (const auto& name : names) {
+      if ((++visited & 0x3f) == 0) throwIfCancelled(token);
       forEachUnresolved(handles[name.rank], unresolved);
+    }
 }
 
 std::span<const DefaultDocumentReferences::NameAt>
 DefaultDocumentReferences::namesIn(TextOffset begin, TextOffset end,
+                                   const CancellationToken& token,
                                    std::vector<NameAt>& sorted) const {
-  std::call_once(_indexing[_cst.translation() != nullptr],
-                 [this] { indexNames(); });
+  throwIfCancelled(token);
+  detail::ensure_index(_indexed[_cst.translation() != nullptr], _indexMutex,
+                       token, [&] { indexNames(token); });
   const auto last = std::ranges::upper_bound(_names, end, {}, &NameAt::begin);
-  auto first = last;
-  while (first != _names.begin() && first[-1].reach >= begin) --first;
+  const auto first =
+      std::ranges::lower_bound(_names.begin(), last, begin, {}, &NameAt::reach);
   const std::span window(first, last);
+  unsigned steps = 0;
+  const auto rank = [&](const NameAt& n) {
+    if ((++steps & 0x3ff) == 0) throwIfCancelled(token);
+    return n.rank;
+  };
   const auto touches = [&](const NameAt& n) {
+    if ((++steps & 0x3ff) == 0) throwIfCancelled(token);
     return n.begin >= begin ||
            in_document(_cst, _f.reference(handles[n.rank]).span).end >= begin;
   };
-  if (std::ranges::is_sorted(window, {}, &NameAt::rank) &&
-      std::ranges::all_of(window, touches))
-    return window;
+  const bool ordered = std::ranges::is_sorted(window, {}, rank);
+  if (ordered && std::ranges::all_of(window, touches)) return window;
 
   // Nested names may leave gaps or put the matches out of rank order.
   for (const auto& n : window)
     if (touches(n)) sorted.push_back(n);
-  std::ranges::sort(sorted, {}, &NameAt::rank);
+  if (!ordered) std::ranges::sort(sorted, {}, rank);
   return sorted;
 }
 
-void DefaultDocumentReferences::indexNames() const {
-  _names.clear();
-  _names.reserve(handles.size());
+void DefaultDocumentReferences::indexNames(
+    const CancellationToken& token) const {
+  std::vector<NameAt> names;
+  names.reserve(handles.size());
+  bool ordered = true;
   for (std::uint32_t rank = 0; rank < handles.size(); ++rank) {
+    if ((rank & 0x3ff) == 0) throwIfCancelled(token);
     const auto& h = handles[rank];
     if (!h.owner) continue;
     const auto span = in_document(_cst, _f.reference(h).span);
-    _names.push_back({span.begin, span.end, rank});
+    if (!names.empty() && span.begin < names.back().begin) ordered = false;
+    names.push_back({span.begin, span.end, rank});
   }
-  if (!std::ranges::is_sorted(_names, {}, &NameAt::begin))
-    std::ranges::sort(_names, {}, &NameAt::begin);
+  unsigned steps = 0;
+  if (!ordered)
+    std::ranges::sort(names, {}, [&](const NameAt& name) {
+      if ((++steps & 0x3ff) == 0) throwIfCancelled(token);
+      return name.begin;
+    });
   TextOffset reach = 0;
-  for (auto& n : _names) {
+  for (auto& n : names) {
+    if ((++steps & 0x3ff) == 0) throwIfCancelled(token);
     reach = std::max(reach, n.reach);
     n.reach = reach;
   }
+  _names.swap(names);
 }
 
 void DefaultDocumentReferences::reset() noexcept {

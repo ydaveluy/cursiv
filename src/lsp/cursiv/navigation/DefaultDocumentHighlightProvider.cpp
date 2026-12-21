@@ -25,7 +25,8 @@ DefaultDocumentHighlightProvider::getDocumentHighlight(
     const CancellationToken& token) const {
   throwIfCancelled(token);
   const Declaration found = services.references->findDeclarations(
-      document, document.textDocument().offsetAt(fromLsp(position)), token);
+      document, document.textDocument().offsetAt(fromLsp(position), token),
+      token);
 
   // The server routes a request to the container of the asking document, so
   // `services`'s name provider is the target's language exactly when the two
@@ -44,11 +45,12 @@ DefaultDocumentHighlightProvider::getDocumentHighlight(
   std::vector<lsp::DocumentHighlight> highlights(references.size());
   shared.taskScheduler->parallelFor(
       token, std::span(references), detail::kReferenceRun,
-      [&](std::span<const ReferenceDescription> run) {
-        auto out = highlights.begin() + (run.data() - references.data());
+      [&](std::span<const ReferenceDescription> run, std::size_t index) {
+        auto out = index * detail::kReferenceRun;
         for (const auto& reference : run) {
           throwIfCancelled(token);
-          *out++ = createDocumentHighlight(document, reference);
+          highlights[out++] =
+              createDocumentHighlight(document, reference, token);
         }
       });
   return highlights;
@@ -56,10 +58,11 @@ DefaultDocumentHighlightProvider::getDocumentHighlight(
 
 lsp::DocumentHighlight
 DefaultDocumentHighlightProvider::createDocumentHighlight(
-    const Document& document, const ReferenceDescription& reference) const {
+    const Document& document, const ReferenceDescription& reference,
+    const CancellationToken& token) const {
   lsp::DocumentHighlight highlight;
-  highlight.range = toLsp(document.textDocument().rangeAt(reference.sourceBegin,
-                                                          reference.sourceEnd));
+  highlight.range = toLsp(document.textDocument().rangeAt(
+      reference.sourceBegin, reference.sourceEnd, token));
   return highlight;
 }
 

@@ -459,7 +459,8 @@ void every_line_ending_splits_lines() {
     return std::pair{
         cursiv::parseDocComment(text),
         cursiv::TextDocument::create("file:///doc.ws", "ws", 1, text)
-            .positionAt(static_cast<cursiv::TextOffset>(text.find("first")))};
+            .positionAt(static_cast<cursiv::TextOffset>(text.find("first")),
+                        cursiv::kNoCancel)};
   };
   const auto same = [](const cursiv::DocCommentRange& a,
                        const cursiv::DocCommentRange& b) {

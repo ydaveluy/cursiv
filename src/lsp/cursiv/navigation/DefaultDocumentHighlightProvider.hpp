@@ -29,7 +29,8 @@ class DefaultDocumentHighlightProvider : public DocumentHighlightProvider,
   // One highlight per site, using the first target's row. Workers may call
   // this concurrently for different sites in the same document.
   [[nodiscard]] virtual lsp::DocumentHighlight createDocumentHighlight(
-      const Document& document, const ReferenceDescription& reference) const;
+      const Document& document, const ReferenceDescription& reference,
+      const CancellationToken& token) const;
 };
 
 }  // namespace cursiv

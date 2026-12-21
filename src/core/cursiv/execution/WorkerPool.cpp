@@ -14,6 +14,10 @@
 
 namespace cursiv::detail {
 
+namespace {
+constexpr std::size_t kSpins = 256;
+}  // namespace
+
 WorkerPool::WorkerPool(std::size_t workers) : _workers(workers) {
   try {
     for (auto& worker : _workers)
@@ -69,13 +73,12 @@ bool WorkerPool::help() noexcept {
 }
 
 void WorkerPool::workerLoop() noexcept {
-  const auto spins = 2 * (_workers.size() + 1);
   std::size_t misses = 0;
   while (!_stopping.load(std::memory_order_relaxed)) {
     if (help()) {
       misses = 0;
-    } else if (++misses <= spins + 100) {
-      if (misses > spins) std::this_thread::yield();
+    } else if (++misses <= kSpins) {
+      detail::pause_once();
     } else {
       misses = 0;
       _idle.wait([&] {
@@ -86,17 +89,16 @@ void WorkerPool::workerLoop() noexcept {
   }
 }
 
-// Workers keep helping nested runs. External publishers may sleep.
+// Only pool workers help other jobs while waiting for nested runs.
 void WorkerPool::corun(Cell& cell) noexcept {
-  constexpr std::size_t kCorunSpins = 256;
   const bool isWorker =
       std::ranges::find(_workers, std::this_thread::get_id(),
                         &std::thread::get_id) != _workers.end();
   std::size_t misses = 0;
   while (cell.pending.load(std::memory_order_acquire) != 1) {
-    if (help()) {
+    if (isWorker && help()) {
       misses = 0;
-    } else if (++misses < kCorunSpins) {
+    } else if (++misses <= kSpins) {
       detail::pause_once();
     } else if (isWorker) {
       std::this_thread::yield();

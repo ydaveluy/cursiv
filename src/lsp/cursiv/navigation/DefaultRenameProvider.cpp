@@ -85,10 +85,11 @@ std::optional<lsp::Range> DefaultRenameProvider::prepareRename(
   // cross-reference or a declaration's own name -- so one call answers both.
   // An unresolved reference is still renamable: `rename` fixes the typo alone.
   const Declaration found = services.references->findDeclarations(
-      document, document.textDocument().offsetAt(fromLsp(position)), token);
+      document, document.textDocument().offsetAt(fromLsp(position), token),
+      token);
   if (!found && found.span.end <= found.span.begin) return std::nullopt;
   return toLsp(
-      document.textDocument().rangeAt(found.span.begin, found.span.end));
+      document.textDocument().rangeAt(found.span.begin, found.span.end, token));
 }
 
 std::vector<DefaultRenameProvider::RenameSite>
@@ -188,7 +189,8 @@ std::optional<lsp::WorkspaceEdit> DefaultRenameProvider::rename(
     const CancellationToken& token) const {
   throwIfCancelled(token);
   const Declaration found = services.references->findDeclarations(
-      document, document.textDocument().offsetAt(fromLsp(position)), token);
+      document, document.textDocument().offsetAt(fromLsp(position), token),
+      token);
   lsp::WorkspaceEdit edit;
   auto& changes = edit.changes.emplace();
   const auto rewrite = [&](const Document& source,
@@ -198,7 +200,7 @@ std::optional<lsp::WorkspaceEdit> DefaultRenameProvider::rename(
     for (const RenameSite& site : sites) {
       throwIfCancelled(token);
       edits.push_back({.range = toLsp(source.textDocument().rangeAt(
-                           site.span.begin, site.span.end)),
+                           site.span.begin, site.span.end, token)),
                        .newText = site.text});
     }
   };

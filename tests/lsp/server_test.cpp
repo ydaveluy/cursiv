@@ -319,7 +319,7 @@ struct RecordingSaves final : cursiv::DocumentSaveHandler {
     const std::string_view text = document.textDocument().getText();
     if (text.ends_with('\n')) return {};
     const lsp::Position end = cursiv::toLsp(document.textDocument().positionAt(
-        static_cast<cursiv::TextOffset>(text.size())));
+        static_cast<cursiv::TextOffset>(text.size()), cursiv::kNoCancel));
     return {lsp::TextEdit{.range = {end, end}, .newText = "\n"}};
   }
 };
@@ -1857,7 +1857,8 @@ struct DeferredActions final : cursiv::CodeActionProvider {
       const cursiv::Document& document, lsp::CodeAction action,
       const cursiv::CancellationToken&) const override {
     if (!owns(action.data)) return action;
-    action.edit.emplace().changes.emplace()[lsp::Uri::parse(document.uri)]
+    action.edit.emplace()
+        .changes.emplace()[lsp::Uri::parse(document.uri)]
         .push_back(lsp::TextEdit{
             .range = {},
             .newText = std::string(document.textDocument().getText())});
@@ -1867,7 +1868,8 @@ struct DeferredActions final : cursiv::CodeActionProvider {
 
 struct DeferredLenses final : cursiv::CodeLensProvider {
   [[nodiscard]] std::vector<lsp::CodeLens> provideCodeLens(
-      const cursiv::Document&, const cursiv::CancellationToken&) const override {
+      const cursiv::Document&,
+      const cursiv::CancellationToken&) const override {
     lsp::CodeLens lens;
     lens.data = lsp::LSPAny("own");
     return {std::move(lens)};
@@ -1879,9 +1881,9 @@ struct DeferredLenses final : cursiv::CodeLensProvider {
       const cursiv::Document& document, lsp::CodeLens lens,
       const cursiv::CancellationToken&) const override {
     if (!owns(lens.data)) return lens;
-    lens.command = lsp::Command{
-        .title = std::string(document.textDocument().getText()),
-        .command = "cursiv.show"};
+    lens.command =
+        lsp::Command{.title = std::string(document.textDocument().getText()),
+                     .command = "cursiv.show"};
     return lens;
   }
 };
@@ -1962,9 +1964,9 @@ void deferred_actions_and_lenses_resolve_on_their_document() {
 
   // Without literal support, only the bare form may be announced.
   const lsp::InitializeResult bare = world.server().initialize({});
-  CHECK(bare.capabilities.codeActionProvider.has_value() &&
-        std::holds_alternative<lsp::Bool>(
-            *bare.capabilities.codeActionProvider));
+  CHECK(
+      bare.capabilities.codeActionProvider.has_value() &&
+      std::holds_alternative<lsp::Bool>(*bare.capabilities.codeActionProvider));
   const auto eager = world.server().codeAction(actionsAsked, cursiv::kNoCancel);
   CHECK(eager.size() == 2 && edited_text(eager.front()) == kBroken &&
         owns(eager.front().data));
@@ -4257,7 +4259,8 @@ const std::string kDocs[] = {
                                        cursiv::TextOffset offset) {
   lsp::CompletionParams params;
   params.textDocument.uri = lsp::Uri::parse(document.uri);
-  params.position = cursiv::toLsp(document.textDocument().positionAt(offset));
+  params.position = cursiv::toLsp(
+      document.textDocument().positionAt(offset, cursiv::kNoCancel));
   return params;
 }
 

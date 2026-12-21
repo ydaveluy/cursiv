@@ -216,10 +216,10 @@ void GrammarSemanticTokenProvider::computeHighlighting(
     const auto unresolved = [&](LinkingErrorKind, TextOffset lo, TextOffset hi,
                                 const ReferenceInfo&) { reference(lo, hi); };
     if (whole) {
-      refs->visitResolved(refs->handles, resolved);
-      refs->visitUnresolved(unresolved);
+      refs->visitResolved(refs->handles, token, resolved);
+      refs->visitUnresolved(token, unresolved);
     } else {
-      refs->visitIn(begin, end, resolved, unresolved);
+      refs->visitIn(begin, end, token, resolved, unresolved);
     }
   }
 

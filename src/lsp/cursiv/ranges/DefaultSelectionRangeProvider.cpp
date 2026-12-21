@@ -133,7 +133,7 @@ DefaultSelectionRangeProvider::getSelectionRanges(
   for (const lsp::Position& position : positions) {
     throwIfCancelled(token);
     const TextOffset offset =
-        document.textDocument().offsetAt(fromLsp(position));
+        document.textDocument().offsetAt(fromLsp(position), token);
     // The chain is read where the word under the caret starts, so a caret
     // just past a word also reaches every record the word ends. Off a word,
     // one retry one byte back when nothing covers the caret.
@@ -164,7 +164,8 @@ DefaultSelectionRangeProvider::getSelectionRanges(
     // cursor after it onto another cursor's answer.
     if (spans.empty()) {
       lsp::SelectionRange bare;
-      bare.range = toLsp(document.textDocument().rangeAt(offset, offset));
+      bare.range =
+          toLsp(document.textDocument().rangeAt(offset, offset, token));
       answer.push_back(std::move(bare));
       continue;
     }
@@ -178,7 +179,7 @@ DefaultSelectionRangeProvider::getSelectionRanges(
     for (const auto& span : std::views::reverse(spans)) {
       auto next = std::make_unique<lsp::SelectionRange>();
       next->range =
-          toLsp(document.textDocument().rangeAt(span.begin, span.end));
+          toLsp(document.textDocument().rangeAt(span.begin, span.end, token));
       next->parent = std::move(parent);
       parent = std::move(next);
     }

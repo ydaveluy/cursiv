@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -31,12 +32,14 @@ class DefaultReferences : public References, protected DefaultCoreService {
   // targets of the first multi reference, in (document, offset) order, that
   // names `node`, or `{node}` otherwise.
   [[nodiscard]] virtual std::vector<const AstNode*> getSelfNodes(
-      const AstNode& node, const CancellationToken& cancelToken) const;
+      const AstNode& node, const std::optional<ReferenceDescription>& group,
+      const CancellationToken& cancelToken) const;
 
   // One row per member with a declaration site: its name, or its own record.
   // findReferences keeps the first at each site.
   [[nodiscard]] virtual std::vector<ReferenceDescription> getSelfReferences(
-      const AstNode& node, const CancellationToken& cancelToken) const;
+      std::span<const AstNode* const> members,
+      const CancellationToken& cancelToken) const;
 
  private:
   // Both lookups of `findDeclarations` at one offset. The retry one byte back

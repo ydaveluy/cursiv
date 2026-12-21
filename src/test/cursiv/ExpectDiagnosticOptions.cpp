@@ -120,8 +120,9 @@ auto matchingDiagnostics(const Document& document,
          d.range.end - d.range.begin != options.length))
       return false;
     if (options.range.has_value() &&
-        !isRangeEqual(*options.range,
-                      toLsp(text.rangeAt(d.range.begin, d.range.end))))
+        !isRangeEqual(
+            *options.range,
+            toLsp(text.rangeAt(d.range.begin, d.range.end, kNoCancel))))
       return false;
     if (options.source && d.source != *options.source) return false;
     const auto& details = d.details.read();

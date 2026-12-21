@@ -690,7 +690,8 @@ void a_build_runs_every_phase() {
   (void)world.shared.indexManager->visitElements(
       nullptr, {}, [&](const cursiv::AstNodeDescription& d) {
         (void)world.shared.indexManager->visitReferences(
-            d.documentId, d.symbolId, [&](const cursiv::ReferenceDescription&) {
+            {d.documentId, d.symbolId}, cursiv::kNoCancel,
+            [&](const cursiv::ReferenceDescription&) {
               ++edges;
               return true;
             });
@@ -809,7 +810,8 @@ void building_an_edited_target_reindexes_its_users() {
   const auto* model = target.parseResult.valueAs<ws::ast::Workspace>();
   std::size_t uses = 0;
   (void)world.shared.indexManager->visitReferences(
-      target.id, model->elements[0]->cstNodeId, [&](const auto&) {
+      {target.id, model->elements[0]->cstNodeId}, cursiv::kNoCancel,
+      [&](const auto&) {
         ++uses;
         return true;
       });
@@ -936,7 +938,7 @@ void an_update_clears_the_incoming_edge_before_deleting_its_target() {
   const cursiv::NodeId sharedSymbol = shared->symbolId;
   const auto unreferenced = [&] {
     return world.shared.indexManager->visitReferences(
-        aId, sharedSymbol,
+        {aId, sharedSymbol}, cursiv::kNoCancel,
         [](const cursiv::ReferenceDescription&) { return false; });
   };
   CHECK(!unreferenced());
@@ -2534,7 +2536,8 @@ void a_build_from_linked_reindexes_its_resolutions(bool changedTarget) {
   });
   std::size_t edges = 0;
   (void)world.shared.indexManager->visitReferences(
-      target->id, targetSymbol, [&](const cursiv::ReferenceDescription&) {
+      {target->id, targetSymbol}, cursiv::kNoCancel,
+      [&](const cursiv::ReferenceDescription&) {
         ++edges;
         return true;
       });
@@ -3205,7 +3208,8 @@ void a_throwing_reset_finishes_the_whole_update() {
   CHECK(docs[1]->state == Changed && !docs[1]->hasAst());
   for (const auto uri : deleted) CHECK(!store.hasDocument(uri));
   CHECK(world.shared.indexManager->visitReferences(
-      docs[0]->id, symbol, [](const auto&) { return false; }));
+      {docs[0]->id, symbol}, cursiv::kNoCancel,
+      [](const auto&) { return false; }));
   builder.update({}, {}, cursiv::kNoCancel);
   CHECK(docs[1]->state == Validated && referenced_type(*docs[1]) != nullptr);
 }
@@ -4056,7 +4060,7 @@ void an_edit_moves_the_text_in_place() {
   CHECK(d->state.load() == cursiv::DocumentState::Changed);
   CHECK(d->textDocument().getText() == "datatype Fresh\n" + before);
   CHECK(d->textDocument().version() == 3);
-  CHECK(d->textDocument().offsetAt({1, 0}) == 15);
+  CHECK(d->textDocument().offsetAt({1, 0}, cursiv::kNoCancel) == 15);
 }
 
 }  // namespace
@@ -4857,7 +4861,7 @@ void readers_build_the_inverse_view_beside_its_writer() {
   CHECK(symbol != cursiv::kNoNode);
   const auto count = [&] {
     std::size_t rows = 0;
-    (void)index.visitReferences(target->id, symbol,
+    (void)index.visitReferences({target->id, symbol}, cursiv::kNoCancel,
                                 [&rows](const cursiv::ReferenceDescription&) {
                                   ++rows;
                                   return true;
@@ -4909,13 +4913,13 @@ void a_symbol_knows_what_points_at_it() {
 
   std::vector<cursiv::ReferenceDescription> incoming;
   (void)world.shared.indexManager->visitReferences(
-      string->documentId, string->symbolId,
+      {string->documentId, string->symbolId}, cursiv::kNoCancel,
       [&](const cursiv::ReferenceDescription& row) {
         incoming.push_back(row);
         return true;
       });
   CHECK(incoming.size() == 1);
-  CHECK(incoming.front().local);
+  CHECK(incoming.front().isLocal());
   // `Feature::type` names one target, not several.
   CHECK(!incoming.front().multiReference);
   CHECK(incoming.front().sourceDocumentId == document->id);
@@ -4928,15 +4932,12 @@ void a_symbol_knows_what_points_at_it() {
   // read above does not outlive it.
   const cursiv::DocumentId declaring = string->documentId;
   const cursiv::NodeId symbol = string->symbolId;
-  // The next two sources belong to a different block.
-  for (int i = 0; i < 64; ++i)
-    (void)world.shared.documents->getOrCreateDocumentId(
-        "file:///gap" + std::to_string(i) + ".ws");
   const auto other =
       world.built("file:///b.ws", "entity Other { f : String }\n");
   std::size_t now = 0;
   (void)world.shared.indexManager->visitReferences(
-      declaring, symbol, [&now](const cursiv::ReferenceDescription&) {
+      {declaring, symbol}, cursiv::kNoCancel,
+      [&now](const cursiv::ReferenceDescription&) {
         ++now;
         return true;
       });
@@ -4949,21 +4950,34 @@ void a_symbol_knows_what_points_at_it() {
   const auto sources = [&] {
     std::vector<cursiv::DocumentId> found;
     (void)world.shared.indexManager->visitReferences(
-        declaring, symbol, [&found](const cursiv::ReferenceDescription& row) {
+        {declaring, symbol}, cursiv::kNoCancel,
+        [&found](const cursiv::ReferenceDescription& row) {
           found.push_back(row.sourceDocumentId);
           return true;
         });
     return found;
   };
   const std::vector all{document->id, other->id, third->id};
+  for (const auto source : all) {
+    CHECK(!world.shared.indexManager->visitReferences(
+        {declaring, symbol, source}, cursiv::kNoCancel,
+        [&](const cursiv::ReferenceDescription& row) {
+          CHECK(row.sourceDocumentId == source);
+          return false;
+        }));
+  }
   // A nested query sees the removal while the outer visit keeps its sources.
   std::vector<cursiv::DocumentId> visited;
   CHECK(world.shared.indexManager->visitReferences(
-      declaring, symbol, [&](const cursiv::ReferenceDescription& row) {
+      {declaring, symbol}, cursiv::kNoCancel,
+      [&](const cursiv::ReferenceDescription& row) {
         visited.push_back(row.sourceDocumentId);
-        if (row.local) {
+        if (row.isLocal()) {
           CHECK(world.shared.indexManager->removeReferences(other->id));
           CHECK(sources() == (std::vector{document->id, third->id}));
+          CHECK(world.shared.indexManager->visitReferences(
+              {declaring, symbol, other->id}, cursiv::kNoCancel,
+              [](const cursiv::ReferenceDescription&) { return false; }));
         }
         return true;
       }));
@@ -4973,7 +4987,7 @@ void a_symbol_knows_what_points_at_it() {
 
   // A symbol nobody names has no incoming edge.
   CHECK(world.shared.indexManager->visitReferences(
-      document->id, cursiv::kNoNode,
+      {document->id, cursiv::kNoNode}, cursiv::kNoCancel,
       [](const cursiv::ReferenceDescription&) { return false; }));
 }
 
@@ -4986,18 +5000,120 @@ void incoming_rows_follow_the_text() {
   const auto described =
       world.ws->referenceDescriptionProvider->createDescriptions(
           *document, cursiv::kNoCancel);
-  CHECK(!std::ranges::is_sorted(described, {},
-                                &cursiv::ReferenceDescription::sourceBegin));
+  CHECK(!std::ranges::is_sorted(
+      described.byTarget.at(document->id) | std::views::join, {},
+      &cursiv::ReferenceSite::sourceBegin));
   const auto* model = document->parseResult.valueAs<ws::ast::Workspace>();
   std::vector<cursiv::TextOffset> sites;
   (void)world.shared.indexManager->visitReferences(
-      document->id, model->elements[0]->cstNodeId,
+      {document->id, model->elements[0]->cstNodeId}, cursiv::kNoCancel,
       [&](const cursiv::ReferenceDescription& row) {
         sites.push_back(row.sourceBegin);
         return true;
       });
   CHECK(sites.size() == 2);
   CHECK(std::ranges::is_sorted(sites));
+}
+
+// A symbol can span several batches. Each batch can also be ordered
+// internally while the boundary between two batches is out of order.
+void a_symbol_can_span_reference_batches() {
+  struct Provider final : cursiv::ReferenceDescriptionProvider {
+    bool reversed = false;
+    cursiv::ReferenceDescriptions createDescriptions(
+        const cursiv::Document& document,
+        const cursiv::CancellationToken&) const override {
+      cursiv::ReferenceDescriptions result;
+      auto& batches = result.byTarget[document.id];
+      batches = {
+          {{0, 1, 1}, {2, 3, 4}}, {}, {{4, 5, 4}}, {{6, 7, 4}, {8, 9, 7}}};
+      if (reversed) std::ranges::reverse(batches);
+      return result;
+    }
+  };
+
+  const World world;
+  auto provider = std::make_unique<Provider>();
+  auto& source = *provider;
+  world.ws->referenceDescriptionProvider = std::move(provider);
+  const auto document = world.built("file:///batches.ws", "datatype T");
+  const auto& index = *world.shared.indexManager;
+  const auto offsets = [&](cursiv::NodeId symbol) {
+    std::vector<cursiv::TextOffset> found;
+    CHECK(index.visitReferences({document->id, symbol}, cursiv::kNoCancel,
+                                [&](const cursiv::ReferenceDescription& row) {
+                                  found.push_back(row.sourceBegin);
+                                  return true;
+                                }));
+    return found;
+  };
+  const std::vector<cursiv::TextOffset> expected{2, 4, 6};
+  CHECK(offsets(4) == expected);
+  CHECK(offsets(0).empty());
+  CHECK(offsets(3).empty());
+  CHECK(offsets(5).empty());
+  CHECK(offsets(8).empty());
+
+  // A filtered visit keeps its source alive across removal.
+  std::vector<cursiv::TextOffset> visited;
+  CHECK(index.visitReferences(
+      {document->id, 4, document->id}, cursiv::kNoCancel,
+      [&](const cursiv::ReferenceDescription& row) {
+        if (visited.empty())
+          CHECK(world.shared.indexManager->removeReferences(document->id));
+        visited.push_back(row.sourceBegin);
+        return true;
+      }));
+  CHECK(visited == expected);
+  CHECK(offsets(4).empty());
+
+  source.reversed = true;
+  world.shared.indexManager->updateReferences(*document, cursiv::kNoCancel);
+  CHECK(offsets(4) == expected);
+  CHECK(offsets(7) == std::vector<cursiv::TextOffset>{8});
+}
+
+void large_reference_visits_can_be_cancelled_and_retried() {
+  const World world;
+  constexpr int kCount = 4096;
+  std::string text = "datatype T\nentity E {\n";
+  for (int i = 0; i < kCount; ++i) text += "f" + std::to_string(i) + " : T\n";
+  text += "}\n";
+  const auto document = world.built("file:///refs.ws", text);
+  const auto* model = document->parseResult.valueAs<ws::ast::Workspace>();
+  const auto target = model->elements.front()->cstNodeId;
+  const auto visit = [&](const cursiv::CancellationToken& token, auto&& hit) {
+    (void)world.shared.indexManager->visitReferences(
+        {document->id, target}, token,
+        [&](const cursiv::ReferenceDescription&) {
+          hit();
+          return true;
+        });
+  };
+  const auto window = [&](const cursiv::CancellationToken& token, auto&& hit) {
+    document->parseResult.references->visitIn(
+        0, static_cast<cursiv::TextOffset>(text.size()), token,
+        [&](auto, auto, const auto&, bool) { hit(); },
+        [](auto, auto, auto, const auto&) { CHECK(false); });
+  };
+  const auto check = [&](auto&& walk) {
+    cursiv::CancellationTokenSource stop;
+    int seen = 0;
+    CHECK(support::throws<cursiv::OperationCancelled>([&] {
+      walk(stop.get_token(), [&] {
+        if (++seen == 1) stop.request_stop();
+      });
+    }));
+    CHECK(seen > 0 && seen < kCount);
+    seen = 0;
+    CHECK(support::throws<cursiv::OperationCancelled>(
+        [&] { walk(stop.get_token(), [&] { ++seen; }); }));
+    CHECK(seen == 0);
+    walk(cursiv::kNoCancel, [&] { ++seen; });
+    CHECK(seen == kCount);
+  };
+  check(visit);
+  check(window);
 }
 
 // Removing a document takes both halves with it.
@@ -5065,6 +5181,36 @@ void affected_checks_resolve_target_mask_collisions() {
   index.updateReferences(*dependent, cursiv::kNoCancel);
   CHECK(index.affectedDocuments({target->id}) == affected);
   CHECK(index.affectedDocuments({collision}).empty());
+}
+
+void repeated_targets_and_changes_reach_only_their_importers() {
+  const World world;
+  std::vector<std::shared_ptr<cursiv::Document>> exports;
+  std::string fields;
+  for (int i = 0; i < 80; ++i) {
+    const auto name = "T" + std::to_string(i);
+    exports.push_back(
+        world.built("file:///" + name + ".ws", "datatype " + name + "\n"));
+    fields += " a" + std::to_string(i) + " : " + name;
+  }
+  const auto other = world.built("file:///other.ws", "datatype Other\n");
+  const auto user = world.built("file:///user.ws",
+                                "entity E {" + fields + " b : T0 c : T79 }");
+  auto& index = *world.shared.indexManager;
+  const std::unordered_set expected{user->id};
+  for (const auto& target : exports)
+    CHECK(index.affectedDocuments({target->id}) == expected);
+  index.updateContent(*other, cursiv::kNoCancel);
+  CHECK(index.affectedDocuments({}).empty());
+  index.updateContent(*exports.back(), cursiv::kNoCancel);
+  CHECK(index.affectedDocuments({}) == expected);
+  index.updateReferences(*user, cursiv::kNoCancel);
+  for (const auto& target : exports)
+    index.updateContent(*target, cursiv::kNoCancel);
+  CHECK(index.affectedDocuments({}) == expected);
+  CHECK(index.remove(user->id));
+  for (const auto& target : exports)
+    CHECK(index.affectedDocuments({target->id}).empty());
 }
 
 void imported_names_follow_reference_removal_and_replacement() {
@@ -5222,7 +5368,8 @@ void only_the_resolved_are_described() {
   const auto rows = world.ws->referenceDescriptionProvider->createDescriptions(
       *document, cursiv::kNoCancel);
   CHECK(rows.size() == 1);
-  CHECK(rows.begin()->isResolved());
+  CHECK(rows.byTarget.at(document->id).front().front().targetSymbolId !=
+        cursiv::kNoNode);
 }
 
 // Providers may report distinct nodes on one declaration record, repeat a
@@ -5242,6 +5389,7 @@ void large_reference_groups_keep_their_order_and_identity() {
     // One handle per edge.
     void visitResolved(
         std::span<const cursiv::detail::RefHandle> which,
+        const cursiv::CancellationToken&,
         cursiv::ResolvedReferenceVisitor visitor) const override {
       for (const auto& h : which) {
         const auto i = static_cast<std::size_t>(&h - handles.data());
@@ -5275,6 +5423,9 @@ void large_reference_groups_keep_their_order_and_identity() {
     edges->edges.push_back({0, 9, &targets[i], true});
     if (i != 0) edges->edges.push_back({0, 9, &targets[0], true});
   }
+  // The same span continues across several scheduler runs.
+  for (std::size_t i = 0; i < 3 * cursiv::detail::kReferenceRun; ++i)
+    edges->edges.push_back({0, 9, &targets[i % 64], true});
   edges->edges.push_back({0, 9, &targets[64], true});  // same record, one row
   edges->edges.push_back({0, 9, &targets[65], true});  // another document
   edges->edges.push_back({0, 9, &targets[0], false});  // another site kind
@@ -5294,21 +5445,25 @@ void large_reference_groups_keep_their_order_and_identity() {
   const auto described =
       world.ws->referenceDescriptionProvider->createDescriptions(
           document, cursiv::kNoCancel);
-  const std::vector<cursiv::ReferenceDescription> rows(described.begin(),
-                                                       described.end());
-  CHECK(rows.size() == 131);
-  if (rows.size() != 131) return;
+  CHECK(described.size() == 131);
+  const auto collect = [&](cursiv::DocumentId id) {
+    auto sites = described.byTarget.at(id) | std::views::join;
+    return std::vector<cursiv::ReferenceSite>(sites.begin(), sites.end());
+  };
+  const auto rows = collect(document.id);
+  const auto remote = collect(other.id);
+  CHECK(rows.size() == 130 && remote.size() == 1);
+  if (rows.size() != 130 || remote.size() != 1) return;
   for (std::size_t i = 0; i < 64; ++i) {
     CHECK(rows[i].targetSymbolId == targets[i].cstNodeId);
-    CHECK(rows[i].targetDocumentId == document.id);
-    CHECK(rows[i].local && rows[i].multiReference);
+    CHECK(rows[i].multiReference);
   }
-  CHECK(rows[64].targetDocumentId == other.id && !rows[64].local);
-  CHECK(!rows[65].multiReference && rows[65].sourceBegin == 0);
-  CHECK(rows[66].sourceBegin == 10 && rows[66].sourceEnd == 20);
+  CHECK(remote[0].targetSymbolId == targets[0].cstNodeId);
+  CHECK(!rows[64].multiReference && rows[64].sourceBegin == 0);
+  CHECK(rows[65].sourceBegin == 10 && rows[65].sourceEnd == 20);
   for (std::size_t i = 0; i < 64; ++i) {
-    CHECK(rows[67 + i].targetSymbolId == targets[63 - i].cstNodeId);
-    CHECK(rows[67 + i].local && rows[67 + i].multiReference);
+    CHECK(rows[66 + i].targetSymbolId == targets[63 - i].cstNodeId);
+    CHECK(rows[66 + i].multiReference);
   }
   CHECK(rows.back() == rows[0]);
 
@@ -5334,9 +5489,12 @@ void run() {
   a_document_exports_its_top_level();
   a_symbol_knows_what_points_at_it();
   incoming_rows_follow_the_text();
+  a_symbol_can_span_reference_batches();
+  large_reference_visits_can_be_cancelled_and_retried();
   removing_a_document_forgets_it();
   only_what_points_at_a_change_is_affected();
   affected_checks_resolve_target_mask_collisions();
+  repeated_targets_and_changes_reach_only_their_importers();
   imported_names_follow_reference_removal_and_replacement();
   one_table_answers_both_policies();
   two_languages_share_the_index();
@@ -5856,6 +6014,24 @@ cursiv::TextDocument doc(std::string text) {
   return cursiv::TextDocument::create("file:///t", "t", 1, std::move(text));
 }
 
+void a_cancelled_line_index_can_be_retried() {
+  std::string text(16 * 1024 - 1, 'a');
+  text += "\r\n";
+  text.append(16 * 1024 - 1, 'b');
+  text += "😀\né";
+  const auto d = doc(std::move(text));
+  cursiv::CancellationTokenSource stop;
+  stop.request_stop();
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { (void)d.lineCount(stop.get_token()); }));
+
+  CHECK(d.lineCount(cursiv::kNoCancel) == 3);
+  CHECK(d.offsetAt({1, 0}, cursiv::kNoCancel) == 16 * 1024 + 1);
+  CHECK(d.offsetAt({1, 16 * 1024 + 1}, cursiv::kNoCancel) == 32 * 1024 + 4);
+  CHECK(d.positionAt(32 * 1024 + 7, cursiv::kNoCancel) ==
+        (cursiv::Position{2, 1}));
+}
+
 void identity_is_readonly() {
   const cursiv::TextDocument d = doc("abc");
   CHECK(d.uri() == "file:///t");
@@ -5866,47 +6042,50 @@ void identity_is_readonly() {
 
 void lines_and_columns() {
   const cursiv::TextDocument d = doc("ab\ncd\n\nef");
-  CHECK(d.lineCount() == 4);
-  CHECK(d.positionAt(0) == (cursiv::Position{0, 0}));
-  CHECK(d.positionAt(1) == (cursiv::Position{0, 1}));
+  CHECK(d.lineCount(cursiv::kNoCancel) == 4);
+  CHECK(d.positionAt(0, cursiv::kNoCancel) == (cursiv::Position{0, 0}));
+  CHECK(d.positionAt(1, cursiv::kNoCancel) == (cursiv::Position{0, 1}));
   // The terminator belongs to the line it ends: there is no position inside it.
-  CHECK(d.positionAt(2) == (cursiv::Position{0, 2}));
-  CHECK(d.positionAt(3) == (cursiv::Position{1, 0}));
-  CHECK(d.positionAt(6) == (cursiv::Position{2, 0}));  // the empty line
-  CHECK(d.positionAt(7) == (cursiv::Position{3, 0}));
+  CHECK(d.positionAt(2, cursiv::kNoCancel) == (cursiv::Position{0, 2}));
+  CHECK(d.positionAt(3, cursiv::kNoCancel) == (cursiv::Position{1, 0}));
+  CHECK(d.positionAt(6, cursiv::kNoCancel) ==
+        (cursiv::Position{2, 0}));  // the empty line
+  CHECK(d.positionAt(7, cursiv::kNoCancel) == (cursiv::Position{3, 0}));
   // Clamped past the end.
-  CHECK(d.positionAt(9999) == (cursiv::Position{3, 2}));
+  CHECK(d.positionAt(9999, cursiv::kNoCancel) == (cursiv::Position{3, 2}));
 
   // And back, over everything `positionAt` can produce.
   for (cursiv::TextOffset i = 0; i <= 9; ++i)
-    CHECK(d.offsetAt(d.positionAt(i)) == (i > 9 ? 9 : i));
+    CHECK(d.offsetAt(d.positionAt(i, cursiv::kNoCancel), cursiv::kNoCancel) ==
+          (i > 9 ? 9 : i));
   // A line past the end answers the end; a column past its line, that line's.
-  CHECK(d.offsetAt({99, 0}) == 9);
-  CHECK(d.offsetAt({1, 99}) == 5);
+  CHECK(d.offsetAt({99, 0}, cursiv::kNoCancel) == 9);
+  CHECK(d.offsetAt({1, 99}, cursiv::kNoCancel) == 5);
 }
 
 // The three LSP line terminators, `\r\n` counting once.
 void a_lone_cr_ends_a_line() {
   const cursiv::TextDocument d = doc("a\rb\r\nc\nd");
-  CHECK(d.lineCount() == 4);
-  CHECK(d.positionAt(2) == (cursiv::Position{1, 0}));
-  CHECK(d.positionAt(3) == (cursiv::Position{1, 1}));  // between \r and \n
-  CHECK(d.positionAt(5) == (cursiv::Position{2, 0}));
-  CHECK(d.positionAt(7) == (cursiv::Position{3, 0}));
-  CHECK(d.offsetAt({1, 0}) == 2);
-  CHECK(d.offsetAt({2, 0}) == 5);
-  CHECK(d.offsetAt({1, 99}) == 3);
+  CHECK(d.lineCount(cursiv::kNoCancel) == 4);
+  CHECK(d.positionAt(2, cursiv::kNoCancel) == (cursiv::Position{1, 0}));
+  CHECK(d.positionAt(3, cursiv::kNoCancel) ==
+        (cursiv::Position{1, 1}));  // between \r and \n
+  CHECK(d.positionAt(5, cursiv::kNoCancel) == (cursiv::Position{2, 0}));
+  CHECK(d.positionAt(7, cursiv::kNoCancel) == (cursiv::Position{3, 0}));
+  CHECK(d.offsetAt({1, 0}, cursiv::kNoCancel) == 2);
+  CHECK(d.offsetAt({2, 0}, cursiv::kNoCancel) == 5);
+  CHECK(d.offsetAt({1, 99}, cursiv::kNoCancel) == 3);
 }
 
 // What a move leaves behind answers for the text it now holds: nothing.
 void a_moved_from_document_forgets_its_lines() {
   cursiv::TextDocument from = doc("ab\ncd");
-  CHECK(from.lineCount() == 2);
+  CHECK(from.lineCount(cursiv::kNoCancel) == 2);
   const cursiv::TextDocument to = std::move(from);
-  CHECK(to.lineCount() == 2);
+  CHECK(to.lineCount(cursiv::kNoCancel) == 2);
   CHECK(from.getText().empty());  // NOLINT(bugprone-use-after-move)
-  CHECK(from.lineCount() == 1);
-  CHECK(from.positionAt(5) == (cursiv::Position{0, 0}));
+  CHECK(from.lineCount(cursiv::kNoCancel) == 1);
+  CHECK(from.positionAt(5, cursiv::kNoCancel) == (cursiv::Position{0, 0}));
 }
 
 void columns_count_utf16_units() {
@@ -5914,21 +6093,24 @@ void columns_count_utf16_units() {
       doc("a\xC3\xA9\xF0\x9F\x98\x80"
           "b");
   // a(1 byte) e-acute(2 bytes, 1 unit) emoji(4 bytes, 2 units) b
-  CHECK(d.positionAt(0) == (cursiv::Position{0, 0}));
-  CHECK(d.positionAt(1) == (cursiv::Position{0, 1}));  // after 'a'
-  CHECK(d.positionAt(3) == (cursiv::Position{0, 2}));  // after the e-acute
-  CHECK(d.positionAt(7) == (cursiv::Position{0, 4}));  // after the emoji: +2
-  CHECK(d.offsetAt({0, 4}) == 7);
-  CHECK(d.offsetAt({0, 2}) == 3);
+  CHECK(d.positionAt(0, cursiv::kNoCancel) == (cursiv::Position{0, 0}));
+  CHECK(d.positionAt(1, cursiv::kNoCancel) ==
+        (cursiv::Position{0, 1}));  // after 'a'
+  CHECK(d.positionAt(3, cursiv::kNoCancel) ==
+        (cursiv::Position{0, 2}));  // after the e-acute
+  CHECK(d.positionAt(7, cursiv::kNoCancel) ==
+        (cursiv::Position{0, 4}));  // after the emoji: +2
+  CHECK(d.offsetAt({0, 4}, cursiv::kNoCancel) == 7);
+  CHECK(d.offsetAt({0, 2}, cursiv::kNoCancel) == 3);
 }
 
 void a_range_is_a_pair() {
   const cursiv::TextDocument d = doc("ab\ncd");
-  CHECK(d.rangeAt(1, 4) == (cursiv::Range{{0, 1}, {1, 1}}));
+  CHECK(d.rangeAt(1, 4, cursiv::kNoCancel) == (cursiv::Range{{0, 1}, {1, 1}}));
   // `end` before `begin` is an empty range at `begin`.
-  CHECK(d.rangeAt(4, 1) == (cursiv::Range{{1, 1}, {1, 1}}));
-  CHECK(d.getText({{0, 1}, {1, 1}}) == "b\nc");
-  CHECK(d.getText({{1, 1}, {0, 1}}) == "b\nc");
+  CHECK(d.rangeAt(4, 1, cursiv::kNoCancel) == (cursiv::Range{{1, 1}, {1, 1}}));
+  CHECK(d.getText({{0, 1}, {1, 1}}, cursiv::kNoCancel) == "b\nc");
+  CHECK(d.getText({{1, 1}, {0, 1}}, cursiv::kNoCancel) == "b\nc");
 }
 
 void changes_apply_in_order() {
@@ -5953,14 +6135,19 @@ void changes_apply_in_order() {
 // answers.
 void answers_like_a_fresh_document(const cursiv::TextDocument& d) {
   const cursiv::TextDocument fresh = doc(std::string(d.getText()));
-  CHECK(d.lineCount() == fresh.lineCount());
+  CHECK(d.lineCount(cursiv::kNoCancel) == fresh.lineCount(cursiv::kNoCancel));
   for (cursiv::TextOffset at = 0; at <= d.getText().size() + 1; ++at)
-    CHECK(d.positionAt(at) == fresh.positionAt(at));
-  for (std::uint32_t line = 0; line <= fresh.lineCount(); ++line) {
-    const cursiv::TextOffset begin = fresh.offsetAt({line, 0});
-    const cursiv::TextOffset end = fresh.offsetAt({line, ~0U});
+    CHECK(d.positionAt(at, cursiv::kNoCancel) ==
+          fresh.positionAt(at, cursiv::kNoCancel));
+  for (std::uint32_t line = 0; line <= fresh.lineCount(cursiv::kNoCancel);
+       ++line) {
+    const cursiv::TextOffset begin =
+        fresh.offsetAt({line, 0}, cursiv::kNoCancel);
+    const cursiv::TextOffset end =
+        fresh.offsetAt({line, ~0U}, cursiv::kNoCancel);
     for (std::uint32_t column = 0; column <= end - begin + 1; ++column)
-      CHECK(d.offsetAt({line, column}) == fresh.offsetAt({line, column}));
+      CHECK(d.offsetAt({line, column}, cursiv::kNoCancel) ==
+            fresh.offsetAt({line, column}, cursiv::kNoCancel));
   }
 }
 
@@ -5970,11 +6157,11 @@ void update_answers_like_a_fresh_document(
     std::string text,
     const std::vector<cursiv::TextDocumentContentChangeEvent>& changes) {
   cursiv::TextDocument d = doc(text);
-  CHECK(d.lineCount() != 0);
+  CHECK(d.lineCount(cursiv::kNoCancel) != 0);
   for (const cursiv::TextDocumentContentChangeEvent& change : changes) {
     const cursiv::TextDocument before = doc(text);
-    std::size_t from = before.offsetAt(change.range->start);
-    std::size_t to = before.offsetAt(change.range->end);
+    std::size_t from = before.offsetAt(change.range->start, cursiv::kNoCancel);
+    std::size_t to = before.offsetAt(change.range->end, cursiv::kNoCancel);
     if (to < from) std::swap(from, to);
     text.replace(from, to - from, change.text);
   }
@@ -5988,7 +6175,7 @@ void update_answers_like_a_fresh_document(
 void a_moved_document_keeps_its_lines() {
   const std::string text = "ab\ncd\r\nef\n\xc3\xa9g\nh";
   cursiv::TextDocument source = doc(text);
-  CHECK(source.lineCount() == 5);
+  CHECK(source.lineCount(cursiv::kNoCancel) == 5);
   cursiv::TextDocument moved = std::move(source);
   CHECK(moved.getText() == text);
   answers_like_a_fresh_document(moved);
@@ -6053,12 +6240,14 @@ void ranged_changes_keep_the_lines_right() {
     for (std::size_t n = 1 + next(12); n > 0; --n) {
       const cursiv::TextDocument current = doc(now);
       const cursiv::Position start = current.positionAt(
-          static_cast<cursiv::TextOffset>(next(now.size() + 1)));
+          static_cast<cursiv::TextOffset>(next(now.size() + 1)),
+          cursiv::kNoCancel);
       const cursiv::Position end = current.positionAt(
-          static_cast<cursiv::TextOffset>(next(now.size() + 1)));
+          static_cast<cursiv::TextOffset>(next(now.size() + 1)),
+          cursiv::kNoCancel);
       changes.push_back({cursiv::Range{start, end}, pieces(4)});
-      std::size_t from = current.offsetAt(start);
-      std::size_t to = current.offsetAt(end);
+      std::size_t from = current.offsetAt(start, cursiv::kNoCancel);
+      std::size_t to = current.offsetAt(end, cursiv::kNoCancel);
       if (to < from) std::swap(from, to);
       now.replace(from, to - from, changes.back().text);
     }
@@ -6144,14 +6333,14 @@ void an_ascii_line_answers_in_bytes() {
   const cursiv::TextDocument d =
       doc("plain\nca\xC3\xA7"
           "a\nplain\n\xC3\xA9nd");
-  CHECK(d.lineCount() == 4);
-  CHECK(d.positionAt(5) == (cursiv::Position{0, 5}));
+  CHECK(d.lineCount(cursiv::kNoCancel) == 4);
+  CHECK(d.positionAt(5, cursiv::kNoCancel) == (cursiv::Position{0, 5}));
   // `ca`, the c-cedilla (one unit for two bytes), then `a`.
-  CHECK(d.positionAt(11) == (cursiv::Position{1, 4}));
-  CHECK(d.offsetAt({1, 4}) == 11);
-  CHECK(d.offsetAt({1, 2}) == 8);
-  CHECK(d.positionAt(17) == (cursiv::Position{2, 5}));
-  CHECK(d.positionAt(21) == (cursiv::Position{3, 2}));
+  CHECK(d.positionAt(11, cursiv::kNoCancel) == (cursiv::Position{1, 4}));
+  CHECK(d.offsetAt({1, 4}, cursiv::kNoCancel) == 11);
+  CHECK(d.offsetAt({1, 2}, cursiv::kNoCancel) == 8);
+  CHECK(d.positionAt(17, cursiv::kNoCancel) == (cursiv::Position{2, 5}));
+  CHECK(d.positionAt(21, cursiv::kNoCancel) == (cursiv::Position{3, 2}));
 }
 
 // Mixed terminators preserve empty lines and UTF-16 columns at every alignment.
@@ -6160,16 +6349,17 @@ void mixed_line_breaks_at_every_alignment() {
     const std::string prefix(n, 'x');
     const auto d =
         doc(prefix + "\r\n" + prefix + "\xC3\xA9j\n\n\r\r\n0123456789abcdef");
-    CHECK(d.lineCount() == 6);
-    CHECK(d.positionAt(n) == (cursiv::Position{0, n}));
-    CHECK(d.positionAt(n + 1) == (cursiv::Position{0, n}));
-    CHECK(d.positionAt(n + 2) == (cursiv::Position{1, 0}));
-    CHECK(d.positionAt(2 * n + 5) == (cursiv::Position{1, n + 2}));
-    CHECK(d.offsetAt({1, n + 1}) == 2 * n + 4);
-    CHECK(d.offsetAt({2, 0}) == 2 * n + 6);
-    CHECK(d.offsetAt({3, 0}) == 2 * n + 7);
-    CHECK(d.offsetAt({4, 0}) == 2 * n + 8);
-    CHECK(d.offsetAt({5, 0}) == 2 * n + 10);
+    CHECK(d.lineCount(cursiv::kNoCancel) == 6);
+    CHECK(d.positionAt(n, cursiv::kNoCancel) == (cursiv::Position{0, n}));
+    CHECK(d.positionAt(n + 1, cursiv::kNoCancel) == (cursiv::Position{0, n}));
+    CHECK(d.positionAt(n + 2, cursiv::kNoCancel) == (cursiv::Position{1, 0}));
+    CHECK(d.positionAt(2 * n + 5, cursiv::kNoCancel) ==
+          (cursiv::Position{1, n + 2}));
+    CHECK(d.offsetAt({1, n + 1}, cursiv::kNoCancel) == 2 * n + 4);
+    CHECK(d.offsetAt({2, 0}, cursiv::kNoCancel) == 2 * n + 6);
+    CHECK(d.offsetAt({3, 0}, cursiv::kNoCancel) == 2 * n + 7);
+    CHECK(d.offsetAt({4, 0}, cursiv::kNoCancel) == 2 * n + 8);
+    CHECK(d.offsetAt({5, 0}, cursiv::kNoCancel) == 2 * n + 10);
   }
 }
 
@@ -6179,14 +6369,14 @@ void the_flag_holds_past_sixty_four_lines() {
   std::string text;
   for (int i = 0; i < 70; ++i) text += i == 65 ? "\xC3\xA9x\n" : "ab\n";
   const cursiv::TextDocument d = doc(text);
-  CHECK(d.lineCount() == 71);
-  CHECK(d.positionAt(cursiv::TextOffset(64 * 3 + 2)) ==
+  CHECK(d.lineCount(cursiv::kNoCancel) == 71);
+  CHECK(d.positionAt(cursiv::TextOffset(64 * 3 + 2), cursiv::kNoCancel) ==
         (cursiv::Position{64, 2}));
   // Line 65 is `<e-acute>x`: three bytes, two units.
-  CHECK(d.positionAt(cursiv::TextOffset(65 * 3 + 3)) ==
+  CHECK(d.positionAt(cursiv::TextOffset(65 * 3 + 3), cursiv::kNoCancel) ==
         (cursiv::Position{65, 2}));
-  CHECK(d.offsetAt({65, 2}) == 65 * 3 + 3);
-  CHECK(d.positionAt(cursiv::TextOffset(65 * 3 + 4 + 2)) ==
+  CHECK(d.offsetAt({65, 2}, cursiv::kNoCancel) == 65 * 3 + 3);
+  CHECK(d.positionAt(cursiv::TextOffset(65 * 3 + 4 + 2), cursiv::kNoCancel) ==
         (cursiv::Position{66, 2}));
 }
 
@@ -6202,9 +6392,9 @@ void a_far_column_costs_a_block_of_its_line() {
   const auto start = std::chrono::steady_clock::now();
   for (cursiv::TextOffset k = 1; k <= 4000; ++k) {
     const cursiv::TextOffset at = 2 * (kUnits - k);
-    CHECK(d.positionAt(at) == (cursiv::Position{0, at / 2}));
-    CHECK(d.offsetAt({0, at / 2}) == at);
-    CHECK(d.rangeAt(at, at + 2) ==
+    CHECK(d.positionAt(at, cursiv::kNoCancel) == (cursiv::Position{0, at / 2}));
+    CHECK(d.offsetAt({0, at / 2}, cursiv::kNoCancel) == at);
+    CHECK(d.rangeAt(at, at + 2, cursiv::kNoCancel) ==
           (cursiv::Range{{0, at / 2}, {0, at / 2 + 1}}));
   }
   CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
@@ -6225,13 +6415,13 @@ void a_line_end_costs_no_count_of_its_line() {
     const cursiv::TextDocumentContentChangeEvent change{
         cursiv::Range{{1, k + 1}, {1, k + 1}}, "z"};
     cursiv::TextDocument::update(d, std::span(&change, 1), k + 2);
-    CHECK(d.offsetAt({0, 0}) == 0);
-    CHECK(d.offsetAt({0, 1000}) == 2000);
-    CHECK(d.offsetAt({0, ~0U}) == 2 * kUnits);
+    CHECK(d.offsetAt({0, 0}, cursiv::kNoCancel) == 0);
+    CHECK(d.offsetAt({0, 1000}, cursiv::kNoCancel) == 2000);
+    CHECK(d.offsetAt({0, ~0U}, cursiv::kNoCancel) == 2 * kUnits);
   }
   CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
-  CHECK(d.offsetAt({0, kUnits - 1}) == 2 * kUnits - 2);
-  CHECK(d.offsetAt({0, kUnits}) == 2 * kUnits);
+  CHECK(d.offsetAt({0, kUnits - 1}, cursiv::kNoCancel) == 2 * kUnits - 2);
+  CHECK(d.offsetAt({0, kUnits}, cursiv::kNoCancel) == 2 * kUnits);
 }
 
 }  // namespace
@@ -6285,10 +6475,10 @@ void the_word_count_answers_what_a_byte_walk_answers() {
         --end;
       const std::size_t clamped = off > end ? end : off;
       const cursiv::Position at =
-          d.positionAt(static_cast<cursiv::TextOffset>(off));
+          d.positionAt(static_cast<cursiv::TextOffset>(off), cursiv::kNoCancel);
       CHECK(at.line == line);
       CHECK(at.character == units(text, starts[line], clamped));
-      CHECK(d.offsetAt(at) == clamped);
+      CHECK(d.offsetAt(at, cursiv::kNoCancel) == clamped);
     }
   }
 }
@@ -6300,27 +6490,28 @@ void an_ill_formed_subpart_is_one_replacement() {
   const cursiv::TextDocument illFormed =
       doc("\xB0\xB0"
           "abcdefgh");
-  CHECK(illFormed.positionAt(7).character == 7);
-  CHECK(illFormed.positionAt(8).character == 8);
-  const cursiv::Range r = illFormed.rangeAt(7, 8);
+  CHECK(illFormed.positionAt(7, cursiv::kNoCancel).character == 7);
+  CHECK(illFormed.positionAt(8, cursiv::kNoCancel).character == 8);
+  const cursiv::Range r = illFormed.rangeAt(7, 8, cursiv::kNoCancel);
   CHECK(r.start.character <= r.end.character);
-  CHECK(illFormed.offsetAt({0, 8}) == 8);
+  CHECK(illFormed.offsetAt({0, 8}, cursiv::kNoCancel) == 8);
   // A Latin-1 e-acute reads as a lead whose sequence never comes.
   const cursiv::TextDocument latin1 =
       doc("\xE9"
           "abcdefghij");
-  CHECK(latin1.positionAt(8).character == 8);
-  CHECK(latin1.offsetAt({0, 1}) == 1);
+  CHECK(latin1.positionAt(8, cursiv::kNoCancel).character == 8);
+  CHECK(latin1.offsetAt({0, 1}, cursiv::kNoCancel) == 1);
   // A well-formed prefix cut short is one subpart, not one per byte.
   CHECK(doc("\xE2\x82"
             "A")
-            .positionAt(3)
+            .positionAt(3, cursiv::kNoCancel)
             .character == 2);
   // Overlong, surrogate and out-of-range forms are a subpart per byte.
-  CHECK(doc("\xC0\x80").positionAt(2).character == 2);
-  CHECK(doc("\xED\xA0\x80").positionAt(3).character == 3);
-  CHECK(doc("\xF4\x90\x80\x80").positionAt(4).character == 4);
-  CHECK(doc("\xF5z").positionAt(2).character == 2);
+  CHECK(doc("\xC0\x80").positionAt(2, cursiv::kNoCancel).character == 2);
+  CHECK(doc("\xED\xA0\x80").positionAt(3, cursiv::kNoCancel).character == 3);
+  CHECK(doc("\xF4\x90\x80\x80").positionAt(4, cursiv::kNoCancel).character ==
+        4);
+  CHECK(doc("\xF5z").positionAt(2, cursiv::kNoCancel).character == 2);
 }
 
 // A decoder written from the Encoding Standard's UTF-8 decoder, one item per
@@ -6434,7 +6625,7 @@ void ill_formed_text_answers_what_a_replacing_decoder_answers() {
         if (item.start >= starts[line] && item.start < clamped)
           want += static_cast<std::uint32_t>(item.units);
       const cursiv::Position at =
-          d.positionAt(static_cast<cursiv::TextOffset>(off));
+          d.positionAt(static_cast<cursiv::TextOffset>(off), cursiv::kNoCancel);
       CHECK(at.line == line);
       CHECK(at.character == want);
       if (line == lastLine) CHECK(at.character >= last);
@@ -6462,7 +6653,8 @@ void ill_formed_text_answers_what_a_replacing_decoder_answers() {
             want = start;
             break;
           }
-        CHECK(d.offsetAt({static_cast<std::uint32_t>(line), column}) == want);
+        CHECK(d.offsetAt({static_cast<std::uint32_t>(line), column},
+                         cursiv::kNoCancel) == want);
       }
     }
   }
@@ -6490,29 +6682,31 @@ void a_long_line_answers_what_a_replacing_decoder_answers() {
     for (const Item& item : replacing_decode(text)) {
       if (item.start >= end) break;
       const auto at = static_cast<cursiv::TextOffset>(item.start);
-      CHECK(d.positionAt(at) == (cursiv::Position{0, column}));
-      CHECK(d.offsetAt({0, column}) == at);
+      CHECK(d.positionAt(at, cursiv::kNoCancel) ==
+            (cursiv::Position{0, column}));
+      CHECK(d.offsetAt({0, column}, cursiv::kNoCancel) == at);
       if (++k % 97 == 0) {
-        cursiv::TextDocument::Cursor cursor(d, at);
+        cursiv::TextDocument::Cursor cursor(d, at, cursiv::kNoCancel);
         CHECK(cursor.positionAt(at) == (cursiv::Position{0, column}));
       }
       column += static_cast<std::uint32_t>(item.units);
     }
-    CHECK(d.positionAt(static_cast<cursiv::TextOffset>(end)) ==
-          (cursiv::Position{0, column}));
-    CHECK(d.offsetAt({0, column + 1}) == end);
+    CHECK(d.positionAt(static_cast<cursiv::TextOffset>(end),
+                       cursiv::kNoCancel) == (cursiv::Position{0, column}));
+    CHECK(d.offsetAt({0, column + 1}, cursiv::kNoCancel) == end);
     // An edit before the marks moves every column after it.
     const cursiv::TextDocumentContentChangeEvent change{
         cursiv::Range{{0, 0}, {0, 0}}, "\xf0\x9f\x98\x80"};
     cursiv::TextDocument::update(d, std::span(&change, 1), 2);
-    CHECK(d.positionAt(static_cast<cursiv::TextOffset>(end + 4)) ==
-          (cursiv::Position{0, column + 2}));
-    CHECK(d.offsetAt({0, column + 2}) == end + 4);
+    CHECK(d.positionAt(static_cast<cursiv::TextOffset>(end + 4),
+                       cursiv::kNoCancel) == (cursiv::Position{0, column + 2}));
+    CHECK(d.offsetAt({0, column + 2}, cursiv::kNoCancel) == end + 4);
   }
 }
 
 void run() {
   identity_is_readonly();
+  a_cancelled_line_index_can_be_retried();
   lines_and_columns();
   a_lone_cr_ends_a_line();
   a_moved_from_document_forgets_its_lines();
@@ -6552,14 +6746,15 @@ void matches_position_at(const std::string& text) {
   const auto document = TextDocument::create("file:///cursor", "test", 1, text);
   const auto size = static_cast<TextOffset>(text.size());
   for (const TextOffset first : {TextOffset{0}, size / 2, size}) {
-    Cursor cursor(document, first);
+    Cursor cursor(document, first, cursiv::kNoCancel);
     for (TextOffset offset = first; offset <= size; ++offset) {
-      const auto expected = document.positionAt(offset);
+      const auto expected = document.positionAt(offset, cursiv::kNoCancel);
       CHECK(cursor.positionAt(offset) == expected);
       CHECK(cursor.positionAt(offset) == expected);
     }
     CHECK(cursor.positionAt(std::numeric_limits<TextOffset>::max()) ==
-          document.positionAt(std::numeric_limits<TextOffset>::max()));
+          document.positionAt(std::numeric_limits<TextOffset>::max(),
+                              cursiv::kNoCancel));
   }
 }
 
@@ -6620,14 +6815,17 @@ void sparse_offsets_and_independent_cursors() {
   text += "\xc3\xa9\xf0\x9f\x98\x80 end\n";
   const auto document = TextDocument::create("file:///sparse", "test", 1, text);
   const auto size = static_cast<TextOffset>(text.size());
-  Cursor full(document);
-  Cursor range(document, size - 10);
-  CHECK(full.positionAt(1) == document.positionAt(1));
-  CHECK(range.positionAt(size - 10) == document.positionAt(size - 10));
-  CHECK(full.positionAt(size - 7) == document.positionAt(size - 7));
-  CHECK(range.positionAt(size - 7) == document.positionAt(size - 7));
-  CHECK(full.positionAt(size) == document.positionAt(size));
-  CHECK(range.positionAt(size) == document.positionAt(size));
+  Cursor full(document, 0, cursiv::kNoCancel);
+  Cursor range(document, size - 10, cursiv::kNoCancel);
+  CHECK(full.positionAt(1) == document.positionAt(1, cursiv::kNoCancel));
+  CHECK(range.positionAt(size - 10) ==
+        document.positionAt(size - 10, cursiv::kNoCancel));
+  CHECK(full.positionAt(size - 7) ==
+        document.positionAt(size - 7, cursiv::kNoCancel));
+  CHECK(range.positionAt(size - 7) ==
+        document.positionAt(size - 7, cursiv::kNoCancel));
+  CHECK(full.positionAt(size) == document.positionAt(size, cursiv::kNoCancel));
+  CHECK(range.positionAt(size) == document.positionAt(size, cursiv::kNoCancel));
 }
 
 void line_ends_and_transitions_match_the_public_conversion() {
@@ -6635,21 +6833,23 @@ void line_ends_and_transitions_match_the_public_conversion() {
   const auto document = TextDocument::create("file:///lines", "test", 1, text);
   constexpr auto pastEnd = std::numeric_limits<TextOffset>::max();
   for (const TextOffset first : {0U, 1U, 3U, 7U, 8U, 99U}) {
-    Cursor cursor(document, first);
+    Cursor cursor(document, first, cursiv::kNoCancel);
     auto position = cursor.positionAt(first);
     for (;;) {
-      const auto end = document.offsetAt({position.line, pastEnd});
-      CHECK(cursor.lineEnd() == document.positionAt(end));
-      CHECK(cursor.lineEnd() == document.positionAt(end));
-      if (position.line + 1 == document.lineCount()) {
+      const auto end =
+          document.offsetAt({position.line, pastEnd}, cursiv::kNoCancel);
+      CHECK(cursor.lineEnd() == document.positionAt(end, cursiv::kNoCancel));
+      CHECK(cursor.lineEnd() == document.positionAt(end, cursiv::kNoCancel));
+      if (position.line + 1 == document.lineCount(cursiv::kNoCancel)) {
         CHECK(!cursor.crossesLine(pastEnd));
         break;
       }
-      const auto next = document.offsetAt({position.line + 1, 0});
+      const auto next =
+          document.offsetAt({position.line + 1, 0}, cursiv::kNoCancel);
       CHECK(!cursor.crossesLine(next - 1));
       CHECK(cursor.crossesLine(next));
       position = cursor.nextLine();
-      CHECK(position == document.positionAt(next));
+      CHECK(position == document.positionAt(next, cursiv::kNoCancel));
     }
   }
 }

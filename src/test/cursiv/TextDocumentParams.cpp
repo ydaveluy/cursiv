@@ -18,7 +18,7 @@ lsp::TextDocumentIdentifier textDocumentParams(const Document& document) {
 lsp::TextDocumentPositionParams textDocumentPositionParams(
     const Document& document, TextOffset offset) {
   return {textDocumentParams(document),
-          toLsp(document.textDocument().positionAt(offset))};
+          toLsp(document.textDocument().positionAt(offset, kNoCancel))};
 }
 
 lsp::ReferenceParams referenceParams(const Document& document,
@@ -26,7 +26,8 @@ lsp::ReferenceParams referenceParams(const Document& document,
                                      bool includeDeclaration) {
   lsp::ReferenceParams params;
   params.textDocument = textDocumentParams(document);
-  params.position = toLsp(document.textDocument().positionAt(offset));
+  params.position =
+      toLsp(document.textDocument().positionAt(offset, kNoCancel));
   params.context.includeDeclaration = includeDeclaration;
   return params;
 }

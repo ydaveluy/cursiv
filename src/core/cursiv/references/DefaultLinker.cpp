@@ -105,11 +105,11 @@ void DefaultLinker::link(Document& document,
   if (references.linker != this) references.linker = this;
   if (references.document != &document) references.document = &document;
   auto& scheduler = *shared.taskScheduler;
-  scheduler.parallelFor(cancelToken, std::span(references.handles),
-                        detail::kReferenceRun,
-                        [&](std::span<const detail::RefHandle> run) {
-                          references.force(run, cancelToken);
-                        });
+  scheduler.parallelFor(
+      cancelToken, std::span(references.handles), detail::kReferenceRun,
+      [&](std::span<const detail::RefHandle> run, std::size_t) {
+        references.force(run, cancelToken);
+      });
 }
 
 // A document with no tree has nothing to drop, and is reached: a reset to

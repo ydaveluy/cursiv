@@ -3,11 +3,13 @@
 // lock, and names recorded concurrently.
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <barrier>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <limits>
 #include <list>
 #include <memory>
@@ -32,6 +34,7 @@
 #include "cursiv/references/ImportedNames.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/utils/LazyIndex.hpp"
 #include "cursiv/utils/Published.hpp"
 #include "cursiv/workspace/DefaultWorkspaceLock.hpp"
 #include "cursiv/workspace/WorkspaceLock.hpp"
@@ -267,22 +270,29 @@ void a_full_pool_of_cells_still_runs_every_body() {
   CHECK(calls == 70 * 2);
 }
 
-// Two threads may fan out on one scheduler at once -- what a shared workspace
-// slot invites.
+// Two publishers can share workers without running each other's tasks.
 void two_threads_share_one_scheduler() {
   cursiv::TaskScheduler tasks{kWorkers};
   const auto range = indices(2'000);
-  const auto run = [&] {
+  std::barrier start(2);
+  std::array<std::thread::id, 2> publishers;
+  std::atomic<bool> crossed{false};
+  const auto run = [&](int slot) {
+    publishers[slot] = std::this_thread::get_id();
     std::vector<std::atomic<int>> calls(range.size());
     for (int pass = 0; pass < 5; ++pass) {
-      tasks.parallelFor(cursiv::kNoCancel, range,
-                        [&](std::size_t i) { ++calls[i]; });
+      start.arrive_and_wait();
+      tasks.parallelFor(cursiv::kNoCancel, range, [&](std::size_t i) {
+        if (std::this_thread::get_id() == publishers[1 - slot]) crossed = true;
+        ++calls[i];
+      });
       for (const auto& count : calls) CHECK(count == pass + 1);
     }
   };
-  std::thread other(run);
-  run();
+  std::thread other(run, 1);
+  run(0);
   other.join();
+  CHECK(!crossed.load());
 }
 
 // A range that is not sized and random-access still runs -- inline.
@@ -346,23 +356,23 @@ void a_span_goes_out_in_runs_of_at_least_the_minimum() {
     for (const std::size_t size : {0, 1, 4, 7, 8, 11, 12, 1'000, 1'003}) {
       const auto items = indices(size);
       std::vector<std::atomic<int>> seen(size);
-      std::mutex lock;
-      std::vector<std::pair<std::size_t, std::size_t>> runs;
-      std::vector<std::thread::id> threads;
-      tasks.parallelFor(cursiv::kNoCancel, std::span(items), kMin,
-                        [&](std::span<const std::size_t> run) {
-                          for (const std::size_t i : run) seen[i].fetch_add(1);
-                          const std::scoped_lock held(lock);
-                          runs.emplace_back(run.front(), run.size());
-                          threads.push_back(std::this_thread::get_id());
-                        });
+      const auto count = cursiv::TaskScheduler::runCount(size, kMin);
+      std::vector<std::pair<std::size_t, std::size_t>> runs(count);
+      std::vector<std::thread::id> threads(count);
+      tasks.parallelFor(
+          cursiv::kNoCancel, std::span(items), kMin,
+          [&](std::span<const std::size_t> run, std::size_t index) {
+            for (const std::size_t i : run) seen[i].fetch_add(1);
+            runs.at(index) = {run.front(), run.size()};
+            threads.at(index) = std::this_thread::get_id();
+          });
       bool once = true;
-      for (const auto& count : seen) once = once && count.load() == 1;
+      for (const auto& hits : seen) once = once && hits.load() == 1;
       CHECK(once);
-      CHECK(runs.size() ==
-            (size == 0 ? 0 : std::max(size / kMin, std::size_t{1})));
-      for (const auto& [first, length] : runs) {
-        CHECK(first % kMin == 0);
+      CHECK(count == (size == 0 ? 0 : std::max(size / kMin, std::size_t{1})));
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto [first, length] = runs[i];
+        CHECK(first == i * kMin);
         CHECK(length >= std::min(size, kMin));
         CHECK(length < 2 * kMin);
       }
@@ -598,6 +608,39 @@ void run() {
 }
 
 }  // namespace published
+
+// A reader can leave while another thread still owns the build. A cancelled
+// build publishes nothing and the next reader retries.
+void lazy_index_cancellation() {
+  std::atomic<bool> ready = false;
+  std::timed_mutex mutex;
+  std::stop_source reader;
+  std::promise<void> entered;
+  std::unique_lock lock(mutex);
+  auto waiting = std::async(std::launch::async, [&] {
+    entered.set_value();
+    return support::throws<cursiv::OperationCancelled>([&] {
+      cursiv::detail::ensure_index(ready, mutex, reader.get_token(), [] {});
+    });
+  });
+  entered.get_future().wait();
+  reader.request_stop();
+  CHECK(waiting.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+  lock.unlock();
+  CHECK(waiting.get() && !ready);
+
+  std::stop_source builder;
+  CHECK(support::throws<cursiv::OperationCancelled>([&] {
+    cursiv::detail::ensure_index(ready, mutex, builder.get_token(),
+                                 [&] { builder.request_stop(); });
+  }));
+  CHECK(!ready);
+  int builds = 0;
+  for (int i = 0; i < 2; ++i)
+    cursiv::detail::ensure_index(ready, mutex, cursiv::kNoCancel,
+                                 [&] { ++builds; });
+  CHECK(ready && builds == 1);
+}
 
 // The reader/writer lock: entry order, superseded and protected writes, the
 // read inside a write, a cancelled gate wait, and the `Immediate` read that
@@ -955,33 +998,37 @@ namespace {
 
 void zero_and_colliding_hashes_are_kept() {
   cursiv::ImportedNames names;
-  CHECK(names.snapshot().empty());
+  CHECK(names.snapshot(cursiv::kNoCancel).empty());
   names.record(0);
   names.record(0);
-  CHECK(names.snapshot() == std::vector<std::uint64_t>{0});
+  CHECK(names.snapshot(cursiv::kNoCancel) == std::vector<std::uint64_t>{0});
   for (const std::uint64_t hash : {1, 9, 17, 1, 9, 0, 17, 1})
     names.record(hash);
   const std::vector<std::uint64_t> expected{0, 1, 9, 17};
-  CHECK(names.snapshot() == expected);
+  std::stop_source stop;
+  stop.request_stop();
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { (void)names.snapshot(stop.get_token()); }));
+  CHECK(names.snapshot(cursiv::kNoCancel) == expected);
   names.record(9);
   names.record(1);
-  CHECK(names.snapshot() == expected);
+  CHECK(names.snapshot(cursiv::kNoCancel) == expected);
 }
 
 void clear_forgets_every_hash() {
   cursiv::ImportedNames names;
   for (std::uint64_t hash = 0; hash < 32; ++hash) names.record(hash);
-  CHECK(names.snapshot().size() == 32);
+  CHECK(names.snapshot(cursiv::kNoCancel).size() == 32);
   names.clear();
-  CHECK(names.snapshot().empty());
+  CHECK(names.snapshot(cursiv::kNoCancel).empty());
   for (std::uint64_t hash = 24; hash < 32; ++hash) names.record(hash);
   names.record(0);
-  CHECK(names.snapshot() ==
+  CHECK(names.snapshot(cursiv::kNoCancel) ==
         std::vector<std::uint64_t>{0, 24, 25, 26, 27, 28, 29, 30, 31});
   names.clear();
   names.record(0);
   names.record(31);
-  CHECK(names.snapshot() == std::vector<std::uint64_t>{0, 31});
+  CHECK(names.snapshot(cursiv::kNoCancel) == std::vector<std::uint64_t>{0, 31});
 }
 
 void concurrent_recording_and_snapshots_keep_every_name() {
@@ -1003,7 +1050,7 @@ void concurrent_recording_and_snapshots_keep_every_name() {
   start.arrive_and_wait();
   std::vector<std::uint64_t> previous;
   do {
-    auto current = names.snapshot();
+    auto current = names.snapshot(cursiv::kNoCancel);
     CHECK(std::ranges::is_sorted(current));
     CHECK(std::ranges::adjacent_find(current) == current.end());
     CHECK(std::ranges::includes(current, previous));
@@ -1013,7 +1060,7 @@ void concurrent_recording_and_snapshots_keep_every_name() {
   writers.clear();
   std::vector<std::uint64_t> expected(128);
   std::iota(expected.begin(), expected.end(), std::uint64_t{0});
-  CHECK(names.snapshot() == expected);
+  CHECK(names.snapshot(cursiv::kNoCancel) == expected);
 }
 
 }  // namespace
@@ -1070,6 +1117,7 @@ void run() { concurrent_dumps_read_the_same_grammar(); }
 int main() {
   task_scheduler::run();
   published::run();
+  lazy_index_cancellation();
   workspace_lock::run();
   imported_names::run();
   grammar_dump::run();

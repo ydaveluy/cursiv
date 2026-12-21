@@ -104,23 +104,26 @@ struct CountingReferences final : cursiv::DocumentReferences {
     inner->forceAt(offset, token);
   }
   void visitResolved(std::span<const cursiv::detail::RefHandle> which,
+                     const cursiv::CancellationToken& token,
                      cursiv::ResolvedReferenceVisitor visitor) const override {
     ++walks;
-    inner->visitResolved(which, visitor);
+    inner->visitResolved(which, token, visitor);
   }
   void reset() noexcept override { inner->reset(); }
   [[nodiscard]] bool anyUnresolved() const noexcept override {
     return inner->anyUnresolved();
   }
   void visitUnresolved(
+      const cursiv::CancellationToken& token,
       cursiv::UnresolvedReferenceVisitor visitor) const override {
     ++walks;
-    inner->visitUnresolved(visitor);
+    inner->visitUnresolved(token, visitor);
   }
   void visitIn(cursiv::TextOffset begin, cursiv::TextOffset end,
+               const cursiv::CancellationToken& token,
                cursiv::ResolvedReferenceVisitor resolved,
                cursiv::UnresolvedReferenceVisitor unresolved) const override {
-    inner->visitIn(begin, end, resolved, unresolved);
+    inner->visitIn(begin, end, token, resolved, unresolved);
   }
 };
 
@@ -356,14 +359,13 @@ void cancellation_after_the_last_symbol_stops_nesting() {
     using DefaultDocumentSymbolProvider::DefaultDocumentSymbolProvider;
     mutable cursiv::CancellationTokenSource source;
 
-    lsp::DocumentSymbol createSymbol(const cursiv::Document& document,
-                                     const cursiv::AstNode& node,
-                                     cursiv::TextRange span,
-                                     cursiv::CstNodeView name,
-                                     std::string_view text) const override {
+    lsp::DocumentSymbol createSymbol(
+        const cursiv::Document& document, const cursiv::AstNode& node,
+        cursiv::TextRange span, cursiv::CstNodeView name, std::string_view text,
+        const cursiv::CancellationToken& token) const override {
       source.request_stop();
       return DefaultDocumentSymbolProvider::createSymbol(document, node, span,
-                                                         name, text);
+                                                         name, text, token);
     }
   };
 
