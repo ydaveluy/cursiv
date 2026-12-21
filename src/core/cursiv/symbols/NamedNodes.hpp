@@ -12,10 +12,12 @@
 
 namespace cursiv {
 
-class NameProvider;
+struct CoreServices;
 struct Document;
 
 namespace detail {
+
+inline constexpr std::size_t kSymbolRun = 4096;
 
 struct NamedNodes {
   static constexpr std::size_t kNoOwner =
@@ -30,7 +32,7 @@ struct NamedNodes {
 };
 
 [[nodiscard]] NamedNodes collect_named_nodes(const Document& document,
-                                             const NameProvider& names,
+                                             const CoreServices& services,
                                              const CancellationToken& token);
 
 }  // namespace detail

@@ -216,9 +216,16 @@ export function registerLanguageFeatures(monaco, languageId, session, diagnostic
   L.registerDocumentSemanticTokensProvider(languageId, {
     onDidChange: tokensChanged.event,
     getLegend: () => caps().semanticTokensProvider?.legend ?? { tokenTypes: [], tokenModifiers: [] },
-    async provideDocumentSemanticTokens(model, _lastResultId, token) {
-      const result = await call('textDocument/semanticTokens/full', doc(model), token);
-      return result ? { data: new Uint32Array(result.data), resultId: result.resultId } : null;
+    async provideDocumentSemanticTokens(model, previousResultId, token) {
+      const full = 'textDocument/semanticTokens/full';
+      const result = previousResultId != null && caps().semanticTokensProvider?.full?.delta
+        ? await call(full + '/delta', { ...doc(model), previousResultId }, token)
+        : await call(full, doc(model), token);
+      if (!result) return null;
+      const { resultId, edits, data } = result;
+      if (edits) return { resultId, edits: edits.map((edit) =>
+        edit.data ? { ...edit, data: new Uint32Array(edit.data) } : edit) };
+      return { resultId, data: new Uint32Array(data) };
     },
     releaseDocumentSemanticTokens() {},
   });

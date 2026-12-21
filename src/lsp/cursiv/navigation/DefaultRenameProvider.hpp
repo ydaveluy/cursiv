@@ -53,12 +53,11 @@ class DefaultRenameProvider : public RenameProvider,
       const CancellationToken& token) const;
 
  private:
-  // Substitutes each site's text in `source` and reads the document back: the
-  // parse verdict holds, and each text is an unrepaired record of its own
-  // writing the same member of a node of the same class.
-  [[nodiscard]] bool isNameOfLanguage(const Document& source,
-                                      std::span<const RenameSite> sites,
-                                      const CancellationToken& token) const;
+  // Check the edited text against the grammar and the original scopes.
+  [[nodiscard]] bool validRename(const Document& source,
+                                 std::span<const RenameSite> sites,
+                                 std::span<const AstNode* const> targets,
+                                 const CancellationToken& token) const;
 };
 
 }  // namespace cursiv

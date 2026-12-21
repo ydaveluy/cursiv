@@ -396,7 +396,7 @@ void DefaultCompletionProvider::visitReferenceCandidates(
 
 CompletionValueItem DefaultCompletionProvider::createReferenceCompletionItem(
     const AstNodeDescription& candidate, const ReferenceInfo&,
-    const CompletionContext&) const {
+    const CompletionContext& context) const {
   CompletionValueItem item;
   item.nodeDescription = &candidate;
   item.kind = lsp::CompletionItemKindEnum(
@@ -405,7 +405,7 @@ CompletionValueItem DefaultCompletionProvider::createReferenceCompletionItem(
     item.detail = std::string(candidate.type->name);
   item.sortText = std::string("0");
   if (std::optional<lsp::MarkupContent> documentation =
-          getReferenceDocumentation(candidate))
+          getReferenceDocumentation(candidate, context.cancelToken))
     item.documentation = std::move(*documentation);
   return item;
 }
@@ -414,14 +414,14 @@ CompletionValueItem DefaultCompletionProvider::createReferenceCompletionItem(
 // global candidate may come from another grammar.
 std::optional<lsp::MarkupContent>
 DefaultCompletionProvider::getReferenceDocumentation(
-    const AstNodeDescription& candidate) const {
+    const AstNodeDescription& candidate, const CancellationToken& token) const {
   if (candidate.node == nullptr) return std::nullopt;
   const Document* const candidateDocument = candidate.node->getDocument();
   if (candidateDocument == nullptr || candidateDocument->language == nullptr)
     return std::nullopt;
   std::optional<std::string> doc =
       candidateDocument->language->documentationProvider->getDocumentation(
-          *candidate.node, candidateDocument);
+          *candidate.node, token, candidateDocument);
   if (!doc.has_value()) return std::nullopt;
   lsp::MarkupContent content;
   content.kind = lsp::MarkupKindEnum(lsp::MarkupKind::Markdown);

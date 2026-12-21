@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -73,6 +74,8 @@ class AbstractSemanticTokenProvider : public SemanticTokenProvider {
                          const lsp::SemanticTokensDeltaParams& params,
                          const CancellationToken& token) const override;
 
+  void didClose(const Document& document) const override;
+
   // The index of a type and the bit of a modifier, by name. Nothing, and no
   // bit, for a name the legend does not hold, or a modifier past the 31st.
   [[nodiscard]] std::optional<std::uint32_t> tokenType(
@@ -92,17 +95,16 @@ class AbstractSemanticTokenProvider : public SemanticTokenProvider {
       const Document& document, TextOffset begin, TextOffset end,
       const CancellationToken& token) const;
   [[nodiscard]] bool answersDelta() const;
-  // Keeps `data` as an open document's last answer under a new id, and gives
-  // the edits from the answer `previousId` names, if kept. A cancelled request
-  // keeps nothing. Forgets the answers of closed documents.
+  // Cache the result for an open document. Only a delta can give its
+  // data to the cache, as a full response still needs to send it.
   std::optional<lsp::SemanticTokensDelta> keep(
-      const Document& document, const std::vector<lsp::Uint>& data,
-      std::string& id, const CancellationToken& token,
-      std::string_view previousId = {}) const;
+      const Document& document, lsp::SemanticTokens& answer,
+      const CancellationToken& token, std::string_view previousId = {}) const;
 
+  using Tokens = std::vector<lsp::Uint>;
   struct Answer {
     std::string id;
-    std::shared_ptr<const std::vector<lsp::Uint>> data;
+    std::shared_ptr<const Tokens> data;
   };
   mutable std::mutex _mutex;
   mutable std::unordered_map<std::string, Answer, detail::TransparentStringHash,

@@ -133,7 +133,7 @@ std::vector<lsp::TextEdit> detail::editsFor(const lsp::WorkspaceEdit& edit,
   const std::string name = normalizeUri(uri);
   std::vector<lsp::TextEdit> edits;
   for (const cursiv::detail::FiledEdit& row :
-       cursiv::detail::filed_edits(edit).rows)
+       cursiv::detail::filed_edits(edit, cursiv::kNoCancel).rows)
     if (row.uri == name) edits.push_back(*row.edit);
   return edits;
 }

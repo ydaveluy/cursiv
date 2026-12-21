@@ -21,12 +21,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         log: true
     });
     context.subscriptions.push(outputChannel);
+    const { uriConverters, mountPoints } = workspaceUris();
     client = new LanguageClient(`cursiv-${KEY}`, `cursiv ${LABEL}`,
-        () => startWasiServer(context, `${SERVER}.wasm`, outputChannel),
+        () => startWasiServer(context, `${SERVER}.wasm`, outputChannel, mountPoints),
         {
             documentSelector: LANGUAGES.map((language) => ({ language })),
             outputChannel,
-            ...workspaceUris()
+            uriConverters
         });
     await client.start();
 }

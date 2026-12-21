@@ -19,14 +19,15 @@ class DefaultDocumentationProvider : public DocumentationProvider,
   using DefaultCoreService::DefaultCoreService;
 
   [[nodiscard]] std::optional<std::string> getDocumentation(
-      const AstNode& node, const Document* document = nullptr) const override;
+      const AstNode& node, const CancellationToken& token,
+      const Document* document = nullptr) const override;
 
  protected:
   // The markdown for one {@link name display}, at the declaration's name:
   // `[display](uri#L{line},{column})`, 1-based. Nullopt uses the default.
   [[nodiscard]] virtual std::optional<std::string> documentationLinkRenderer(
       const AstNode& node, const Document& document, std::string_view name,
-      std::string_view display) const;
+      std::string_view display, const CancellationToken& token) const;
   // The markdown for one @tag; nullopt keeps the default rendering.
   [[nodiscard]] virtual std::optional<std::string> documentationTagRenderer(
       const AstNode& node, const Document& document, std::string_view name,

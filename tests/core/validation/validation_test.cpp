@@ -32,6 +32,7 @@
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstBuilder.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
+#include "cursiv/syntax-tree/CstUtils.hpp"
 #include "cursiv/syntax-tree/DefaultAstReflection.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
@@ -1631,10 +1632,11 @@ namespace {
 struct CountingGrammar final : cursiv::Grammar {
   mutable std::size_t writes = 0;
   mutable std::size_t literals = 0;
+  cursiv::CancellationTokenSource* cancelOnFirstWrite = nullptr;
 
   bool recordWrites(const cursiv::CstNode& node,
                     std::string_view feature) const noexcept override {
-    ++writes;
+    if (++writes == 1 && cancelOnFirstWrite) cancelOnFirstWrite->request_stop();
     return ((feature == "items" || feature == "self") && node.element() < 3) ||
            (feature == "x" && node.element() == 2);
   }
@@ -1719,6 +1721,21 @@ void check_span(std::optional<cursiv::TextRange> span, std::uint32_t begin,
     CHECK(span->begin == begin);
     CHECK(span->end == end);
   }
+}
+
+void property_lookup_polls_during_a_long_walk() {
+  cursiv::CancellationTokenSource source;
+  Fixture fixture(1024);
+  fixture.grammar.cancelOnFirstWrite = &source;
+  const auto lookup = [&] {
+    (void)cursiv::findNodesForProperty(fixture.first, "items",
+                                       source.get_token(), &fixture.document);
+  };
+  CHECK(support::throws<cursiv::OperationCancelled>(lookup));
+  const auto visited = fixture.grammar.writes;
+  CHECK(visited > 1 && visited < fixture.first.cstNodeId);
+  CHECK(support::throws<cursiv::OperationCancelled>(lookup));
+  CHECK(fixture.grammar.writes == visited);
 }
 
 void indexed_anchors_reuse_their_collections() {
@@ -1985,6 +2002,7 @@ void throwing_sinks_are_not_retried_after_builder_moves() {
 }  // namespace
 
 void run() {
+  property_lookup_polls_during_a_long_walk();
   indexed_anchors_reuse_their_collections();
   cached_anchors_keep_their_name_and_kind();
   switching_nodes_and_missing_anchors_preserve_ranges();

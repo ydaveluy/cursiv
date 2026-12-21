@@ -79,6 +79,7 @@ struct RequestStates {
 class DefaultLanguageServer : public LanguageServer,
                               private BuildPhaseListener,
                               private DocumentPhaseListener,
+                              private DocumentUpdateListener,
                               private ConfigurationSectionListener {
  public:
   explicit DefaultLanguageServer(SharedLspServices& shared,
@@ -295,8 +296,9 @@ class DefaultLanguageServer : public LanguageServer,
   void deliverThenWrite(const NotebookDocuments* notebooks,
                         cursiv::FunctionRef<void()> deliver, std::size_t most,
                         cursiv::FunctionRef<void(TextChanges&)> mutate);
-  // Reconcile previous announcements at linking and publish diagnostics at the
-  // final barrier.
+  void onUpdate(std::span<const std::string_view>,
+                std::span<const std::string_view> deleted) override;
+  // Publish diagnostics and removals at the final barrier.
   void onBuildPhase(DocumentState, std::span<Document* const>,
                     const CancellationToken&) override;
   // Records each validated document, on the worker that validated it: a
@@ -305,10 +307,9 @@ class DefaultLanguageServer : public LanguageServer,
   void onDocumentPhase(Document&, DocumentState,
                        const CancellationToken&) override;
   void onDocumentBuildFailed(const Document&) override;
-  void queueDiagnostics(const Document&);
+  void queueDiagnostics(DocumentId);
   void onConfigurationSectionUpdate(std::string_view,
                                     const lsp::LSPAny&) override;
-  void refreshAnnouncements();
   void publishPendingDiagnostics();
   // `publish`, and remember that the client was shown the document.
   void announceDocument(const Document&);
@@ -317,7 +318,7 @@ class DefaultLanguageServer : public LanguageServer,
   void publish(const Document&) const;
   // The empty snapshot with no version: no diagnostics and no document
   // either.
-  void publishRemoval(std::string_view uri);
+  void publishRemoval(DocumentId);
   // The dynamic registration for `workspace/didChangeWatchedFiles`, when
   // the client said it accepts one.
   void registerFileWatcher() const;
@@ -326,7 +327,8 @@ class DefaultLanguageServer : public LanguageServer,
       FunctionRef<
           std::optional<lsp::WorkspaceEdit>(const FileOperationHandler&)>
           request) const;
-  void addDocumentVersions(std::optional<lsp::WorkspaceEdit>& edit) const;
+  void addDocumentVersions(std::optional<lsp::WorkspaceEdit>& edit,
+                           const CancellationToken& token) const;
 
   SharedLspServices& _shared;
   RequestStates _states;

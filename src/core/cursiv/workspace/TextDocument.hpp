@@ -15,6 +15,7 @@
 #include "cursiv/text/Position.hpp"
 #include "cursiv/text/Range.hpp"
 #include "cursiv/text/TextOffset.hpp"
+#include "cursiv/utils/Cancellation.hpp"
 
 // The text and the two units it is addressed in: byte offsets for a parse,
 // lines and UTF-16 columns for a client. It owns the bytes and the table
@@ -63,7 +64,8 @@ class TextDocument {
   // not overlap (`std::invalid_argument`); insertions at one point keep array
   // order.
   [[nodiscard]] static std::string applyEdits(const TextDocument& document,
-                                              std::span<const TextEdit> edits);
+                                              std::span<const TextEdit> edits,
+                                              const CancellationToken& token);
 
   [[nodiscard]] std::string_view uri() const noexcept { return _uri; }
   [[nodiscard]] std::string_view languageId() const noexcept {

@@ -60,10 +60,13 @@ void append_location(std::string& out, const lsp::DocumentUri& uri,
 
 // How many symbols `symbols` holds, at every depth.
 [[nodiscard]] std::size_t nested_count(
-    const std::vector<lsp::DocumentSymbol>& symbols) {
+    const std::vector<lsp::DocumentSymbol>& symbols,
+    const CancellationToken& token) {
   std::size_t count = symbols.size();
-  for (const lsp::DocumentSymbol& symbol : symbols)
-    if (symbol.children) count += nested_count(*symbol.children);
+  for (const lsp::DocumentSymbol& symbol : symbols) {
+    throwIfCancelled(token);
+    if (symbol.children) count += nested_count(*symbol.children, token);
+  }
   return count;
 }
 
@@ -141,8 +144,8 @@ void LspMcpService::registerDocumentSymbolsTool(McpServer& server) const {
                       fromLsp(symbol.range.start));
                   if (!symbol.children || symbol.children->empty()) continue;
                   if (depth == detail::kMaxOutlineDepth)
-                    detail::append_outline_cut(out, depth,
-                                               nested_count(*symbol.children));
+                    detail::append_outline_cut(
+                        out, depth, nested_count(*symbol.children, token));
                   else
                     self(self, *symbol.children, depth + 1);
                 }
@@ -213,6 +216,7 @@ void LspMcpService::registerHoverTool(McpServer& server) const {
                         language.definitionProvider->getDefinition(
                             document, position, token))
                   for (const lsp::LocationLink& link : *links) {
+                    throwIfCancelled(token);
                     out += "declared at ";
                     append_location(out, link.targetUri,
                                     link.targetRange.start);
@@ -264,7 +268,8 @@ void LspMcpService::registerRenameTool(McpServer& server) const {
               const std::optional<lsp::WorkspaceEdit> edit = provider.rename(
                   document, {at.line, at.column}, newName->string(), token);
               const detail::FiledEdits filed =
-                  edit ? detail::filed_edits(*edit) : detail::FiledEdits{};
+                  edit ? detail::filed_edits(*edit, token)
+                       : detail::FiledEdits{};
               if (filed.skipped)
                 throw std::runtime_error(
                     "the rename holds a snippet or a file operation, which "
@@ -278,8 +283,10 @@ void LspMcpService::registerRenameTool(McpServer& server) const {
               out =
                   "edits, at positions in the current text (1-based, "
                   "end-exclusive):\n";
-              for (const detail::FiledEdit& row : filed.rows)
+              for (const detail::FiledEdit& row : filed.rows) {
+                throwIfCancelled(token);
                 append_edit(out, row);
+              }
             });
       });
 }
@@ -328,11 +335,13 @@ void LspMcpService::registerFormatTool(McpServer& server) const {
               auto edits = formatter.formatDocument(document, params, token);
               std::vector<TextEdit> converted;
               converted.reserve(edits.size());
-              for (lsp::TextEdit& edit : edits)
+              for (lsp::TextEdit& edit : edits) {
+                throwIfCancelled(token);
                 converted.emplace_back(fromLsp(edit.range),
                                        std::move(edit.newText));
-              out =
-                  TextDocument::applyEdits(document.textDocument(), converted);
+              }
+              out = TextDocument::applyEdits(document.textDocument(), converted,
+                                             token);
             });
       });
 }

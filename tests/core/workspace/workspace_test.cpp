@@ -6074,7 +6074,13 @@ void edits_leave_the_document_alone() {
       {{{0, 0}, {0, 3}}, "1"},
       {{{0, 8}, {0, 13}}, "3"},
   };
-  CHECK(cursiv::TextDocument::applyEdits(d, edits) == "1 two 3");
+  CHECK(cursiv::TextDocument::applyEdits(d, edits, cursiv::kNoCancel) ==
+        "1 two 3");
+  std::stop_source request;
+  request.request_stop();
+  CHECK(support::throws<cursiv::OperationCancelled>([&] {
+    (void)cursiv::TextDocument::applyEdits(d, edits, request.get_token());
+  }));
   CHECK(d.getText() == "one two three");  // untouched
 }
 
@@ -6085,14 +6091,15 @@ void equal_starts_keep_the_array_order() {
       {{{0, 1}, {0, 1}}, "X"},
       {{{0, 1}, {0, 1}}, "Y"},
   };
-  CHECK(cursiv::TextDocument::applyEdits(d, edits) == "aXYb");
+  CHECK(cursiv::TextDocument::applyEdits(d, edits, cursiv::kNoCancel) ==
+        "aXYb");
 }
 
 // An inverted range is straightened -- a replacement, never an insertion.
 void an_inverted_range_is_straightened() {
   const cursiv::TextDocument d = doc("abcd");
   const std::vector<cursiv::TextEdit> edits = {{{{0, 3}, {0, 1}}, "Z"}};
-  CHECK(cursiv::TextDocument::applyEdits(d, edits) == "aZd");
+  CHECK(cursiv::TextDocument::applyEdits(d, edits, cursiv::kNoCancel) == "aZd");
 }
 
 void edits_are_sorted_after_normalizing_their_ranges() {
@@ -6101,12 +6108,14 @@ void edits_are_sorted_after_normalizing_their_ranges() {
       {{{0, 8}, {0, 8}}, "I"},
       {{{0, 8}, {0, 6}}, "R"},
   };
-  CHECK(cursiv::TextDocument::applyEdits(d, edits) == "012345RI89");
+  CHECK(cursiv::TextDocument::applyEdits(d, edits, cursiv::kNoCancel) ==
+        "012345RI89");
   const std::vector<cursiv::TextEdit> clamped = {
       {{{0, 99}, {0, 99}}, "A"},
       {{{0, 10}, {0, 10}}, "B"},
   };
-  CHECK(cursiv::TextDocument::applyEdits(d, clamped) == "0123456789BA");
+  CHECK(cursiv::TextDocument::applyEdits(d, clamped, cursiv::kNoCancel) ==
+        "0123456789BA");
 }
 
 // Overlapping edits are refused, never silently merged into corrupt text.
@@ -6116,14 +6125,16 @@ void overlapping_edits_are_refused() {
       {{{0, 0}, {0, 3}}, "X"},
       {{{0, 2}, {0, 5}}, "Y"},
   };
-  CHECK(support::throws<std::invalid_argument>(
-      [&] { (void)cursiv::TextDocument::applyEdits(d, edits); }));
+  CHECK(support::throws<std::invalid_argument>([&] {
+    (void)cursiv::TextDocument::applyEdits(d, edits, cursiv::kNoCancel);
+  }));
   // Touching is legal: one edit may end where the next starts.
   const std::vector<cursiv::TextEdit> touching = {
       {{{0, 0}, {0, 2}}, "X"},
       {{{0, 2}, {0, 4}}, "Y"},
   };
-  CHECK(cursiv::TextDocument::applyEdits(d, touching) == "XYef");
+  CHECK(cursiv::TextDocument::applyEdits(d, touching, cursiv::kNoCancel) ==
+        "XYef");
 }
 
 // The column of a line that holds no lead byte is its byte column, and the

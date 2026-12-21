@@ -35,10 +35,13 @@ struct Formatter final : cursiv::Formatter {
 };
 
 struct Hints final : cursiv::InlayHintProvider {
+  explicit Hints(std::size_t workers) : workers(workers) {}
+
+  std::size_t workers;
   std::vector<lsp::InlayHint> getInlayHints(
       const cursiv::Document&, lsp::Range,
       const cursiv::CancellationToken&) const override {
-    return {};
+    return std::vector<lsp::InlayHint>(workers);
   }
 };
 
@@ -52,7 +55,8 @@ void register_language(cursiv::SharedCoreServices& shared) {
       std::make_unique<const cursiv::GrammarSemanticTokenProvider>(*services);
   services->documentSymbolProvider = std::make_unique<Symbols>();
   services->formatter = std::make_unique<Formatter>();
-  services->inlayHintProvider = std::make_unique<Hints>();
+  services->inlayHintProvider =
+      std::make_unique<Hints>(shared.taskScheduler->workerCount());
   shared.serviceRegistry->registerServices(std::move(services));
 }
 

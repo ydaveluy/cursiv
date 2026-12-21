@@ -37,6 +37,12 @@ class SemanticTokenProvider {
   semanticHighlightDelta(const Document& document,
                          const lsp::SemanticTokensDeltaParams& params,
                          const CancellationToken&) const = 0;
+
+  // Release the last result when its document closes, under the workspace
+  // write lock.
+  virtual void didClose(const Document&) const {
+    // Stateless providers have no cached result to release.
+  }
 };
 
 }  // namespace cursiv

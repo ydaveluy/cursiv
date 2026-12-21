@@ -277,6 +277,7 @@ DefaultLanguageServer::~DefaultLanguageServer() noexcept {
   // with its listener list, so there is nothing to unhook from.
   if (_hookedBuilder != nullptr &&
       _shared.documentBuilder.get() == _hookedBuilder) {
+    _hookedBuilder->removeDocumentUpdateListener(*this);
     _hookedBuilder->removeBuildPhaseListener(*this);
     _hookedBuilder->removeDocumentPhaseListener(*this);
   }
@@ -290,11 +291,13 @@ DefaultLanguageServer::~DefaultLanguageServer() noexcept {
 void DefaultLanguageServer::hookServices() {
   if (DocumentBuilder* const builder = _shared.documentBuilder.get();
       builder != _hookedBuilder) {
-    // Both or neither: the destructor unhooks only a builder it recorded.
+    // The destructor unhooks only a fully subscribed builder.
     builder->addBuildPhaseListener(*this);
     try {
       builder->addDocumentPhaseListener(*this);
+      builder->addDocumentUpdateListener(*this);
     } catch (...) {
+      builder->removeDocumentPhaseListener(*this);
       builder->removeBuildPhaseListener(*this);
       throw;
     }
@@ -658,7 +661,8 @@ DefaultLanguageServer::textDocumentContent(
   if (provider == nullptr) return result;
   if (!awaitScan(token, true)) return result;
   (void)_shared.workspaceLock->read(
-      [&]() { result = provider->provideTextDocumentContent(params); }, token);
+      [&]() { result = provider->provideTextDocumentContent(params, token); },
+      token);
   return result;
 }
 
@@ -750,6 +754,10 @@ void DefaultLanguageServer::closeText(std::string_view uri,
   const std::shared_ptr<Document> closing = _shared.documents->getDocument(uri);
   if (closing == nullptr) return;
   closing->isOpen = false;
+  if (const auto* language =
+          dynamic_cast<const LspServices*>(closing->language);
+      language && language->semanticTokenProvider)
+    language->semanticTokenProvider->didClose(*closing);
   if (served(_shared.textDocumentContentProvider.get(), closing->uri)) return;
   const FileSystemProvider& files = *_shared.fileSystemProvider;
   try {
@@ -883,52 +891,27 @@ void DefaultLanguageServer::deliverThenWrite(
   if (failure) std::rethrow_exception(failure);
 }
 
-// The store catches up through one build: the last event per URI wins, a
-// delete is checked against the file system, and an open document's buffer
-// is kept. Classified in the write, disk reads included: reading the store
-// outside the lock would race whatever write is in flight.
+// Reconcile both sides of a folder replacement in one write. The builder
+// discovers new files and the store knows which ones may have disappeared.
 void DefaultLanguageServer::didChangeWatchedFiles(
     const lsp::DidChangeWatchedFilesParams& params) {
   const FileSystemProvider& files = *_shared.fileSystemProvider;
   const Documents& documents = *_shared.documents;
   writeAndPublish(params.changes.size(), [&](TextChanges& changes) {
-    std::vector<std::string> order;
-    std::unordered_map<std::string, bool> deletedByUri;
+    const auto refresh = [&](const Document& d) {
+      if (!d.isOpen && !changes.contains(d.uri))
+        changes.try_emplace(d.uri, !files.exists(d.uri));
+    };
     for (const lsp::FileEvent& event : params.changes) {
       std::string uri = event.uri.toString();
       if (uri.empty()) continue;
-      const bool deleted = event.type == lsp::FileChangeType::Deleted;
-      if (deletedByUri.insert_or_assign(uri, deleted).second)
-        order.push_back(std::move(uri));
-    }
-
-    // Resolved by `DocumentBuilder::update`. An open buffer outranks the
-    // watcher, and a tracked URI whose file is gone is removed.
-    const auto classify = [&](std::string uri) {
-      if (const std::shared_ptr<Document> existing = documents.getDocument(uri);
-          existing != nullptr) {
-        if (existing->isOpen) return;
-        if (!files.exists(existing->uri)) {
-          changes.insert_or_assign(std::move(uri), true);
-          return;
-        }
+      if (const auto held = documents.getDocument(uri)) {
+        refresh(*held);
+      } else if (event.type == lsp::FileChangeType::Deleted) {
+        for (const auto& child : documents.getDocuments(uri)) refresh(*child);
+      } else {
+        changes.try_emplace(std::move(uri), false);
       }
-      changes.insert_or_assign(std::move(uri), false);
-    };
-
-    for (const std::string& uri : order) {
-      if (deletedByUri.at(uri)) {
-        // A delete may name a directory: the store's folder index says what
-        // was under it.
-        if (documents.getDocument(uri) != nullptr) {
-          classify(uri);
-          continue;
-        }
-        for (const std::shared_ptr<Document>& d : documents.getDocuments(uri))
-          classify(std::string(d->uri));
-        continue;
-      }
-      classify(uri);
     }
   });
 }
@@ -991,7 +974,7 @@ std::optional<lsp::WorkspaceEdit> DefaultLanguageServer::readFileEdit(
     (void)_shared.workspaceLock->read(
         [&] {
           edit = request(*files);
-          addDocumentVersions(edit);
+          addDocumentVersions(edit, token);
         },
         token);
   return edit;
@@ -1000,32 +983,37 @@ std::optional<lsp::WorkspaceEdit> DefaultLanguageServer::readFileEdit(
 std::optional<lsp::WorkspaceEdit> DefaultLanguageServer::willCreateFiles(
     const lsp::CreateFilesParams& params,
     const CancellationToken& token) const {
-  return readFileEdit(
-      token, [&](const auto& files) { return files.willCreateFiles(params); });
+  return readFileEdit(token, [&](const auto& files) {
+    return files.willCreateFiles(params, token);
+  });
 }
 
 std::optional<lsp::WorkspaceEdit> DefaultLanguageServer::willRenameFiles(
     const lsp::RenameFilesParams& params,
     const CancellationToken& token) const {
-  return readFileEdit(
-      token, [&](const auto& files) { return files.willRenameFiles(params); });
+  return readFileEdit(token, [&](const auto& files) {
+    return files.willRenameFiles(params, token);
+  });
 }
 
 std::optional<lsp::WorkspaceEdit> DefaultLanguageServer::willDeleteFiles(
     const lsp::DeleteFilesParams& params,
     const CancellationToken& token) const {
-  return readFileEdit(
-      token, [&](const auto& files) { return files.willDeleteFiles(params); });
+  return readFileEdit(token, [&](const auto& files) {
+    return files.willDeleteFiles(params, token);
+  });
 }
 
 // Capture the open targets' versions under the same read lock as their edits.
 void DefaultLanguageServer::addDocumentVersions(
-    std::optional<lsp::WorkspaceEdit>& edit) const {
+    std::optional<lsp::WorkspaceEdit>& edit,
+    const CancellationToken& token) const {
   if (!_versionedEdits || !edit || !edit->changes || edit->documentChanges)
     return;
   auto& edits = edit->documentChanges.emplace();
   edits.reserve(edit->changes->size());
   for (auto& [uri, rows] : *edit->changes) {
+    throwIfCancelled(token);
     lsp::TextDocumentEdit one;
     one.textDocument.uri = uri;
     if (const auto target = _shared.documents->getDocument(uri.toString());
@@ -1033,7 +1021,10 @@ void DefaultLanguageServer::addDocumentVersions(
       one.textDocument.version =
           static_cast<int>(target->textDocument().version());
     one.edits.reserve(rows.size());
-    for (lsp::TextEdit& row : rows) one.edits.emplace_back(std::move(row));
+    for (lsp::TextEdit& row : rows) {
+      throwIfCancelled(token);
+      one.edits.emplace_back(std::move(row));
+    }
     edits.emplace_back(std::move(one));
   }
   edit->changes.reset();
@@ -1056,19 +1047,17 @@ void DefaultLanguageServer::readDocument(
   const bool workspace =
       requirement.type == ServiceRequirement::Type::Workspace;
   if (!awaitScan(token)) return;
-  // False when a later write reset the document after the wait: it is then
-  // awaited again. A document below a workspace state the workspace reached was
-  // left out of the build, which answers empty.
   DocumentId id = kNoDocument;
-  const auto answer = [&]() {
+  const auto answer = [&] {
+    if (token.stop_requested()) return true;
     if (id == kNoDocument) id = _shared.documents->getDocumentId(uri);
     const auto document = _shared.documents->getDocument(id);
-    if (document == nullptr) return true;
+    if (!document) return true;
+    // A document below a state the workspace reached was skipped.
     if (document->state.load() < requirement.state) return workspace;
-    // The factory chose the language from both URI and languageId. It may
-    // be core-only, in which case this document has no LSP provider.
-    const auto* services = dynamic_cast<const LspServices*>(document->language);
-    if (services) read(*services, *document);
+    if (const auto* services =
+            dynamic_cast<const LspServices*>(document->language))
+      read(*services, *document);
     return true;
   };
   if (workspace) {
@@ -1076,20 +1065,16 @@ void DefaultLanguageServer::readDocument(
                                [&] { (void)answer(); });
     return;
   }
-  // An id survives document replacement; resolve it under the lock, then wait
-  // outside it.
-  if (!_shared.workspaceLock->read(
-          [&] { id = _shared.documents->getDocumentId(uri); }, token,
-          WorkspaceLock::ReadPriority::Immediate))
-    return;
-  while (_shared.documentBuilder->waitUntil(requirement.state, id, token) ==
-         WaitOutcome::Reached) {
+  // Serve a ready document under the lookup lock. Wait outside it and
+  // recheck on return, since a write can replace the document at this id.
+  do {
     bool answered = false;
     if (!_shared.workspaceLock->read([&] { answered = answer(); }, token,
                                      WorkspaceLock::ReadPriority::Immediate) ||
         answered)
       return;
-  }
+  } while (_shared.documentBuilder->waitUntil(requirement.state, id, token) ==
+           WaitOutcome::Reached);
 }
 
 // A workspace state is the builder's, not a document's. It is checked again
@@ -1206,7 +1191,7 @@ std::optional<lsp::WorkspaceEdit> DefaultLanguageServer::rename(
                  if (const auto& provider = services.renameProvider) {
                    edit = provider->rename(d, params.position, params.newName,
                                            token);
-                   addDocumentVersions(edit);
+                   addDocumentVersions(edit, token);
                  }
                });
   return edit;
@@ -1293,11 +1278,13 @@ lsp::CompletionList DefaultLanguageServer::completion(
                  }
                });
   if (!_markdownCompletion)
-    for (lsp::CompletionItem& item : list.items)
+    for (lsp::CompletionItem& item : list.items) {
+      throwIfCancelled(token);
       if (item.documentation.has_value())
         if (auto* const content =
                 std::get_if<lsp::MarkupContent>(&*item.documentation))
           as_plain_text(*content);
+    }
   return list;
 }
 
@@ -1314,24 +1301,25 @@ std::optional<lsp::SignatureHelp> DefaultLanguageServer::signatureHelp(
 std::vector<lsp::CodeAction> DefaultLanguageServer::codeAction(
     const lsp::CodeActionParams& params, const CancellationToken& token) const {
   std::vector<lsp::CodeAction> actions;
-  readDocument(
-      params.textDocument.uri.toString(), _states.codeAction, token,
-      [&](const LspServices& services, const Document& d) {
-        const auto& provider = services.codeActionProvider;
-        if (provider == nullptr) return;
-        actions = provider->getCodeActions(d, params, token);
-        const bool resolves = provider->resolvesCodeActions();
-        for (lsp::CodeAction& action : actions) {
-          if (resolves && !action.edit.has_value() &&
-              !action.disabled.has_value()) {
-            if (_eagerCodeActionEdits)
-              action = provider->resolveCodeAction(d, std::move(action), token);
-            else
-              action.data = defer(d, std::move(action.data));
-          }
-          addDocumentVersions(action.edit);
-        }
-      });
+  readDocument(params.textDocument.uri.toString(), _states.codeAction, token,
+               [&](const LspServices& services, const Document& d) {
+                 const auto& provider = services.codeActionProvider;
+                 if (provider == nullptr) return;
+                 actions = provider->getCodeActions(d, params, token);
+                 const bool resolves = provider->resolvesCodeActions();
+                 for (lsp::CodeAction& action : actions) {
+                   throwIfCancelled(token);
+                   if (resolves && !action.edit.has_value() &&
+                       !action.disabled.has_value()) {
+                     if (_eagerCodeActionEdits)
+                       action = provider->resolveCodeAction(
+                           d, std::move(action), token);
+                     else
+                       action.data = defer(d, std::move(action.data));
+                   }
+                   addDocumentVersions(action.edit, token);
+                 }
+               });
   return actions;
 }
 
@@ -1356,7 +1344,7 @@ Item DefaultLanguageServer::resolveDeferred(
                  asked.data = origin->data;
                  resolved = ((*provider).*resolve)(d, std::move(asked), token);
                  if constexpr (requires { resolved.edit; })
-                   addDocumentVersions(resolved.edit);
+                   addDocumentVersions(resolved.edit, token);
                });
   return resolved;
 }
@@ -1380,21 +1368,22 @@ std::vector<lsp::DocumentLink> DefaultLanguageServer::documentLink(
 std::vector<lsp::CodeLens> DefaultLanguageServer::codeLens(
     const lsp::CodeLensParams& params, const CancellationToken& token) const {
   std::vector<lsp::CodeLens> lenses;
-  readDocument(
-      params.textDocument.uri.toString(), _states.codeLens, token,
-      [&](const LspServices& services, const Document& d) {
-        const auto& provider = services.codeLensProvider;
-        if (provider == nullptr) return;
-        lenses = provider->provideCodeLens(d, token);
-        if (!provider->resolvesCodeLenses()) return;
-        for (lsp::CodeLens& lens : lenses) {
-          if (lens.command.has_value()) continue;
-          if (_eagerCodeLensCommands)
-            lens = provider->resolveCodeLens(d, std::move(lens), token);
-          else
-            lens.data = defer(d, std::move(lens.data));
-        }
-      });
+  readDocument(params.textDocument.uri.toString(), _states.codeLens, token,
+               [&](const LspServices& services, const Document& d) {
+                 const auto& provider = services.codeLensProvider;
+                 if (provider == nullptr) return;
+                 lenses = provider->provideCodeLens(d, token);
+                 if (!provider->resolvesCodeLenses()) return;
+                 for (lsp::CodeLens& lens : lenses) {
+                   throwIfCancelled(token);
+                   if (lens.command.has_value()) continue;
+                   if (_eagerCodeLensCommands)
+                     lens =
+                         provider->resolveCodeLens(d, std::move(lens), token);
+                   else
+                     lens.data = defer(d, std::move(lens.data));
+                 }
+               });
   return lenses;
 }
 
@@ -1600,42 +1589,44 @@ void DefaultLanguageServer::buildUpdate(
 void DefaultLanguageServer::onBuildPhase(DocumentState reached,
                                          std::span<Document* const>,
                                          const CancellationToken&) {
-  if (reached == DocumentState::Linked) {
-    refreshAnnouncements();
-  } else if (reached == DocumentState::Validated) {
+  if (reached == DocumentState::Validated) {
     _buildFailureShown = false;
     publishPendingDiagnostics();
+  }
+}
+
+void DefaultLanguageServer::onUpdate(
+    std::span<const std::string_view>,
+    std::span<const std::string_view> deleted) {
+  for (const auto uri : deleted) {
+    const DocumentId id = _shared.documents->getDocumentId(uri);
+    if (_announced.contains(id)) queueDiagnostics(id);
   }
 }
 
 void DefaultLanguageServer::onDocumentPhase(Document& document,
                                             DocumentState reached,
                                             const CancellationToken&) {
-  if (reached == DocumentState::Validated) queueDiagnostics(document);
-}
-
-void DefaultLanguageServer::onDocumentBuildFailed(const Document& document) {
-  queueDiagnostics(document);
-}
-
-void DefaultLanguageServer::queueDiagnostics(const Document& document) {
-  const std::scoped_lock lock(_diagnosticsMutex);
-  try {
-    _pendingDiagnostics.push_back(document.id);
-  } catch (...) {
-    // A full publication retries any document whose record was lost.
-    _announceAll = true;
+  if (reached == DocumentState::Validated) {
+    queueDiagnostics(document.id);
+  } else if (reached == DocumentState::IndexedReferences) {
+    // A repaired build clears its failure even with validation disabled.
+    const auto previous = _announced.find(document.id);
+    if (previous != _announced.end() && previous->second)
+      queueDiagnostics(document.id);
   }
 }
 
-void DefaultLanguageServer::refreshAnnouncements() {
-  for (auto it = _announced.begin(); it != _announced.end();) {
-    const auto [id, failed] = *it++;
-    const auto d = _shared.documents->getDocument(id);
-    if (!d)
-      publishRemoval(_shared.documents->getDocumentUri(id));
-    else if (failed && !d->buildFailed && d->state >= DocumentState::Linked)
-      queueDiagnostics(*d);
+void DefaultLanguageServer::onDocumentBuildFailed(const Document& document) {
+  queueDiagnostics(document.id);
+}
+
+void DefaultLanguageServer::queueDiagnostics(DocumentId id) {
+  const std::scoped_lock lock(_diagnosticsMutex);
+  try {
+    _pendingDiagnostics.push_back(id);
+  } catch (...) {
+    _announceAll = true;
   }
 }
 
@@ -1655,14 +1646,22 @@ void DefaultLanguageServer::publishPendingDiagnostics() {
   };
   try {
     if (all) {
+      for (auto it = _announced.begin(); it != _announced.end();) {
+        const DocumentId id = (it++)->first;
+        if (!_shared.documents->getDocument(id)) publishRemoval(id);
+      }
       for (const auto& d : _shared.documents->all()) announce(d);
       return;
     }
     std::ranges::sort(pending);
     const auto repeated = std::ranges::unique(pending);
     pending.erase(repeated.begin(), repeated.end());
-    for (const DocumentId id : pending)
-      announce(_shared.documents->getDocument(id));
+    for (const DocumentId id : pending) {
+      if (const auto d = _shared.documents->getDocument(id))
+        announce(d);
+      else if (_announced.contains(id))
+        publishRemoval(id);
+    }
   } catch (...) {
     const std::scoped_lock lock(_diagnosticsMutex);
     _announceAll = true;
@@ -1694,17 +1693,15 @@ void DefaultLanguageServer::publish(const Document& document) const {
   client->publishDiagnostics(std::move(params));
 }
 
-void DefaultLanguageServer::publishRemoval(std::string_view uri) {
+void DefaultLanguageServer::publishRemoval(DocumentId id) {
   if (LanguageClient* client = _shared.languageClient.get()) {
     lsp::PublishDiagnosticsParams params;
-    params.uri = lsp::Uri::parse(uri);
+    params.uri = lsp::Uri::parse(_shared.documents->getDocumentUri(id));
     client->publishDiagnostics(std::move(params));
   }
   // Forgotten once the empty snapshot is out, so a failed one is sent again. A
   // URI recreated later is announced anew.
-  if (const DocumentId id = _shared.documents->getDocumentId(uri);
-      id != kNoDocument)
-    _announced.erase(id);
+  _announced.erase(id);
 }
 
 }  // namespace cursiv

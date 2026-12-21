@@ -144,6 +144,7 @@ function showDocument(uri) {
   if (!d) return;
   if (state.document && editor.getModel()) viewStates.set(state.document, editor.saveViewState());
   editor.setModel(d.model);
+  updateFolding(d);
   if (viewStates.has(uri)) editor.restoreViewState(viewStates.get(uri));
   state.document = uri;
   $('language-id').textContent = d.languageId;
@@ -159,7 +160,10 @@ function stopCurrent() {
   if (!current) return;
   current.disposed = true;
   current.server?.dispose();
-  for (const d of current.documents) d.model.dispose();
+  for (const d of current.documents) {
+    clearTimeout(d.renderTimer);
+    d.model.dispose();
+  }
   current = null;
   state.diagnostics = {};
 }
@@ -183,6 +187,23 @@ async function openLanguage(id, wantedDoc) {
     state.error = String(error?.message ?? error);
     setStatus('stopped', `The server could not start: ${state.error}`);
   }
+}
+
+// Folding and bracket matching can scan the whole document. Defer them
+// during large pastes, then restore them on the active tab only.
+function updateFolding(d) {
+  if (editor.getModel() !== d.model) return;
+  editor.updateOptions({ folding: !d.bracketColors, matchBrackets: d.bracketColors ? 'never' : 'always' });
+}
+
+function resumeRendering(d, delay) {
+  if (!d.bracketColors) return;
+  clearTimeout(d.renderTimer);
+  d.renderTimer = setTimeout(() => {
+    d.model.updateOptions({ bracketColorizationOptions: d.bracketColors });
+    d.bracketColors = undefined;
+    updateFolding(d);
+  }, delay);
 }
 
 async function startSession(session, wantedDoc) {
@@ -232,6 +253,7 @@ async function startSession(session, wantedDoc) {
       d.builtMs = Math.round(performance.now() - sent);
       for (const version of d.sent.keys()) if (version <= p.version) d.sent.delete(version);
     }
+    resumeRendering(d, 250);
     state.diagnostics[p.uri] = p.diagnostics;
     // A build that published has succeeded: an earlier failure is over.
     $('server-message').textContent = '';
@@ -272,7 +294,7 @@ async function startSession(session, wantedDoc) {
         documentSymbol: { hierarchicalDocumentSymbolSupport: true },
         rename: { prepareSupport: true },
         codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['', 'quickfix', 'refactor', 'source'] } } },
-        semanticTokens: { requests: { full: true }, tokenTypes: [], tokenModifiers: [], formats: ['relative'] },
+        semanticTokens: { requests: { full: { delta: true } }, tokenTypes: [], tokenModifiers: [], formats: ['relative'] },
       },
       workspace: { workspaceFolders: true, configuration: false, workspaceEdit: { documentChanges: true } },
     },
@@ -293,6 +315,13 @@ async function startSession(session, wantedDoc) {
         start: { line: r.startLineNumber - 1, character: r.startColumn - 1 },
         end: { line: r.endLineNumber - 1, character: r.endColumn - 1 } } }));
       server.notify('textDocument/didChange', { textDocument: { uri: d.uri, version: d.version }, contentChanges });
+      if (!d.bracketColors && e.changes.some(c => c.text.length >= 1_000_000)) {
+        d.bracketColors = d.model.getOptions().bracketPairColorizationOptions;
+        updateFolding(d);
+        d.model.updateOptions({ bracketColorizationOptions: { ...d.bracketColors, enabled: false } });
+      }
+      // A server that never publishes must not leave the editor suspended.
+      resumeRendering(d, 5000);
     });
   }
   // Features are registered once the documents are open, then reused.

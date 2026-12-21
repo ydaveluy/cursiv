@@ -23,18 +23,25 @@
 
 namespace cursiv {
 
-namespace detail {
+namespace {
+
+// Count visits, since a single step can skip a whole subtree.
+void poll_cancellation(const CancellationToken& token, unsigned& steps) {
+  if ((steps++ & 63U) == 0) throwIfCancelled(token);
+}
 
 // Backwards, as postorder lists a parent's children. A member's writer is
 // asked before the node boundary, since the span that wrote a member may open
 // the node it holds; anything else after it.
 template <bool kWriterFirst, class Match, class Take>
-void walk_cst(const Cst& cst, NodeId root, const Match& matches,
-              const Take& take) {
+void walk_cst(const Cst& cst, NodeId root, const CancellationToken& token,
+              const Match& matches, const Take& take) {
   if (root == kNoNode || root >= cst.size()) return;
   const NodeId begin = cst.subtreeBegin(root);
   if (root <= begin) return;
+  unsigned visits = 0;
   for (NodeId cursor = root; cursor > begin;) {
+    poll_cancellation(token, visits);
     const NodeId child = cursor - 1;
     const NodeId past = cst.subtreeBegin(child);
     const bool boundary = cst[child].holdsNode();
@@ -47,33 +54,30 @@ void walk_cst(const Cst& cst, NodeId root, const Match& matches,
   }
 }
 
-}  // namespace detail
-
-namespace {
-
 const Grammar* grammar_of(const CstNodeView& node) noexcept {
   return node ? node.cst->grammar() : nullptr;
 }
 
 template <class Match>
 std::vector<CstNodeView> collect(const CstNodeView& node,
+                                 const CancellationToken& token,
                                  const Match& matches) {
   std::vector<CstNodeView> found;
   const Cst& cst = *node.cst;
-  detail::walk_cst<false>(cst, node.id, matches, [&](NodeId id) {
-    found.push_back(CstNodeView{&cst, id});
-  });
+  walk_cst<false>(cst, node.id, token, matches,
+                  [&](NodeId id) { found.push_back(CstNodeView{&cst, id}); });
   std::ranges::reverse(found);
   return found;
 }
 
 // The last match the reverse walk reaches is the first in document order.
 template <class Match>
-CstNodeView first_of(const CstNodeView& node, const Match& matches) {
+CstNodeView first_of(const CstNodeView& node, const CancellationToken& token,
+                     const Match& matches) {
   CstNodeView first;
   const Cst& cst = *node.cst;
-  detail::walk_cst<false>(cst, node.id, matches,
-                          [&](NodeId id) { first = CstNodeView{&cst, id}; });
+  walk_cst<false>(cst, node.id, token, matches,
+                  [&](NodeId id) { first = CstNodeView{&cst, id}; });
   return first;
 }
 
@@ -115,7 +119,8 @@ class SpellsKeyword {
 // later record.
 template <bool kFirst, class Take>
 bool property_sites(const AstNode& owner, const Document* document,
-                    std::string_view feature, const Take& take) {
+                    std::string_view feature, const CancellationToken& token,
+                    const Take& take) {
   if (document == nullptr) document = owner.getDocument();
   if (document == nullptr || feature.empty()) return false;
   const CstNodeView node = cstNodeOf(owner, document);
@@ -158,8 +163,8 @@ bool property_sites(const AstNode& owner, const Document* document,
     }
   bool adopted = false;
   if (sites.below)
-    detail::walk_cst<true>(
-        cst, node.id,
+    walk_cst<true>(
+        cst, node.id, token,
         [&](NodeId id) {
           if (const AstNode* previous = origin(id)) {
             if (previous != &owner) return true;
@@ -183,36 +188,6 @@ bool before(CstNodeView a, CstNodeView b) {
   return first < second || (first == second && a.id > b.id);
 }
 
-std::vector<CstNodeView> spellings_of(const CstNodeView& node,
-                                      std::string_view keyword) {
-  const Grammar* const grammar = grammar_of(node);
-  if (grammar == nullptr || keyword.empty()) return {};
-  const SpellsKeyword spells(*node.cst, *grammar, keyword);
-  if (spells(node.id)) return {node};
-  return collect(node, spells);
-}
-
-CstNodeView spelling_of(const CstNodeView& node, std::string_view keyword,
-                        std::size_t index) {
-  if (index != 0) return clamped(spellings_of(node, keyword), index);
-  const Grammar* const grammar = grammar_of(node);
-  if (grammar == nullptr || keyword.empty()) return {};
-  const SpellsKeyword spells(*node.cst, *grammar, keyword);
-  if (spells(node.id)) return node;
-  return first_of(node, spells);
-}
-
-std::vector<CstNodeView> hidden_of(const CstNodeView& node,
-                                   std::string_view ruleName) {
-  const Grammar* const grammar = grammar_of(node);
-  if (grammar == nullptr || ruleName.empty()) return {};
-  const Cst& cst = *node.cst;
-  return collect(node, [&](NodeId id) {
-    const CstNode& n = cst[id];
-    return n.isHidden() && grammar->recordRule(n) == ruleName;
-  });
-}
-
 }  // namespace
 
 CstNodeView cstNodeOf(const AstNode& node, const Document* document) {
@@ -225,22 +200,28 @@ CstNodeView cstNodeOf(const AstNode& node, const Document* document) {
 
 std::vector<CstNodeView> findNodesForProperty(const AstNode& node,
                                               std::string_view feature,
+                                              const CancellationToken& token,
                                               const Document* document) {
   std::vector<CstNodeView> found;
-  if (property_sites<false>(node, document, feature,
+  unsigned comparisons = 0;
+  if (property_sites<false>(node, document, feature, token,
                             [&](CstNodeView site) { found.push_back(site); }))
-    std::ranges::sort(found, before);
+    std::ranges::sort(found, [&](CstNodeView a, CstNodeView b) {
+      poll_cancellation(token, comparisons);
+      return before(a, b);
+    });
   else
     std::ranges::reverse(found);
   return found;
 }
 
 CstNodeView findNodeForProperty(const AstNode& node, std::string_view feature,
+                                const CancellationToken& token,
                                 std::size_t index, const Document* document) {
   if (index != 0)
-    return clamped(findNodesForProperty(node, feature, document), index);
+    return clamped(findNodesForProperty(node, feature, token, document), index);
   CstNodeView first;
-  property_sites<true>(node, document, feature, [&](CstNodeView site) {
+  property_sites<true>(node, document, feature, token, [&](CstNodeView site) {
     if (!first || before(site, first)) first = site;
   });
   return first;
@@ -248,19 +229,40 @@ CstNodeView findNodeForProperty(const AstNode& node, std::string_view feature,
 
 std::vector<CstNodeView> findNodesForKeyword(const AstNode& node,
                                              std::string_view keyword,
+                                             const CancellationToken& token,
                                              const Document* document) {
-  return spellings_of(cstNodeOf(node, document), keyword);
+  const auto root = cstNodeOf(node, document);
+  const Grammar* const grammar = grammar_of(root);
+  if (grammar == nullptr || keyword.empty()) return {};
+  const SpellsKeyword spells(*root.cst, *grammar, keyword);
+  if (spells(root.id)) return {root};
+  return collect(root, token, spells);
 }
 
 CstNodeView findNodeForKeyword(const AstNode& node, std::string_view keyword,
+                               const CancellationToken& token,
                                std::size_t index, const Document* document) {
-  return spelling_of(cstNodeOf(node, document), keyword, index);
+  if (index != 0)
+    return clamped(findNodesForKeyword(node, keyword, token, document), index);
+  const auto root = cstNodeOf(node, document);
+  const Grammar* const grammar = grammar_of(root);
+  if (grammar == nullptr || keyword.empty()) return {};
+  const SpellsKeyword spells(*root.cst, *grammar, keyword);
+  if (spells(root.id)) return root;
+  return first_of(root, token, spells);
 }
 
 std::vector<CstNodeView> findHiddenNodes(const AstNode& node,
                                          std::string_view ruleName,
+                                         const CancellationToken& token,
                                          const Document* document) {
-  return hidden_of(cstNodeOf(node, document), ruleName);
+  const auto root = cstNodeOf(node, document);
+  const Grammar* const grammar = grammar_of(root);
+  if (grammar == nullptr || ruleName.empty()) return {};
+  return collect(root, token, [&](NodeId id) {
+    const CstNode& n = (*root.cst)[id];
+    return n.isHidden() && grammar->recordRule(n) == ruleName;
+  });
 }
 
 CstLeaf findLeafBeforeOffset(const Cst& cst, TextOffset offset) {
@@ -322,7 +324,8 @@ std::string_view detail::read_text(const Cst& cst, TextOffset begin,
 }
 
 std::vector<NodeId> interiorNodes(const AstNode& node, NodeId open,
-                                  NodeId close, const Document* document) {
+                                  NodeId close, const CancellationToken& token,
+                                  const Document* document) {
   std::vector<NodeId> interior;
   if (document == nullptr) document = node.getDocument();
   if (document == nullptr) return interior;
@@ -333,8 +336,12 @@ std::vector<NodeId> interiorNodes(const AstNode& node, NodeId open,
   const auto holds = [&cst, open, close](NodeId id) {
     return id < cst.size() && close < id && cst.subtreeBegin(id) <= open;
   };
+  unsigned visits = 0;
   const AstNode* from = &node;
-  while (from != nullptr && !holds(from->cstNodeId)) from = from->parent;
+  while (from != nullptr && !holds(from->cstNodeId)) {
+    poll_cancellation(token, visits);
+    from = from->parent;
+  }
   if (from == nullptr) return interior;
   // Down through the child holding `close` while it holds `open` too; the
   // children after it are passed over whole.
@@ -342,6 +349,7 @@ std::vector<NodeId> interiorNodes(const AstNode& node, NodeId open,
   for (bool deeper = true; deeper;) {
     deeper = false;
     for (const NodeId child : cst.reverseChildren(parent)) {
+      poll_cancellation(token, visits);
       if (cst.subtreeBegin(child) > close) continue;
       deeper = holds(child);
       if (deeper) parent = child;
@@ -350,6 +358,7 @@ std::vector<NodeId> interiorNodes(const AstNode& node, NodeId open,
   }
   bool behindClose = false;
   for (const NodeId child : cst.reverseChildren(parent)) {
+    poll_cancellation(token, visits);
     if (cst.contains(child, open)) break;
     if (cst.contains(child, close))
       behindClose = true;

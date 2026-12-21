@@ -187,18 +187,25 @@ std::vector<lsp::CodeAction> DefaultCodeActionProvider::getCodeActions(
         actions.push_back(std::move(*action));
     };
     std::vector<const Diagnostic*> asked;
-    for (const Diagnostic& diagnostic : document.diagnostics)
+    for (const Diagnostic& diagnostic : document.diagnostics) {
+      throwIfCancelled(token);
       if (diagnostic.range.begin <= to && diagnostic.range.end >= from)
         asked.push_back(&diagnostic);
+    }
     std::vector<Echo> echoes;
     echoes.reserve(params.context.diagnostics.size());
     for (const auto& echo : params.context.diagnostics) {
+      throwIfCancelled(token);
       const auto* message = std::get_if<lsp::String>(&echo.message);
       if (!message) continue;
       const Range range = fromLsp(echo.range);
       echoes.emplace_back(EchoKey{range.start, range.end, *message}, &echo);
     }
-    std::ranges::stable_sort(echoes, {}, &Echo::first);
+    std::ranges::stable_sort(echoes, {},
+                             [&](const Echo& echo) -> const EchoKey& {
+                               throwIfCancelled(token);
+                               return echo.first;
+                             });
     // Spelling fixes are computed here, only for the findings under the
     // request: the lookup walks the reference's whole scope.
     throwIfCancelled(token);

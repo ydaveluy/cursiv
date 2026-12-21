@@ -48,7 +48,7 @@ const AstNode* hierarchyNodeOfItem(const Documents& store,
     if (target == nullptr || target->getDocument() != document.get()) continue;
     if (document->language != nullptr) {
       const auto name = document->language->nameProvider->getNameNode(
-          *target, document.get());
+          *target, cancelToken, document.get());
       if (name && name.begin() == offset) return target;
     }
     const CstNodeView node{&document->parseResult.cst(), target->cstNodeId};

@@ -7,12 +7,15 @@
 #include <iterator>
 #include <optional>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "cursiv/grammar/Grammar.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/references/NameProvider.hpp"
+#include "cursiv/runtime/LanguageServer.hpp"
 #include "cursiv/semantic/AbstractSemanticTokenProvider.hpp"
+#include "cursiv/services/SharedLspServices.hpp"
 #include "cursiv/symbols/NamedNodes.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
@@ -82,7 +85,7 @@ constexpr std::array<std::string_view, 8> kCategoryTypes = {
        at != all.begin() && (*std::prev(at))->cstNodeId >= from;) {
     const AstNode* const candidate = *--at;
     throwIfCancelled(token);
-    if (candidate == &node || !names.getNameNode(*candidate, &document))
+    if (candidate == &node || !names.getNameNode(*candidate, token, &document))
       continue;
     // A parent's record never comes before its child's.
     for (const AstNode* p = candidate->parent;
@@ -93,6 +96,30 @@ constexpr std::array<std::string_view, 8> kCategoryTypes = {
 }
 
 }  // namespace
+
+GrammarSemanticTokenProvider::GrammarSemanticTokenProvider(
+    const CoreServices& core)
+    : DefaultCoreService(core) {
+  const auto* session = dynamic_cast<const SharedLspServices*>(&shared);
+  if (!session || !session->languageServer) return;
+  session->languageServer->onInitialize(
+      [delta = _delta](const lsp::InitializeParams& params) {
+        const auto& text = params.capabilities.textDocument;
+        const auto* full =
+            text && text->semanticTokens && text->semanticTokens->requests.full
+                ? std::get_if<lsp::ClientSemanticTokensRequestFullDelta>(
+                      &*text->semanticTokens->requests.full)
+                : nullptr;
+        *delta = full && full->delta.value_or(false);
+      });
+}
+
+lsp::SemanticTokensOptions GrammarSemanticTokenProvider::semanticTokensOptions()
+    const {
+  auto options = AbstractSemanticTokenProvider::semanticTokensOptions();
+  options.full = lsp::SemanticTokensFullDelta{.delta = *_delta};
+  return options;
+}
 
 void GrammarSemanticTokenProvider::computeHighlighting(
     const Document& document, TextOffset begin, TextOffset end,
@@ -125,8 +152,10 @@ void GrammarSemanticTokenProvider::computeHighlighting(
   const bool whole = begin == 0 && end >= cst.text().size();
   const NodeId first = whole ? 0 : cst.leafAfter(begin);
   NodeId past = first;
-  while (!whole && past < cst.size() && cst[past].begin < end)
+  while (!whole && past < cst.size() && cst[past].begin < end) {
+    throwIfCancelled(token);
     past = cst.nextLeaf(past);
+  }
 
   // 1. Declarations and their owners, nested as the outline nests them.
   const auto declare = [&](const CstNodeView& nameNode, bool owner) {
@@ -138,10 +167,12 @@ void GrammarSemanticTokenProvider::computeHighlighting(
   };
   if (whole) {
     const detail::NamedNodes named =
-        detail::collect_named_nodes(document, *services.nameProvider, token);
+        detail::collect_named_nodes(document, services, token);
     std::vector<bool> owns(named.nodes.size(), false);
-    for (const std::size_t owner : named.owners)
+    for (const std::size_t owner : named.owners) {
+      throwIfCancelled(token);
       if (owner != detail::NamedNodes::kNoOwner) owns[owner] = true;
+    }
     for (std::size_t i = 0; i < named.nodes.size(); ++i)
       declare(named.nameNodes[i], owns[i]);
   } else if (first < cst.size() && past > 0) {
@@ -152,16 +183,20 @@ void GrammarSemanticTokenProvider::computeHighlighting(
     const OwnedNodes all = parsed.nodes();
     std::vector<const AstNode*> touching;
     auto at = std::ranges::lower_bound(all, lo, {}, &AstNode::cstNodeId);
-    for (; at != all.end() && (*at)->cstNodeId <= hi; ++at)
+    for (; at != all.end() && (*at)->cstNodeId <= hi; ++at) {
+      throwIfCancelled(token);
       touching.push_back(*at);
+    }
     for (const AstNode* p = at != all.end() ? *at : nullptr; p != nullptr;
-         p = p->parent)
+         p = p->parent) {
+      throwIfCancelled(token);
       if (p->cstNodeId < cst.size() && cst.subtreeBegin(p->cstNodeId) <= hi)
         touching.push_back(p);
+    }
     for (const AstNode* const node : touching) {
       throwIfCancelled(token);
       if (const auto nameNode =
-              services.nameProvider->getNameNode(*node, &document);
+              services.nameProvider->getNameNode(*node, token, &document);
           nameNode && nameNode.end() > nameNode.begin() &&
           touches(nameNode.begin(), nameNode.end()))
         declare(nameNode,

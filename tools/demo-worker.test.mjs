@@ -1,6 +1,6 @@
-// The online demo's scripts: the worker on real language servers, the page
-// transport and the Monaco adapter over stand-ins.
+// The online demo's worker, transport and Monaco adapter.
 //   node tools/demo-worker.test.mjs <module>...
+// Set CURSIV_DEMO_STRESS=1 for paced edits on 200,000 and 500,000 Domainmodel lines.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -23,7 +23,7 @@ const host = `
   Error.prepareStackTrace = (error, frames) => frames.map((f) => '@' + f).join('\\n');
   require('node:vm').runInThisContext(
       require('node:fs').readFileSync(${JSON.stringify(script)}, 'utf8'));
-  parentPort.once('message', (data) => {
+  parentPort.on('message', (data) => {
     if (data.race) {
       const load = Atomics.load;
       let armed = true;
@@ -86,6 +86,86 @@ for (const path of process.argv.slice(2)) {
     const word = await firstWord(bytes, importedMemoryLimits(bytes));
     assert.equal(word.type, 'ready', word.text);
   });
+}
+
+// The same ring, workers and server as the page. Every inserted character is
+// needed to resolve the last line. Count publications before any UI filtering.
+const domainmodel = process.argv.slice(2).find(p => /^domainmodel_lsp(\.wasm)?$/.test(basename(p)));
+if (domainmodel) {
+  const stress = process.env.CURSIV_DEMO_STRESS === '1';
+  for (const lines of stress ? [200000, 500000] : [10000]) {
+    test(`successive changes supersede builds on ${lines} lines`, { timeout: 120000 }, async t => {
+      class BrowserWorker extends Worker {
+        constructor() { super(host, { eval: true }); }
+        addEventListener(type, fn) {
+          this.on(type, data => {
+            if (data.type === 'crash') t.diagnostic(data.text);
+            fn(type === 'message' ? { data } : data);
+          });
+        }
+      }
+      const { Worker: previous, crossOriginIsolated } = globalThis;
+      Object.assign(globalThis, { Worker: BrowserWorker, crossOriginIsolated: true });
+      const url = URL.createObjectURL(new Blob([readFileSync(domainmodel)]));
+      t.after(() => {
+        Object.assign(globalThis, { Worker: previous, crossOriginIsolated });
+        URL.revokeObjectURL(url);
+      });
+      const server = await startServer(url);
+      t.after(() => server.dispose());
+      const uri = 'file:///demo/burst.dmodel';
+      const textDocument = { uri };
+      const received = [];
+      const versions = new Map();
+      server.on('textDocument/publishDiagnostics', p => {
+        if (p.uri !== uri) return;
+        received.push(p.version);
+        versions.get(p.version)?.(p.diagnostics);
+      });
+      const diagnostics = version => new Promise(resolve => versions.set(version, resolve));
+      await server.request('initialize', { processId: null, rootUri: null, capabilities: {} });
+      server.notify('initialized', {});
+      const suffix = Array.from({ length: 120 }, (_, i) => String.fromCharCode(65 + i % 26)).join('');
+      const source = ['datatype Seed', 'datatype T'];
+      for (let i = 0; source.length + 4 < lines; ++i)
+        source.push(`entity E${i} {`, '  a: T', '  b: T', '}');
+      while (source.length < lines - 1) source.push('');
+      source.push(`entity Witness { x: Seed${suffix} }`);
+      const initial = diagnostics(1);
+      server.notify('textDocument/didOpen', { textDocument: {
+        uri, version: 1, languageId: 'domain-model', text: source.join('\n') } });
+      assert.deepEqual((await initial).map(d => d.range.start.line), [lines - 1]);
+
+      const position = { line: lines - 1, character: 21 };
+      const change = i => {
+        const at = { line: 0, character: 'datatype Seed'.length + i };
+        server.notify('textDocument/didChange', { textDocument: { uri, version: i + 2 },
+          contentChanges: [{ range: { start: at, end: at }, text: suffix[i] }] });
+      };
+      const last = suffix.length + 1;
+      const final = diagnostics(last);
+      const symbols = server.request('textDocument/documentSymbol', { textDocument });
+      const started = performance.now();
+      const answer = symbols.then(() => ({}), e => ({ code: e.code, at: performance.now() }));
+      for (let i = 0; i < suffix.length; ++i) {
+        if (stress && i) await new Promise(resolve => setTimeout(resolve, 5));
+        change(i);
+      }
+      const sent = performance.now();
+      assert.deepEqual(await final, []);
+      const elapsed = Math.round(performance.now() - sent);
+      const { code, at } = await answer;
+      assert.equal(code, -32800);
+      if (stress) assert.ok(at < sent, 'obsolete symbols delayed cancellation until typing stopped');
+      const intermediate = received.length - 2;
+      t.diagnostic(`${intermediate} intermediate publications, ${elapsed} ms from last edit, ` +
+                   `${Math.round(at - started)} ms to answer the cancelled request`);
+      assert.ok(intermediate < suffix.length / 2, 'most superseded versions published diagnostics');
+      const definition = await server.request('textDocument/definition', { textDocument, position });
+      assert.deepEqual(definition[0].range.start, { line: 0, character: 9 });
+      assert.equal(received.at(-1), last);
+    });
+  }
 }
 
 // Hand-written modules, section by section.
@@ -300,9 +380,12 @@ class PageWorker extends EventTarget {
   postMessage(data) {
     const index = PageWorker.all.indexOf(this);
     if (PageWorker.refuses(index, 'post')) throw new Error('cannot clone');
+    if (data.type === 'start') {
+      this.started = true;
+      return;
+    }
     this.data = data;
-    if (data.role === 'thread')
-      this.say(PageWorker.refuses(index, 'ready') ? { type: 'exit', code: 1 } : { type: 'ready' });
+    this.say(PageWorker.refuses(index, 'ready') ? { type: 'exit', code: 1 } : { type: 'ready' });
   }
   say(data) { this.dispatchEvent(new MessageEvent('message', { data })); }
   terminate() { this.terminated = true; }
@@ -339,6 +422,35 @@ test('the page writes stdin on past 2 GiB in total and across the ring\'s end', 
   stdinHdr.fill((2 ** 31 + 2 ** 20 - 10) | 0, 0, 2);
   server.notify('initialized', {});
   assert.equal(written(), frame(JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} })));
+  server.dispose();
+});
+
+test('a request already cancelled by Monaco never reaches the server', async () => {
+  const { server, written } = await pageSession('already-cancelled');
+  const token = { isCancellationRequested: true, onCancellationRequested(fn) { fn(); } };
+  const result = await settled(server.request('textDocument/hover', {}, token));
+  const sent = written();
+  server.dispose();
+  assert.equal(sent, '');
+  assert.equal(result.error?.code, -32800);
+});
+
+test('edits cancel each stale read once and discard a late success for that version', async () => {
+  const { server, written, reply } = await pageSession('edit-cancel');
+  const textDocument = { uri: 'file:///a' };
+  const stale = server.request('textDocument/documentSymbol', { textDocument });
+  const other = server.request('textDocument/hover', { textDocument: { uri: 'file:///b' } });
+  const before = written();
+  for (const version of [2, 3])
+    server.notify('textDocument/didChange', { textDocument: { ...textDocument, version } });
+  const current = server.request('textDocument/documentSymbol', { textDocument });
+  const changes = written().slice(before.length);
+  assert.ok(changes.startsWith(frame('{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":1}}')));
+  assert.equal(changes.match(/cancelRequest/g).length, 1);
+  for (const id of [1, 2, 3]) reply(frame(JSON.stringify({ jsonrpc: '2.0', id, result: id })));
+  await assert.rejects(stale, { code: -32800 });
+  assert.equal(await other, 2);
+  assert.equal(await current, 3);
   server.dispose();
 });
 
@@ -400,10 +512,20 @@ for (const step of ['create', 'post']) {
   });
 }
 
+test('the main WASI instance initializes first and waits for the pool to start', async () => {
+  const { server } = await pageSession('startup');
+  const [main, ...pool] = PageWorker.all;
+  assert.equal(main.data.role, 'main');
+  assert.ok(main.started);
+  assert.ok(pool.length && pool.every(worker => worker.data.role === 'thread'));
+  server.dispose();
+});
+
 test('a worker that exits before it is ready fails the start and stops the others', async () => {
   const refuses = (index, at) => at === 'ready' && index === 3;
   const start = await settled(pageSession('exit before ready', { refuses }));
   assert.match(start.error?.message ?? 'the start never settled', /exited with code 1/);
+  assert.ok(!PageWorker.all[0].started);
   assert.equal(PageWorker.all.filter((w) => !w.terminated).length, 0, 'a worker is left running');
 });
 
@@ -439,8 +561,37 @@ function adapter(answers, documentVersion = 3) {
     capabilities: {}, documents: [{ uri, model, version: documentVersion }],
   };
   registerLanguageFeatures(monaco, 'x', () => session, () => []);
-  return { providers, model, uri };
+  return { providers, model, uri, session };
 }
+
+test('semantic tokens use negotiated edits and accept a full replacement', async () => {
+  const { providers, model, uri, session } = adapter({});
+  const tokens = (id) => providers.DocumentSemanticTokens.provideDocumentSemanticTokens(model, id);
+  const full = 'textDocument/semanticTokens/full';
+  const calls = [];
+  let answer = { resultId: '1', data: [0, 0, 1, 2, 0] };
+  session.server.request = async (method, params) => {
+    calls.push([method, params]);
+    return answer;
+  };
+  session.capabilities.semanticTokensProvider = { full: true };
+  const first = await tokens('old');
+  assert.deepEqual(first.data, new Uint32Array(answer.data));
+  assert.deepEqual(calls.pop(), [full, { textDocument: { uri } }]);
+
+  session.capabilities.semanticTokensProvider.full = { delta: true };
+  await tokens(null);
+  assert.deepEqual(calls.pop(), [full, { textDocument: { uri } }]);
+  answer = { resultId: '2', edits: [{ start: 2, deleteCount: 1, data: [5] }] };
+  assert.deepEqual(await tokens(first.resultId), {
+    resultId: '2', edits: [{ start: 2, deleteCount: 1, data: new Uint32Array([5]) }],
+  });
+  assert.deepEqual(calls.pop(), [full + '/delta', { textDocument: { uri }, previousResultId: '1' }]);
+  answer = { resultId: '3', edits: [{ start: 0, deleteCount: 5 }] };
+  assert.deepEqual(await tokens('2'), answer);
+  answer = { resultId: '4', data: [] };
+  assert.deepEqual(await tokens('stale'), { resultId: '4', data: new Uint32Array() });
+});
 const textEdit = { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, newText: 'b' };
 const position = { lineNumber: 1, column: 1 };
 

@@ -91,8 +91,9 @@ bool TextBuilder::openRegion(const AstNode& node, std::string_view member,
   const Document* const document = node.getDocument();
   if (document == nullptr) return false;
   const CstNodeView at =
-      member.empty() ? cstNodeOf(node, document)
-                     : findNodeForProperty(node, member, index, document);
+      member.empty()
+          ? cstNodeOf(node, document)
+          : findNodeForProperty(node, member, kNoCancel, index, document);
   if (!at) return false;
   auto found = _sources.find(document->uri);
   if (found == _sources.end())

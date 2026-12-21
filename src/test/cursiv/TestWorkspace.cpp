@@ -324,7 +324,8 @@ void TestWorkspace::rename(std::string_view uri, std::string_view label,
     }
     auto after = TextDocument::create(
         file.document->uri, std::string(before.languageId()),
-        before.version() + 1, TextDocument::applyEdits(before, converted));
+        before.version() + 1,
+        TextDocument::applyEdits(before, converted, cancel));
     std::ranges::stable_sort(spans, {}, &Span::begin);
     std::int64_t delta = 0;
     for (auto& span : spans) {

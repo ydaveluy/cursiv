@@ -48,7 +48,8 @@ struct McpResource {
   std::string mimeType = {};
 };
 
-using McpResourceFunction = std::function<std::string()>;
+using McpResourceFunction =
+    std::function<std::string(const CancellationToken&)>;
 
 class McpServer {
  public:

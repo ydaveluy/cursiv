@@ -269,8 +269,7 @@ class TranslatingLanguage {
     _services.sourceTranslator = std::move(translator);
   }
   [[nodiscard]] cursiv::ParseResult parse(
-      std::string_view text,
-      const cursiv::CancellationToken& stop = cursiv::kNoCancel) const {
+      std::string_view text, const cursiv::CancellationToken& stop) const {
     return cursiv::parseDocumentText(_services, "file:///t", text, stop);
   }
   [[nodiscard]] const cursiv::Parser& parser() const {
@@ -346,7 +345,7 @@ std::vector<cursiv::NextFeature> features(const cursiv::Parser& p,
 cursiv::ParseResult check_against_decoded(
     const Engine& e, const TranslatingLanguage& translating,
     const std::string& text) {
-  cursiv::ParseResult r = translating.parse(text);
+  cursiv::ParseResult r = translating.parse(text, cursiv::kNoCancel);
   const std::string plainText = translating.decoded(text);
   const cursiv::ParseResult p = e.plain->parse(plainText, cursiv::kNoCancel);
   const cursiv::SourceTranslation* t = r.cst().translation();
@@ -500,7 +499,7 @@ void a_keyword_anchor_reads_the_parsed_spelling(const Engine& e) {
     std::optional<TextRange> found;
     if (unit == nullptr || unit->decls.size() != 1) return found;
     if (const auto keyword = cursiv::findNodeForKeyword(
-            *unit->decls[0], "class", 0, &document)) {
+            *unit->decls[0], "class", cursiv::kNoCancel, 0, &document)) {
       CHECK(keyword.cst->spelling(keyword.id) == "class");
       found = TextRange{keyword.begin(), keyword.end()};
     }

@@ -17,10 +17,12 @@ const lsp::TextEdit* plain_edit(
   return std::get_if<lsp::AnnotatedTextEdit>(&edit);
 }
 
-FiledEdits filed_edits(const lsp::WorkspaceEdit& edit) {
+FiledEdits filed_edits(const lsp::WorkspaceEdit& edit,
+                       const CancellationToken& token) {
   FiledEdits filed;
   if (edit.documentChanges) {
     for (const auto& change : *edit.documentChanges) {
+      throwIfCancelled(token);
       const auto* const document = std::get_if<lsp::TextDocumentEdit>(&change);
       if (document == nullptr) {
         filed.skipped = true;
@@ -29,8 +31,9 @@ FiledEdits filed_edits(const lsp::WorkspaceEdit& edit) {
       const std::string uri =
           normalizeUri(document->textDocument.uri.toString());
       for (const auto& row : document->edits) {
+        throwIfCancelled(token);
         if (const lsp::TextEdit* const plain = plain_edit(row))
-          filed.rows.push_back({uri, plain});
+          filed.rows.emplace_back(uri, plain);
         else
           filed.skipped = true;
       }
@@ -38,13 +41,20 @@ FiledEdits filed_edits(const lsp::WorkspaceEdit& edit) {
   } else if (edit.changes) {
     for (const auto& [uri, edits] : *edit.changes) {
       const std::string name = normalizeUri(uri.toString());
-      for (const lsp::TextEdit& row : edits) filed.rows.push_back({name, &row});
+      for (const lsp::TextEdit& row : edits) {
+        throwIfCancelled(token);
+        filed.rows.emplace_back(name, &row);
+      }
     }
   }
-  std::ranges::stable_sort(filed.rows, {}, [](const FiledEdit& row) {
-    return std::tie(row.uri, row.edit->range.start.line,
-                    row.edit->range.start.character);
-  });
+  if (const auto key =
+          [&](const FiledEdit& row) {
+            throwIfCancelled(token);
+            return std::tie(row.uri, row.edit->range.start.line,
+                            row.edit->range.start.character);
+          };
+      !std::ranges::is_sorted(filed.rows, {}, key))
+    std::ranges::stable_sort(filed.rows, {}, key);
   return filed;
 }
 

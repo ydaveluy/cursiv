@@ -129,13 +129,15 @@ std::optional<TextRange> ValidationAcceptor::anchorSpan(
     // has. The first walk of a tree may allocate.
     try {
       if (index == 0) {
-        const auto at = keyword
-                            ? findNodeForKeyword(node, name, index, document)
-                            : findNodeForProperty(node, name, index, document);
+        const auto at =
+            keyword
+                ? findNodeForKeyword(node, name, kNoCancel, index, document)
+                : findNodeForProperty(node, name, kNoCancel, index, document);
         if (at) return TextRange{at.begin(), at.end()};
       } else {
-        auto nodes = keyword ? findNodesForKeyword(node, name, document)
-                             : findNodesForProperty(node, name, document);
+        auto nodes =
+            keyword ? findNodesForKeyword(node, name, kNoCancel, document)
+                    : findNodesForProperty(node, name, kNoCancel, document);
         _anchors.emplace_back(std::string(name), keyword, std::move(nodes));
         found = _anchors.end() - 1;
       }

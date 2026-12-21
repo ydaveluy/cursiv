@@ -38,8 +38,10 @@ CstNodeView anchorOf(const Document& document,
   if (!options.property) return cstNodeOf(node, &document);
   const auto index = options.propertyIndex.value_or(0);
   if (index == 0)
-    return findNodeForProperty(node, *options.property, 0, &document);
-  const auto sites = findNodesForProperty(node, *options.property, &document);
+    return findNodeForProperty(node, *options.property, kNoCancel, 0,
+                               &document);
+  const auto sites =
+      findNodesForProperty(node, *options.property, kNoCancel, &document);
   return index < sites.size() ? sites[index] : CstNodeView{};
 }
 

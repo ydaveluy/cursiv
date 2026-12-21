@@ -77,6 +77,7 @@
 #include "cursiv/workspace/ConfigurationProvider.hpp"
 #include "cursiv/workspace/DefaultConfigurationProvider.hpp"
 #include "cursiv/workspace/DefaultDocumentFactory.hpp"
+#include "cursiv/workspace/DefaultDocuments.hpp"
 #include "cursiv/workspace/DefaultIndexManager.hpp"
 #include "cursiv/workspace/DefaultNotebookDocuments.hpp"
 #include "cursiv/workspace/DefaultWorkspaceLock.hpp"
@@ -166,9 +167,15 @@ constexpr std::string_view kBroken = "entity A { x : Missing }\n";
 constexpr std::string_view kRepaired =
     "datatype Missing\nentity A { x : Missing }\n";
 
-// Records the mode of every write, and locks as the default lock does.
+// Count reads and record write modes under the default locking rules.
 struct RecordingLock final : cursiv::DefaultWorkspaceLock {
   std::vector<WriteMode> modes;
+  std::atomic<int> reads{0};
+  bool read(ReadAction action, const cursiv::CancellationToken& token,
+            ReadPriority priority) override {
+    ++reads;
+    return DefaultWorkspaceLock::read(action, token, priority);
+  }
   void write(WriteAction action, WriteMode mode) override {
     modes.push_back(mode);
     cursiv::DefaultWorkspaceLock::write(action, mode);
@@ -252,6 +259,7 @@ struct EchoCommands final : cursiv::AbstractExecuteCommandHandler {
 // `willRenameFiles` returns an edit on the new URI.
 struct RecordingFiles final : cursiv::FileOperationHandler {
   std::vector<lsp::FileRename> renamed;
+  mutable cursiv::CancellationToken received;
   lsp::FileOperationOptions options;
 
   RecordingFiles() {
@@ -274,7 +282,9 @@ struct RecordingFiles final : cursiv::FileOperationHandler {
   }
 
   std::optional<lsp::WorkspaceEdit> willRenameFiles(
-      const lsp::RenameFilesParams& params) const override {
+      const lsp::RenameFilesParams& params,
+      const cursiv::CancellationToken& token) const override {
+    received = token;
     if (params.files.empty()) return std::nullopt;
     lsp::WorkspaceEdit edit;
     lsp::Map<lsp::DocumentUri, lsp::Array<lsp::TextEdit>> changes;
@@ -774,9 +784,22 @@ void virtual_content_waits_for_the_workspace_scan(bool withFolders) {
   std::promise<void> loaded;
   world.shared.workspaceManager = std::make_unique<DeferredWorkspace>(
       world.shared, loaded.get_future().share());
-  world.shared.textDocumentContentProvider =
-      std::make_unique<cursiv::DefaultTextDocumentContentProvider>(
-          world.shared, std::vector<std::string>{"builtin"});
+  struct Content final : cursiv::DefaultTextDocumentContentProvider {
+    using DefaultTextDocumentContentProvider::
+        DefaultTextDocumentContentProvider;
+    cursiv::CancellationTokenSource request;
+    std::optional<lsp::TextDocumentContentResult> provideTextDocumentContent(
+        const lsp::TextDocumentContentParams& params,
+        const cursiv::CancellationToken& token) const override {
+      CHECK(token == request.get_token());
+      return DefaultTextDocumentContentProvider::provideTextDocumentContent(
+          params, token);
+    }
+  };
+  auto provider = std::make_unique<Content>(
+      world.shared, std::vector<std::string>{"builtin"});
+  const auto token = provider->request.get_token();
+  world.shared.textDocumentContentProvider = std::move(provider);
   (void)world.server().initialize(withFolders ? world.folderParams()
                                               : lsp::InitializeParams{});
   lsp::TextDocumentContentParams params;
@@ -784,7 +807,7 @@ void virtual_content_waits_for_the_workspace_scan(bool withFolders) {
   std::latch started(1);
   auto answer = std::async(std::launch::async, [&]() {
     started.count_down();
-    return world.server().textDocumentContent(params, cursiv::kNoCancel);
+    return world.server().textDocumentContent(params, token);
   });
   started.wait();
   CHECK(answer.wait_for(std::chrono::milliseconds(30)) ==
@@ -864,8 +887,10 @@ void the_file_operations_are_the_handlers_own() {
       lsp::FileRename{.oldUri = lsp::DocumentUri::parse(std::string(kUri)),
                       .newUri = lsp::DocumentUri::parse("file:///w/b.ws")});
 
+  const cursiv::CancellationTokenSource source;
   const std::optional<lsp::WorkspaceEdit> edit =
-      world.server().willRenameFiles(params, cursiv::kNoCancel);
+      world.server().willRenameFiles(params, source.get_token());
+  CHECK(handler->received == source.get_token());
   CHECK(edit.has_value() && edit->changes.has_value());
   CHECK(edit.has_value() && edit->changes.has_value() &&
         edit->changes->size() == 1);
@@ -1471,6 +1496,33 @@ void a_relinked_document_is_not_cleared_before_its_verdict() {
   CHECK(kept != nullptr && kept->diagnostics.size() == 1);
 }
 
+void a_local_edit_does_not_read_unrelated_announcements() {
+  struct CountingDocuments final : cursiv::DefaultDocuments {
+    using DefaultDocuments::DefaultDocuments;
+    using DefaultDocuments::getDocument;
+    cursiv::DocumentId watched = cursiv::kNoDocument;
+    mutable std::atomic<int> reads = 0;
+    std::shared_ptr<cursiv::Document> getDocument(
+        cursiv::DocumentId id) const override {
+      if (id == watched) ++reads;
+      return DefaultDocuments::getDocument(id);
+    }
+  };
+  World world;
+  auto store = std::make_unique<CountingDocuments>(world.shared);
+  auto& observed = *store;
+  world.shared.documents = std::move(store);
+  (void)world.handshake();
+  constexpr std::string_view other = "file:///w/other.ws";
+  support::open(world.server(), other, "workspace", "datatype Independent\n");
+  world.open("datatype A\n");
+  CHECK(lastSnapshotOf(*world.client, other) != nullptr);
+  observed.watched = observed.getDocumentId(other);
+  observed.reads = 0;
+  world.change(2, "datatype B\n");
+  CHECK(observed.reads == 0);
+}
+
 // A validated document is published by the build that validated it, even
 // when the server fails to allocate its entry.
 void a_refused_record_is_still_published() {
@@ -2054,6 +2106,18 @@ void a_query_finds_the_declarations_of_the_workspace() {
   CHECK(!found.empty() && found.front().name == "Missing");
 }
 
+void a_ready_outline_needs_only_one_read() {
+  const World world;
+  (void)world.handshake();
+  world.open(kRepaired);
+  lsp::DocumentSymbolParams params;
+  params.textDocument.uri = lsp::Uri::parse(std::string(kUri));
+  const int before = world.lock->reads.load();
+  const auto symbols = world.server().documentSymbol(params, cursiv::kNoCancel);
+  CHECK(symbols.size() == 2);
+  CHECK(world.lock->reads == before + 1);
+}
+
 void a_reference_request_does_not_wait_on_a_built_document() {
   const World world;
   (void)world.handshake();
@@ -2357,6 +2421,36 @@ std::vector<std::string> symbol_names(const World& world,
        world.server().workspaceSymbol(params, cursiv::kNoCancel))
     names.push_back(symbol.name);
   return names;
+}
+
+void a_replaced_folder_keeps_only_live_files_and_open_buffers() {
+  const World world(true);
+  constexpr std::string_view folder = "file:///w/lib";
+  constexpr std::string_view old = "file:///w/lib/old.ws";
+  constexpr std::string_view open = "file:///w/lib/open.ws";
+  world.disk->addFile(old, "datatype Old\n");
+  world.disk->addFile(open, "datatype Saved\n");
+  (void)world.handshake(world.folderParams());
+  support::open(world.server(), open, "workspace", "datatype Buffered\n");
+  world.open("entity E { f : Old }\n");
+  CHECK(symbol_names(world, "Old").size() == 1);
+
+  world.disk->erase(folder);
+  world.disk->addFile("file:///w/lib/new.ws", "datatype New\n");
+  lsp::DidChangeWatchedFilesParams params;
+  for (const auto type :
+       {lsp::FileChangeType::Deleted, lsp::FileChangeType::Created})
+    params.changes.push_back({.uri = lsp::Uri::parse(folder), .type = type});
+  world.server().didChangeWatchedFiles(params);
+
+  CHECK(!world.shared.documents->hasDocument(old));
+  CHECK(symbol_names(world, "Old").empty());
+  CHECK(symbol_names(world, "New").size() == 1);
+  CHECK(symbol_names(world, "Buffered").size() == 1);
+  const auto* removed = lastSnapshotOf(*world.client, old);
+  CHECK(removed && !removed->version && removed->diagnostics.empty());
+  const auto* broken = lastSnapshotOf(*world.client, kUri);
+  CHECK(broken && !broken->diagnostics.empty());
 }
 
 // A watched event brings in only what the scan would: not a file under a
@@ -2753,6 +2847,7 @@ void run() {
   opening_can_override_the_language_of_an_existing_document();
   opening_uses_the_document_factorys_construction_hook();
   a_query_finds_the_declarations_of_the_workspace();
+  a_ready_outline_needs_only_one_read();
   a_reference_request_does_not_wait_on_a_built_document();
   references_do_not_wait_for_validation();
   a_host_chooses_the_state_a_request_waits_for();
@@ -2761,6 +2856,7 @@ void run() {
   a_scanned_document_publishes_without_a_tab();
   a_closed_tab_keeps_the_verdict_of_its_file();
   a_watched_file_joins_the_workspace();
+  a_replaced_folder_keeps_only_live_files_and_open_buffers();
   a_watched_file_in_an_excluded_folder_stays_out();
   a_closed_file_outside_the_folders_keeps_its_saved_content();
   a_closed_tab_with_nothing_unsaved_keeps_its_build();
@@ -2781,6 +2877,7 @@ void run() {
   a_failed_publication_is_retried_by_the_next_build();
   a_failed_removal_is_sent_again();
   a_relinked_document_is_not_cleared_before_its_verdict();
+  a_local_edit_does_not_read_unrelated_announcements();
   a_refused_record_is_still_published();
   a_refused_hook_leaves_no_listener();
 }
@@ -4427,12 +4524,24 @@ void the_registration_follows_its_own_capability() {
 // A client that does not support `configuration`, and no client at all.
 void nothing_to_pull_is_ready_at_once() {
   World world;
-  cursiv::DefaultConfigurationProvider unsupported(world.shared);
-  unsupported.initialize(supporting(false));
-  RecordingClient client;
-  unsupported.initialized(&client);
-  CHECK(unsupported.isReady());
-  CHECK(client.calls.empty());  // never asked
+  for (const bool dynamic : {false, true}) {
+    cursiv::DefaultConfigurationProvider provider(world.shared);
+    provider.initialize(supporting(false, dynamic));
+    RecordingClient client;
+    provider.initialized(&client);
+    CHECK(provider.isReady());
+    CHECK(client.asked.empty());
+    if (dynamic)
+      CHECK(client.calls == std::vector<std::string>{"register"});
+    else
+      CHECK(client.calls.empty());
+
+    lsp::DidChangeConfigurationParams change;
+    change.settings = lsp::json::parse(R"({"workspace":{"state":"pushed"}})");
+    provider.updateConfiguration(change);
+    CHECK(provider.getConfiguration("workspace", "state")->string() ==
+          "pushed");
+  }
 
   cursiv::DefaultConfigurationProvider sessionless(world.shared);
   sessionless.initialize(supporting(true));

@@ -160,8 +160,8 @@ void a_hierarchy_item_keeps_the_selected_overload() {
   CHECK(targets.size() == 2);
   if (targets.size() != 2) return;
   for (std::size_t index = 0; index < targets.size(); ++index) {
-    const auto name =
-        world.language->nameProvider->getNameNode(*targets[index]);
+    const auto name = world.language->nameProvider->getNameNode(
+        *targets[index], cursiv::kNoCancel);
     CHECK(name);
     if (!name) continue;
     const auto position = documents[0]->textDocument().positionAt(name.begin());
@@ -240,6 +240,24 @@ void a_highlight_is_a_range_and_nothing_more() {
     CHECK(!highlight.kind.has_value());
 }
 
+void large_highlight_results_stay_in_source_order() {
+  const World world;
+  std::string text = "datatype T\nentity E {\n";
+  constexpr lsp::Uint count = 2051;
+  for (lsp::Uint i = 0; i < count; ++i)
+    text += "  f" + std::to_string(i) + " : T\n";
+  text += "}\n";
+  const auto docs = world.built({{"file:///w/a.ws", std::move(text)}});
+  const auto highlights = world.at(*docs[0], 0, 9);
+  CHECK(highlights.size() == count + 1);
+  if (highlights.size() != count + 1) return;
+  CHECK(spans(highlights.front(), 0, 9, 10));
+  for (lsp::Uint i = 0; i < count; ++i) {
+    const auto column = 6 + static_cast<lsp::Uint>(std::to_string(i).size());
+    CHECK(spans(highlights[i + 1], i + 2, column, column + 1));
+  }
+}
+
 // Only this document's occurrences, in reading order.
 void a_declaration_elsewhere_is_not_painted_here() {
   const World world;
@@ -261,6 +279,7 @@ struct UnplacedNames final : cursiv::DefaultNameProvider {
   using DefaultNameProvider::DefaultNameProvider;
 
   cursiv::CstNodeView getNameNode(const cursiv::AstNode&,
+                                  const cursiv::CancellationToken&,
                                   const cursiv::Document*) const override {
     return {};
   }
@@ -286,6 +305,7 @@ void a_declaration_without_a_name_is_not_painted() {
 
 void run() {
   a_highlight_is_a_range_and_nothing_more();
+  large_highlight_results_stay_in_source_order();
   a_declaration_elsewhere_is_not_painted_here();
   a_declaration_without_a_name_is_not_painted();
 }
@@ -363,6 +383,19 @@ void the_declaration_joins_only_when_asked() {
   CHECK(names(found[1], "file:///w/b.ws", 1, 15, 21));
 }
 
+void reference_columns_follow_utf16_across_lines() {
+  const World world;
+  const auto docs =
+      world.built({{"file:///w/a.ws",
+                    "datatype T\r\nentity E { a: /*😀*/ T b: T\r\n c: T }\n"}});
+  const auto found = world.at(*docs[0], 0, 9, false);
+  CHECK(found.size() == 3);
+  if (found.size() != 3) return;
+  CHECK(names(found[0], "file:///w/a.ws", 1, 21, 22));
+  CHECK(names(found[1], "file:///w/a.ws", 1, 26, 27));
+  CHECK(names(found[2], "file:///w/a.ws", 2, 4, 5));
+}
+
 void distinct_ranges_at_one_start_are_preserved() {
   World world;
   const auto documents = world.built({{"file:///w/a.ws", std::string(kLib)}});
@@ -404,6 +437,7 @@ void distinct_ranges_at_one_start_are_preserved() {
 void run() {
   the_answer_crosses_documents_in_reading_order();
   the_declaration_joins_only_when_asked();
+  reference_columns_follow_utf16_across_lines();
   distinct_ranges_at_one_start_are_preserved();
 }
 
@@ -616,6 +650,45 @@ void name_validation_observes_the_requests_cancellation() {
   CHECK(cancelled);
 }
 
+void a_rename_preserves_both_edited_and_unedited_bindings() {
+  const Module world;
+  const auto docs = world.built(
+      {{"file:///w/a.ws",
+        "datatype A\npackage p { datatype B entity E { f : A g : B } }\n"},
+       {"file:///w/b.ws", "entity F { h : A }\n"}});
+  CHECK(!world.rename(*docs[0], 0, 9, "B"));
+  CHECK(!world.rename(*docs[0], 1, 21, "A"));
+  CHECK(world.rename(*docs[1], 0, 15, "LongerName").has_value());
+}
+
+void a_rename_rejects_capture_in_another_file() {
+  const Module world;
+  const auto docs = world.built(
+      {{"file:///w/a.ws", "datatype A\n"},
+       {"file:///w/b.ws", "package p { datatype B entity E { f : A } }\n"}});
+  CHECK(!world.rename(*docs[0], 0, 9, "B"));
+  CHECK(world.rename(*docs[0], 0, 9, "C").has_value());
+}
+
+void a_rename_cannot_hide_an_export_in_an_unedited_file() {
+  const Module world;
+  const auto docs = world.built({{"file:///w/a.ws", "datatype A\n"},
+                                 {"file:///w/b.ws", "datatype B\n"},
+                                 {"file:///w/c.ws", "entity E { f : B }\n"}});
+  CHECK(!world.rename(*docs[0], 0, 9, "B"));
+  CHECK(world.rename(*docs[0], 0, 9, "C").has_value());
+}
+
+void a_rename_allows_names_in_separate_scopes() {
+  const Module world;
+  const auto docs =
+      world.built({{"file:///w/a.ws",
+                    "package p { datatype A }\npackage q { datatype B }\n"},
+                   {"file:///w/b.ws", "entity E { f : p.A g : q.B }\n"}});
+  CHECK(world.rename(*docs[0], 0, 21, "B").has_value());
+  CHECK(world.rename(*docs[0], 0, 8, "p").has_value());
+}
+
 void an_accepted_rename_rewrites_every_site() {
   const World world;
   (void)ct::expectRename(*world.ws, {.text = "datatype <|<|>String|>\n"
@@ -771,6 +844,10 @@ void run() {
   a_rename_reads_back_every_document_it_edits();
   name_validation_observes_the_requests_cancellation();
   an_accepted_rename_rewrites_every_site();
+  a_rename_preserves_both_edited_and_unedited_bindings();
+  a_rename_rejects_capture_in_another_file();
+  a_rename_cannot_hide_an_export_in_an_unedited_file();
+  a_rename_allows_names_in_separate_scopes();
   a_package_rename_requalifies_its_members_sites();
   a_qualified_site_keeps_its_qualifier();
   a_site_is_read_back_with_its_own_text();
@@ -1016,9 +1093,10 @@ struct ContainerNaming final : cursiv::DefaultWorkspaceSymbolProvider {
 
  protected:
   [[nodiscard]] std::optional<lsp::WorkspaceSymbol> getWorkspaceSymbol(
-      const cursiv::AstNodeDescription& description) const override {
+      const cursiv::AstNodeDescription& description,
+      const cursiv::CancellationToken& token) const override {
     std::optional<lsp::WorkspaceSymbol> symbol =
-        DefaultWorkspaceSymbolProvider::getWorkspaceSymbol(description);
+        DefaultWorkspaceSymbolProvider::getWorkspaceSymbol(description, token);
     if (symbol.has_value()) symbol->containerName = std::string("named");
     return symbol;
   }

@@ -91,8 +91,8 @@ void a_nest_writes_the_preceding_operand(const cursiv::Parser& parser) {
     CHECK(doc.parseResult.diagnostics.empty());
     CHECK(root && root->index && root->index->array);
     if (!root || !root->index || !root->index->array) continue;
-    const auto sites =
-        cursiv::findNodesForProperty(*root->index, "array", &doc);
+    const auto sites = cursiv::findNodesForProperty(*root->index, "array",
+                                                    cursiv::kNoCancel, &doc);
     CHECK(sites.size() == 1 &&
           sites.front().id == root->index->array->cstNodeId);
   }
@@ -102,8 +102,8 @@ void a_nest_writes_the_preceding_operand(const cursiv::Parser& parser) {
   CHECK(root && root->index && root->index->items.size() == 2 &&
         doc.parseResult.diagnostics.empty());
   if (root && root->index) {
-    const auto sites =
-        cursiv::findNodesForProperty(*root->index, "items", &doc);
+    const auto sites = cursiv::findNodesForProperty(*root->index, "items",
+                                                    cursiv::kNoCancel, &doc);
     CHECK(sites.size() == 2 && sites[0].text() == "a" &&
           sites[1].text() == "y");
   }

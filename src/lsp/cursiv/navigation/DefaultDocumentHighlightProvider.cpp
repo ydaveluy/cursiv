@@ -3,11 +3,15 @@
 #include <lsp/types.h>
 
 #include <algorithm>
+#include <span>
 #include <vector>
 
+#include "cursiv/execution/TaskScheduler.hpp"
 #include "cursiv/references/NameProvider.hpp"
 #include "cursiv/references/References.hpp"
+#include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/syntax-tree/DocumentReferences.hpp"
 #include "cursiv/text/LspPosition.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
@@ -19,7 +23,6 @@ std::vector<lsp::DocumentHighlight>
 DefaultDocumentHighlightProvider::getDocumentHighlight(
     const Document& document, lsp::Position position,
     const CancellationToken& token) const {
-  std::vector<lsp::DocumentHighlight> highlights;
   throwIfCancelled(token);
   const Declaration found = services.references->findDeclarations(
       document, document.textDocument().offsetAt(fromLsp(position)), token);
@@ -34,12 +37,20 @@ DefaultDocumentHighlightProvider::getDocumentHighlight(
   const bool declared =
       std::ranges::any_of(found.targets, [&](const AstNode* target) {
         return target->getDocument() == &document &&
-               names.getNameNode(*target, &document);
+               names.getNameNode(*target, token, &document);
       });
-  for (const ReferenceDescription& reference :
-       services.references->findReferences(found.targets,
-                                           {declared, document.id}, token))
-    highlights.push_back(createDocumentHighlight(document, reference));
+  const auto references = services.references->findReferences(
+      found.targets, {declared, document.id}, token);
+  std::vector<lsp::DocumentHighlight> highlights(references.size());
+  shared.taskScheduler->parallelFor(
+      token, std::span(references), detail::kReferenceRun,
+      [&](std::span<const ReferenceDescription> run) {
+        auto out = highlights.begin() + (run.data() - references.data());
+        for (const auto& reference : run) {
+          throwIfCancelled(token);
+          *out++ = createDocumentHighlight(document, reference);
+        }
+      });
   return highlights;
 }
 

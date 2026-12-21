@@ -68,7 +68,7 @@ if(NOT _count EQUAL 2 OR NOT _source STREQUAL "disk:${_input}" OR
   message(FATAL_ERROR "file benchmark did not measure the supplied inputs: ${_json}")
 endif()
 
-run_bench("${SERVICES_BENCH}" "${_input}" --iterations 1
+run_bench("${SERVICES_BENCH}" "${_input}" --iterations 1 --single-workers 0
     --json "${WORK}/lsp.json" --csv "${WORK}/lsp.csv")
 if(BENCH_OUTPUT MATCHES "n/a" OR BENCH_OUTPUT MATCHES "\n +complete +")
   message(FATAL_ERROR "console includes absent services or duplicate completion timings")
@@ -109,9 +109,16 @@ if(NOT _symbols EQUAL 1 OR NOT _edits EQUAL 1 OR NOT _rangeEdits EQUAL 0 OR
    NOT EXISTS "${WORK}/lsp-lsp.csv")
   message(FATAL_ERROR "LSP replies or companion CSV were not exported")
 endif()
-run_bench("${SERVICES_BENCH}" "${_input}" --iterations 2
+run_bench("${SERVICES_BENCH}" "${_input}" --iterations 2 --single-workers 2
     --json "${WORK}/lsp-repeated.json")
 file(READ "${WORK}/lsp-repeated.json" _repeated)
+# The test provider returns one hint per worker in its scheduler.
+string(JSON _inlineHints GET "${_lsp}" rows 0 lsp inlayHint results)
+string(JSON _poolHints GET "${_repeated}" rows 0 lsp inlayHint results)
+string(JSON _workers GET "${_repeated}" rows 0 single_workers)
+if(NOT _inlineHints EQUAL 0 OR NOT _poolHints EQUAL 2 OR NOT _workers EQUAL 2)
+  message(FATAL_ERROR "LSP providers did not use --single-workers")
+endif()
 foreach(_service documentSymbol completion semanticTokens/full semanticTokens/range)
   string(JSON _samples GET "${_repeated}" rows 0 lsp "${_service}" samples)
   string(JSON _probes GET "${_repeated}" rows 0 lsp "${_service}" probes)

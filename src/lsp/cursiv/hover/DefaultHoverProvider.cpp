@@ -83,7 +83,7 @@ std::optional<lsp::Hover> DefaultHoverProvider::getHoverContent(
     const CoreServices* language = targetDocument->language;
     if (language == nullptr) continue;
     if (std::optional<std::string> prose =
-            language->documentationProvider->getDocumentation(*target,
+            language->documentationProvider->getDocumentation(*target, token,
                                                               targetDocument)) {
       if (!joined.empty()) joined += ' ';
       joined += *prose;

@@ -21,7 +21,8 @@ class DefaultGrammarSource : public GrammarSource {
   [[nodiscard]] std::string_view grammarText() const noexcept override;
   [[nodiscard]] std::vector<std::string_view> ruleNames() const override;
   [[nodiscard]] std::string_view ruleText(std::string_view name) const override;
-  [[nodiscard]] std::string ruleClosure(std::string_view name) const override;
+  [[nodiscard]] std::string ruleClosure(
+      std::string_view name, const CancellationToken& token) const override;
 
  private:
   detail::GrammarSourceData _data;

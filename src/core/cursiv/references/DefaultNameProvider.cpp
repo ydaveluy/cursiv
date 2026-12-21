@@ -21,11 +21,12 @@ std::optional<std::string_view> DefaultNameProvider::getName(
 // Which record of the node's own subtree wrote its `name`, asked of the
 // grammar: a name a converter rewrote still has its source range.
 CstNodeView DefaultNameProvider::getNameNode(const AstNode& node,
+                                             const CancellationToken& token,
                                              const Document* document) const {
   // Ask the class first: a record may create two nodes over one span, so a
   // class that declares no name has no name node, whatever its records wrote.
   if (!isNamed(node)) return {};
-  return findNodeForProperty(node, kNameProperty, 0, document);
+  return findNodeForProperty(node, kNameProperty, token, 0, document);
 }
 
 }  // namespace cursiv

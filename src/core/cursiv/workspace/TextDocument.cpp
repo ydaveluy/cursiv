@@ -148,7 +148,9 @@ TextDocument& TextDocument::update(
 }
 
 std::string TextDocument::applyEdits(const TextDocument& document,
-                                     std::span<const TextEdit> edits) {
+                                     std::span<const TextEdit> edits,
+                                     const CancellationToken& token) {
+  throwIfCancelled(token);
   struct Edit {
     Position start;
     std::size_t from;
@@ -158,6 +160,7 @@ std::string TextDocument::applyEdits(const TextDocument& document,
   std::vector<Edit> order;
   order.reserve(edits.size());
   for (const TextEdit& e : edits) {
+    throwIfCancelled(token);
     Range range = e.range;
     if (range.end < range.start) std::swap(range.start, range.end);
     order.emplace_back(range.start, document.offsetAt(range.start),
@@ -165,13 +168,19 @@ std::string TextDocument::applyEdits(const TextDocument& document,
   }
   // Ascending stable sort: two insertions at the same point stay in array
   // order. The result is then laid down front to back, every byte once.
-  std::ranges::stable_sort(
-      order, [](const Edit& a, const Edit& b) { return a.start < b.start; });
+  if (const auto before =
+          [&](const Edit& a, const Edit& b) {
+            throwIfCancelled(token);
+            return a.start < b.start;
+          };
+      !std::ranges::is_sorted(order, before))
+    std::ranges::stable_sort(order, before);
   const std::string_view text = document._text;
   std::string out;
   out.reserve(text.size());
   std::size_t kept = 0;
   for (const Edit& e : order) {
+    throwIfCancelled(token);
     // Touching is legal; overlapping edits would corrupt the original offsets.
     if (e.from < kept)
       throw std::invalid_argument("cursiv: overlapping text edits");

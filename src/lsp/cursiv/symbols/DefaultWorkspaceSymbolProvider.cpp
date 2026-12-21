@@ -37,7 +37,7 @@ std::vector<lsp::WorkspaceSymbol> DefaultWorkspaceSymbolProvider::getSymbols(
         if (!_shared.fuzzyMatcher->match(normalized, description.name))
           return true;
         if (std::optional<lsp::WorkspaceSymbol> symbol =
-                getWorkspaceSymbol(description))
+                getWorkspaceSymbol(description, cancelToken))
           found.push_back(std::move(*symbol));
         return true;
       });
@@ -46,7 +46,8 @@ std::vector<lsp::WorkspaceSymbol> DefaultWorkspaceSymbolProvider::getSymbols(
 
 std::optional<lsp::WorkspaceSymbol>
 DefaultWorkspaceSymbolProvider::getWorkspaceSymbol(
-    const AstNodeDescription& astDescription) const {
+    const AstNodeDescription& astDescription,
+    const CancellationToken& cancelToken) const {
   const std::shared_ptr<Document> document =
       _shared.documents->getDocument(astDescription.documentId);
   if (document == nullptr) return std::nullopt;
@@ -56,7 +57,7 @@ DefaultWorkspaceSymbolProvider::getWorkspaceSymbol(
       language == nullptr || astDescription.node == nullptr
           ? CstNodeView{}
           : language->nameProvider->getNameNode(*astDescription.node,
-                                                document.get());
+                                                cancelToken, document.get());
   if (!nameNode) return std::nullopt;
   lsp::WorkspaceSymbol symbol;
   symbol.name = std::string(astDescription.name);

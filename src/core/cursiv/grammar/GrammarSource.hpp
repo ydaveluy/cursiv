@@ -4,6 +4,8 @@
 #include <string_view>
 #include <vector>
 
+#include "cursiv/utils/Cancellation.hpp"
+
 // The grammar as readable text at runtime: all of it, one rule, or a rule with
 // every rule it reaches, in the format of `GRAMMAR.txt`.
 
@@ -26,7 +28,7 @@ class GrammarSource {
   // The rule and every rule it reaches, one per line, in order of first
   // appearance; empty when no rule bears the name.
   [[nodiscard]] virtual std::string ruleClosure(
-      std::string_view name) const = 0;
+      std::string_view name, const CancellationToken& token) const = 0;
 };
 
 }  // namespace cursiv

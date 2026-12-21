@@ -1162,8 +1162,9 @@ void the_name_node_is_the_text_it_was_read_from() {
 
   // The document is found by the walk up; passing it explicitly is the same
   // answer, one lookup cheaper.
-  const auto nameNode = provider().getNameNode(*person);
-  const auto passed = provider().getNameNode(*person, &p.document);
+  const auto nameNode = provider().getNameNode(*person, cursiv::kNoCancel);
+  const auto passed =
+      provider().getNameNode(*person, cursiv::kNoCancel, &p.document);
   CHECK(nameNode);
   CHECK(passed && passed.id == nameNode.id);
   CHECK(static_cast<bool>(nameNode));
@@ -1174,7 +1175,7 @@ void the_name_node_is_the_text_it_was_read_from() {
 
 void an_unnamed_node_has_no_name_node() {
   const Parsed p("datatype String\n");
-  CHECK(!provider().getNameNode(*p.result.value));
+  CHECK(!provider().getNameNode(*p.result.value, cursiv::kNoCancel));
 }
 
 // A node built by hand belongs to no tree: it has a name and no range.
@@ -1186,7 +1187,7 @@ void a_handmade_node_has_a_name_and_no_range() {
   CHECK(provider().getName(made) ==
         std::optional<std::string_view>("Invented"));
   CHECK(made.cstNodeId == cursiv::kNoNode);
-  CHECK(!provider().getNameNode(made));
+  CHECK(!provider().getNameNode(made, cursiv::kNoCancel));
 }
 
 // A declared name that matched nothing is the empty name, not "no name": the

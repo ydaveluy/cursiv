@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -183,12 +182,12 @@ std::vector<lsp::TextEdit> AbstractFormatter::formatDocumentOnType(
 
 bool AbstractFormatter::isFormatRangeErrorFree(const Document& document,
                                                const lsp::Range& range) const {
-  std::uint32_t earliest = std::numeric_limits<std::uint32_t>::max();
-  for (const cursiv::ParseDiagnostic& d : document.parseResult.diagnostics)
-    if (d.isSyntax())
-      earliest =
-          std::min(earliest, document.textDocument().positionAt(d.begin).line);
-  return earliest > range.end.line;
+  const auto last = detail::RangeLines::lastLine(range);
+  return std::ranges::none_of(
+      document.parseResult.diagnostics, [&](const auto& d) {
+        return d.isSyntax() &&
+               document.textDocument().positionAt(d.begin).line <= last;
+      });
 }
 
 void AbstractFormatter::format(FormattingBuilder& builder,
@@ -215,7 +214,7 @@ std::vector<lsp::TextEdit> AbstractFormatter::doDocumentFormat(
   const Cst& cst = parsed.cst();
   if (!cst.hasEntry()) return {};
 
-  detail::FormattingActions actions(cst.size());
+  detail::FormattingActions actions(cst.size(), token);
   const AstReflection& reflection = *services.astReflection;
   if (cst.grammar() == nullptr) return {};
   FormattingBuilder builder(document, actions);
@@ -240,8 +239,8 @@ std::vector<lsp::TextEdit> AbstractFormatter::doDocumentFormat(
     if (placed) format(builder, node);
     children.clear();
     reflection.visitProperties(
-        *node,
-        [&children](std::string_view, std::uint32_t, const AstNode& child) {
+        *node, [&](std::string_view, std::uint32_t, const AstNode& child) {
+          throwIfCancelled(token);
           children.push_back(&child);
         });
     pending.insert(pending.end(), children.rbegin(), children.rend());

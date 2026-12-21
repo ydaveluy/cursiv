@@ -843,7 +843,7 @@ void a_doc_comment_renders_to_markdown() {
       w.built("file:///w/a.ws", "/** The person. */\nentity Person { }\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
   const std::optional<std::string> text =
-      docs.getDocumentation(*w.element(*doc, 0), doc.get());
+      docs.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel, doc.get());
   CHECK(text.has_value() && *text == "The person.");
 }
 
@@ -854,7 +854,7 @@ void the_provider_hooks_take_effect() {
     using DefaultDocumentationProvider::DefaultDocumentationProvider;
     std::optional<std::string> documentationLinkRenderer(
         const cursiv::AstNode&, const cursiv::Document&, std::string_view name,
-        std::string_view) const override {
+        std::string_view, const cursiv::CancellationToken&) const override {
       return "<" + std::string(name) + ">";
     }
     std::optional<std::string> documentationTagRenderer(
@@ -890,11 +890,13 @@ void the_provider_hooks_take_effect() {
       w.built("file:///w/b.ws",
               "/** See {@link Remote}.\n * @since two */\nentity Person { }\n");
   const Reworded reworded(*w.ws);
-  const auto text = reworded.getDocumentation(*w.element(*doc, 0), doc.get());
+  const auto text = reworded.getDocumentation(*w.element(*doc, 0),
+                                              cursiv::kNoCancel, doc.get());
   CHECK(text && text->find("<Remote>") != std::string::npos);
   CHECK(text && text->find("[since:two]") != std::string::npos);
   const Looking looking(*w.ws);
-  (void)looking.getDocumentation(*w.element(*doc, 0), doc.get());
+  (void)looking.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel,
+                                 doc.get());
   CHECK(looking.local == 1 && looking.global == 1);
   (void)lib;
 }
@@ -906,7 +908,8 @@ void a_plain_block_is_nobodys_documentation() {
   const auto doc =
       w.built("file:///w/a.ws", "/* plain */\nentity Person { }\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
-  CHECK(!docs.getDocumentation(*w.element(*doc, 0), doc.get()));
+  CHECK(!docs.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel,
+                               doc.get()));
 }
 
 void a_link_resolves_to_the_declaration() {
@@ -916,7 +919,7 @@ void a_link_resolves_to_the_declaration() {
       "/** See {@link String}. */\nentity Person { }\ndatatype String\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
   const std::optional<std::string> text =
-      docs.getDocumentation(*w.element(*doc, 0), doc.get());
+      docs.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel, doc.get());
   CHECK(text.has_value() && *text == "See [String](file:///w/a.ws#L3%2C10).");
 }
 
@@ -929,7 +932,7 @@ void an_unresolved_link_is_its_target() {
               "/** See {@link Nope missing}. */\nentity Person { }\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
   const std::optional<std::string> text =
-      docs.getDocumentation(*w.element(*doc, 0), doc.get());
+      docs.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel, doc.get());
   CHECK(text.has_value() && *text == "See Nope.");
 }
 
@@ -940,7 +943,7 @@ void a_link_crosses_documents() {
                            "/** See {@link Remote}. */\nentity Person { }\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
   const std::optional<std::string> text =
-      docs.getDocumentation(*w.element(*doc, 0), doc.get());
+      docs.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel, doc.get());
   CHECK(text.has_value() && *text == "See [Remote](file:///w/lib.ws#L1%2C10).");
   (void)lib;
 }
@@ -952,7 +955,8 @@ void a_link_replaces_the_targets_fragment() {
   const auto doc = w.built("mem:///main.ws#current",
                            "/** See {@link Remote}. */\nentity Person { }\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
-  const auto text = docs.getDocumentation(*w.element(*doc, 0));
+  const auto text =
+      docs.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel);
   CHECK(text && *text == "See [Remote](mem:/lib.ws?view%3Dsource#L1%2C10).");
   (void)target;
 }
@@ -968,7 +972,8 @@ void a_link_uses_the_target_documents_language_id() {
   const auto doc = w.built("file:///w/b.ws",
                            "/** See {@link Remote}. */\nentity Person { }\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
-  const auto text = docs.getDocumentation(*w.element(*doc, 0));
+  const auto text =
+      docs.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel);
   CHECK(text && *text == "See [Remote](file:///no-extension#L1%2C10).");
 }
 
@@ -981,7 +986,7 @@ void a_local_name_beats_a_global_one() {
               "/** See {@link Dup}. */\nentity Person { }\ndatatype Dup\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
   const std::optional<std::string> text =
-      docs.getDocumentation(*w.element(*doc, 0), doc.get());
+      docs.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel, doc.get());
   CHECK(text.has_value() && *text == "See [Dup](file:///w/b.ws#L3%2C10).");
   (void)lib;
 }
@@ -995,11 +1000,12 @@ void a_link_reads_no_local_symbol_below_computed_scopes() {
               "/** See {@link Inner}. */\npackage p { datatype Inner }\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
   const cursiv::AstNode& package = *w.element(*doc, 0);
-  CHECK(docs.getDocumentation(package, doc.get())
+  CHECK(docs.getDocumentation(package, cursiv::kNoCancel, doc.get())
             .value_or("")
             .starts_with("See [Inner]("));
   doc->state = cursiv::DocumentState::IndexedContent;
-  CHECK(docs.getDocumentation(package, doc.get()) == "See Inner.");
+  CHECK(docs.getDocumentation(package, cursiv::kNoCancel, doc.get()) ==
+        "See Inner.");
 }
 
 // {@linkcode}: the label is code inside the link, styled before rendering.
@@ -1010,7 +1016,7 @@ void a_linkcode_keeps_its_backticks() {
       "/** See {@linkcode String}. */\nentity Person { }\ndatatype String\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
   const std::optional<std::string> text =
-      docs.getDocumentation(*w.element(*doc, 0), doc.get());
+      docs.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel, doc.get());
   CHECK(text.has_value() && *text == "See [`String`](file:///w/a.ws#L3%2C10).");
 }
 
@@ -1019,7 +1025,8 @@ void an_empty_doc_comment_says_nothing() {
   const World w;
   const auto doc = w.built("file:///w/a.ws", "/**/\nentity Person { }\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
-  CHECK(!docs.getDocumentation(*w.element(*doc, 0), doc.get()));
+  CHECK(!docs.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel,
+                               doc.get()));
 }
 
 // A node without a CST record answers nothing, and one without a document
@@ -1030,8 +1037,8 @@ void a_node_without_a_record_says_nothing() {
   ws::ast::Entity made;
   made.type = &cursiv::kAstTypeTag<ws::ast::Entity>;
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
-  CHECK(!docs.getDocumentation(made));
-  CHECK(!docs.getDocumentation(made, doc.get()));
+  CHECK(!docs.getDocumentation(made, cursiv::kNoCancel));
+  CHECK(!docs.getDocumentation(made, cursiv::kNoCancel, doc.get()));
 }
 
 // The node alone finds its document: the parameter is an accelerator.
@@ -1041,7 +1048,7 @@ void the_node_alone_finds_its_document() {
       w.built("file:///w/a.ws", "/** The person. */\nentity Person { }\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
   const std::optional<std::string> text =
-      docs.getDocumentation(*w.element(*doc, 0));
+      docs.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel);
   CHECK(text.has_value() && *text == "The person.");
 }
 
@@ -1052,7 +1059,7 @@ void a_tag_renders_with_its_marker() {
               "/** Old.\n * @deprecated use B */\nentity Person { }\n");
   const cursiv::DefaultDocumentationProvider docs(*w.ws);
   const std::optional<std::string> text =
-      docs.getDocumentation(*w.element(*doc, 0), doc.get());
+      docs.getDocumentation(*w.element(*doc, 0), cursiv::kNoCancel, doc.get());
   CHECK(text.has_value());
   CHECK(text->find("*@deprecated*") != std::string::npos);
   CHECK(text->find("use B") != std::string::npos);

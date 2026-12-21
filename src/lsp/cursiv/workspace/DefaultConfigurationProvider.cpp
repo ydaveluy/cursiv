@@ -135,13 +135,13 @@ void DefaultConfigurationProvider::initialized(LanguageClient* client) {
   // Nothing to pull is ready at once, so no reader waits for a client that
   // never answers. A detach, from a dying session, allocates nothing.
   std::vector<std::string> names;
-  if (_supported && client != nullptr) names = sections();
-  if (names.empty()) {
+  if (client && (_supported || _dynamicRegistration)) names = sections();
+  if (!_supported || names.empty()) {
     const std::scoped_lock lock(_mutex);
     ++_pullGeneration;
     _ready = true;
-    return;
   }
+  if (names.empty()) return;
 
   // Subscribe before pulling. A change arriving before the reply takes
   // precedence over the initial snapshot. Only a client that accepts the

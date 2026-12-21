@@ -27,8 +27,7 @@ class FormattingActions final : public FormattingCollector {
  public:
   // Two slots per record, so a rule is found by indexing rather than by
   // hashing: the walk asks about every record it visits.
-  explicit FormattingActions(NodeCount records)
-      : _at(std::size_t{records} * 2, kNoAction) {}
+  explicit FormattingActions(NodeCount records, const CancellationToken& token);
 
   void collect(NodeId node, FormattingMode mode,
                const FormattingAction& action) override;
@@ -65,6 +64,12 @@ class RangeLines {
  public:
   RangeLines(const TextDocument& text, const lsp::Range& range);
 
+  [[nodiscard]] static std::uint32_t lastLine(const lsp::Range& range) {
+    return range.end.character == 0 && range.end.line > range.start.line
+               ? range.end.line - 1
+               : range.end.line;
+  }
+
   // Whether `[begin, end]` has a line among the range's lines.
   [[nodiscard]] bool overlaps(TextOffset begin, TextOffset end) const noexcept {
     return end >= _first && begin < _afterLast;
@@ -74,16 +79,12 @@ class RangeLines {
   // holds the range's lines, lies within them, or runs from inside them past
   // their end. An edit that only covers the start of the range is left out.
   [[nodiscard]] bool keeps(TextOffset begin, TextOffset end) const noexcept {
-    return (begin < _afterFirst && end >= _last) ||
-           (begin >= _first && end < _afterLast) ||
-           (begin < _afterLast && end >= _last);
+    return begin < _afterLast && (begin >= _first || end >= _last);
   }
 
  private:
-  // Where the range's first line starts, then the line after it, its last
-  // line and the line after that; past the text for a line it does not have.
+  // Line starts, or past the text for a line it does not have.
   std::uint64_t _first;
-  std::uint64_t _afterFirst;
   std::uint64_t _last;
   std::uint64_t _afterLast;
 };

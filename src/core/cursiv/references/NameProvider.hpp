@@ -6,6 +6,7 @@
 
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/CstNodeView.hpp"
+#include "cursiv/utils/Cancellation.hpp"
 
 // The name of a node, and where it is written. `getName` does not read the
 // CST, so indexing stays cheap; only a caller that needs the range pays for the
@@ -38,7 +39,8 @@ class NameProvider {
   // Absent when the name has no source range. `document` holds the tree the
   // node's `cstNodeId` indexes; null means the node's own document.
   [[nodiscard]] virtual CstNodeView getNameNode(
-      const AstNode& node, const Document* document = nullptr) const = 0;
+      const AstNode& node, const CancellationToken& token,
+      const Document* document = nullptr) const = 0;
 };
 
 }  // namespace cursiv

@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "cursiv/utils/Cancellation.hpp"
+
 namespace cursiv::detail {
 
 // The text edit of a row of `changes` or of a `TextDocumentEdit`: none for a
@@ -32,6 +34,7 @@ struct FiledEdits {
 
 // From `documentChanges` when the edit has them, otherwise from `changes`.
 // The rows point into `edit`.
-[[nodiscard]] FiledEdits filed_edits(const lsp::WorkspaceEdit& edit);
+[[nodiscard]] FiledEdits filed_edits(const lsp::WorkspaceEdit& edit,
+                                     const CancellationToken& token);
 
 }  // namespace cursiv::detail
