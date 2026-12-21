@@ -37,14 +37,15 @@ namespace {
 // The narrowest enclosing span wins, whatever the work list order. A name that
 // resolved to nothing still keeps the caret: span set, targets empty.
 [[nodiscard]] Declaration reference_at(const Document& document,
-                                       TextOffset offset) {
+                                       TextOffset offset,
+                                       const CancellationToken& token) {
   Declaration found;
   const DocumentReferences* const references =
       document.parseResult.references.get();
   if (references == nullptr) return found;
   std::optional<TextRange> failed;
   references->visitIn(
-      offset, offset,
+      offset, offset, token,
       [&](TextOffset begin, TextOffset end, const AstNode& target, bool) {
         if (offset < begin || offset >= end) return;
         if (found && found.span.end - found.span.begin <= end - begin) {
@@ -87,12 +88,12 @@ namespace {
 // name occupies: another one may start at the same offset.
 template <class Visit>
 void visit_row_targets(const Documents& store, const ReferenceDescription& row,
-                       Visit&& visit) {
+                       const CancellationToken& token, Visit&& visit) {
   const std::shared_ptr<Document> source =
       store.getDocument(row.sourceDocumentId);
   if (source == nullptr || source->parseResult.references == nullptr) return;
   source->parseResult.references->visitIn(
-      row.sourceBegin, row.sourceBegin,
+      row.sourceBegin, row.sourceBegin, token,
       [&](TextOffset begin, TextOffset end, const AstNode& target, bool multi) {
         if (begin == row.sourceBegin && end == row.sourceEnd)
           visit(target, multi);
@@ -114,34 +115,39 @@ void visit_row_targets(const Documents& store, const ReferenceDescription& row,
 // Whether a row's reference names `node` itself, and not only its record.
 [[nodiscard]] bool names_node(const Documents& store,
                               const ReferenceDescription& row,
-                              const AstNode& node, bool sharedRecord) {
+                              const AstNode& node, bool sharedRecord,
+                              const CancellationToken& token) {
   bool names = !sharedRecord;
   if (sharedRecord)
-    visit_row_targets(store, row, [&](const AstNode& to, bool) {
+    visit_row_targets(store, row, token, [&](const AstNode& to, bool) {
       names = names || &to == &node;
     });
   return names;
 }
 
-// The multi reference that makes `node`'s group: the first, in (document,
-// offset) order, that has `node` among its targets. Incoming references count
-// from any language, even one the declaring grammar does not describe.
-[[nodiscard]] std::optional<ReferenceDescription> group_reference(
-    const Documents& store, const IndexManager& index, const AstNode& node,
-    const CancellationToken& cancelToken) {
-  const Document* const declaringDocument = node.getDocument();
-  if (declaringDocument == nullptr || node.cstNodeId == kNoNode) return {};
-  const bool sharedRecord = shares_record(node, *declaringDocument);
+// The first multi-reference naming the target defines its group, even when
+// the query restricts results to another file. A declaration lookup only
+// needs that group and can stop there.
+[[nodiscard]] std::optional<ReferenceDescription> collect_incoming(
+    const SharedCoreServices& shared, const Document& document,
+    const AstNode& target, const FindReferencesOptions& options,
+    std::vector<ReferenceDescription>* rows, const CancellationToken& token) {
+  const bool sharedRecord = shares_record(target, document);
   std::optional<ReferenceDescription> group;
-  (void)index.visitReferences(
-      declaringDocument->id, node.cstNodeId,
-      [&](const ReferenceDescription& incoming) {
-        throwIfCancelled(cancelToken);
-        if (!incoming.multiReference ||
-            !names_node(store, incoming, node, sharedRecord))
-          return true;
-        group = incoming;
-        return false;
+  (void)shared.indexManager->visitReferences(
+      {document.id, target.cstNodeId,
+       options.includeDeclaration ? kNoDocument : options.documentId},
+      token, [&](const ReferenceDescription& row) {
+        const bool keep = rows && (options.documentId == kNoDocument ||
+                                   options.documentId == row.sourceDocumentId);
+        const bool candidate =
+            options.includeDeclaration && !group && row.multiReference;
+        if ((keep || candidate) &&
+            names_node(*shared.documents, row, target, sharedRecord, token)) {
+          if (candidate) group = row;
+          if (keep) rows->push_back(row);
+        }
+        return rows || !group;
       });
   return group;
 }
@@ -168,7 +174,7 @@ void visit_row_targets(const Documents& store, const ReferenceDescription& row,
 Declaration DefaultReferences::at(const Document& document, TextOffset offset,
                                   const CancellationToken& cancelToken) const {
   throwIfCancelled(cancelToken);
-  if (Declaration reference = reference_at(document, offset);
+  if (Declaration reference = reference_at(document, offset, cancelToken);
       reference || reference.span.end > reference.span.begin)
     return reference;
 
@@ -186,16 +192,19 @@ Declaration DefaultReferences::at(const Document& document, TextOffset offset,
   found.span = TextRange{name.begin(), name.end()};
   // The group, not the member: a declaration a multi reference targets stands
   // for its whole overload set, whichever member the caret sat on.
-  found.targets = getSelfNodes(*node, cancelToken);
+  const auto group =
+      collect_incoming(shared, document, *node, {.includeDeclaration = true},
+                       nullptr, cancelToken);
+  found.targets = getSelfNodes(*node, group, cancelToken);
   return found;
 }
 
 std::vector<const AstNode*> DefaultReferences::getSelfNodes(
-    const AstNode& node, const CancellationToken& cancelToken) const {
+    const AstNode& node, const std::optional<ReferenceDescription>& group,
+    const CancellationToken& cancelToken) const {
   std::vector<const AstNode*> members;
-  if (const std::optional<ReferenceDescription> group = group_reference(
-          *shared.documents, *shared.indexManager, node, cancelToken))
-    visit_row_targets(*shared.documents, *group,
+  if (group)
+    visit_row_targets(*shared.documents, *group, cancelToken,
                       [&](const AstNode& target, bool multi) {
                         if (multi) members.push_back(&target);
                       });
@@ -204,9 +213,10 @@ std::vector<const AstNode*> DefaultReferences::getSelfNodes(
 }
 
 std::vector<ReferenceDescription> DefaultReferences::getSelfReferences(
-    const AstNode& node, const CancellationToken& cancelToken) const {
+    std::span<const AstNode* const> members,
+    const CancellationToken& cancelToken) const {
   std::vector<ReferenceDescription> rows;
-  for (const AstNode* const member : getSelfNodes(node, cancelToken)) {
+  for (const AstNode* const member : members) {
     throwIfCancelled(cancelToken);
     const Document* const declaringDocument = member->getDocument();
     if (declaringDocument == nullptr || member->cstNodeId == kNoNode) continue;
@@ -222,8 +232,7 @@ std::vector<ReferenceDescription> DefaultReferences::getSelfReferences(
                     .sourceBegin = site.begin(),
                     .sourceEnd = site.end(),
                     .targetDocumentId = declaringDocument->id,
-                    .targetSymbolId = member->cstNodeId,
-                    .local = true});
+                    .targetSymbolId = member->cstNodeId});
   }
   return rows;
 }
@@ -250,13 +259,9 @@ std::vector<ReferenceDescription> DefaultReferences::findReferences(
     const FindReferencesOptions& options,
     const CancellationToken& cancelToken) const {
   std::vector<ReferenceDescription> references;
-  const Documents& store = *shared.documents;
-  const IndexManager& index = *shared.indexManager;
-  const auto wanted = [&](DocumentId source) {
-    return options.documentId == kNoDocument || options.documentId == source;
-  };
+  unsigned steps = 0;
   const auto site = [&](const ReferenceDescription& row) {
-    throwIfCancelled(cancelToken);
+    if ((++steps & 0x3ff) == 0) throwIfCancelled(cancelToken);
     return std::tuple{row.sourceDocumentId, row.sourceBegin, row.sourceEnd};
   };
 
@@ -265,17 +270,6 @@ std::vector<ReferenceDescription> DefaultReferences::findReferences(
   std::map<std::tuple<DocumentId, TextOffset, TextOffset>,
            std::unordered_set<const AstNode*>>
       drawn;
-  const auto undrawn = [&](const AstNode& target) {
-    const std::optional<ReferenceDescription> group =
-        group_reference(store, index, target, cancelToken);
-    if (!group) return true;
-    const auto [at, added] = drawn.try_emplace(site(*group));
-    if (added)
-      for (const AstNode* const member : getSelfNodes(target, cancelToken))
-        at->second.insert(member);
-    return added || !at->second.contains(&target);
-  };
-
   for (const AstNode* const target : targets) {
     throwIfCancelled(cancelToken);
     // The declaring document, found through the containers: a target from the
@@ -283,23 +277,26 @@ std::vector<ReferenceDescription> DefaultReferences::findReferences(
     const Document* const declaringDocument = target->getDocument();
     if (declaringDocument == nullptr || target->cstNodeId == kNoNode) continue;
 
-    // The whole group's declarations, once per group, filtered like any row: a
-    // target of a multi reference stands for its overload set.
-    if (options.includeDeclaration && undrawn(*target))
-      for (const ReferenceDescription& row :
-           getSelfReferences(*target, cancelToken))
-        if (wanted(row.sourceDocumentId)) references.push_back(row);
-
-    const bool sharedRecord = shares_record(*target, *declaringDocument);
-    (void)index.visitReferences(
-        declaringDocument->id, target->cstNodeId,
-        [&](const ReferenceDescription& described) {
-          throwIfCancelled(cancelToken);
-          if (names_node(store, described, *target, sharedRecord) &&
-              wanted(described.sourceDocumentId))
-            references.push_back(described);
-          return true;
-        });
+    const auto first = references.size();
+    const auto group = collect_incoming(shared, *declaringDocument, *target,
+                                        options, &references, cancelToken);
+    if (!options.includeDeclaration) continue;
+    auto* const done = group ? &drawn[site(*group)] : nullptr;
+    if (done && done->contains(target)) continue;
+    const auto members = getSelfNodes(*target, group, cancelToken);
+    if (done)
+      for (const auto* member : members) {
+        if ((++steps & 0x3ff) == 0) throwIfCancelled(cancelToken);
+        done->insert(member);
+      }
+    // A declaration wins a tie with a reference to the same target.
+    auto declarations = getSelfReferences(members, cancelToken);
+    if (options.documentId != kNoDocument)
+      std::erase_if(declarations, [&](const auto& row) {
+        return row.sourceDocumentId != options.documentId;
+      });
+    references.insert(references.begin() + first, declarations.begin(),
+                      declarations.end());
   }
 
   // Most queries already follow index order. Keep the first target when

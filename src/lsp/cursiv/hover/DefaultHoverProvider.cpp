@@ -43,7 +43,8 @@ std::optional<lsp::Hover> DefaultHoverProvider::getHoverContent(
   throwIfCancelled(token);
   if (!document.hasAst()) return std::nullopt;
 
-  const TextOffset offset = document.textDocument().offsetAt(fromLsp(position));
+  const TextOffset offset =
+      document.textDocument().offsetAt(fromLsp(position), token);
   // Last, not first: a keyword is a legal name, and a name's declaration
   // answers first. Only a literal leaf answers, never a name spelled like one.
   const auto keywordHover = [&]() -> std::optional<lsp::Hover> {
@@ -64,7 +65,8 @@ std::optional<lsp::Hover> DefaultHoverProvider::getHoverContent(
     content.kind = lsp::MarkupKindEnum(lsp::MarkupKind::Markdown);
     content.value = std::string(doc);
     hover.contents = std::move(content);
-    hover.range = toLsp(document.textDocument().rangeAt(node.begin, node.end));
+    hover.range =
+        toLsp(document.textDocument().rangeAt(node.begin, node.end, token));
     return hover;
   };
 
@@ -97,8 +99,8 @@ std::optional<lsp::Hover> DefaultHoverProvider::getHoverContent(
   content.value = std::move(joined);
   hover.contents = std::move(content);
   // The range is the name as written here, the word the popup is about.
-  hover.range =
-      toLsp(document.textDocument().rangeAt(found.span.begin, found.span.end));
+  hover.range = toLsp(
+      document.textDocument().rangeAt(found.span.begin, found.span.end, token));
   return hover;
 }
 

@@ -45,10 +45,10 @@ Disposable expectFoldings(const LspServices& services,
             std::to_string(foldings.size()) + " foldings");
     for (std::size_t at = 0; at < marked.ranges.size() && at < foldings.size();
          ++at) {
-      const Position start =
-          document->textDocument().positionAt(marked.ranges[at].first);
-      const Position end =
-          document->textDocument().positionAt(marked.ranges[at].second);
+      const Position start = document->textDocument().positionAt(
+          marked.ranges[at].first, kNoCancel);
+      const Position end = document->textDocument().positionAt(
+          marked.ranges[at].second, kNoCancel);
       expectedFunction(
           std::to_string(foldings[at].startLine), std::to_string(start.line),
           "expected folding start at line " + std::to_string(start.line) +

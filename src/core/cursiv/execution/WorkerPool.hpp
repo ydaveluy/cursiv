@@ -12,8 +12,8 @@
 
 namespace cursiv::detail {
 
-// The publisher and any available workers share one job. A publisher can
-// help other jobs while waiting, including inside a nested run.
+// A publisher shares its job with available workers. Only workers may
+// take another job while waiting for their own to finish.
 class WorkerPool {
  public:
   explicit WorkerPool(std::size_t workers);

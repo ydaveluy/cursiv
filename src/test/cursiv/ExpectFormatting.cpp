@@ -78,7 +78,8 @@ Disposable expectFormatting(const LspServices& services,
     lsp::DocumentOnTypeFormattingParams params;
     params.textDocument = textDocumentParams(*document);
     params.options = options;
-    params.position = toLsp(document->textDocument().positionAt(*caret));
+    params.position =
+        toLsp(document->textDocument().positionAt(*caret, kNoCancel));
     params.ch = *expectedFormatting.onType;
     edits =
         services.formatter->formatDocumentOnType(*document, params, kNoCancel);

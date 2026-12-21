@@ -83,8 +83,8 @@ lsp::LSPAny to_lsp_any(const JsonValue& value) {
 lsp::Diagnostic to_lsp_diagnostic(const Document& document, const Diagnostic& d,
                                   const Documents& documents) {
   lsp::Diagnostic published;
-  published.range =
-      toLsp(document.textDocument().rangeAt(d.range.begin, d.range.end));
+  published.range = toLsp(
+      document.textDocument().rangeAt(d.range.begin, d.range.end, kNoCancel));
   published.message = d.message;
   published.severity = to_lsp_severity(d.severity);
   if (!d.source.empty()) published.source = std::string(d.source);
@@ -122,8 +122,8 @@ lsp::Diagnostic to_lsp_diagnostic(const Document& document, const Diagnostic& d,
       if (target == nullptr) continue;
       lsp::DiagnosticRelatedInformation info;
       info.location.uri = lsp::Uri::parse(target->uri);
-      info.location.range =
-          toLsp(target->textDocument().rangeAt(row.range.begin, row.range.end));
+      info.location.range = toLsp(target->textDocument().rangeAt(
+          row.range.begin, row.range.end, kNoCancel));
       info.message = row.message;
       related.push_back(std::move(info));
     }

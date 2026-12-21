@@ -167,8 +167,9 @@ lsp::SemanticTokens AbstractSemanticTokenProvider::semanticHighlightRange(
     const CancellationToken& token) const {
   const TextDocument& text = document.textDocument();
   lsp::SemanticTokens answer;
-  answer.data = encode(document, text.offsetAt(fromLsp(params.range.start)),
-                       text.offsetAt(fromLsp(params.range.end)), token);
+  answer.data =
+      encode(document, text.offsetAt(fromLsp(params.range.start), token),
+             text.offsetAt(fromLsp(params.range.end), token), token);
   return answer;
 }
 
@@ -228,7 +229,8 @@ std::vector<lsp::Uint> AbstractSemanticTokenProvider::encode(
   std::vector<lsp::Uint> data;
   if (tokens.empty()) return data;
   data.reserve(tokens.size() * kTokenWidth);
-  TextDocument::Cursor cursor(document.textDocument(), tokens.front().begin);
+  TextDocument::Cursor cursor(document.textDocument(), tokens.front().begin,
+                              token);
   lsp::Uint prevLine = 0;
   lsp::Uint prevChar = 0;
   // The end of the last token sent. Zero is the right start: nothing can

@@ -164,7 +164,7 @@ void DocumentCounts::count_documents(std::span<Document* const> documents) {
     if (result.references) {
       references += result.references->handles.size();
       result.references->visitResolved(
-          result.references->handles,
+          result.references->handles, cursiv::kNoCancel,
           [&](TextOffset, TextOffset, const AstNode&, bool) { ++resolved; });
     }
   }

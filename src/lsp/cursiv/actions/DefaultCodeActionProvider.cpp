@@ -101,9 +101,10 @@ using Echo = std::pair<EchoKey, const lsp::Diagnostic*>;
 // client's order. `echoes` are sorted by key, ties in the client's order.
 [[nodiscard]] lsp::Diagnostic echo_of(const Document& document,
                                       const Diagnostic& diagnostic,
-                                      std::span<const Echo> echoes) {
-  const Range range = document.textDocument().rangeAt(diagnostic.range.begin,
-                                                      diagnostic.range.end);
+                                      std::span<const Echo> echoes,
+                                      const CancellationToken& token) {
+  const Range range = document.textDocument().rangeAt(
+      diagnostic.range.begin, diagnostic.range.end, token);
   const auto candidates = std::ranges::equal_range(
       echoes, EchoKey{range.start, range.end, diagnostic.message}, {},
       &Echo::first);
@@ -125,7 +126,8 @@ using Echo = std::pair<EchoKey, const lsp::Diagnostic*>;
 // (offsets of another revision) or out of bounds. A dropped fix comes back
 // with the next build.
 [[nodiscard]] std::optional<lsp::CodeAction> make_action(
-    const Document& document, const JsonValue& row) {
+    const Document& document, const JsonValue& row,
+    const CancellationToken& token) {
   const JsonValue* kind = row.field(detail::kKindField);
   const JsonValue* title = row.field(detail::kTitleField);
   const JsonValue* newText = row.field(detail::kNewTextField);
@@ -153,8 +155,9 @@ using Echo = std::pair<EchoKey, const lsp::Diagnostic*>;
   action.isPreferred = true;
 
   lsp::TextEdit edit;
-  edit.range = toLsp(document.textDocument().rangeAt(
-      static_cast<TextOffset>(editBegin), static_cast<TextOffset>(editEnd)));
+  edit.range = toLsp(
+      document.textDocument().rangeAt(static_cast<TextOffset>(editBegin),
+                                      static_cast<TextOffset>(editEnd), token));
   edit.newText = newText->string();
   lsp::WorkspaceEdit workspaceEdit;
   lsp::Map<lsp::DocumentUri, lsp::Array<lsp::TextEdit>> changes;
@@ -177,12 +180,13 @@ std::vector<lsp::CodeAction> DefaultCodeActionProvider::getCodeActions(
     // Findings touching the request's range count: a caret on a zero-width
     // repair point must reach it.
     const TextOffset from =
-        document.textDocument().offsetAt(fromLsp(params.range.start));
+        document.textDocument().offsetAt(fromLsp(params.range.start), token);
     const TextOffset to =
-        document.textDocument().offsetAt(fromLsp(params.range.end));
+        document.textDocument().offsetAt(fromLsp(params.range.end), token);
 
     const auto offer = [&](const JsonValue& row) {
-      if (std::optional<lsp::CodeAction> action = make_action(document, row);
+      if (std::optional<lsp::CodeAction> action =
+              make_action(document, row, token);
           action.has_value())
         actions.push_back(std::move(*action));
     };
@@ -222,7 +226,7 @@ std::vector<lsp::CodeAction> DefaultCodeActionProvider::getCodeActions(
         for (const JsonValue& row : rows->array()) offer(row);
       for (const JsonValue& row : spelled[i]) offer(row);
       if (actions.size() == first) continue;
-      lsp::Diagnostic about = echo_of(document, diagnostic, echoes);
+      lsp::Diagnostic about = echo_of(document, diagnostic, echoes, token);
       for (std::size_t k = first; k + 1 < actions.size(); ++k)
         actions[k].diagnostics = lsp::Array<lsp::Diagnostic>{about};
       actions.back().diagnostics =

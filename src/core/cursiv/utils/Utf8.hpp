@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string_view>
 
+#include "cursiv/utils/Cancellation.hpp"
+
 // The length of a UTF-8 sequence, from its lead byte. One rule, so what
 // advances a cursor and what counts a column agree.
 
@@ -62,8 +64,14 @@ struct Utf8Step {
   return {need == 3 ? 2U : 1U, need + 1, true};
 }
 
-[[nodiscard]] inline bool utf8_well_formed(std::string_view text) noexcept {
+[[nodiscard]] inline bool utf8_well_formed(std::string_view text,
+                                           const CancellationToken& token) {
+  std::size_t checked = 0;
   for (std::size_t at = 0; at < text.size();) {
+    if (at - checked >= 16 * 1024) {
+      throwIfCancelled(token);
+      checked = at;
+    }
     const Utf8Step step = utf8_step(text.data() + at, text.size() - at);
     if (!step.wellFormed) return false;
     at += step.bytes;

@@ -26,9 +26,9 @@ void ArithmeticsCodeActionProvider::appendCodeActions(
     const cursiv::CancellationToken& cancelToken) const {
   const cursiv::TextDocument& text = document.textDocument();
   const cursiv::TextOffset from =
-      text.offsetAt(cursiv::fromLsp(params.range.start));
+      text.offsetAt(cursiv::fromLsp(params.range.start), cancelToken);
   const cursiv::TextOffset to =
-      text.offsetAt(cursiv::fromLsp(params.range.end));
+      text.offsetAt(cursiv::fromLsp(params.range.end), cancelToken);
 
   for (const cursiv::Diagnostic& diagnostic : document.diagnostics) {
     cursiv::throwIfCancelled(cancelToken);
@@ -49,8 +49,8 @@ void ArithmeticsCodeActionProvider::appendCodeActions(
       continue;
 
     lsp::TextEdit edit;
-    edit.range = cursiv::toLsp(
-        text.rangeAt(diagnostic.range.begin, diagnostic.range.end));
+    edit.range = cursiv::toLsp(text.rangeAt(diagnostic.range.begin,
+                                            diagnostic.range.end, cancelToken));
     edit.newText = written;
 
     lsp::WorkspaceEdit workspaceEdit;

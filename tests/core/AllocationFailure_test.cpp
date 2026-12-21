@@ -537,7 +537,8 @@ void a_refused_name_index_can_be_retried_and_reused() {
   int visits = 0;
   const auto visit = [&] {
     doc->parseResult.references->visitIn(
-        0, 100, [&](auto, auto, const auto&, bool) { ++visits; },
+        0, 100, cursiv::kNoCancel,
+        [&](auto, auto, const auto&, bool) { ++visits; },
         [](auto, auto, auto, const auto&) { CHECK(false); });
   };
   fail_allocation(0);
@@ -579,7 +580,7 @@ void a_refused_removal_leaves_no_stale_view() {
     const cursiv::NodeId symbol = d->symbolId;
     const auto pointing = [&] {
       int count = 0;
-      (void)index.visitReferences(declared->id, symbol,
+      (void)index.visitReferences({declared->id, symbol}, cursiv::kNoCancel,
                                   [&](const cursiv::ReferenceDescription&) {
                                     ++count;
                                     return true;
@@ -1118,7 +1119,7 @@ void a_refused_name_table_fails_the_record() {
   CHECK(!refuseAligned.exchange(false));
   CHECK(threw);
   names.record(42);
-  CHECK(names.snapshot() == std::vector<std::uint64_t>{42});
+  CHECK(names.snapshot(cursiv::kNoCancel) == std::vector<std::uint64_t>{42});
 }
 
 void a_refused_batch_reports_every_dropped_tree() {

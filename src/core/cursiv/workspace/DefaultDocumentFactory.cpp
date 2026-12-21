@@ -158,7 +158,7 @@ bool DefaultDocumentFactory::updateTextDocument(
   // Only a lone change is compared, over its own range.
   if (const TextDocumentContentChangeEvent& c = changes.front();
       changes.size() == 1 &&
-      (c.range ? text.getText(*c.range) : text.getText()) == c.text)
+      (c.range ? text.getText(*c.range, kNoCancel) : text.getText()) == c.text)
     return false;
   // The tree goes before the bytes it slices move.
   dropTree(document);

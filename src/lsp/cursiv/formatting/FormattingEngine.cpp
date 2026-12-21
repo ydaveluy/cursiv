@@ -38,9 +38,10 @@ struct TextSpan {
   TextOffset end = 0;
   mutable std::optional<lsp::Range> lines;
   const TextDocument* text = nullptr;
+  const CancellationToken& token;
 
   [[nodiscard]] const lsp::Range& range() const {
-    if (!lines.has_value()) lines = toLsp(text->rangeAt(begin, end));
+    if (!lines.has_value()) lines = toLsp(text->rangeAt(begin, end, token));
     return *lines;
   }
 };
@@ -60,6 +61,7 @@ struct FormatContext {
   const Document& document;
   const Cst& cst;
   const lsp::FormattingOptions& options;
+  const CancellationToken& token;
   std::int32_t indentation = 0;
   std::string_view newlineStyle = "\n";
 };
@@ -113,7 +115,8 @@ constexpr std::uint32_t kMaxTabSize = 64;
                        : outside_crlf(text, context.cst[previous].end),
           .end = outside_crlf(text, context.cst[node].begin),
           .lines = std::nullopt,
-          .text = &context.document.textDocument()};
+          .text = &context.document.textDocument(),
+          .token = context.token};
 }
 
 [[nodiscard]] std::int32_t line_count(const lsp::Range& range) {
@@ -346,7 +349,8 @@ void emit_hidden_edits(NodeId previous, NodeId hidden, const TextSpan& gap,
   const TextOffset nodeEnd = outside_crlf(context.cst.text(), node.end);
   const TextDocument& document = context.document.textDocument();
   const std::uint32_t startLine = gap.range().end.line;
-  const TextOffset lineStart = document.offsetAt(Position{startLine, 0});
+  const TextOffset lineStart =
+      document.offsetAt(Position{startLine, 0}, context.token);
   const std::string_view margin =
       document.getText().substr(lineStart, node.begin - lineStart);
   const bool trailing =
@@ -396,7 +400,8 @@ void emit_hidden_edits(NodeId previous, NodeId hidden, const TextSpan& gap,
         terminator.has_value() ? terminator->position : text.size();
     const std::string_view line = text.substr(cursor, lineEnd - cursor);
     const std::uint32_t at = startLine + lineIndex;
-    const TextOffset lineOffset = document.offsetAt(Position{at, 0});
+    const TextOffset lineOffset =
+        document.offsetAt(Position{at, 0}, context.token);
     if (increase > 0) {
       sink.push(
           PendingEdit{.begin = lineOffset,
@@ -520,9 +525,9 @@ void emit_gap_edits(NodeId previous, NodeId node,
     // into a full-file diff of no-op edits.
     if (edit.newText == text.substr(edit.begin, edit.end - edit.begin))
       continue;
-    result.push_back(
-        lsp::TextEdit{.range = toLsp(lines.rangeAt(edit.begin, edit.end)),
-                      .newText = std::move(edit.newText)});
+    result.push_back(lsp::TextEdit{
+        .range = toLsp(lines.rangeAt(edit.begin, edit.end, token)),
+        .newText = std::move(edit.newText)});
   }
   return result;
 }
@@ -581,11 +586,12 @@ const std::string* FormattingActions::replacement(NodeId node) const {
   return it == _replacements.end() ? nullptr : &it->second;
 }
 
-RangeLines::RangeLines(const TextDocument& text, const lsp::Range& range) {
-  const std::uint32_t lines = text.lineCount();
+RangeLines::RangeLines(const TextDocument& text, const lsp::Range& range,
+                       const CancellationToken& token) {
+  const std::uint32_t lines = text.lineCount(token);
   const auto start = [&](std::uint32_t line) -> std::uint64_t {
     if (line >= lines) return std::uint64_t{text.getText().size()} + 1;
-    return text.offsetAt(Position{line, 0});
+    return text.offsetAt(Position{line, 0}, token);
   };
   _first = start(range.start.line);
   const auto last = lastLine(range);
@@ -607,6 +613,7 @@ std::vector<lsp::TextEdit> run_formatting(
       .document = document,
       .cst = cst,
       .options = options,
+      .token = token,
       .indentation = 0,
       .newlineStyle = detect_newline_style(document.textDocument().getText())};
 

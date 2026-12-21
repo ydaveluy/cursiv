@@ -29,7 +29,8 @@ namespace cursiv {
 
 lsp::DocumentSymbol DefaultDocumentSymbolProvider::createSymbol(
     const Document& document, const AstNode& node, TextRange span,
-    CstNodeView nameNode, std::string_view computedName) const {
+    CstNodeView nameNode, std::string_view computedName,
+    const CancellationToken& token) const {
   lsp::DocumentSymbol symbol;
   symbol.name =
       std::string(computedName.empty() ? nameNode.text() : computedName);
@@ -37,13 +38,13 @@ lsp::DocumentSymbol DefaultDocumentSymbolProvider::createSymbol(
   // The name normally follows the start of its declaration. Reuse its line
   // lookup.
   const auto& text = document.textDocument();
-  TextDocument::Cursor start(text, span.begin);
+  TextDocument::Cursor start(text, span.begin, token);
   symbol.range.start = toLsp(start.positionAt(span.begin));
   auto end = start;
   symbol.range.end = toLsp(end.positionAt(span.end));
   if (nameNode.begin() < span.begin) {
     symbol.selectionRange =
-        toLsp(text.rangeAt(nameNode.begin(), nameNode.end()));
+        toLsp(text.rangeAt(nameNode.begin(), nameNode.end(), token));
   } else {
     symbol.selectionRange.start = toLsp(start.positionAt(nameNode.begin()));
     symbol.selectionRange.end = toLsp(start.positionAt(nameNode.end()));
@@ -63,16 +64,16 @@ std::vector<lsp::DocumentSymbol> DefaultDocumentSymbolProvider::getSymbols(
   std::vector<lsp::DocumentSymbol> symbols(named.nodes.size());
   services.lspShared.taskScheduler->parallelFor(
       token, std::span(symbols), detail::kSymbolRun,
-      [&](std::span<lsp::DocumentSymbol> run) {
-        auto i = static_cast<std::size_t>(run.data() - symbols.data());
+      [&](std::span<lsp::DocumentSymbol> run, std::size_t index) {
+        auto i = index * detail::kSymbolRun;
         for (auto& symbol : run) {
           throwIfCancelled(token);
           const AstNode& node = *named.nodes[i];
           const CstNode& record = cst[node.cstNodeId];
-          symbol = createSymbol(document, node, {record.begin, record.end},
-                                named.nameNodes[i],
-                                services.nameProvider->getName(node).value_or(
-                                    std::string_view{}));
+          symbol = createSymbol(
+              document, node, {record.begin, record.end}, named.nameNodes[i],
+              services.nameProvider->getName(node).value_or(std::string_view{}),
+              token);
           ++i;
         }
       });

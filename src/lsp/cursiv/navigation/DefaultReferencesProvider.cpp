@@ -26,7 +26,8 @@ std::vector<lsp::Location> DefaultReferencesProvider::findReferences(
   const References& references = *services.references;
 
   const Declaration found = references.findDeclarations(
-      document, document.textDocument().offsetAt(fromLsp(position)), token);
+      document, document.textDocument().offsetAt(fromLsp(position), token),
+      token);
   const FindReferencesOptions options{includeDeclaration, kNoDocument};
   const auto rows = references.findReferences(found.targets, options, token);
   std::vector<lsp::Location> locations;
@@ -40,7 +41,8 @@ std::vector<lsp::Location> DefaultReferencesProvider::findReferences(
       continue;
     }
     const auto uri = lsp::Uri::parse(source->uri);
-    TextDocument::Cursor cursor(source->textDocument(), rows[i].sourceBegin);
+    TextDocument::Cursor cursor(source->textDocument(), rows[i].sourceBegin,
+                                token);
     do {
       throwIfCancelled(token);
       const auto& row = rows[i++];

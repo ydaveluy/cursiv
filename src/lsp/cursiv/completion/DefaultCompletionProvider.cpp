@@ -149,16 +149,17 @@ void DefaultCompletionProvider::buildContexts(
   const lsp::Position position = params.position;
   const TextDocument& lines = document.textDocument();
   const std::string_view text = lines.getText();
-  const TextOffset offset = std::min(lines.offsetAt(fromLsp(position)),
-                                     static_cast<TextOffset>(text.size()));
+  const TextOffset offset =
+      std::min(lines.offsetAt(fromLsp(position), cancelToken),
+               static_cast<TextOffset>(text.size()));
   const Cst& cst = document.parseResult.cst();
   // Nothing is offered inside a comment or inside text a repair discarded: the
   // parse read neither as grammar.
   if (caret_in_unread_text(cst, offset)) return;
-  const std::uint32_t line = lines.positionAt(offset).line;
-  const TextOffset lineStart = lines.offsetAt({line, 0});
-  const TextOffset lineEnd =
-      lines.offsetAt({line, std::numeric_limits<std::uint32_t>::max()});
+  const std::uint32_t line = lines.positionAt(offset, cancelToken).line;
+  const TextOffset lineStart = lines.offsetAt({line, 0}, cancelToken);
+  const TextOffset lineEnd = lines.offsetAt(
+      {line, std::numeric_limits<std::uint32_t>::max()}, cancelToken);
   // One token, `identifier` its part on the caret's line where it spans lines.
   const auto ask = [&](TextOffset begin, TextOffset end, TextOffset nodeOffset,
                        std::string_view identifier) {
@@ -167,9 +168,9 @@ void DefaultCompletionProvider::buildContexts(
     const TextOffset from = std::max(begin, lineStart);
     const CompletionContext context(
         document, features, begin, end, nodeOffset, offset, position,
-        identifier, toLsp(lines.rangeAt(from, offset)),
-        toLsp(lines.rangeAt(from, std::min(end, lineEnd))), params.context,
-        cancelToken);
+        identifier, toLsp(lines.rangeAt(from, offset, cancelToken)),
+        toLsp(lines.rangeAt(from, std::min(end, lineEnd), cancelToken)),
+        params.context, cancelToken);
     return visit(context);
   };
   // What is typed is matched as the parser read it.

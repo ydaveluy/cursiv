@@ -161,7 +161,7 @@ std::vector<lsp::TextEdit> AbstractFormatter::formatDocumentRange(
     const Document& document, const lsp::DocumentRangeFormattingParams& params,
     const CancellationToken& token) const {
   throwIfCancelled(token);
-  if (!isFormatRangeErrorFree(document, params.range)) return {};
+  if (!isFormatRangeErrorFree(document, params.range, token)) return {};
   return doDocumentFormat(document, params.options, params.range, token);
 }
 
@@ -176,17 +176,18 @@ std::vector<lsp::TextEdit> AbstractFormatter::formatDocumentOnType(
   range.start.line = params.position.line;
   range.start.character = 0;
   range.end = params.position;
-  if (!isFormatRangeErrorFree(document, range)) return {};
+  if (!isFormatRangeErrorFree(document, range, token)) return {};
   return doDocumentFormat(document, params.options, range, token);
 }
 
-bool AbstractFormatter::isFormatRangeErrorFree(const Document& document,
-                                               const lsp::Range& range) const {
+bool AbstractFormatter::isFormatRangeErrorFree(
+    const Document& document, const lsp::Range& range,
+    const CancellationToken& token) const {
   const auto last = detail::RangeLines::lastLine(range);
   return std::ranges::none_of(
       document.parseResult.diagnostics, [&](const auto& d) {
         return d.isSyntax() &&
-               document.textDocument().positionAt(d.begin).line <= last;
+               document.textDocument().positionAt(d.begin, token).line <= last;
       });
 }
 
@@ -223,7 +224,7 @@ std::vector<lsp::TextEdit> AbstractFormatter::doDocumentFormat(
   // rule wins a tie on a shared boundary. The root is always formatted; a
   // subtree whose lines miss the range is not entered.
   std::optional<detail::RangeLines> lines;
-  if (range.has_value()) lines.emplace(document.textDocument(), *range);
+  if (range.has_value()) lines.emplace(document.textDocument(), *range, token);
   std::vector<const AstNode*> pending{parsed.value};
   std::vector<const AstNode*> children;
   while (!pending.empty()) {

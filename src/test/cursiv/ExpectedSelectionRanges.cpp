@@ -28,7 +28,7 @@ Disposable expectSelectionRanges(const LspServices& services,
       parseHelper(services, std::move(marked.output), input.parseOptions);
   auto disposable = detail::documentDisposable(services, document);
   const detail::DisposeOnThrow cleanup(disposable);
-  const auto caret = toLsp(document->textDocument().positionAt(offset));
+  const auto caret = toLsp(document->textDocument().positionAt(offset, cancel));
   const auto selections = services.selectionRangeProvider->getSelectionRanges(
       *document, {&caret, 1}, cancel);
   expectedFunction(std::to_string(selections.size()), "1",

@@ -68,18 +68,11 @@ class NodeFormatter {
     return FormattingRegion(_cst, std::move(found), _collector);
   }
 
-  // The record that writes `Property`; the first when the member is a list.
+  // The first record writing `Property` by default. A list index past the
+  // end selects the last record.
   template <auto Property>
     requires std::derived_from<NodeT, property_owner<Property>>
-  [[nodiscard]] FormattingRegion property() const {
-    return property<Property>(std::size_t{0});
-  }
-
-  // The `index`-th record writing `Property`, clamped to the last one; found as
-  // a member-anchored diagnostic finds it.
-  template <auto Property>
-    requires std::derived_from<NodeT, property_owner<Property>>
-  [[nodiscard]] FormattingRegion property(std::size_t index) const {
+  [[nodiscard]] FormattingRegion property(std::size_t index = 0) const {
     if (!searchable()) return FormattingRegion(_cst, {}, _collector);
     const CstNodeView at = findNodeForProperty(
         *_node, cursiv::detail::member_identifier<Property>(), cancelToken(),
@@ -275,49 +268,27 @@ class AbstractFormatter : public Formatter, protected DefaultCoreService {
   // An empty block stays on its line; a block with content opens a line
   // after `open` and before `close`, and indents the content.
   static void formatBlock(FormattingRegion open, FormattingRegion close,
-                          FormattingRegion content,
-                          const BlockFormatOptions& options);
-  static void formatBlock(FormattingRegion open, FormattingRegion close,
-                          FormattingRegion content = {}) {
-    formatBlock(std::move(open), std::move(close), std::move(content),
-                BlockFormatOptions{});
-  }
+                          FormattingRegion content = {},
+                          const BlockFormatOptions& options = {});
 
-  static void formatSeparatedList(FormattingRegion separators,
-                                  const SeparatedListFormatOptions& options);
-  static void formatSeparatedList(FormattingRegion separators) {
-    formatSeparatedList(std::move(separators), SeparatedListFormatOptions{});
-  }
+  static void formatSeparatedList(
+      FormattingRegion separators,
+      const SeparatedListFormatOptions& options = {});
 
   [[nodiscard]] static std::string formatLineComment(
-      std::string_view text, const LineCommentFormatOptions& options);
-  [[nodiscard]] static std::string formatLineComment(std::string_view text) {
-    return formatLineComment(text, LineCommentFormatOptions{});
-  }
-  [[nodiscard]] static std::string formatLineComment(
-      const HiddenNodeFormatter& comment) {
-    return formatLineComment(comment.text(), LineCommentFormatOptions{});
-  }
+      std::string_view text, const LineCommentFormatOptions& options = {});
   [[nodiscard]] static std::string formatLineComment(
       const HiddenNodeFormatter& comment,
-      const LineCommentFormatOptions& options) {
+      const LineCommentFormatOptions& options = {}) {
     return formatLineComment(comment.text(), options);
   }
 
   [[nodiscard]] static std::string formatMultilineComment(
-      std::string_view text, const MultilineCommentFormatOptions& options);
-  [[nodiscard]] static std::string formatMultilineComment(
-      std::string_view text) {
-    return formatMultilineComment(text, MultilineCommentFormatOptions{});
-  }
+      std::string_view text, const MultilineCommentFormatOptions& options = {});
   // With a record, an empty line ending is taken from the document.
   [[nodiscard]] static std::string formatMultilineComment(
-      const HiddenNodeFormatter& comment) {
-    return formatMultilineComment(comment, MultilineCommentFormatOptions{});
-  }
-  [[nodiscard]] static std::string formatMultilineComment(
       const HiddenNodeFormatter& comment,
-      MultilineCommentFormatOptions options) {
+      MultilineCommentFormatOptions options = {}) {
     if (options.newlineStyle.empty())
       options.newlineStyle = comment.newlineStyle();
     return formatMultilineComment(comment.text(), options);
@@ -355,8 +326,9 @@ class AbstractFormatter : public Formatter, protected DefaultCoreService {
 
   // A range is formattable when every error lies after it: an error after the
   // selection cannot have moved what is inside it.
-  [[nodiscard]] bool isFormatRangeErrorFree(const Document& document,
-                                            const lsp::Range& range) const;
+  [[nodiscard]] bool isFormatRangeErrorFree(
+      const Document& document, const lsp::Range& range,
+      const CancellationToken& token) const;
 
   // Declares the rules for one AST node. The default dispatches what `on<T>`
   // registered, by exact type; override only for a custom dispatch.

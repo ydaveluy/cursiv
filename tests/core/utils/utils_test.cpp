@@ -1040,7 +1040,7 @@ void while_another_thread_reads(
     const cursiv::detail::ConcurrentTable<int, int>& table, Act act) {
   std::barrier reading(2), acted(2);
   std::thread other([&] {
-    table.forEach([&](int) {
+    table.forEach([&](const auto&, int) {
       reading.arrive_and_wait();
       acted.arrive_and_wait();
     });
@@ -1686,7 +1686,7 @@ void a_table_keeps_every_key_through_growth(Make make) {
   for (auto& thread : threads) thread.join();
   CHECK(wrong.load() == 0);
   std::size_t stored = 0;
-  table.forEach([&](const V&) { ++stored; });
+  table.forEach([&](const auto&, const V&) { ++stored; });
   CHECK(stored == kKeys);
   int found = 0;
   for (int k = 0; k < kKeys; ++k)
@@ -1719,7 +1719,7 @@ void a_slot_is_filled_by_the_copy_constructor() {
   PickyValue second(2);
   CHECK(table.insert(table.generation(), 7, first)->payload == 1);
   CHECK(table.insert(table.generation(), 7, second)->payload == 1);
-  table.forEach([](const PickyValue& value) {
+  table.forEach([](const auto&, const PickyValue& value) {
     CHECK(reinterpret_cast<std::uintptr_t>(&value) % alignof(PickyValue) == 0);
   });
 }
@@ -1830,7 +1830,7 @@ void a_guard_holds_back_only_what_follows_it() {
 #else
   before.clear();
 #endif
-  reader.forEach([&](int) {
+  reader.forEach([&](const auto&, int) {
     after.clear();
     support::collect_pending_tables();
     CHECK(Live::count == 1);
@@ -1864,7 +1864,7 @@ void a_pending_free_needs_no_later_one() {
   int one = 1;
   CHECK(reader.insert(reader.generation(), 1, one).has_value());
   (void)keyed.get(2, value(second));
-  reader.forEach([&](int) {
+  reader.forEach([&](const auto&, int) {
     keyed.clear();
     CHECK(!second.expired());
   });
@@ -1968,7 +1968,7 @@ void more_threads_than_slots_read_at_once() {
   if (allRead)
     for (int t = 0; t < kLate; ++t)
       threads.emplace_back([&] {
-        held.forEach([&](const Live&) {
+        held.forEach([&](const auto&, const Live&) {
           ++inside;
           while (!cleared.load()) std::this_thread::yield();
         });

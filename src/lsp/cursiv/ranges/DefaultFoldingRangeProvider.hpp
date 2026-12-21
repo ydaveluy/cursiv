@@ -39,7 +39,8 @@ class DefaultFoldingRangeProvider : public FoldingRangeProvider {
 
   virtual void collectObjectFolding(const Document& document,
                                     const AstNode& node,
-                                    FoldingRangeAcceptor acceptor) const;
+                                    FoldingRangeAcceptor acceptor,
+                                    const CancellationToken& token) const;
   virtual void collectCommentFolding(const Document& document,
                                      const AstNode& node,
                                      FoldingRangeAcceptor acceptor,
@@ -47,7 +48,8 @@ class DefaultFoldingRangeProvider : public FoldingRangeProvider {
 
   [[nodiscard]] virtual std::optional<lsp::FoldingRange> toFoldingRange(
       const Document& document, const CstNodeView& node,
-      std::optional<lsp::FoldingRangeKindEnum> kind = std::nullopt) const;
+      std::optional<lsp::FoldingRangeKindEnum> kind,
+      const CancellationToken& token) const;
 
   // False hides the last line: every comment, and a record ending in `}`,
   // `)` or `]`.

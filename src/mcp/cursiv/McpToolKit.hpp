@@ -52,7 +52,7 @@ struct McpToolPosition {
 [[nodiscard]] McpToolPosition toolPosition(const lsp::json::Value& arguments);
 // Appends `line:column`, 1-based, the form every answer uses.
 void appendToolPosition(std::string& out, const Document& document,
-                        TextOffset offset);
+                        TextOffset offset, const CancellationToken& token);
 
 namespace detail {
 

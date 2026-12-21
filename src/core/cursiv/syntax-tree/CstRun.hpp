@@ -91,26 +91,23 @@ class CstRun {
   }
   void clear() { truncate(0); }
 
-  // A parse's cancellation token, checked by the write that reaches `_mark`,
-  // so the room check stays the only per-record cost. Null, or a token that
-  // cannot stop, disables it.
-  void watch(const CancellationToken* stop) {
-    _stop = stop != nullptr && stop->stop_possible() ? stop : nullptr;
-    rearm();
-  }
-
-  // `watch` for the scope of the parse that writes the run.
+  // Check cancellation at the capacity check for the scope of one parse.
   class Watch {
    public:
-    Watch(CstRun& run, const CancellationToken& stop) : _run(run) {
-      _run.watch(&stop);
+    Watch(CstRun& run, const CancellationToken& stop) : _run(run), _stop(stop) {
+      _run._stop = _stop.stop_possible() ? &_stop : nullptr;
+      _run.rearm();
     }
-    ~Watch() { _run.watch(nullptr); }
+    ~Watch() {
+      _run._stop = nullptr;
+      _run.rearm();
+    }
     Watch(const Watch&) = delete;
     Watch& operator=(const Watch&) = delete;
 
    private:
     CstRun& _run;
+    const CancellationToken _stop;
   };
 
   [[nodiscard]] NodeCount records() const { return _records; }

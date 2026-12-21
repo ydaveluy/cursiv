@@ -772,14 +772,15 @@ void assigning_again_keeps_one_reference_site() {
   r.references->force(r.references->handles, cursiv::kNoCancel);
   std::vector<cursiv::TextOffset> unresolved;
   std::vector<std::uint32_t> listed;
-  r.references->visitUnresolved([&](cursiv::LinkingErrorKind why, auto begin,
-                                    auto, const cursiv::ReferenceInfo& site) {
-    CHECK(why == cursiv::LinkingErrorKind::NotFound);
-    unresolved.push_back(begin);
-    // A position exists for a list element only.
-    CHECK(site.index.has_value() == (site.property->name == "also"));
-    if (site.index) listed.push_back(*site.index);
-  });
+  r.references->visitUnresolved(
+      cursiv::kNoCancel, [&](cursiv::LinkingErrorKind why, auto begin, auto,
+                             const cursiv::ReferenceInfo& site) {
+        CHECK(why == cursiv::LinkingErrorKind::NotFound);
+        unresolved.push_back(begin);
+        // A position exists for a list element only.
+        CHECK(site.index.has_value() == (site.property->name == "also"));
+        if (site.index) listed.push_back(*site.index);
+      });
   CHECK(unresolved.size() == 4);
   std::sort(listed.begin(), listed.end());
   CHECK((listed == std::vector<std::uint32_t>{0, 1}));
@@ -794,7 +795,7 @@ void assigning_again_keeps_one_reference_site() {
   }
   std::vector<cursiv::TextOffset> resolved;
   r.references->visitResolved(
-      r.references->handles,
+      r.references->handles, cursiv::kNoCancel,
       [&](auto begin, auto, const cursiv::AstNode& node, bool multi) {
         CHECK(&node == &target && !multi);
         resolved.push_back(begin);
@@ -3186,14 +3187,13 @@ void a_watched_run_answers_a_stop_within_a_run_of_records() {
   // The arena owns the records, as a tree's does.
   std::pmr::monotonic_buffer_resource arena;
   cursiv::CancellationTokenSource source;
-  const cursiv::CancellationToken token = source.get_token();
   cursiv::CstRun run;
   run.bind(&arena);
   run.reserveRecords(std::size_t{4} * kRun);
   cursiv::NodeCount written = 0;
   bool threw = false;
   {
-    cursiv::CstRun::Watch watch(run, token);
+    cursiv::CstRun::Watch watch(run, source.get_token());
     for (; written < kRun / 2; ++written) run.leaf(written, written + 1, 0);
     source.request_stop();
     try {
@@ -3210,7 +3210,7 @@ void a_watched_run_answers_a_stop_within_a_run_of_records() {
 
   cursiv::CstRun watched;
   watched.bind(&arena);
-  cursiv::CstRun::Watch watch(watched, token);
+  cursiv::CstRun::Watch watch(watched, source.get_token());
   cursiv::CstRun moved(std::move(watched));
   for (cursiv::NodeCount i = 0; i < 4 * kRun; ++i) moved.leaf(i, i + 1, 0);
   CHECK(moved.records() == 4 * kRun);

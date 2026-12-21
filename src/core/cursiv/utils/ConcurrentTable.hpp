@@ -178,12 +178,12 @@ class ConcurrentTable {
   static constexpr bool kKeepHash = !std::is_scalar_v<K>;
   struct Pair {
     K key;
-    V value;
+    [[no_unique_address]] V value;
   };
   struct HashedPair {
     std::uint64_t hash;
     K key;
-    V value;
+    [[no_unique_address]] V value;
   };
   using Slotted = std::conditional_t<kKeepHash, HashedPair, Pair>;
   // Copied from const references, so no other constructor can be chosen,
@@ -391,7 +391,7 @@ class ConcurrentTable {
     });
   }
 
-  // Every value, in no particular order.
+  // Every key and its value, in no particular order.
   template <class Fn>
   void forEach(Fn&& fn) const {
     const TableEpochs::Guard guard;
@@ -401,8 +401,12 @@ class ConcurrentTable {
       const Group& group = t->group(g);
       const std::uint64_t word = group.ctrl.load(std::memory_order_acquire);
       for (std::uint64_t m = word & kHighs; m != 0; m &= m - 1)
-        if (const Item* item = group.readyItem(byte_of(m)))
-          fn(item_value(*item));
+        if (const Item* item = group.readyItem(byte_of(m))) {
+          if constexpr (kInline)
+            fn(item->key, item->value);
+          else
+            fn(std::as_const((*item)->key), std::as_const((*item)->value));
+        }
     }
   }
 
@@ -554,12 +558,6 @@ class ConcurrentTable {
       return item->hash == hash && KeyEqual{}(item->key, key) ? &item->value
                                                               : nullptr;
     }
-  }
-  [[nodiscard]] static const V& item_value(const Item& item) noexcept {
-    if constexpr (kInline)
-      return item.value;
-    else
-      return item->value;
   }
   [[nodiscard]] static std::uint64_t item_hash(const Item& item) noexcept {
     if constexpr (!kInline)

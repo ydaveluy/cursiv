@@ -79,7 +79,7 @@ std::optional<lsp::Range> DomainModelRenameProvider::prepareRename(
     const cursiv::CancellationToken& token) const {
   const auto& text = document.textDocument();
   const auto found = services.references->findDeclarations(
-      document, text.offsetAt(cursiv::fromLsp(position)), token);
+      document, text.offsetAt(cursiv::fromLsp(position), token), token);
   if (found.span.begin >= found.span.end) return std::nullopt;
   auto span = found.span;
   if (found && cursiv::ast_cast<ast::Type>(found.targets.front())) {
@@ -87,7 +87,7 @@ std::optional<lsp::Range> DomainModelRenameProvider::prepareRename(
     if (!part) return std::nullopt;
     span = *part;
   }
-  return cursiv::toLsp(text.rangeAt(span.begin, span.end));
+  return cursiv::toLsp(text.rangeAt(span.begin, span.end, token));
 }
 
 std::vector<DomainModelRenameProvider::RenameSite>

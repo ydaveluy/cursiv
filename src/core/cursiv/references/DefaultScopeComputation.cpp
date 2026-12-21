@@ -1,6 +1,5 @@
 #include "cursiv/references/DefaultScopeComputation.hpp"
 
-#include <algorithm>
 #include <cstddef>
 #include <span>
 #include <vector>
@@ -67,13 +66,10 @@ LocalSymbols DefaultScopeComputation::collectLocalSymbols(
   const OwnedNodes nodes = document.parseResult.nodes();
   if (nodes.empty()) return {};
   std::vector<LocalSymbols::Builder> runs(
-      std::max<std::size_t>(1, nodes.size() / kNodeRun));
+      TaskScheduler::runCount(nodes.size(), kNodeRun));
   shared.taskScheduler->parallelFor(
-      cancelToken, nodes, kNodeRun, [&](std::span<AstNode* const> run) {
-        addLocalSymbols(
-            run, document,
-            runs[static_cast<std::size_t>(run.data() - nodes.data()) /
-                 kNodeRun]);
+      cancelToken, nodes, kNodeRun, [&](OwnedNodes run, std::size_t index) {
+        addLocalSymbols(run, document, runs[index]);
       });
   for (auto& run : std::span(runs).subspan(1))
     runs.front().append(std::move(run));

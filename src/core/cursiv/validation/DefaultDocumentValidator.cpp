@@ -52,13 +52,14 @@ std::vector<AstNode*> filtered_nodes(OwnedNodes nodes, AstNode* root,
   throwIfCancelled(token);
   const auto first = filter(*root);
   std::vector<ValidateSingleNodeOptions> choices(nodes.size());
-  scheduler.parallelFor(token, nodes, kCheckRun, [&](OwnedNodes run) {
-    auto out = choices.begin() + (run.data() - nodes.data());
-    for (const auto* node : run) {
-      throwIfCancelled(token);
-      *out++ = node == root ? first : filter(*node);
-    }
-  });
+  scheduler.parallelFor(
+      token, nodes, kCheckRun, [&](OwnedNodes run, std::size_t index) {
+        auto out = index * kCheckRun;
+        for (const auto* node : run) {
+          throwIfCancelled(token);
+          choices[out++] = node == root ? first : filter(*node);
+        }
+      });
 
   std::vector<AstNode*> selected;
   if (first.validateNode) selected.push_back(root);
@@ -264,29 +265,30 @@ void DefaultDocumentValidator::processLinkingErrors(
       document.parseResult.references.get();
   if (references == nullptr) return;
   const std::string_view source = getSource();
-  references->visitUnresolved([&](LinkingErrorKind why, TextOffset begin,
-                                  TextOffset end, const ReferenceInfo& site) {
-    // Tested per reference, not only per document: one workspace-sized
-    // file is the case a between-documents test never reaches.
-    throwIfCancelled(token);
-    const std::string_view text = site.referenceText;
-    Diagnostic d;
-    d.range = TextRange{begin, end};
-    d.severity = DiagnosticSeverity::Error;
-    d.message = services.linker->createLinkingError(site, why).message;
-    d.source = source;
-    JsonValue::Object payload;
-    payload.try_emplace(std::string(kDataCode), std::string(kLinkingError));
-    payload.try_emplace(std::string(kLinkingRefText), std::string(text));
-    if (site.container && site.container->type)
-      payload.try_emplace(std::string(kLinkingContainerType),
-                          std::string(site.container->type->name));
-    if (site.property)
-      payload.try_emplace(std::string(kLinkingProperty),
-                          std::string(site.property->name));
-    d.details.edit().data.emplace(std::move(payload));
-    diagnostics.push_back(std::move(d));
-  });
+  references->visitUnresolved(
+      token, [&](LinkingErrorKind why, TextOffset begin, TextOffset end,
+                 const ReferenceInfo& site) {
+        // Tested per reference, not only per document: one workspace-sized
+        // file is the case a between-documents test never reaches.
+        throwIfCancelled(token);
+        const std::string_view text = site.referenceText;
+        Diagnostic d;
+        d.range = TextRange{begin, end};
+        d.severity = DiagnosticSeverity::Error;
+        d.message = services.linker->createLinkingError(site, why).message;
+        d.source = source;
+        JsonValue::Object payload;
+        payload.try_emplace(std::string(kDataCode), std::string(kLinkingError));
+        payload.try_emplace(std::string(kLinkingRefText), std::string(text));
+        if (site.container && site.container->type)
+          payload.try_emplace(std::string(kLinkingContainerType),
+                              std::string(site.container->type->name));
+        if (site.property)
+          payload.try_emplace(std::string(kLinkingProperty),
+                              std::string(site.property->name));
+        d.details.edit().data.emplace(std::move(payload));
+        diagnostics.push_back(std::move(d));
+      });
 }
 
 namespace {
@@ -396,18 +398,19 @@ void DefaultDocumentValidator::validateAstNodes(
   // Each worker fills a private vector and publishes it once in run order.
   const auto runSize =
       nodes.size() / kCheckRun < 4 * workers ? kCheckRun / 4 : kCheckRun;
-  ValidationAcceptor::Batches found(nodes.size() / runSize);
-  scheduler.parallelFor(token, nodes, runSize, [&](OwnedNodes run) {
-    std::vector<Diagnostic> kept;
-    const auto keep = [&kept](Diagnostic&& diagnostic) {
-      kept.push_back(std::move(diagnostic));
-    };
-    ValidationAcceptor local(keep, document, accept.source());
-    checkRun(run, local);
-    local.throwIfDiagnosticLost();
-    found[static_cast<std::size_t>(run.data() - nodes.data()) / runSize] =
-        std::move(kept);
-  });
+  ValidationAcceptor::Batches found(
+      TaskScheduler::runCount(nodes.size(), runSize));
+  scheduler.parallelFor(
+      token, nodes, runSize, [&](OwnedNodes run, std::size_t index) {
+        std::vector<Diagnostic> kept;
+        const auto keep = [&kept](Diagnostic&& diagnostic) {
+          kept.push_back(std::move(diagnostic));
+        };
+        ValidationAcceptor local(keep, document, accept.source());
+        checkRun(run, local);
+        local.throwIfDiagnosticLost();
+        found[index] = std::move(kept);
+      });
   accept.acceptBatches(std::move(found));
 }
 

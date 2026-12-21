@@ -61,7 +61,8 @@ void DefaultFoldingRangeProvider::collectFolding(
       throwIfCancelled(token);
       const AstNode& node = *pending.back();
       pending.pop_back();
-      if (shouldProcess(node)) collectObjectFolding(document, node, acceptor);
+      if (shouldProcess(node))
+        collectObjectFolding(document, node, acceptor, token);
       if (shouldProcessContent(node)) enter(node);
     }
   }
@@ -78,10 +79,11 @@ bool DefaultFoldingRangeProvider::shouldProcessContent(const AstNode&) const {
 
 void DefaultFoldingRangeProvider::collectObjectFolding(
     const Document& document, const AstNode& node,
-    FoldingRangeAcceptor acceptor) const {
+    FoldingRangeAcceptor acceptor, const CancellationToken& token) const {
   if (node.cstNodeId == kNoNode) return;
   const CstNodeView record{&document.parseResult.cst(), node.cstNodeId};
-  if (std::optional<lsp::FoldingRange> range = toFoldingRange(document, record))
+  if (std::optional<lsp::FoldingRange> range =
+          toFoldingRange(document, record, std::nullopt, token))
     acceptor(std::move(*range));
 }
 
@@ -104,25 +106,27 @@ void DefaultFoldingRangeProvider::collectCommentFolding(
     throwIfCancelled(token);
     if (!cst[id].isHidden()) continue;
     if (std::optional<lsp::FoldingRange> range =
-            toFoldingRange(document, CstNodeView{&cst, id}, kComment))
+            toFoldingRange(document, CstNodeView{&cst, id}, kComment, token))
       acceptor(std::move(*range));
   }
 }
 
 std::optional<lsp::FoldingRange> DefaultFoldingRangeProvider::toFoldingRange(
     const Document& document, const CstNodeView& node,
-    std::optional<lsp::FoldingRangeKindEnum> kind) const {
+    std::optional<lsp::FoldingRangeKindEnum> kind,
+    const CancellationToken& token) const {
   const TextDocument& text = document.textDocument();
-  const Position start = text.positionAt(node.begin());
+  const Position start = text.positionAt(node.begin(), token);
   // Most records end before the line two below their start: that line's
   // offset tells it without the record's end position.
-  if (node.end() < text.offsetAt(Position{start.line + 2, 0}))
+  if (node.end() < text.offsetAt(Position{start.line + 2, 0}, token))
     return std::nullopt;
-  Position end = text.positionAt(node.end());
+  Position end = text.positionAt(node.end(), token);
   if (end.line < start.line + 2) return std::nullopt;
   // The closer stays visible: the fold stops at the end of the line before.
   if (!includeLastFoldingLine(node, kind))
-    end = text.positionAt(text.offsetAt(Position{end.line, 0}) - 1);
+    end =
+        text.positionAt(text.offsetAt(Position{end.line, 0}, token) - 1, token);
   lsp::FoldingRange range;
   range.startLine = start.line;
   range.endLine = end.line;

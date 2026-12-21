@@ -41,7 +41,8 @@ std::string rangeToString(const lsp::Range& range) {
 
 lsp::Range detail::markedRange(const Document& document,
                                const std::pair<TextOffset, TextOffset>& span) {
-  return toLsp(document.textDocument().rangeAt(span.first, span.second));
+  return toLsp(document.textDocument().rangeAt(span.first, span.second,
+                                               cursiv::kNoCancel));
 }
 
 void detail::sort_locations(std::vector<lsp::Location>& locations) {
@@ -61,7 +62,7 @@ void detail::check_navigation(const LspServices& services,
                               std::span<const lsp::Location> expected,
                               const CancellationToken& cancel, bool ordered,
                               bool fullRange) {
-  const auto at = toLsp(document.textDocument().positionAt(caret));
+  const auto at = toLsp(document.textDocument().positionAt(caret, cancel));
   std::vector<lsp::Location> actual;
   const auto targets = [&](const auto& provider, auto request,
                            const char* missing) {

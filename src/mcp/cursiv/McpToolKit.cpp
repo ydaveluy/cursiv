@@ -126,8 +126,9 @@ std::optional<std::int32_t> detail::tool_integer(const json::Value* value,
 }
 
 void appendToolPosition(std::string& out, const Document& document,
-                        TextOffset offset) {
-  detail::append_position(out, document.textDocument().positionAt(offset));
+                        TextOffset offset, const CancellationToken& token) {
+  detail::append_position(out,
+                          document.textDocument().positionAt(offset, token));
 }
 
 void detail::append_position(std::string& out, Position position) {

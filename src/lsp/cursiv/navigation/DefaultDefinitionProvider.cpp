@@ -31,14 +31,15 @@ DefaultDefinitionProvider::getDefinition(const Document& document,
   const References& references = *services.references;
 
   const Declaration found = references.findDeclarations(
-      document, document.textDocument().offsetAt(fromLsp(position)), token);
+      document, document.textDocument().offsetAt(fromLsp(position), token),
+      token);
   if (!found) return std::nullopt;
   std::vector<lsp::LocationLink> links;
 
   // The underline under the mouse: the name as written here, whether the caret
   // was on the reference or on the declaration's own name.
-  const lsp::Range origin =
-      toLsp(document.textDocument().rangeAt(found.span.begin, found.span.end));
+  const lsp::Range origin = toLsp(
+      document.textDocument().rangeAt(found.span.begin, found.span.end, token));
 
   // A multi-reference gives one link per declaration.
   for (const AstNode* target : found.targets) {
@@ -62,17 +63,17 @@ DefaultDefinitionProvider::getDefinition(const Document& document,
     if (target->cstNodeId != kNoNode) {
       const CstNode& node =
           targetDocument->parseResult.cst()[target->cstNodeId];
-      link.targetRange =
-          toLsp(targetDocument->textDocument().rangeAt(node.begin, node.end));
+      link.targetRange = toLsp(
+          targetDocument->textDocument().rangeAt(node.begin, node.end, token));
     } else if (nameNode) {
       link.targetRange = toLsp(targetDocument->textDocument().rangeAt(
-          nameNode.begin(), nameNode.end()));
+          nameNode.begin(), nameNode.end(), token));
     } else {
       continue;
     }
     link.targetSelectionRange =
         nameNode ? toLsp(targetDocument->textDocument().rangeAt(
-                       nameNode.begin(), nameNode.end()))
+                       nameNode.begin(), nameNode.end(), token))
                  : link.targetRange;
     link.originSelectionRange = origin;
     links.push_back(std::move(link));

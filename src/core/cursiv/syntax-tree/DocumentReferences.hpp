@@ -61,6 +61,7 @@ struct DocumentReferences : detail::RefResolver {
   // with the span of the text that named it. A reference with no target or no
   // name node is skipped; nothing is resolved.
   virtual void visitResolved(std::span<const detail::RefHandle> which,
+                             const CancellationToken& token,
                              ResolvedReferenceVisitor visitor) const = 0;
 
   // Back to `Unresolved`, answers included: `unlink` is the one caller.
@@ -73,11 +74,13 @@ struct DocumentReferences : detail::RefResolver {
   // Every reference that failed. A failure whose name node is gone is
   // visited with an empty span (begin == end == 0): the verdict survives the
   // place it would be underlined at.
-  virtual void visitUnresolved(UnresolvedReferenceVisitor visitor) const = 0;
+  virtual void visitUnresolved(const CancellationToken& token,
+                               UnresolvedReferenceVisitor visitor) const = 0;
 
   // The two visits above, in rank order, kept to the references whose name
   // touches `[begin, end]`. A caret is `[offset, offset]`.
   virtual void visitIn(TextOffset begin, TextOffset end,
+                       const CancellationToken& token,
                        ResolvedReferenceVisitor resolved,
                        UnresolvedReferenceVisitor unresolved) const = 0;
 };

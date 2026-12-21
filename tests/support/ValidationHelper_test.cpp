@@ -1366,8 +1366,8 @@ void marked_editor_requests_reach_their_providers() {
         const cursiv::CancellationToken& token) const override {
       cursiv::throwIfCancelled(token);
       return {{.position = range.end,
-               .label = std::string(
-                   doc.textDocument().getText(cursiv::fromLsp(range)))}};
+               .label = std::string(doc.textDocument().getText(
+                   cursiv::fromLsp(range), cursiv::kNoCancel))}};
     }
   };
   const auto& file = fixture.at(use);

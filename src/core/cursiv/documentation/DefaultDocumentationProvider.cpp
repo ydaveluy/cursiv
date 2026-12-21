@@ -79,7 +79,7 @@ DefaultDocumentationProvider::documentationLinkRenderer(
   if (!site) return std::nullopt;
 
   // 1-based, lines and columns both.
-  const Position at = target->textDocument().positionAt(site.begin());
+  const Position at = target->textDocument().positionAt(site.begin(), token);
   const std::string_view uri(target->uri);
   return "[" + std::string(display) + "](" +
          normalizeUri(std::string(uri.substr(0, uri.find('#'))) + "#L" +
