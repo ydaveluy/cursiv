@@ -685,7 +685,8 @@ template <class W>
   converted.reserve(edits.size());
   for (const lsp::TextEdit& edit : edits)
     converted.push_back({cursiv::fromLsp(edit.range), edit.newText});
-  return cursiv::TextDocument::applyEdits(document.textDocument(), converted);
+  return cursiv::TextDocument::applyEdits(document.textDocument(), converted,
+                                          cursiv::kNoCancel);
 }
 
 using support::kMessy;
@@ -750,7 +751,7 @@ void indentation_counts_do_not_wrap() {
   CHECK(rejected);
 
   const cursiv::Cst cst;
-  cursiv::detail::FormattingActions actions(0);
+  cursiv::detail::FormattingActions actions(0, cursiv::kNoCancel);
   const cursiv::HiddenNodeFormatter negative(
       cst, cursiv::kNoNode, std::numeric_limits<std::int32_t>::min(), chosen,
       "\n", actions);
@@ -784,6 +785,23 @@ void a_range_format_keeps_the_edits_on_its_lines() {
   }
   CHECK(pastTheEnd);
   CHECK(ranged.size() < format(world, *messy).size());
+}
+
+void a_range_ending_at_column_zero_excludes_the_next_line() {
+  for (const std::string newline : {"\n", "\r\n"}) {
+    World world;
+    const auto* doc = world.built("datatype     A" + newline +
+                                  "entity   B    {  f  :A }" + newline);
+    const auto head = formatRange(world, *doc, {{0, 0}, {1, 0}});
+    CHECK(!head.empty());
+    CHECK(applied(*doc, head) ==
+          applied(*doc, formatRange(world, *doc, {{0, 0}, {0, 14}})));
+    CHECK(!formatRange(world, *doc, {{1, 0}, {1, 0}}).empty());
+    const auto* broken = world.built("datatype     A" + newline + "entity {");
+    CHECK(!broken->parseResult.diagnostics.empty());
+    CHECK(!formatRange(world, *broken, {{0, 0}, {1, 0}}).empty());
+    CHECK(formatRange(world, *broken, {{0, 0}, {1, 1}}).empty());
+  }
 }
 
 // A selection of several lines: the gap that only reaches its first line stays,
@@ -913,6 +931,25 @@ void a_rule_targets_the_records_it_holds() {
                               .disposeAfterCheck = true});
 }
 
+void a_cancelled_rule_stops_selecting_and_applying_actions() {
+  World world;
+  const auto& document = *world.built("datatype T\nentity E {}\n");
+  std::stop_source request;
+  cursiv::detail::FormattingActions actions(document.parseResult.cst().size(),
+                                            request.get_token());
+  const cursiv::FormattingBuilder builder(document, actions);
+  const auto formatter = builder.getNodeFormatter(
+      static_cast<const ws::ast::Workspace*>(document.parseResult.value));
+  auto elements = formatter.properties<&ws::ast::Workspace::elements>();
+  CHECK(elements.nodes().size() == 2);
+  request.request_stop();
+  CHECK(builder.cancelToken().stop_requested());
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { (void)formatter.properties<&ws::ast::Workspace::elements>(); }));
+  CHECK(support::throws<cursiv::OperationCancelled>(
+      [&] { elements.prepend(cursiv::IndentActionBuilder{}()); }));
+}
+
 void a_formatter_without_a_node_selects_nothing() {
   World world;
   install<NodelessFormatter>(world);
@@ -966,7 +1003,7 @@ void a_hidden_callback_can_add_rules_after_a_deferred_append() {
   const cursiv::Document& document =
       *world.built("datatype String\n// c\nentity Person {}\n");
   const auto& cst = document.parseResult.cst();
-  cursiv::detail::FormattingActions actions(cst.size());
+  cursiv::detail::FormattingActions actions(cst.size(), cursiv::kNoCancel);
   bool registered = false;
   for (cursiv::NodeId id = 0; id < cst.size(); ++id) {
     if (cst.childless(id) && cst.text(id) == "String") {
@@ -1017,7 +1054,7 @@ void comment_margins_follow_all_text_document_line_breaks() {
     const cursiv::Document& document = *world.built(
         prefix + "/* c" + newline + " * d" + newline + " */" + suffix);
     const auto& cst = document.parseResult.cst();
-    cursiv::detail::FormattingActions actions(cst.size());
+    cursiv::detail::FormattingActions actions(cst.size(), cursiv::kNoCancel);
     for (cursiv::NodeId id = 0; id < cst.size(); ++id) {
       if (cst.childless(id) && cst.text(id) == "String") {
         actions.collect(id, cursiv::FormattingMode::Append,
@@ -1066,7 +1103,7 @@ void a_block_comment_keeps_its_alignment_over_a_mixed_margin() {
   const cursiv::Document& document = *world.built(
       "datatype String\n\t /* c\n\t  * d\n\t  */\nentity Person {}\n");
   const auto& cst = document.parseResult.cst();
-  cursiv::detail::FormattingActions actions(cst.size());
+  cursiv::detail::FormattingActions actions(cst.size(), cursiv::kNoCancel);
   for (cursiv::NodeId id = 0; id < cst.size(); ++id) {
     if (cst.childless(id) && cst.text(id) == "String") {
       actions.collect(id, cursiv::FormattingMode::Append,
@@ -1396,6 +1433,7 @@ void run() {
   a_rule_can_shape_the_gap_before_the_first_token();
   indentation_counts_do_not_wrap();
   a_range_format_keeps_the_edits_on_its_lines();
+  a_range_ending_at_column_zero_excludes_the_next_line();
   a_range_format_leaves_what_only_reaches_its_start();
   a_range_format_always_applies_the_root_rules();
   a_format_on_type_stays_on_the_carets_line();
@@ -1406,6 +1444,7 @@ void run() {
   a_kept_gap_holds_against_the_other_side();
   a_multi_name_selection_keeps_the_order_given();
   a_rule_targets_the_records_it_holds();
+  a_cancelled_rule_stops_selecting_and_applying_actions();
   a_formatter_without_a_node_selects_nothing();
   a_descendant_rule_wins_over_an_ancestor_rule();
   an_append_shapes_the_margin_of_the_comment_after_it();

@@ -89,7 +89,8 @@ CodeActionResult testCodeAction(const LspServices& services, std::string input,
       converted.emplace_back(fromLsp(edit.range), edit.newText);
   expectedFunction(converted.empty() ? "false" : "true", "true",
                    "the code action carries no edit for this document");
-  const std::string updated = TextDocument::applyEdits(text, converted);
+  const std::string updated =
+      TextDocument::applyEdits(text, converted, kNoCancel);
   expectedFunction(updated, *outputAfterFix);
 
   // The edited text is checked under the input's URI, as an editor applies

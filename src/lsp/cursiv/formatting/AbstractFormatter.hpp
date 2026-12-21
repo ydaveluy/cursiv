@@ -45,11 +45,11 @@ class NodeFormatter {
 
  public:
   NodeFormatter(const Document& document, const AstNode* node,
-                FormattingCollector* collector) noexcept
+                FormattingCollector& collector) noexcept
       : _cst(&document.parseResult.cst()),
         _document(&document),
         _node(node),
-        _collector(collector) {}
+        _collector(&collector) {}
 
   // The record a node was built from -- the construction's own, or any node
   // already in hand.
@@ -60,9 +60,11 @@ class NodeFormatter {
   [[nodiscard]] FormattingRegion nodes(
       std::span<const AstNode* const> nodes) const {
     std::vector<NodeId> found;
-    for (const AstNode* const node : nodes)
+    for (const AstNode* const node : nodes) {
+      throwIfCancelled(cancelToken());
       if (node != nullptr && node->cstNodeId != kNoNode)
         found.push_back(node->cstNodeId);
+    }
     return FormattingRegion(_cst, std::move(found), _collector);
   }
 
@@ -80,8 +82,8 @@ class NodeFormatter {
   [[nodiscard]] FormattingRegion property(std::size_t index) const {
     if (!searchable()) return FormattingRegion(_cst, {}, _collector);
     const CstNodeView at = findNodeForProperty(
-        *_node, cursiv::detail::member_identifier<Property>(), index,
-        _document);
+        *_node, cursiv::detail::member_identifier<Property>(), cancelToken(),
+        index, _document);
     if (!at) return FormattingRegion(_cst, {}, _collector);
     return FormattingRegion(at.id, _cst, _collector);
   }
@@ -97,7 +99,7 @@ class NodeFormatter {
       (appendIds(found,
                  findNodesForProperty(
                      *_node, cursiv::detail::member_identifier<Properties>(),
-                     _document)),
+                     cancelToken(), _document)),
        ...);
     return FormattingRegion(_cst, std::move(found), _collector);
   }
@@ -110,12 +112,12 @@ class NodeFormatter {
     // The first one is found without listing the others.
     if (index == 0) {
       const CstNodeView first =
-          findNodeForKeyword(*_node, keyword, 0, _document);
+          findNodeForKeyword(*_node, keyword, cancelToken(), 0, _document);
       if (!first) return FormattingRegion(_cst, {}, _collector);
       return FormattingRegion(first.id, _cst, _collector);
     }
     const std::vector<CstNodeView> found =
-        findNodesForKeyword(*_node, keyword, _document);
+        findNodesForKeyword(*_node, keyword, cancelToken(), _document);
     if (index >= found.size()) return FormattingRegion(_cst, {}, _collector);
     return FormattingRegion(found[index].id, _cst, _collector);
   }
@@ -129,7 +131,7 @@ class NodeFormatter {
       (appendIds(found,
                  findNodesForKeyword(
                      *_node, std::string_view(std::forward<Keywords>(keywords)),
-                     _document)),
+                     cancelToken(), _document)),
        ...);
     return FormattingRegion(_cst, std::move(found), _collector);
   }
@@ -141,7 +143,7 @@ class NodeFormatter {
                                         std::size_t index = 0) const {
     if (!searchable()) return FormattingRegion(_cst, {}, _collector);
     const std::vector<CstNodeView> found =
-        findHiddenNodes(*_node, ruleName, _document);
+        findHiddenNodes(*_node, ruleName, cancelToken(), _document);
     if (index >= found.size()) return FormattingRegion(_cst, {}, _collector);
     return FormattingRegion(found[index].id, _cst, _collector);
   }
@@ -149,7 +151,8 @@ class NodeFormatter {
   [[nodiscard]] FormattingRegion hiddens(std::string_view ruleName) const {
     std::vector<NodeId> found;
     if (searchable())
-      appendIds(found, findHiddenNodes(*_node, ruleName, _document));
+      appendIds(found,
+                findHiddenNodes(*_node, ruleName, cancelToken(), _document));
     return FormattingRegion(_cst, std::move(found), _collector);
   }
 
@@ -166,17 +169,25 @@ class NodeFormatter {
       return FormattingRegion(_cst, {}, _collector);
     return FormattingRegion(
         _cst,
-        interiorNodes(*_node, open.nodes()[0], close.nodes()[0], _document),
+        interiorNodes(*_node, open.nodes()[0], close.nodes()[0], cancelToken(),
+                      _document),
         _collector);
   }
 
  private:
+  [[nodiscard]] const CancellationToken& cancelToken() const noexcept {
+    return _collector->cancelToken;
+  }
+
   // A node to search from: a builder may be handed none.
   [[nodiscard]] bool searchable() const noexcept { return _node != nullptr; }
 
-  static void appendIds(std::vector<NodeId>& out,
-                        const std::vector<CstNodeView>& found) {
-    for (const CstNodeView& at : found) out.push_back(at.id);
+  void appendIds(std::vector<NodeId>& out,
+                 const std::vector<CstNodeView>& found) const {
+    for (const CstNodeView& at : found) {
+      throwIfCancelled(cancelToken());
+      out.push_back(at.id);
+    }
   }
 
   const Cst* _cst;
@@ -193,11 +204,16 @@ class FormattingBuilder {
                     FormattingCollector& collector) noexcept
       : _document(&document), _collector(&collector) {}
 
+  [[nodiscard]] const CancellationToken& cancelToken() const noexcept {
+    return _collector->cancelToken;
+  }
+
   template <class NodeT>
     requires std::derived_from<std::remove_cv_t<NodeT>, AstNode>
   [[nodiscard]] NodeFormatter<std::remove_cv_t<NodeT>> getNodeFormatter(
       const NodeT* node) const {
-    return NodeFormatter<std::remove_cv_t<NodeT>>(*_document, node, _collector);
+    return NodeFormatter<std::remove_cv_t<NodeT>>(*_document, node,
+                                                  *_collector);
   }
 
  private:

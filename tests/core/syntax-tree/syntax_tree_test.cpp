@@ -2393,8 +2393,8 @@ void a_deep_tree_is_walked_once() {
   };
   std::size_t owners = 0;
   const auto symbols = fastest([&] {
-    owners = cursiv::detail::collect_named_nodes(
-                 *document, *language->nameProvider, cursiv::kNoCancel)
+    owners = cursiv::detail::collect_named_nodes(*document, *language,
+                                                 cursiv::kNoCancel)
                  .owners.size();
   });
   CHECK(owners == kDepth);
@@ -3590,10 +3590,11 @@ void a_feature_is_found_and_an_owned_child_is_a_boundary() {
   const Parsed p("doc item aa item bb");
   // `name` is written inside each Item, which owns its node: asked of the
   // root, the walk must not answer with a grandchild's member.
-  CHECK(cursiv::findNodesForProperty(p.root(), "name").empty());
+  CHECK(cursiv::findNodesForProperty(p.root(), "name", cursiv::kNoCancel)
+            .empty());
   // Asked of the Item itself, it answers.
-  const std::vector<cursiv::CstNodeView> names =
-      cursiv::findNodesForProperty(*p.doc().items[0], "name");
+  const std::vector<cursiv::CstNodeView> names = cursiv::findNodesForProperty(
+      *p.doc().items[0], "name", cursiv::kNoCancel);
   CHECK(names.size() == 1);
   if (!names.empty()) CHECK(names[0].text() == "aa");
 }
@@ -3607,26 +3608,31 @@ void a_keyword_node_answers_for_its_own_keyword() {
   if (doc == nullptr || !doc->mark.has_value()) return;
   const cursiv::AstNode& mark = **doc->mark;
   const std::vector<cursiv::CstNodeView> own =
-      cursiv::findNodesForKeyword(mark, "mark");
+      cursiv::findNodesForKeyword(mark, "mark", cursiv::kNoCancel);
   CHECK(own.size() == 1);
   if (!own.empty()) CHECK(own[0].id == mark.cstNodeId);
-  const auto one = cursiv::findNodeForKeyword(mark, "mark");
+  const auto one = cursiv::findNodeForKeyword(mark, "mark", cursiv::kNoCancel);
   CHECK(one);
   if (one) CHECK(one.id == mark.cstNodeId);
-  CHECK(cursiv::findNodesForKeyword(p.root(), "mark").empty());
-  CHECK(!cursiv::findNodeForKeyword(p.root(), "mark"));
-  CHECK(cursiv::findNodesForKeyword(p.root(), "item").size() == 1);
+  CHECK(
+      cursiv::findNodesForKeyword(p.root(), "mark", cursiv::kNoCancel).empty());
+  CHECK(!cursiv::findNodeForKeyword(p.root(), "mark", cursiv::kNoCancel));
+  CHECK(
+      cursiv::findNodesForKeyword(p.root(), "item", cursiv::kNoCancel).size() ==
+      1);
 }
 
 // Out of range clamps to the last occurrence; nullopt stays "never at all".
 void an_out_of_range_index_clamps() {
   const Parsed p("doc item aa item bb");
-  const auto second = cursiv::findNodeForKeyword(p.root(), "item", 1);
+  const auto second =
+      cursiv::findNodeForKeyword(p.root(), "item", cursiv::kNoCancel, 1);
   CHECK(second);
-  const auto far = cursiv::findNodeForKeyword(p.root(), "item", 9);
+  const auto far =
+      cursiv::findNodeForKeyword(p.root(), "item", cursiv::kNoCancel, 9);
   CHECK(far);
   if (second && far) CHECK(far.id == second.id);
-  CHECK(!cursiv::findNodeForKeyword(p.root(), "absent", 0));
+  CHECK(!cursiv::findNodeForKeyword(p.root(), "absent", cursiv::kNoCancel, 0));
 }
 
 // A keyword fused under `?=` is the directive's own record, relabelled; it is
@@ -3635,31 +3641,37 @@ void a_fused_keyword_is_still_found() {
   const Parsed p("doc locked item aa");
   CHECK(static_cast<Doc*>(p.r.value)->locked);
   const std::vector<cursiv::CstNodeView> found =
-      cursiv::findNodesForKeyword(p.root(), "locked");
+      cursiv::findNodesForKeyword(p.root(), "locked", cursiv::kNoCancel);
   CHECK(found.size() == 1);
   if (!found.empty()) CHECK(found[0].text() == "locked");
   // The unfused neighbour is found too.
-  CHECK(cursiv::findNodesForKeyword(p.root(), "doc").size() == 1);
+  CHECK(
+      cursiv::findNodesForKeyword(p.root(), "doc", cursiv::kNoCancel).size() ==
+      1);
 }
 
 // A word the grammar reads in either case is that keyword in any case, written
 // or asked; a word read exactly is asked exactly.
 void a_folded_keyword_is_found_in_any_case() {
   const Parsed cased("EvEnTs aa");
-  CHECK(cursiv::findNodesForKeyword(cased.root(), "events").size() == 1);
-  const auto upper = cursiv::findNodeForKeyword(cased.root(), "EVENTS");
+  CHECK(cursiv::findNodesForKeyword(cased.root(), "events", cursiv::kNoCancel)
+            .size() == 1);
+  const auto upper =
+      cursiv::findNodeForKeyword(cased.root(), "EVENTS", cursiv::kNoCancel);
   CHECK(upper);
   if (upper) CHECK(upper.text() == "EvEnTs");
   const Parsed exact("state aa");
-  CHECK(cursiv::findNodesForKeyword(exact.root(), "state").size() == 1);
-  CHECK(cursiv::findNodesForKeyword(exact.root(), "STATE").empty());
+  CHECK(cursiv::findNodesForKeyword(exact.root(), "state", cursiv::kNoCancel)
+            .size() == 1);
+  CHECK(cursiv::findNodesForKeyword(exact.root(), "STATE", cursiv::kNoCancel)
+            .empty());
 }
 
 // A keyword a data rule reads alone is still the word the author spelled.
 void a_keyword_alone_in_a_data_rule_is_found() {
   const Parsed p("use twin high");
   const std::vector<cursiv::CstNodeView> found =
-      cursiv::findNodesForKeyword(p.root(), "high");
+      cursiv::findNodesForKeyword(p.root(), "high", cursiv::kNoCancel);
   CHECK(found.size() == 1);
   if (!found.empty()) CHECK(found[0].text() == "high");
 }
@@ -3668,11 +3680,11 @@ void a_keyword_alone_in_a_data_rule_is_found() {
 void interior_nodes_walk_the_extent() {
   const Parsed p("doc item aa item bb item cc");
   const std::vector<cursiv::CstNodeView> kws =
-      cursiv::findNodesForKeyword(p.root(), "item");
+      cursiv::findNodesForKeyword(p.root(), "item", cursiv::kNoCancel);
   CHECK(kws.size() == 3);
   if (kws.size() != 3) return;
   const std::vector<cursiv::NodeId> mid =
-      cursiv::interiorNodes(p.root(), kws[0].id, kws[2].id);
+      cursiv::interiorNodes(p.root(), kws[0].id, kws[2].id, cursiv::kNoCancel);
   // Whatever sits between the first and third `item` covers the second.
   bool coversSecond = false;
   for (const cursiv::NodeId id : mid)
@@ -3681,9 +3693,11 @@ void interior_nodes_walk_the_extent() {
   // Asked of an item, the search starts at the root that holds both.
   CHECK(p.doc().items.size() == 3);
   if (p.doc().items.size() == 3)
-    CHECK(cursiv::interiorNodes(*p.doc().items[2], kws[0].id, kws[2].id) ==
-          mid);
-  CHECK(cursiv::interiorNodes(p.root(), cursiv::kNoNode, kws[2].id).empty());
+    CHECK(cursiv::interiorNodes(*p.doc().items[2], kws[0].id, kws[2].id,
+                                cursiv::kNoCancel) == mid);
+  CHECK(cursiv::interiorNodes(p.root(), cursiv::kNoNode, kws[2].id,
+                              cursiv::kNoCancel)
+            .empty());
 }
 
 // A document holding a tree built by hand.
@@ -3711,7 +3725,7 @@ void interior_nodes_exclude_the_endpoint_branches() {
   cursiv::AstNode top;
   top.cstNodeId = rootNode;
   const auto between = [&](cursiv::NodeId from, cursiv::NodeId to) {
-    return cursiv::interiorNodes(top, from, to, held.get());
+    return cursiv::interiorNodes(top, from, to, cursiv::kNoCancel, held.get());
   };
   CHECK((between(open, close) == std::vector<cursiv::NodeId>{middle}));
   CHECK((between(leftNode, close) == std::vector<cursiv::NodeId>{middle}));
@@ -3721,10 +3735,12 @@ void interior_nodes_exclude_the_endpoint_branches() {
   cursiv::AstNode inner;
   inner.cstNodeId = rightNode;
   inner.parent = &top;
-  CHECK((cursiv::interiorNodes(inner, open, close, held.get()) ==
+  CHECK((cursiv::interiorNodes(inner, open, close, cursiv::kNoCancel,
+                               held.get()) ==
          std::vector<cursiv::NodeId>{middle}));
   inner.parent = nullptr;
-  CHECK(cursiv::interiorNodes(inner, open, close, held.get()).empty());
+  CHECK(cursiv::interiorNodes(inner, open, close, cursiv::kNoCancel, held.get())
+            .empty());
 
   cursiv::Cst forest("ab");
   cursiv::CstRun& roots = cursiv::CstBuilder(forest).stream();
@@ -3734,7 +3750,8 @@ void interior_nodes_exclude_the_endpoint_branches() {
   const auto trees = holding(std::move(forest));
   cursiv::AstNode tree;
   tree.cstNodeId = last;
-  CHECK(cursiv::interiorNodes(tree, first, last, trees.get()).empty());
+  CHECK(cursiv::interiorNodes(tree, first, last, cursiv::kNoCancel, trees.get())
+            .empty());
 }
 
 // Each level owns `{x}` followed by the rest of the chain. Finding x should
@@ -3769,8 +3786,9 @@ void interior_nodes_skip_what_follows_the_close() {
     std::size_t found = 0;
     for (std::size_t n = 0; n < kDepth; ++n) {
       const std::size_t i = kDepth - levels + n % levels;
-      const auto inside = cursiv::interiorNodes(nodes[i], leaves[3 * i],
-                                                leaves[3 * i + 2], held.get());
+      const auto inside =
+          cursiv::interiorNodes(nodes[i], leaves[3 * i], leaves[3 * i + 2],
+                                cursiv::kNoCancel, held.get());
       found += inside.size() == 1 && inside.front() == leaves[3 * i + 1];
     }
     const auto elapsed = std::chrono::steady_clock::now() - begin;
@@ -3789,7 +3807,7 @@ void find_hidden_nodes_and_leaf_and_owner_answer_a_caret() {
   const Parsed p(kText);
 
   const std::vector<cursiv::CstNodeView> notes =
-      cursiv::findHiddenNodes(p.root(), "NOTE");
+      cursiv::findHiddenNodes(p.root(), "NOTE", cursiv::kNoCancel);
   CHECK(notes.size() == 1);
   if (!notes.empty()) CHECK(notes[0].text() == "# note");
 
@@ -3824,11 +3842,11 @@ void the_tree_names_the_grammar_that_built_it() {
   CHECK(bare.grammar() == nullptr);
   cursiv::AstNode root;
   root.cstNodeId = bare.entryRoot();
-  CHECK(cursiv::findNodesForProperty(root, "name").empty());
-  CHECK(!cursiv::findNodeForProperty(root, "name"));
-  CHECK(cursiv::findNodesForKeyword(root, "doc").empty());
-  CHECK(!cursiv::findNodeForKeyword(root, "doc"));
-  CHECK(cursiv::findHiddenNodes(root, "NOTE").empty());
+  CHECK(cursiv::findNodesForProperty(root, "name", cursiv::kNoCancel).empty());
+  CHECK(!cursiv::findNodeForProperty(root, "name", cursiv::kNoCancel));
+  CHECK(cursiv::findNodesForKeyword(root, "doc", cursiv::kNoCancel).empty());
+  CHECK(!cursiv::findNodeForKeyword(root, "doc", cursiv::kNoCancel));
+  CHECK(cursiv::findHiddenNodes(root, "NOTE", cursiv::kNoCancel).empty());
 }
 
 // The map follows the result through a move, by construction and by
@@ -3836,7 +3854,7 @@ void the_tree_names_the_grammar_that_built_it() {
 void the_map_follows_the_result_through_a_move() {
   Parsed p("doc item aa item bb");
   const std::vector<cursiv::CstNodeView> before =
-      cursiv::findNodesForKeyword(p.root(), "item");
+      cursiv::findNodesForKeyword(p.root(), "item", cursiv::kNoCancel);
   CHECK(before.size() == 2);
 
   cursiv::ParseResult moved = std::move(p.r);
@@ -3859,8 +3877,8 @@ void the_map_follows_the_result_through_a_move() {
   other.r.bindGrammar(std::move(grammar));
   other.r.references = std::move(references);
   other.r = std::move(moved);
-  const std::vector<cursiv::CstNodeView> after =
-      cursiv::findNodesForKeyword(other.root(), "item", other.document);
+  const std::vector<cursiv::CstNodeView> after = cursiv::findNodesForKeyword(
+      other.root(), "item", cursiv::kNoCancel, other.document);
   CHECK(after.size() == 2);
   if (before.size() == 2 && after.size() == 2)
     CHECK(before[0].id == after[0].id && before[1].id == after[1].id);
@@ -3876,10 +3894,12 @@ void index_zero_answers_what_the_list_answers() {
   if (doc == nullptr || doc->items.size() != 3) return;
 
   const std::vector<cursiv::CstNodeView> keywords =
-      cursiv::findNodesForKeyword(p.root(), "item");
+      cursiv::findNodesForKeyword(p.root(), "item", cursiv::kNoCancel);
   CHECK(keywords.size() == 3);
-  const auto first = cursiv::findNodeForKeyword(p.root(), "item");
-  const auto zero = cursiv::findNodeForKeyword(p.root(), "item", 0);
+  const auto first =
+      cursiv::findNodeForKeyword(p.root(), "item", cursiv::kNoCancel);
+  const auto zero =
+      cursiv::findNodeForKeyword(p.root(), "item", cursiv::kNoCancel, 0);
   CHECK(first && zero && !keywords.empty());
   if (first && zero && !keywords.empty()) {
     CHECK(first.id == keywords.front().id);
@@ -3890,15 +3910,17 @@ void index_zero_answers_what_the_list_answers() {
   // itself, in both spellings.
   const cursiv::AstNode& item = *doc->items[1];
   const std::vector<cursiv::CstNodeView> names =
-      cursiv::findNodesForProperty(item, "name");
-  const auto name = cursiv::findNodeForProperty(item, "name");
+      cursiv::findNodesForProperty(item, "name", cursiv::kNoCancel);
+  const auto name =
+      cursiv::findNodeForProperty(item, "name", cursiv::kNoCancel);
   CHECK(!names.empty() && name);
   if (!names.empty() && name) CHECK(name.id == names.front().id);
   if (name) CHECK(name.text() == "bb");
 
-  CHECK(cursiv::findNodesForProperty(p.root(), "nosuch").empty());
-  CHECK(!cursiv::findNodeForProperty(p.root(), "nosuch"));
-  CHECK(!cursiv::findNodeForKeyword(p.root(), "nosuch"));
+  CHECK(cursiv::findNodesForProperty(p.root(), "nosuch", cursiv::kNoCancel)
+            .empty());
+  CHECK(!cursiv::findNodeForProperty(p.root(), "nosuch", cursiv::kNoCancel));
+  CHECK(!cursiv::findNodeForKeyword(p.root(), "nosuch", cursiv::kNoCancel));
 }
 
 // Every index answers the list's clamped entry, on both sides -- including a
@@ -3906,10 +3928,11 @@ void index_zero_answers_what_the_list_answers() {
 void every_index_clamps_to_the_list() {
   const Parsed p("doc item aa item bb item cc");
   const std::vector<cursiv::CstNodeView> keywords =
-      cursiv::findNodesForKeyword(p.root(), "item");
+      cursiv::findNodesForKeyword(p.root(), "item", cursiv::kNoCancel);
   CHECK(keywords.size() == 3);
   for (const std::size_t k : {0u, 1u, 2u, 3u, 99u}) {
-    const auto at = cursiv::findNodeForKeyword(p.root(), "item", k);
+    const auto at =
+        cursiv::findNodeForKeyword(p.root(), "item", cursiv::kNoCancel, k);
     CHECK(at);
     if (at && !keywords.empty())
       CHECK(at.id ==
@@ -3919,9 +3942,10 @@ void every_index_clamps_to_the_list() {
   if (doc == nullptr || doc->items.empty()) return;
   const cursiv::AstNode& item = *doc->items[0];
   const std::vector<cursiv::CstNodeView> names =
-      cursiv::findNodesForProperty(item, "name");
+      cursiv::findNodesForProperty(item, "name", cursiv::kNoCancel);
   CHECK(names.size() == 1);
-  const auto past = cursiv::findNodeForProperty(item, "name", 5);
+  const auto past =
+      cursiv::findNodeForProperty(item, "name", cursiv::kNoCancel, 5);
   CHECK(past);
   if (past && !names.empty()) CHECK(past.id == names.front().id);
 }
@@ -3996,9 +4020,9 @@ void the_cursor_answers_what_a_search_answers() {
            doc->items[199]}) {
     const cursiv::NodeId root = node->cstNodeId;
     for (const std::string_view word : {"item", "mark"})
-      CHECK(same(cursiv::findNodesForKeyword(*node, word),
+      CHECK(same(cursiv::findNodesForKeyword(*node, word, cursiv::kNoCancel),
                  keywordAt(root, word)));
-    CHECK(same(cursiv::findNodesForProperty(*node, "name"),
+    CHECK(same(cursiv::findNodesForProperty(*node, "name", cursiv::kNoCancel),
                withOwn(root, reference(root, name, true))));
   }
 }
@@ -4008,13 +4032,14 @@ void the_cursor_answers_what_a_search_answers() {
 void a_data_rule_that_spells_a_keyword_is_not_one() {
   const Parsed p("doc item item");
   const std::vector<cursiv::CstNodeView> found =
-      cursiv::findNodesForKeyword(p.root(), "item");
+      cursiv::findNodesForKeyword(p.root(), "item", cursiv::kNoCancel);
   CHECK(found.size() == 1);
   const auto* doc = static_cast<Doc*>(p.r.value);
   CHECK(doc != nullptr && doc->items.size() == 1);
   if (doc != nullptr && doc->items.size() == 1) {
     CHECK(doc->items[0]->name == "item");
-    CHECK(cursiv::findNodesForKeyword(*doc->items[0], "item").empty());
+    CHECK(cursiv::findNodesForKeyword(*doc->items[0], "item", cursiv::kNoCancel)
+              .empty());
   }
 }
 
@@ -4024,7 +4049,8 @@ void a_data_rule_that_spells_a_keyword_is_not_one() {
 // boundary. A search must not use one call-stack frame per composite.
 void deep_concrete_regions_need_no_recursive_stack() {
   const Parsed parsed("doc # note\nitem aa");
-  const auto notes = cursiv::findHiddenNodes(parsed.root(), "NOTE");
+  const auto notes =
+      cursiv::findHiddenNodes(parsed.root(), "NOTE", cursiv::kNoCancel);
   CHECK(notes.size() == 1);
   const auto stamp = notes.front().node().element();
 
@@ -4041,7 +4067,8 @@ void deep_concrete_regions_need_no_recursive_stack() {
   holder.parseResult = cursiv::ParseResult(std::move(cst));
   cursiv::AstNode root;
   root.cstNodeId = holder.parseResult.cst().size() - 1;
-  const auto found = cursiv::findHiddenNodes(root, "NOTE", &holder);
+  const auto found =
+      cursiv::findHiddenNodes(root, "NOTE", cursiv::kNoCancel, &holder);
   CHECK(found.size() == 1 && found.front().id == 0);
   CHECK(found.front().text() == "# note");
 }
@@ -4111,8 +4138,10 @@ void a_property_site_belongs_to_the_node_that_took_it() {
     cursiv::ValidationAcceptor accept(discard, document, "test");
     const auto check = [&](const cursiv::AstNode& node, std::string_view field,
                            std::string_view spelling) {
-      const auto sites = cursiv::findNodesForProperty(node, field, &document);
-      const auto first = cursiv::findNodeForProperty(node, field, 0, &document);
+      const auto sites = cursiv::findNodesForProperty(
+          node, field, cursiv::kNoCancel, &document);
+      const auto first = cursiv::findNodeForProperty(
+          node, field, cursiv::kNoCancel, 0, &document);
       const auto span = accept.propertySpan(node, field, 1);
       if (spelling.empty()) {
         CHECK(sites.empty() && !first && !span);
@@ -4152,7 +4181,8 @@ void a_keyword_of_an_adopted_node_stays_its_own() {
   CHECK(root && root->op == "+" && root->right && root->right->op == "*");
   if (!root || !root->right) return;
   const auto count = [&](const cursiv::AstNode& node, std::string_view word) {
-    return cursiv::findNodesForKeyword(node, word, &document).size();
+    return cursiv::findNodesForKeyword(node, word, cursiv::kNoCancel, &document)
+        .size();
   };
   CHECK(count(*root, "+") == 1 && count(*root, "*") == 0);
   CHECK(count(*root, "(") == 1 && count(*root, ")") == 1);

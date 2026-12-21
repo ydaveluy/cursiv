@@ -6,6 +6,8 @@
 #include <span>
 #include <string>
 
+#include "cursiv/utils/Cancellation.hpp"
+
 // `workspace/textDocumentContent`: the text behind a URI the client cannot
 // read itself. Announced at initialize only when installed.
 
@@ -22,7 +24,8 @@ class TextDocumentContentProvider {
   // The text behind the URI, or nothing when the scheme or the document is
   // unknown. Called under the workspace read lock by the server.
   [[nodiscard]] virtual std::optional<lsp::TextDocumentContentResult>
-  provideTextDocumentContent(const lsp::TextDocumentContentParams&) const = 0;
+  provideTextDocumentContent(const lsp::TextDocumentContentParams&,
+                             const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

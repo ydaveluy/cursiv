@@ -123,6 +123,7 @@ struct Row : DocumentCounts {
   std::string source;  // "generated" | "disk:<path>"
   std::size_t bytes = 0;
   int iterations = 0;
+  std::size_t singleWorkers = 0;
   bool recovery = false;
   // A pause before each timed build makes the stage times medians, not bests.
   std::chrono::milliseconds pause{};
@@ -205,8 +206,7 @@ struct Options {
   bool stages = true;
   std::size_t multiBytes = 0;  // 0 -> kDefaultMultiBytes / kFullMultiBytes
   std::vector<std::size_t> workers;
-  // The pool a document built alone runs on: the machine's, as in a server,
-  // unless `--single-workers` says otherwise.
+  // Workers for single-document builds and LSP requests.
   std::size_t singleWorkers = 0;
   // One language, one cold build, read for resident bytes alone: a warm
   // allocator would hide what the build needs.
@@ -737,10 +737,9 @@ void lsp_stages(int iterations, SharedLspServices& shared,
                 Row& row);
 
 template <class Shared, auto register_>
-std::unique_ptr<Shared> language_host() {
+std::unique_ptr<Shared> language_host(std::size_t workers = 0) {
   auto shared = std::make_unique<Shared>();
-  // Each measured build brings its own pool: the host starts no thread.
-  shared->taskScheduler = std::make_unique<TaskScheduler>(0);
+  shared->taskScheduler = std::make_unique<TaskScheduler>(workers);
   installDefaultSharedLspServices(*shared);
   register_(*shared);
   if (shared->serviceRegistry->all().empty())
@@ -750,7 +749,8 @@ std::unique_ptr<Shared> language_host() {
 
 template <class Shared, auto register_>
 void measure_lsp(int iterations, const std::string& src, Row& row) {
-  auto shared = language_host<Shared, register_>();
+  auto shared = language_host<Shared, register_>(row.singleWorkers);
+  warm_pool(*shared->taskScheduler, row.singleWorkers);
   const CoreServices& core = *shared->serviceRegistry->all().front();
   const auto* services = dynamic_cast<const LspServices*>(&core);
   if (services == nullptr)

@@ -10,8 +10,11 @@
 namespace cursiv::detail {
 
 [[nodiscard]] inline bool word_scalar(char32_t scalar) noexcept {
-  return (scalar >= '0' && scalar <= '9') || scalar == '_' ||
-         unicode::within(unicode::kL, std::size(unicode::kL), scalar);
+  if (scalar < 0x80)
+    return (scalar >= U'a' && scalar <= U'z') ||
+           (scalar >= U'A' && scalar <= U'Z') ||
+           (scalar >= U'0' && scalar <= U'9') || scalar == U'_';
+  return unicode::within(unicode::kL, std::size(unicode::kL), scalar);
 }
 
 }  // namespace cursiv::detail

@@ -14,6 +14,7 @@
 #include "cursiv/grammar/Grammar.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
+#include "cursiv/utils/Cancellation.hpp"
 
 // The vocabulary of a rule: where (CST records) and what whitespace, never
 // what the text becomes. The grammar half is in `AbstractFormatter.hpp`.
@@ -52,7 +53,11 @@ class NodeFormatter;
 
 class FormattingCollector {
  public:
+  explicit FormattingCollector(const CancellationToken& token) noexcept
+      : cancelToken(token) {}
   virtual ~FormattingCollector() noexcept = default;
+
+  const CancellationToken cancelToken;
   virtual void collect(NodeId node, FormattingMode mode,
                        const FormattingAction& action) = 0;
   // The full replacement text of one hidden record -- a reformatted comment.

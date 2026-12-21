@@ -24,6 +24,7 @@
 #include "cursiv/completion/FuzzyMatcher.hpp"
 #include "cursiv/content/DefaultTextDocumentContentProvider.hpp"
 #include "cursiv/content/TextDocumentContentProvider.hpp"
+#include "cursiv/execution/TaskScheduler.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/ranges/DefaultFoldingRangeProvider.hpp"
 #include "cursiv/ranges/FoldingRangeProvider.hpp"
@@ -36,6 +37,7 @@
 #include "cursiv/semantic/SemanticTokenProvider.hpp"
 #include "cursiv/semantic/SignatureHelpProvider.hpp"
 #include "cursiv/services/LspServices.hpp"
+#include "cursiv/symbols/DefaultDocumentSymbolProvider.hpp"
 #include "cursiv/symbols/DocumentSymbolProvider.hpp"
 #include "cursiv/symbols/WorkspaceSymbolProvider.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
@@ -48,9 +50,9 @@
 #include "cursiv/utils/JsonValue.hpp"
 #include "cursiv/validation/DefaultCodeActionProtocol.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
-#include "cursiv/workspace/DefaultDocuments.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentFactory.hpp"
+#include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
 #include "duallr/generated/D2/Module.hpp"
 #include "lsp/uri.h"
@@ -343,12 +345,42 @@ struct UnplacedNames final : cursiv::DefaultNameProvider {
   using DefaultNameProvider::DefaultNameProvider;
 
   cursiv::CstNodeView getNameNode(const cursiv::AstNode&,
+                                  const cursiv::CancellationToken&,
                                   const cursiv::Document*) const override {
     return {};
   }
 };
 
+void cancellation_after_the_last_symbol_stops_nesting() {
+  struct Outline final : cursiv::DefaultDocumentSymbolProvider {
+    using DefaultDocumentSymbolProvider::DefaultDocumentSymbolProvider;
+    mutable cursiv::CancellationTokenSource source;
+
+    lsp::DocumentSymbol createSymbol(const cursiv::Document& document,
+                                     const cursiv::AstNode& node,
+                                     cursiv::TextRange span,
+                                     cursiv::CstNodeView name,
+                                     std::string_view text) const override {
+      source.request_stop();
+      return DefaultDocumentSymbolProvider::createSymbol(document, node, span,
+                                                         name, text);
+    }
+  };
+
+  const folding_range_provider::World world;
+  const Outline outline(*world.ws);
+  const auto* document = world.built("datatype A\n");
+  bool cancelled = false;
+  try {
+    (void)outline.getSymbols(*document, outline.source.get_token());
+  } catch (const cursiv::OperationCancelled&) {
+    cancelled = true;
+  }
+  CHECK(cancelled);
+}
+
 void run() {
+  cancellation_after_the_last_symbol_stops_nesting();
   folding_range_provider::World world;
   cursiv::Document* const document =
       world.built("entity Person { name : String }\n");
@@ -888,32 +920,28 @@ void a_language_declares_its_own_types_and_modifiers() {
                                           cursiv::kNoCancel)) == expected);
 }
 
-// The grammar's colours, with `delta` on.
-struct DeltaColours final : cursiv::GrammarSemanticTokenProvider {
-  using GrammarSemanticTokenProvider::GrammarSemanticTokenProvider;
+lsp::InitializeParams delta_client() {
+  lsp::InitializeParams params;
+  auto& tokens =
+      params.capabilities.textDocument.emplace().semanticTokens.emplace();
+  tokens.requests.full =
+      lsp::ClientSemanticTokensRequestFullDelta{.delta = true};
+  return params;
+}
 
-  [[nodiscard]] lsp::SemanticTokensOptions semanticTokensOptions()
-      const override {
-    lsp::SemanticTokensOptions options =
-        GrammarSemanticTokenProvider::semanticTokensOptions();
-    lsp::SemanticTokensFullDelta full;
-    full.delta = true;
-    options.full = std::move(full);
-    return options;
-  }
-};
-
-struct DeltaWorld : support::LspWorkspace {
-  DeltaWorld()
-      : WorkspaceWorld([](cursiv::LspServices& language) {
-          language.semanticTokenProvider =
-              std::make_unique<const DeltaColours>(language);
-        }) {}
-
-  [[nodiscard]] cursiv::LanguageServer& server() const {
-    return *shared.languageServer;
-  }
-};
+void a_full_only_client_gets_no_result_id() {
+  const World world;
+  auto params = delta_client();
+  params.capabilities.textDocument->semanticTokens->requests.full = true;
+  auto& server = *world.shared.languageServer;
+  (void)server.initialize(params);
+  constexpr std::string_view kA = "file:///w/a.ws";
+  support::open(server, kA, "workspace", kModel);
+  lsp::SemanticTokensParams full;
+  full.textDocument.uri = lsp::Uri::parse(std::string(kA));
+  const auto answer = server.semanticTokensFull(full, cursiv::kNoCancel);
+  CHECK(!answer.resultId.has_value() && !answer.data.empty());
+}
 
 // `data` with `edits` applied, as the client applies them.
 [[nodiscard]] std::vector<lsp::Uint> applied(
@@ -932,23 +960,22 @@ struct DeltaWorld : support::LspWorkspace {
 // answer has no id.
 void a_delta_sends_only_what_changed() {
   constexpr std::string_view kA = "file:///w/a.ws";
-  constexpr std::string_view kB = "file:///w/b.ws";
-  const DeltaWorld world;
-  (void)world.server().initialize({});
-  support::open(world.server(), kA, "workspace", kModel);
+  const World world;
+  auto& server = *world.shared.languageServer;
+  (void)server.initialize(delta_client());
+  support::open(server, kA, "workspace", kModel);
 
   lsp::SemanticTokensParams full;
   full.textDocument.uri = lsp::Uri::parse(std::string(kA));
   const lsp::SemanticTokens first =
-      world.server().semanticTokensFull(full, cursiv::kNoCancel);
+      server.semanticTokensFull(full, cursiv::kNoCancel);
   CHECK(first.resultId.has_value() && !first.data.empty());
   if (!first.resultId.has_value()) return;
 
   lsp::SemanticTokensDeltaParams since;
   since.textDocument = full.textDocument;
   since.previousResultId = *first.resultId;
-  const auto same =
-      world.server().semanticTokensFullDelta(since, cursiv::kNoCancel);
+  const auto same = server.semanticTokensFullDelta(since, cursiv::kNoCancel);
   const auto* const unchanged = std::get_if<lsp::SemanticTokensDelta>(&same);
   CHECK(unchanged != nullptr && unchanged->edits.empty() &&
         unchanged->resultId.has_value() &&
@@ -956,7 +983,7 @@ void a_delta_sends_only_what_changed() {
   if (unchanged == nullptr || !unchanged->resultId.has_value()) return;
 
   // One more feature, in the middle of the document.
-  support::change(world.server(), kA, 2,
+  support::change(server, kA, 2,
                   "/* a comment */\n"
                   "datatype String\n"
                   "entity Person {\n"
@@ -964,20 +991,18 @@ void a_delta_sends_only_what_changed() {
                   "  nick : String\n"
                   "}\n");
   since.previousResultId = *unchanged->resultId;
-  const auto moved =
-      world.server().semanticTokensFullDelta(since, cursiv::kNoCancel);
+  const auto moved = server.semanticTokensFullDelta(since, cursiv::kNoCancel);
   const auto* const edited = std::get_if<lsp::SemanticTokensDelta>(&moved);
   CHECK(edited != nullptr && edited->edits.size() == 1);
   if (edited == nullptr || edited->edits.empty()) return;
   const std::vector<lsp::Uint> now =
-      world.server().semanticTokensFull(full, cursiv::kNoCancel).data;
+      server.semanticTokensFull(full, cursiv::kNoCancel).data;
   CHECK(applied(first.data, *edited) == now);
   CHECK(edited->edits.front().data.has_value() &&
         edited->edits.front().data->size() < now.size());
 
   // An answer older than the last one is not kept.
-  const auto stale =
-      world.server().semanticTokensFullDelta(since, cursiv::kNoCancel);
+  const auto stale = server.semanticTokensFullDelta(since, cursiv::kNoCancel);
   const auto* const replaced = std::get_if<lsp::SemanticTokens>(&stale);
   CHECK(replaced != nullptr && replaced->data == now &&
         replaced->resultId.has_value());
@@ -986,23 +1011,17 @@ void a_delta_sends_only_what_changed() {
   lsp::SemanticTokensRangeParams range;
   range.textDocument = full.textDocument;
   range.range = {{0, 0}, {2, 0}};
-  CHECK(!world.server()
-             .semanticTokensRange(range, cursiv::kNoCancel)
+  CHECK(!server.semanticTokensRange(range, cursiv::kNoCancel)
              .resultId.has_value());
 
-  // Closed, the document leaves, and so does its last answer: reopened, it
-  // is coloured whole.
+  // Reopening immediately at the same URI needs a new full answer.
   lsp::DidCloseTextDocumentParams closing;
   closing.textDocument.uri = full.textDocument.uri;
-  world.server().didClose(closing);
-  support::open(world.server(), kB, "workspace", kModel);
-  lsp::SemanticTokensParams other;
-  other.textDocument.uri = lsp::Uri::parse(std::string(kB));
-  (void)world.server().semanticTokensFull(other, cursiv::kNoCancel);
-  support::open(world.server(), kA, "workspace", kModel);
+  server.didClose(closing);
+  support::open(server, kA, "workspace", kModel);
   since.previousResultId = *replaced->resultId;
   const auto reopened =
-      world.server().semanticTokensFullDelta(since, cursiv::kNoCancel);
+      server.semanticTokensFullDelta(since, cursiv::kNoCancel);
   CHECK(std::holds_alternative<lsp::SemanticTokens>(reopened));
 
   // A document no tab holds keeps no answer: once opened, it is coloured
@@ -1016,31 +1035,18 @@ void a_delta_sends_only_what_changed() {
                                                          cursiv::kNoCancel);
   CHECK(!closed->isOpen && kept.resultId.has_value());
   if (!kept.resultId.has_value()) return;
-  support::open(world.server(), kC, "workspace", kModel);
+  support::open(server, kC, "workspace", kModel);
   since.textDocument = unopened.textDocument;
   since.previousResultId = *kept.resultId;
   CHECK(std::holds_alternative<lsp::SemanticTokens>(
-      world.server().semanticTokensFullDelta(since, cursiv::kNoCancel)));
+      server.semanticTokensFullDelta(since, cursiv::kNoCancel)));
 }
 
-// A request cancelled once its colours are computed keeps nothing, even one
-// cancelled once it has found its base: the answer the client holds stays the
-// base of its next delta.
+// A cancelled full or delta request leaves the client's previous result valid.
 void a_cancelled_answer_keeps_the_last_base() {
-  // The grammar's colours with `delta` on; once `cancel` is set, it cancels
-  // its request and colours nothing.
   struct Cancels final : cursiv::GrammarSemanticTokenProvider {
     using GrammarSemanticTokenProvider::GrammarSemanticTokenProvider;
     mutable cursiv::CancellationTokenSource* cancel = nullptr;
-    [[nodiscard]] lsp::SemanticTokensOptions semanticTokensOptions()
-        const override {
-      lsp::SemanticTokensOptions options =
-          GrammarSemanticTokenProvider::semanticTokensOptions();
-      lsp::SemanticTokensFullDelta full;
-      full.delta = true;
-      options.full = std::move(full);
-      return options;
-    }
 
    protected:
     void computeHighlighting(
@@ -1055,37 +1061,16 @@ void a_cancelled_answer_keeps_the_last_base() {
                                                         accept, token);
     }
   };
-  // Once `cancel` is set, the next lookup cancels: the provider looks up the
-  // other answers' documents just before it compares with the base.
-  struct CancelsOnLookup final : cursiv::DefaultDocuments {
-    using DefaultDocuments::DefaultDocuments;
-    using DefaultDocuments::getDocument;
-    mutable cursiv::CancellationTokenSource* cancel = nullptr;
-    [[nodiscard]] std::shared_ptr<cursiv::Document> getDocument(
-        std::string_view uri) const override {
-      if (cancel != nullptr) std::exchange(cancel, nullptr)->request_stop();
-      return DefaultDocuments::getDocument(uri);
-    }
-  };
   const Cancels* provider = nullptr;
   support::LspWorkspace world([&](cursiv::LspServices& language) {
     auto held = std::make_unique<const Cancels>(language);
     provider = held.get();
     language.semanticTokenProvider = std::move(held);
   });
-  auto lookups = std::make_unique<CancelsOnLookup>(world.shared);
-  const CancelsOnLookup& store = *lookups;
-  world.shared.documents = std::move(lookups);
   constexpr std::string_view kA = "file:///w/a.ws";
-  constexpr std::string_view kB = "file:///w/b.ws";
-  (void)world.shared.languageServer->initialize({});
+  (void)world.shared.languageServer->initialize(delta_client());
   support::open(*world.shared.languageServer, kA, "workspace", kModel);
-  support::open(*world.shared.languageServer, kB, "workspace", kModel);
-  const cursiv::Document& document = *store.getDocument(kA);
-  lsp::SemanticTokensParams other;
-  other.textDocument.uri = lsp::Uri::parse(std::string(kB));
-  (void)provider->semanticHighlight(*store.getDocument(kB), other,
-                                    cursiv::kNoCancel);
+  const cursiv::Document& document = *world.shared.documents->getDocument(kA);
   lsp::SemanticTokensParams full;
   full.textDocument.uri = lsp::Uri::parse(std::string(kA));
   const lsp::SemanticTokens first =
@@ -1096,21 +1081,20 @@ void a_cancelled_answer_keeps_the_last_base() {
   since.textDocument = full.textDocument;
   since.previousResultId = *first.resultId;
 
-  for (const bool whileComparing : {false, true}) {
+  for (const bool requestDelta : {false, true}) {
     cursiv::CancellationTokenSource source;
-    if (whileComparing)
-      store.cancel = &source;
-    else
-      provider->cancel = &source;
+    provider->cancel = &source;
     bool cancelled = false;
     try {
-      (void)provider->semanticHighlightDelta(document, since,
-                                             source.get_token());
+      if (requestDelta)
+        (void)provider->semanticHighlightDelta(document, since,
+                                               source.get_token());
+      else
+        (void)provider->semanticHighlight(document, full, source.get_token());
     } catch (const cursiv::OperationCancelled&) {
       cancelled = true;
     }
     provider->cancel = nullptr;
-    store.cancel = nullptr;
     CHECK(cancelled);
     const auto next =
         provider->semanticHighlightDelta(document, since, cursiv::kNoCancel);
@@ -1118,6 +1102,65 @@ void a_cancelled_answer_keeps_the_last_base() {
     CHECK(delta != nullptr && delta->edits.empty());
     if (delta == nullptr || !delta->resultId.has_value()) return;
     since.previousResultId = *delta->resultId;
+  }
+}
+
+// A language may interleave declarations, references and leaves. The
+// longest span wins, with equal spans resolved in acceptance order.
+void merging_sorted_runs_preserves_priority() {
+  struct Colours final : cursiv::AbstractSemanticTokenProvider {
+    void computeHighlighting(const cursiv::Document&, cursiv::TextOffset,
+                             cursiv::TextOffset,
+                             cursiv::SemanticTokenAcceptor accept,
+                             const cursiv::CancellationToken&) const override {
+      accept({9, 10, 1});
+      accept({2, 4, 2});
+      accept({9, 10, 3});
+      accept({0, 1, 4});
+      accept({2, 6, 5});
+      accept({3, 5, 6});
+      accept({9, 10, 7});
+    }
+  };
+  const World world;
+  const auto* document = world.built("file:///w/a.ws", "datatype A\n");
+  const auto tokens = Colours{}.semanticHighlight(*document, whole(*document),
+                                                  cursiv::kNoCancel);
+  const std::vector<Decoded> expected = {
+      {0, 0, 1, 4}, {0, 2, 4, 5}, {0, 9, 1, 1}};
+  CHECK(decode(tokens) == expected);
+}
+
+// A package spans several runs. Siblings keep their order and the parent
+// keeps its type even when its children were collected by other workers.
+void a_large_outline_and_its_colours_agree_across_workers() {
+  if constexpr (!support::kHasThreads) return;
+  World world;
+  world.shared.taskScheduler = std::make_unique<cursiv::TaskScheduler>(0);
+  constexpr std::size_t kCount = 9000;
+  std::string source = "package p {\n";
+  for (std::size_t i = 0; i < kCount; ++i)
+    source += "datatype D" + std::to_string(i) + "\n";
+  source += "}\n";
+  const auto* document = world.built("file:///w/many.ws", std::move(source));
+  const auto colours = [&] {
+    return world.ws->semanticTokenProvider->semanticHighlight(
+        *document, whole(*document), cursiv::kNoCancel);
+  };
+  const auto expected = colours();
+  world.shared.taskScheduler = std::make_unique<cursiv::TaskScheduler>(2);
+  CHECK(!expected.data.empty() && colours().data == expected.data);
+  const auto roots = world.ws->documentSymbolProvider->getSymbols(
+      *document, cursiv::kNoCancel);
+  CHECK(roots.size() == 1 && roots.front().name == "p" &&
+        roots.front().children.has_value());
+  if (roots.size() != 1 || !roots.front().children) return;
+  const auto& children = *roots.front().children;
+  CHECK(children.size() == kCount);
+  for (std::size_t i = 0; i < children.size(); ++i) {
+    CHECK(children[i].name == "D" + std::to_string(i));
+    CHECK(children[i].selectionRange.start.line == i + 1);
+    CHECK(children[i].selectionRange.start.character == 9);
   }
 }
 
@@ -1145,8 +1188,11 @@ void run() {
   a_range_is_the_full_answer_cut_to_it();
   unicode_and_multiline_tokens_keep_their_positions();
   a_language_declares_its_own_types_and_modifiers();
+  a_full_only_client_gets_no_result_id();
   a_delta_sends_only_what_changed();
   a_cancelled_answer_keeps_the_last_base();
+  merging_sorted_runs_preserves_priority();
+  a_large_outline_and_its_colours_agree_across_workers();
   a_document_with_no_tree_is_coloured_with_nothing();
 }
 
@@ -1688,7 +1734,7 @@ using World = support::CoreWorkspace;
     const std::string& uri) {
   lsp::TextDocumentContentParams params;
   params.uri = lsp::Uri::parse(uri);
-  return provider.provideTextDocumentContent(params);
+  return provider.provideTextDocumentContent(params, cursiv::kNoCancel);
 }
 
 void a_held_document_is_served_by_uri() {

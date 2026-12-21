@@ -50,10 +50,10 @@ DefaultDefinitionProvider::getDefinition(const Document& document,
 
     // Names are read by the target's language, not the asking one.
     const CoreServices* language = targetDocument->language;
-    const CstNodeView nameNode =
-        language == nullptr
-            ? CstNodeView{}
-            : language->nameProvider->getNameNode(*target, targetDocument);
+    const CstNodeView nameNode = language == nullptr
+                                     ? CstNodeView{}
+                                     : language->nameProvider->getNameNode(
+                                           *target, token, targetDocument);
 
     lsp::LocationLink link;
     link.targetUri = lsp::Uri::parse(targetDocument->uri);

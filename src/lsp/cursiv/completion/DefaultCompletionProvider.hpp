@@ -107,7 +107,8 @@ class DefaultCompletionProvider : public CompletionProvider {
       const CompletionContext& context) const;
 
   [[nodiscard]] virtual std::optional<lsp::MarkupContent>
-  getReferenceDocumentation(const AstNodeDescription& candidate) const;
+  getReferenceDocumentation(const AstNodeDescription& candidate,
+                            const CancellationToken& token) const;
 
   // `next` says which token the keyword is.
   virtual void completionForKeyword(const CompletionContext& context,

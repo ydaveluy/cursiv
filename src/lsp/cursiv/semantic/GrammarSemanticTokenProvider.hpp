@@ -3,6 +3,8 @@
 // syntax rules.
 #pragma once
 
+#include <memory>
+
 #include "cursiv/semantic/AbstractSemanticTokenProvider.hpp"
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/DefaultCoreService.hpp"
@@ -17,13 +19,19 @@ namespace cursiv {
 class GrammarSemanticTokenProvider : public AbstractSemanticTokenProvider,
                                      protected DefaultCoreService {
  public:
-  explicit GrammarSemanticTokenProvider(const CoreServices& core) noexcept
-      : DefaultCoreService(core) {}
+  explicit GrammarSemanticTokenProvider(const CoreServices& core);
+
+  [[nodiscard]] lsp::SemanticTokensOptions semanticTokensOptions()
+      const override;
 
  protected:
   void computeHighlighting(const Document& document, TextOffset begin,
                            TextOffset end, SemanticTokenAcceptor accept,
                            const CancellationToken& token) const override;
+
+ private:
+  // The handshake can outlive a provider replaced by a language module.
+  std::shared_ptr<bool> _delta = std::make_shared<bool>(false);
 };
 
 }  // namespace cursiv

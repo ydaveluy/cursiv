@@ -455,11 +455,15 @@ void stdio_cancels_a_request_and_drains_the_remaining_answers() {
 
 void a_resource_is_listed_and_read() {
   cursiv::McpServer server = make();
+  std::stop_source request;
   server.registerResource({.uri = "cursiv://grammar/test",
                            .name = "grammar",
                            .description = "the grammar as text",
                            .mimeType = "text/plain"},
-                          [] { return std::string("grammar text"); });
+                          [&](const cursiv::CancellationToken& token) {
+                            CHECK(token == request.get_token());
+                            return std::string("grammar text");
+                          });
 
   const json::Value list =
       ask(server, R"({"jsonrpc":"2.0","id":9,"method":"resources/list"})");
@@ -469,9 +473,14 @@ void a_resource_is_listed_and_read() {
   CHECK(is_string(find(resources->array().front(), "uri"),
                   "cursiv://grammar/test"));
 
-  const json::Value read = ask(
-      server, R"({"jsonrpc":"2.0","id":10,"method":"resources/read","params":)"
-              R"({"uri":"cursiv://grammar/test"}})");
+  constexpr std::string_view query =
+      R"({"jsonrpc":"2.0","id":10,"method":"resources/read","params":)"
+      R"({"uri":"cursiv://grammar/test"}})";
+  const auto answer = send_request(server, query, request.get_token());
+  CHECK(answer.has_value());
+  const json::Value read = json::parse(answer.value());
+  request.request_stop();
+  CHECK(!send_request(server, query, request.get_token()));
   const json::Value* const contents = find(*find(read, "result"), "contents");
   CHECK(contents != nullptr && contents->isArray() &&
         contents->array().size() == 1);
@@ -493,7 +502,9 @@ void a_name_is_registered_once() {
   const auto first = [](const json::Value&, const cursiv::CancellationToken&) {
     return cursiv::McpToolResult{"first"};
   };
-  const auto text = [] { return std::string("text"); };
+  const auto text = [](const cursiv::CancellationToken&) {
+    return std::string("text");
+  };
   server.registerTool({.name = "echo"}, first);
   server.registerResource({.uri = "cursiv://x", .name = "x"}, text);
   CHECK(support::throws<std::invalid_argument>(

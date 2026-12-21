@@ -25,7 +25,9 @@
 namespace cursiv {
 
 std::optional<std::string> DefaultDocumentationProvider::getDocumentation(
-    const AstNode& node, const Document* nodeDocument) const {
+    const AstNode& node, const CancellationToken& token,
+    const Document* nodeDocument) const {
+  throwIfCancelled(token);
   if (nodeDocument == nullptr) nodeDocument = node.getDocument();
   if (nodeDocument == nullptr) return std::nullopt;
   const Document& document = *nodeDocument;
@@ -34,13 +36,14 @@ std::optional<std::string> DefaultDocumentationProvider::getDocumentation(
   if (!written || !isDocComment(*written)) return std::nullopt;
 
   DocCommentRenderOptions options;
-  options.renderLink = [this, &node, &document](std::string_view target,
-                                                std::string_view display) {
-    return documentationLinkRenderer(node, document, target, display);
+  options.renderLink = [this, &node, &document, &token](
+                           std::string_view target, std::string_view display) {
+    return documentationLinkRenderer(node, document, target, display, token);
   };
-  options.renderTag = [this, &node, &document](std::string_view name,
-                                               std::string_view content,
-                                               bool inlineTag) {
+  options.renderTag = [this, &node, &document, &token](std::string_view name,
+                                                       std::string_view content,
+                                                       bool inlineTag) {
+    throwIfCancelled(token);
     return documentationTagRenderer(node, document, name, content, inlineTag);
   };
   std::string markdown = parseDocComment(*written).toMarkdown(options);
@@ -51,7 +54,8 @@ std::optional<std::string> DefaultDocumentationProvider::getDocumentation(
 std::optional<std::string>
 DefaultDocumentationProvider::documentationLinkRenderer(
     const AstNode& node, const Document& document, std::string_view name,
-    std::string_view display) const {
+    std::string_view display, const CancellationToken& token) const {
+  throwIfCancelled(token);
   std::optional<AstNodeDescription> description =
       findNameInLocalSymbols(node, document, name);
   if (!description) description = findNameInGlobalScope(node, document, name);
@@ -71,7 +75,7 @@ DefaultDocumentationProvider::documentationLinkRenderer(
   const CoreServices* const language = target->language;
   if (language == nullptr) return std::nullopt;
   const CstNodeView site =
-      language->nameProvider->getNameNode(*description->node, target);
+      language->nameProvider->getNameNode(*description->node, token, target);
   if (!site) return std::nullopt;
 
   // 1-based, lines and columns both.

@@ -354,10 +354,12 @@ void DefaultMcpService::registerLanguagesTool(McpServer& server) const {
            "extensions and names it claims, and whether its grammar text is "
            "available (the 'grammar' and 'rule' tools, and the "
            "cursiv://grammar/<languageId> resource)."},
-      [&shared = sharedServices](const json::Value&, const CancellationToken&) {
+      [&shared = sharedServices](const json::Value&,
+                                 const CancellationToken& token) {
         std::string out;
         for (const CoreServices* const language :
              shared.serviceRegistry->all()) {
+          throwIfCancelled(token);
           const LanguageMetaData& meta = language->languageMetaData;
           out += meta.languageId;
           for (const std::string& extension : meta.fileExtensions) {
@@ -393,11 +395,12 @@ void DefaultMcpService::registerGrammarTool(McpServer& server) const {
        .inputSchema =
            toolObjectSchema(std::move(properties), std::move(required))},
       [&shared = sharedServices](const json::Value& arguments,
-                                 const CancellationToken&) {
+                                 const CancellationToken& token) {
         std::string error;
         const GrammarSource* const grammar =
             pick_grammar(shared, arguments, error);
         if (grammar == nullptr) return McpToolResult{std::move(error), true};
+        throwIfCancelled(token);
         return McpToolResult{std::string(grammar->grammarText())};
       });
 }
@@ -413,7 +416,10 @@ void DefaultMcpService::registerGrammarResources(McpServer& server) const {
          .name = id + " grammar",
          .description = "the " + id + " grammar, as reviewable text",
          .mimeType = "text/plain"},
-        [grammar] { return std::string(grammar->grammarText()); });
+        [grammar](const CancellationToken& token) {
+          throwIfCancelled(token);
+          return std::string(grammar->grammarText());
+        });
   }
 }
 
@@ -434,7 +440,7 @@ void DefaultMcpService::registerRuleTool(McpServer& server) const {
        .inputSchema =
            toolObjectSchema(std::move(properties), std::move(required))},
       [&shared = sharedServices](const json::Value& arguments,
-                                 const CancellationToken&) {
+                                 const CancellationToken& token) {
         const json::Value* const name = toolArgument(arguments, "name");
         if (name == nullptr || !name->isString())
           throw std::invalid_argument("'name' is the rule to print");
@@ -442,11 +448,12 @@ void DefaultMcpService::registerRuleTool(McpServer& server) const {
         const GrammarSource* const grammar =
             pick_grammar(shared, arguments, error);
         if (grammar == nullptr) return McpToolResult{std::move(error), true};
-        std::string closure = grammar->ruleClosure(name->string());
+        std::string closure = grammar->ruleClosure(name->string(), token);
         if (closure.empty()) {
           std::string miss =
               "no rule named '" + name->string() + "'; the rules are:\n";
           for (const std::string_view rule : grammar->ruleNames()) {
+            throwIfCancelled(token);
             miss += rule;
             miss += '\n';
           }
@@ -483,9 +490,14 @@ void DefaultMcpService::registerDiagnosticsTool(McpServer& server) const {
                     throwIfCancelled(token);
                     return !document || document->diagnostics.empty();
                   });
-                  std::ranges::sort(documents, {}, &Document::uri);
+                  std::ranges::sort(documents,
+                                    [&](const auto& a, const auto& b) {
+                                      throwIfCancelled(token);
+                                      return a->uri < b->uri;
+                                    });
                   unsigned spelt = 0;
                   for (const std::shared_ptr<Document>& document : documents) {
+                    throwIfCancelled(token);
                     out += document->uri;
                     out += '\n';
                     append_diagnostics(out, *document, spelt, token);
@@ -674,7 +686,7 @@ void DefaultMcpService::registerSymbolsTool(McpServer& server) const {
                               language == nullptr || description.node == nullptr
                                   ? CstNodeView{}
                                   : language->nameProvider->getNameNode(
-                                        *description.node,
+                                        *description.node, token,
                                         owningDocument.get());
                           // A node built by hand has no record to point at: its
                           // uri alone says where it lives.
@@ -799,7 +811,7 @@ void DefaultMcpService::registerHoverTool(McpServer& server) const {
                 if (owner == nullptr) continue;
                 if (const std::optional<std::string> prose =
                         owner->documentationProvider->getDocumentation(
-                            *target, owningDocument)) {
+                            *target, token, owningDocument)) {
                   out += *prose;
                   out += '\n';
                 }
@@ -891,10 +903,12 @@ void DefaultMcpService::registerDocumentsTool(McpServer& server) const {
                   std::vector<std::shared_ptr<Document>> documents =
                       shared.documents->all();
                   std::ranges::sort(documents,
-                                    [](const auto& a, const auto& b) {
+                                    [&](const auto& a, const auto& b) {
+                                      throwIfCancelled(token);
                                       return a->uri < b->uri;
                                     });
                   for (const std::shared_ptr<Document>& document : documents) {
+                    throwIfCancelled(token);
                     if (document == nullptr) continue;
                     out += document->uri;
                     // An editor's hold is all that is known: a closed document
@@ -945,6 +959,7 @@ void DefaultMcpService::registerTextDocumentContentTool(
                       shared.documents->getDocument(key);
                   if (document == nullptr) return;
                   found = true;
+                  throwIfCancelled(token);
                   out = std::string(document->textDocument().getText());
                 },
                 token))
@@ -981,14 +996,15 @@ void DefaultMcpService::registerDocumentSymbolsTool(McpServer& server) const {
             shared, toolFileUri(file->string()), DocumentState::Parsed, token,
             [&](const Document& document, const CoreServices& language,
                 std::string& out) {
-              const detail::NamedNodes named = detail::collect_named_nodes(
-                  document, *language.nameProvider, token);
+              const detail::NamedNodes named =
+                  detail::collect_named_nodes(document, language, token);
               // Postorder: an owner comes after what it owns, so each list
               // below is in text order and each count is final when read.
               std::vector<std::vector<std::size_t>> owned(named.nodes.size());
               std::vector<std::size_t> roots;
               std::vector<std::size_t> below(named.nodes.size(), 0);
               for (std::size_t i = 0; i < named.nodes.size(); ++i) {
+                throwIfCancelled(token);
                 const std::size_t owner = named.owners[i];
                 if (owner == detail::NamedNodes::kNoOwner) {
                   roots.push_back(i);

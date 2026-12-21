@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url';
 const examples = new URL('../examples/', import.meta.url);
 const template = new URL('../templates/project/vscode/', import.meta.url);
 const languages = ['arithmetics', 'domainmodel', 'requirements', 'statemachine'];
-const copies = ['src/extension.ts', 'src/mcp.ts', 'esbuild.mjs', 'tsconfig.json'];
-const templateCopies = ['src/mcp.ts', 'esbuild.mjs'];
+const copies = ['src/extension.ts', 'src/extension.web.ts', 'src/wasiServer.ts', 'src/mcp.ts', 'esbuild.mjs', 'tsconfig.json'];
+const templateCopies = ['src/wasiServer.ts', 'src/mcp.ts', 'esbuild.mjs'];
 
 // The copy with its language's names replaced by placeholders: the folder
 // name, as written, capitalized and upper case, and the list of language ids.
@@ -50,10 +50,27 @@ const standIns = {
       dispose() {}
     }
     export class Disposable { constructor(dispose) { this.dispose = dispose; } }
-    export const Uri = { parse: (text) => text };
-    export const workspace = { getConfiguration: () => ({ get: () => undefined }) };
+    export const Uri = { parse: text => new URL(text), file: path => new URL('file://' + path),
+                         joinPath() {} };
+    export const workspace = {
+      fs: { readFile: () => new Uint8Array([0,97,115,109,1,0,0,0,2,8,1,1,109,1,109,2,0,1]) },
+      getConfiguration: () => ({ get: () => undefined }),
+    };
     export const window = { createOutputChannel: () => ({ appendLine() {}, dispose() {} }),
                             showErrorMessage() {} };`,
+  '@vscode/wasm-wasi/v1': `
+    export const host = { stdout: {}, stdin: {} };
+    export const Wasm = { load: async () => ({
+      async createProcess(name, compiled, memory, options) {
+        await compiled;
+        host.mounts = options.mountPoints;
+        return host;
+      }
+    }) };`,
+  'vscode-languageclient': `
+    export class Emitter { event() {} }
+    export class ReadableStreamMessageReader { constructor(stream) { this.stream = stream; } }
+    export class WriteableStreamMessageWriter {}`,
   'vscode-languageclient/node': `
     export const started = [];
     export const TransportKind = { stdio: 0 };
@@ -77,6 +94,47 @@ if (runsSources) {
   });
 }
 const skip = !runsSources && 'this Node.js runs no TypeScript';
+
+test('WASI mounts and URI conversions agree for nested and homonymous roots', { skip }, async t => {
+  const { workspaceUris } = await import(new URL('src/wasiServer.ts', template));
+  const { workspace, Uri } = await import('vscode');
+  t.after(() => { delete workspace.workspaceFolders; });
+  workspace.workspaceFolders = ['a', 'a/lib', 'b/lib'].map(path => ({
+    name: path.split('/').pop(), uri: Uri.parse('vscode-vfs://repo/' + path)
+  }));
+  const { uriConverters, mountPoints } = workspaceUris();
+  assert.equal(new Set(mountPoints.map(m => m.mountPoint)).size, 3);
+  for (const { uri, mountPoint, kind } of mountPoints) {
+    assert.equal(kind, 'vscodeFileSystem');
+    const file = Uri.parse(uri + '/file.dmodel');
+    const wire = uriConverters.code2Protocol(file);
+    assert.equal(wire, 'file://' + mountPoint + '/file.dmodel');
+    assert.equal(uriConverters.protocol2Code(wire).toString(), file.toString());
+  }
+  workspace.workspaceFolders = workspace.workspaceFolders.slice(0, 1);
+  assert.equal(workspaceUris().mountPoints[0].mountPoint, '/workspace');
+});
+
+test('each WASI exit closes the reader once, even before subscription', { skip }, async () => {
+  const { startWasiServer } = await import(new URL('src/wasiServer.ts', template));
+  const { host } = await import('@vscode/wasm-wasi/v1');
+  const mounts = [{ kind: 'vscodeFileSystem', mountPoint: '/workspace' }];
+  for (const outcome of [0, 1, new Error('interrupted')]) {
+    const errors = [];
+    host.run = async () => {
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    };
+    const { reader } = await startWasiServer({}, 'x.wasm', { error: e => errors.push(e) }, mounts);
+    assert.deepEqual(host.mounts, mounts);
+    let closed = 0;
+    reader.stream.onClose(() => closed++);
+    reader.stream.onClose(() => closed++).dispose();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, 1);
+    assert.equal(errors.length, outcome === 0 ? 0 : 1);
+  }
+});
 
 test('the MCP bridge answers the requests it holds when it closes', { skip }, async () => {
   const { startMcpBridge } = await import(new URL('domainmodel/vscode/src/mcp.ts', examples));

@@ -40,8 +40,10 @@ void install_core_module(MyLangCoreServices& services) {
 }
 ```
 
-Replace editor providers the same way in `install_lsp_module`: the defaults
-are installed before it runs.
+Replace editor providers in `install_lsp_module` after the framework installs
+the defaults. On large documents, the scheduler can call `getNameNode` and
+`createSymbol` concurrently on different nodes. Keep temporary state local
+to each call. The outline retains the source order of siblings.
 
 Replace shared services in the function that registers your languages
 (`register_lsp_services` in the scaffold). It runs after the shared defaults
@@ -76,7 +78,7 @@ framework, the module generated from your grammar, or nothing.
 | `workspaceManager` | Load the documents of the workspace folders | Framework |
 | `fileSystemProvider` | Read files and folders | An empty file system; the CLI and the language server read the disk |
 | `workspaceLock` | Run workspace updates one at a time, and let requests read the workspace between them | Framework |
-| `taskScheduler` | Run builds in parallel; `CURSIV_WORKERS` sets the number of worker threads | Framework |
+| `taskScheduler` | Share workers across builds, rename, highlights, document symbols and semantic tokens. Set `CURSIV_WORKERS=0` to run inline | Framework |
 | `observabilitySink` | Report problems that are not document diagnostics, such as an unreadable file or a check that threw | Standard error |
 
 ### Language core services
@@ -200,12 +202,17 @@ must do the same.
 
 ## Customize rename
 
-`DefaultRenameProvider` writes the new name at the declaration and at every
-reference, then reads each edited document back and refuses the rename when an
-edit no longer reads as the name it replaces. To write another text at some
-places, such as a qualified name, override `renameSites`: call the default and
-add a site with its own text. Of two sites over the same span, the later one is
-written.
+`DefaultRenameProvider` uses the reference index to find edits. It checks
+each changed name against the current scope and reparses each affected
+document once to check the grammar. The workspace scheduler can check
+different documents in parallel. A conflict at one site rejects the whole
+rename. This check covers the edited names and does not simulate the
+workspace after the rename.
+
+Override `renameSites` to preserve qualifiers or update references to members
+of a renamed package. Supply the complete text of each name, including any
+comments between its parts. If two edits cover the same span, the last wins.
+Override `prepareRename` to select the part the user should enter.
 
 ## Customize completion
 
@@ -256,10 +263,11 @@ override:
 | `tokenTypes`, `tokenModifiers` | The names the token types and modifiers stand for; by default the protocol's standard ones, `kSemanticTokenTypes` and `kSemanticTokenModifiers` |
 | `semanticTokensOptions` | The legend and requests the server announces |
 
-A token's `type` is an index into `tokenTypes()` and its `modifiers` hold one
-bit per index of `tokenModifiers()`: `tokenType("keyword")` and
-`tokenModifier("readonly")` give them by name. Tokens may come in any order;
-where two overlap, the one that starts first wins.
+A token's `type` indexes `tokenTypes()` and its `modifiers` hold one bit per
+index of `tokenModifiers()`. Use `tokenType("keyword")` and
+`tokenModifier("readonly")` to look them up by name. Tokens may arrive in
+any order. For overlaps, the earliest start wins, then the longest span,
+then the first token passed to `accept`.
 
 ```cpp
 // Marks every declaration the grammar colours as `type` or `property`.
@@ -292,8 +300,14 @@ The server announces one legend for all its languages. Keep the standard names
 at their index and add your own after them: `initialize` fails if two languages
 give one index different names.
 
-To let clients request only changes since the previous highlighting result,
-set `full` to `lsp::SemanticTokensFullDelta{.delta = true}` in
+`GrammarSemanticTokenProvider` enables `full/delta` when the client requests
+delta support at initialization. The provider still computes the full set of
+tokens. It keeps the last encoded result per open document and sends only the
+changes when the client's `previousResultId` matches. An unknown ID gets a
+full response.
+
+Providers derived directly from `AbstractSemanticTokenProvider` can opt in by
+setting `full` to `lsp::SemanticTokensFullDelta{.delta = true}` in
 `semanticTokensOptions`. Every language advertising semantic tokens must
 support deltas for the shared server to advertise them.
 
@@ -343,9 +357,18 @@ shared.languageServer->onNotification(
     "mylang/refresh", [&](const lsp::LSPAny& param) { refresh(param); });
 ```
 
-A handler receives the value the client sent, or null if it sent none. Requests
-can be cancelled, and notifications run in the order they arrive. A request sent
-after your notification waits until its handler returns.
+A handler receives the client's value or null. Notifications run in order.
+A request sent after a notification waits until its handler returns.
+
+LSP requests, MCP tools and resource readers receive a
+`const CancellationToken&`. Formatting rules access it through
+`builder.cancelToken()`. Cancellation arguments are required. Forward the
+request token to downstream services and call `throwIfCancelled(token)`
+inside long loops. Pass `kNoCancel` explicitly only when the caller has
+no token.
+
+LSP replies with `RequestCancelled`. MCP over stdio drops the cancelled
+reply. A response already being written must finish its frame.
 
 To write to the client, call `shared.languageClient->sendNotification` or
 `sendRequest` during a session.

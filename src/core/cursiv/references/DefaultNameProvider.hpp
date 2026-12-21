@@ -16,7 +16,8 @@ class DefaultNameProvider : public NameProvider, protected DefaultCoreService {
       const AstNode& node) const override;
 
   [[nodiscard]] CstNodeView getNameNode(
-      const AstNode& node, const Document* document = nullptr) const override;
+      const AstNode& node, const CancellationToken& token,
+      const Document* document = nullptr) const override;
 
  private:
   // The member a grammar spells a declared name with.

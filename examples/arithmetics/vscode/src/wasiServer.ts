@@ -1,10 +1,10 @@
 // Runs the WebAssembly language server on VS Code's WASI host, the
 // `ms-vscode.wasm-wasi-core` extension, as VS Code for the Web needs. The
 // server reads the workspace folders: one folder is /workspace, several are
-// /workspaces/<name>.
+// /workspaces/<index>.
 
 import * as vscode from 'vscode';
-import { Wasm, type Readable, type Writable } from '@vscode/wasm-wasi/v1';
+import { Wasm, type MountPointDescriptor, type Writable } from '@vscode/wasm-wasi/v1';
 import {
     Emitter,
     ReadableStreamMessageReader,
@@ -85,40 +85,27 @@ function importedMemory(bytes: Uint8Array): WebAssembly.MemoryDescriptor {
     throw new Error('The WebAssembly module imports no memory');
 }
 
-// The workspace folders as the server sees them, and back.
-export function workspaceUris(): Pick<LanguageClientOptions, 'uriConverters'> {
+// Mount and translate the same snapshot, including on a server restart.
+export function workspaceUris() {
     const folders = vscode.workspace.workspaceFolders ?? [];
-    const pairs = folders.map(folder => ({
-        code: folder.uri.toString().replace(/\/$/, ''),
-        wasm: vscode.Uri.file(folders.length === 1 ? '/workspace' : `/workspaces/${folder.name}`).toString(),
+    const mountPoints = folders.map(({ uri }, index) => ({
+        kind: 'vscodeFileSystem' as const, uri,
+        mountPoint: folders.length === 1 ? '/workspace' : `/workspaces/${index}`,
     }));
+    const pairs = mountPoints.map(({ uri, mountPoint }) => ({
+        code: uri.toString().replace(/\/$/, ''),
+        wasm: vscode.Uri.file(mountPoint).toString(),
+    })).sort((a, b) => b.code.length - a.code.length);
     const swap = (uri: vscode.Uri, from: 'code' | 'wasm', to: 'code' | 'wasm') => {
         const value = uri.toString();
         const pair = pairs.find(p => value === p[from] || value.startsWith(`${p[from]}/`));
         return pair ? pair[to] + value.slice(pair[from].length) : value;
     };
-    return {
-        uriConverters: {
-            code2Protocol: uri => swap(uri, 'code', 'wasm'),
-            protocol2Code: value => vscode.Uri.parse(swap(vscode.Uri.parse(value), 'wasm', 'code')),
-        }
+    const uriConverters: LanguageClientOptions['uriConverters'] = {
+        code2Protocol: uri => swap(uri, 'code', 'wasm'),
+        protocol2Code: value => vscode.Uri.parse(swap(vscode.Uri.parse(value), 'wasm', 'code')),
     };
-}
-
-// The process's standard output as a stream the client reads messages from.
-function readable(from: Readable) {
-    const ended = new Emitter<void>();
-    const failed = new Emitter<unknown>();
-    return {
-        stream: {
-            onData: (listener: (data: Uint8Array) => void) => from.onData(listener),
-            onClose: ended.event,
-            onError: failed.event,
-            onEnd: ended.event,
-        },
-        ended,
-        failed,
-    };
+    return { uriConverters, mountPoints };
 }
 
 // The process's standard input as a stream the client writes messages to.
@@ -138,7 +125,7 @@ function writable(to: Writable) {
 // returns its standard streams. Its standard error goes to `log`.
 export async function startWasiServer(
     context: vscode.ExtensionContext, module: string,
-    log: vscode.LogOutputChannel): Promise<MessageTransports> {
+    log: vscode.LogOutputChannel, mountPoints: MountPointDescriptor[]): Promise<MessageTransports> {
     const wasm = await Wasm.load();
     const bytes = await vscode.workspace.fs.readFile(
         vscode.Uri.joinPath(context.extensionUri, 'server', module));
@@ -150,17 +137,26 @@ export async function startWasiServer(
         .navigator?.hardwareConcurrency ?? 1;
     const process = await wasm.createProcess(module, compiled, importedMemory(bytes), {
         stdio: { in: { kind: 'pipeIn' }, out: { kind: 'pipeOut' }, err: { kind: 'pipeOut' } },
-        mountPoints: [{ kind: 'workspaceFolder' }],
+        mountPoints,
         env: { CURSIV_WORKERS: String(Math.max(0, cores - 1)) },
     });
     const decoder = new TextDecoder();
     process.stderr?.onData(data => log.info(decoder.decode(data, { stream: true }).trimEnd()));
-    const out = readable(process.stdout!);
-    process.run().then(
-        code => code === 0 ? out.ended.fire() : out.failed.fire(new Error(`${module} exited with ${code}`)),
-        error => out.failed.fire(error));
+    // A settled promise also tells a late subscriber. Only close drives the
+    // client's restart policy, so report an abnormal exit through the log.
+    const exit = process.run().then(
+        code => { if (code !== 0) log.error(`${module} exited with ${code}`); },
+        error => log.error(String(error)));
+    const onClose = (listener: () => void) => {
+        let active = true;
+        void exit.then(() => { if (active) listener(); });
+        return { dispose() { active = false; } };
+    };
     return {
-        reader: new ReadableStreamMessageReader(out.stream),
+        reader: new ReadableStreamMessageReader({
+            onData: listener => process.stdout!.onData(listener),
+            onClose, onEnd: onClose, onError: new Emitter<never>().event,
+        }),
         writer: new WriteableStreamMessageWriter(writable(process.stdin!)),
         detached: false,
     };

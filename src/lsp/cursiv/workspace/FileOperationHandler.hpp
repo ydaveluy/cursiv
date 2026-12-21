@@ -7,6 +7,8 @@
 
 #include <optional>
 
+#include "cursiv/utils/Cancellation.hpp"
+
 namespace cursiv {
 
 class FileOperationHandler {
@@ -34,15 +36,15 @@ class FileOperationHandler {
   // as a rename's references. `nullopt` sends null. Called under the workspace
   // read lock.
   [[nodiscard]] virtual std::optional<lsp::WorkspaceEdit> willCreateFiles(
-      const lsp::CreateFilesParams&) const {
+      const lsp::CreateFilesParams&, const CancellationToken&) const {
     return std::nullopt;
   }
   [[nodiscard]] virtual std::optional<lsp::WorkspaceEdit> willRenameFiles(
-      const lsp::RenameFilesParams&) const {
+      const lsp::RenameFilesParams&, const CancellationToken&) const {
     return std::nullopt;
   }
   [[nodiscard]] virtual std::optional<lsp::WorkspaceEdit> willDeleteFiles(
-      const lsp::DeleteFilesParams&) const {
+      const lsp::DeleteFilesParams&, const CancellationToken&) const {
     return std::nullopt;
   }
 };

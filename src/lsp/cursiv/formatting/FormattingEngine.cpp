@@ -484,11 +484,18 @@ void emit_gap_edits(NodeId previous, NodeId node,
 // wins, the later one on a tie. Other overlaps keep the later edit, and an
 // edit that changes nothing is dropped.
 [[nodiscard]] std::vector<lsp::TextEdit> finalize_edits(
-    const Document& document, std::vector<PendingEdit> edits, bool sorted) {
-  if (!sorted) std::ranges::stable_sort(edits, edit_before);
+    const Document& document, std::vector<PendingEdit> edits, bool sorted,
+    const CancellationToken& token) {
+  if (!sorted)
+    std::ranges::stable_sort(edits,
+                             [&](const PendingEdit& a, const PendingEdit& b) {
+                               throwIfCancelled(token);
+                               return edit_before(a, b);
+                             });
 
   std::size_t kept = 0;
   for (std::size_t at = 0; at < edits.size(); ++at) {
+    throwIfCancelled(token);
     PendingEdit& edit = edits[at];
     if (kept > 0 && edits[kept - 1].begin == edit.begin &&
         edits[kept - 1].end == edit.end) {
@@ -507,6 +514,7 @@ void emit_gap_edits(NodeId previous, NodeId node,
   const TextDocument& lines = document.textDocument();
   const std::string_view text = lines.getText();
   for (PendingEdit& edit : edits) {
+    throwIfCancelled(token);
     // Compared as-is: stripping '\r' here would make a CRLF document's lines
     // differ from the CRLF just produced, turning an already-formatted file
     // into a full-file diff of no-op edits.
@@ -530,8 +538,21 @@ std::string indentation_text(std::int32_t indentation,
   return std::string(static_cast<std::size_t>(indentation), '\t');
 }
 
+FormattingActions::FormattingActions(NodeCount records,
+                                     const CancellationToken& token)
+    : FormattingCollector(token) {
+  constexpr std::size_t kBatch = 64 * 1024;
+  const auto slots = std::size_t{records} * 2;
+  _at.reserve(slots);
+  while (_at.size() < slots) {
+    throwIfCancelled(token);
+    _at.resize(std::min(slots, _at.size() + kBatch), kNoAction);
+  }
+}
+
 void FormattingActions::collect(NodeId node, FormattingMode mode,
                                 const FormattingAction& action) {
+  throwIfCancelled(cancelToken);
   const std::size_t k = key(node, mode);
   if (k >= _at.size()) return;
   std::uint32_t& slot = _at[k];
@@ -567,9 +588,9 @@ RangeLines::RangeLines(const TextDocument& text, const lsp::Range& range) {
     return text.offsetAt(Position{line, 0});
   };
   _first = start(range.start.line);
-  _afterFirst = start(range.start.line + 1);
-  _last = start(range.end.line);
-  _afterLast = start(range.end.line + 1);
+  const auto last = lastLine(range);
+  _last = start(last);
+  _afterLast = start(last + 1);
 }
 
 std::vector<lsp::TextEdit> run_formatting(
@@ -598,6 +619,7 @@ std::vector<lsp::TextEdit> run_formatting(
   // Where the frames of nodes still to visit stand in `stack`, the next last.
   std::vector<std::size_t> pending;
   const auto push = [&](Frame frame) {
+    throwIfCancelled(token);
     if (!frame.exit) pending.push_back(stack.size());
     stack.push_back(frame);
   };
@@ -703,7 +725,7 @@ std::vector<lsp::TextEdit> run_formatting(
   }
 
   const bool sorted = sink.sorted();
-  return finalize_edits(document, std::move(edits), sorted);
+  return finalize_edits(document, std::move(edits), sorted, token);
 }
 
 }  // namespace cursiv::detail

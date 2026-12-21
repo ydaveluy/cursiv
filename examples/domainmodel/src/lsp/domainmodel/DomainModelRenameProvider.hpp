@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -11,20 +12,18 @@
 
 namespace dm {
 
-struct DomainModelCoreServices;
-
 class DomainModelRenameProvider final : public cursiv::DefaultRenameProvider {
  public:
-  explicit DomainModelRenameProvider(
-      const DomainModelCoreServices& services) noexcept;
+  using DefaultRenameProvider::DefaultRenameProvider;
+
+  [[nodiscard]] std::optional<lsp::Range> prepareRename(
+      const cursiv::Document& document, lsp::Position position,
+      const cursiv::CancellationToken& token) const override;
 
  protected:
   [[nodiscard]] std::vector<RenameSite> renameSites(
       std::span<const cursiv::AstNode* const> targets, std::string_view newName,
       const cursiv::CancellationToken& token) const override;
-
- private:
-  const DomainModelCoreServices& _dm;
 };
 
 }  // namespace dm

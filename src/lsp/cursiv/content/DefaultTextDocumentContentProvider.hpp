@@ -23,8 +23,8 @@ class DefaultTextDocumentContentProvider : public TextDocumentContentProvider {
   [[nodiscard]] std::span<const std::string> schemes() const noexcept override;
 
   [[nodiscard]] std::optional<lsp::TextDocumentContentResult>
-  provideTextDocumentContent(
-      const lsp::TextDocumentContentParams&) const override;
+  provideTextDocumentContent(const lsp::TextDocumentContentParams&,
+                             const CancellationToken&) const override;
 
  private:
   const SharedCoreServices& _shared;

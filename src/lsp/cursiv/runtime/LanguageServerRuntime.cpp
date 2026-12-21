@@ -570,16 +570,19 @@ void add_lifecycle_handlers(Session& session, SharedCoreServices& shared) {
 }
 
 lsp::TextDocumentDefinitionResult navigation_result(
-    std::vector<lsp::LocationLink> links, bool linkSupport) {
+    std::vector<lsp::LocationLink> links, bool linkSupport,
+    const CancellationToken& token) {
   lsp::TextDocumentDefinitionResult result;
   if (linkSupport) {
     result = std::move(links);
   } else {
     std::vector<lsp::Location> locations;
     locations.reserve(links.size());
-    for (auto& link : links)
+    for (auto& link : links) {
+      throwIfCancelled(token);
       locations.emplace_back(std::move(link.targetUri),
                              link.targetSelectionRange);
+    }
     result = std::move(locations);
   }
   return result;
@@ -589,17 +592,23 @@ lsp::TextDocumentDefinitionResult navigation_result(
 // its whole range and names its parent in `containerName`. A stack, not
 // recursion: an outline is as deep as the document nests.
 std::vector<lsp::SymbolInformation> flat_symbols(
-    const lsp::DocumentUri& uri, std::vector<lsp::DocumentSymbol> symbols) {
+    const lsp::DocumentUri& uri, std::vector<lsp::DocumentSymbol> symbols,
+    const CancellationToken& token) {
   constexpr auto kTopLevel = static_cast<std::size_t>(-1);
   struct Pending {
     lsp::DocumentSymbol* symbol;
     std::size_t parent;
   };
   std::vector<Pending> pending;
-  for (auto it = symbols.rbegin(); it != symbols.rend(); ++it)
+  pending.reserve(symbols.size());
+  for (auto it = symbols.rbegin(); it != symbols.rend(); ++it) {
+    throwIfCancelled(token);
     pending.push_back({std::to_address(it), kTopLevel});
+  }
   std::vector<lsp::SymbolInformation> flat;
+  flat.reserve(symbols.size());
   while (!pending.empty()) {
+    throwIfCancelled(token);
     const Pending next = pending.back();
     pending.pop_back();
     lsp::DocumentSymbol& symbol = *next.symbol;
@@ -613,8 +622,10 @@ std::vector<lsp::SymbolInformation> flat_symbols(
     flat.push_back(std::move(info));
     if (symbol.children.has_value())
       for (auto it = symbol.children->rbegin(); it != symbol.children->rend();
-           ++it)
+           ++it) {
+        throwIfCancelled(token);
         pending.push_back({std::to_address(it), flat.size() - 1});
+      }
   }
   return flat;
 }
@@ -674,7 +685,8 @@ void add_text_document_handlers(Session& session) {
         if (shapes.hierarchicalSymbols)
           result = std::move(symbols);
         else
-          result = flat_symbols(params.textDocument.uri, std::move(symbols));
+          result =
+              flat_symbols(params.textDocument.uri, std::move(symbols), token);
         return result;
       }));
 
@@ -684,7 +696,7 @@ void add_text_document_handlers(Session& session) {
       [&server, &shapes = session.shapes](const lsp::DefinitionParams& params,
                                           const CancellationToken& token) {
         return navigation_result(server.definition(params, token),
-                                 shapes.definitionLinks);
+                                 shapes.definitionLinks, token);
       }));
 
   endpoint.onTextDocumentDeclaration(request(
@@ -692,7 +704,7 @@ void add_text_document_handlers(Session& session) {
       [&server, &shapes = session.shapes](const lsp::DeclarationParams& params,
                                           const CancellationToken& token) {
         return navigation_result(server.declaration(params, token),
-                                 shapes.declarationLinks);
+                                 shapes.declarationLinks, token);
       }));
 
   endpoint.onTextDocumentTypeDefinition(
@@ -700,7 +712,7 @@ void add_text_document_handlers(Session& session) {
                            const lsp::TypeDefinitionParams& params,
                            const CancellationToken& token) {
         return navigation_result(server.typeDefinition(params, token),
-                                 shapes.typeDefinitionLinks);
+                                 shapes.typeDefinitionLinks, token);
       }));
 
   endpoint.onTextDocumentImplementation(
@@ -708,7 +720,7 @@ void add_text_document_handlers(Session& session) {
                            const lsp::ImplementationParams& params,
                            const CancellationToken& token) {
         return navigation_result(server.implementation(params, token),
-                                 shapes.implementationLinks);
+                                 shapes.implementationLinks, token);
       }));
 
   // The array arm, empty and not null: an empty list is "nothing names
@@ -786,6 +798,7 @@ void add_text_document_handlers(Session& session) {
         lsp::Array<lsp::OneOf<lsp::Command, lsp::CodeAction>> encoded;
         encoded.reserve(actions.size());
         for (lsp::CodeAction& action : actions) {
+          throwIfCancelled(token);
           if (shapes.codeActionLiterals)
             encoded.emplace_back(std::move(action));
           else if (action.command && !action.edit && !action.disabled)

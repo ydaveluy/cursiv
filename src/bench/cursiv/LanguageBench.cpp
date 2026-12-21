@@ -18,6 +18,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <ios>
 #include <iterator>
@@ -596,7 +597,9 @@ void print_row(const Row& row) {
   if (std::ranges::any_of(row.lsp, [](const ServiceMeasurement& service) {
         return service.ms >= 0;
       })) {
-    std::printf("\n  LSP providers (validated document, direct calls)\n");
+    std::printf(
+        "\n  LSP providers (validated document, direct calls, %zu workers)\n",
+        row.singleWorkers);
     const bool repeated = std::ranges::any_of(
         row.lsp,
         [](const ServiceMeasurement& service) { return service.samples > 1; });
@@ -830,11 +833,11 @@ void write_json(const std::string& path, const std::vector<Row>& rows,
     }
     out += "}";
     if (row.recovery) out += ", \"recovery\": true";
-    out += ", \"references\": " + std::to_string(row.references) +
-           ", \"resolved\": " + std::to_string(row.resolved) +
-           ", \"diagnostics\": " + std::to_string(row.diagnostics) +
-           ", \"rss\": " + rss_json(row, resident) +
-           ", \"perf\": " + perf_json(row) + ", \"lsp\": {";
+    out += std::format(
+        R"(, "single_workers": {}, "references": {}, "resolved": {}, )"
+        R"("diagnostics": {}, "rss": {}, "perf": {}, "lsp": {{)",
+        row.singleWorkers, row.references, row.resolved, row.diagnostics,
+        rss_json(row, resident), perf_json(row));
     for (std::size_t s = 0; s < row.lsp.size(); ++s) {
       const auto& service = row.lsp[s];
       if (s != 0) out += ", ";
@@ -1082,6 +1085,8 @@ int cursiv::bench::run(int argc, char** argv,
         "  --rss                  one input, one cold workspace build\n"
         "  --pause MS             idle before each timed build (median "
         "build)\n"
+        "  --single-workers N     workers for document builds and LSP "
+        "requests\n"
         "  --no-lsp               skip LSP provider timings\n"
         "  --recovery             require repaired input files, skip LSP "
         "probes\n"
@@ -1161,6 +1166,7 @@ int cursiv::bench::run(int argc, char** argv,
       row.iterations =
           o.iterations > 0 ? o.iterations : iterations_for(row.bytes);
       row.pause = o.pause;
+      row.singleWorkers = o.singleWorkers;
       row.recovery = o.recovery;
 
       if (irMode) {
@@ -1171,7 +1177,7 @@ int cursiv::bench::run(int argc, char** argv,
       if (!o.rss && !o.recovery)
         language.parse(source, language.workspace ? nullptr : &row);
       if (language.workspace != nullptr)
-        language.workspace(row.iterations, o.rss, o.pause, o.singleWorkers,
+        language.workspace(row.iterations, o.rss, o.pause, row.singleWorkers,
                            sources, row);
       if (!o.rss && o.lsp && language.lsp != nullptr)
         language.lsp(row.iterations, source, row);

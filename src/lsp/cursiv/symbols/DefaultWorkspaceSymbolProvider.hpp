@@ -26,7 +26,8 @@ class DefaultWorkspaceSymbolProvider : public WorkspaceSymbolProvider {
   // One symbol from one index row, or none to drop the row: a language
   // reshapes a symbol here without rewriting the walk.
   [[nodiscard]] virtual std::optional<lsp::WorkspaceSymbol> getWorkspaceSymbol(
-      const AstNodeDescription& astDescription) const;
+      const AstNodeDescription& astDescription,
+      const CancellationToken& cancelToken) const;
 
  private:
   SharedLspServices& _shared;

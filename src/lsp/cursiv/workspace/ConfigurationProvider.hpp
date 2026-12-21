@@ -42,9 +42,7 @@ class ConfigurationProvider {
   virtual void addConfigurationListener(ConfigurationSectionListener&) = 0;
   virtual void removeConfigurationListener(ConfigurationSectionListener&) = 0;
 
-  // Records what the client can do: without `workspace.configuration` it is
-  // never asked and every section stays unknown; `didChangeConfiguration` says
-  // whether it accepts the change registration.
+  // Pulling settings and registering for changes are independent capabilities.
   virtual void initialize(const lsp::InitializeParams&) = 0;
 
   // Registers for the change notification if the client accepts it, and pulls

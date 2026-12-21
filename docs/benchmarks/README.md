@@ -37,8 +37,11 @@ the JSON and CSV rows with `recovery`. The default run requires a clean parse.
   references, and diagnostics. The benchmark counts nonempty, nonhidden CST
   leaves as tokens. It collects the counts outside the timed phases.
 - **Hardware** gives the counters for the whole build when available.
-- **LSP providers** lists the minimum, average and maximum duration of each
-  repeated editor request on the validated document.
+- **LSP providers** reports the minimum, mean and maximum time per request
+  on a validated document. Requests run one at a time. Both the document
+  build and each provider can use the scheduler's default worker count.
+  Set `--single-workers N` to override it, or use `0` to run on the calling
+  thread alone. Each JSON row records the setting in `single_workers`.
 - **Multi-document** counts the calling thread alongside the workers. The
   default curve samples every thread count up to 8, then 10, 12, 14, 16, 20,
   24, 28, 32 and so on, ending at the scheduler's configured width. Use

@@ -101,7 +101,7 @@ Disposable expectFormatting(const LspServices& services,
   for (const lsp::TextEdit& edit : edits)
     converted.emplace_back(fromLsp(edit.range), edit.newText);
   const std::string edited =
-      TextDocument::applyEdits(document->textDocument(), converted);
+      TextDocument::applyEdits(document->textDocument(), converted, kNoCancel);
 
   expectedFunction(normalizeEOL(edited),
                    normalizeEOL(expectedFormatting.after));

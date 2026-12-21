@@ -50,6 +50,7 @@ void DefaultFoldingRangeProvider::collectFolding(
       const std::size_t first = pending.size();
       reflection.visitProperties(
           node, [&](std::string_view, std::uint32_t, const AstNode& child) {
+            throwIfCancelled(token);
             pending.push_back(&child);
           });
       std::reverse(pending.begin() + static_cast<std::ptrdiff_t>(first),

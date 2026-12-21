@@ -112,17 +112,17 @@ export async function startServer(url, { env = {}, root = null, files = {}, onLo
                    env: { CURSIV_WORKERS: '0', ...env } };
 
   const listeners = new Set();
-  const waiting = new Map();    // request id -> { resolve, reject, cancel }
+  const waiting = new Map();    // requests by id, until the server answers
   // The request's entry, gone from `waiting`, its cancel listener with it.
   const settle = (id) => {
     const entry = waiting.get(id);
     waiting.delete(id);
-    entry?.cancel?.dispose();
+    entry?.subscription?.dispose();
     return entry;
   };
   const frames = new Map();
   const workers = [];
-  const starting = new Set();   // rejects of the pool workers not yet ready
+  const starting = new Set();   // rejects of the workers not yet ready
   let stopped = false;
   // Fails every pending request and start.
   const stop = (reason) => {
@@ -142,23 +142,23 @@ export async function startServer(url, { env = {}, root = null, files = {}, onLo
     else if (data.type === 'exit') stop(`server exited with code ${data.code}`);
   };
   const spawn = (msg) => new Promise((resolve, reject) => {
+    if (stopped) return reject(new Error('server stopped during startup'));
     const worker = new Worker(new URL('./wasi-worker.js', import.meta.url));
     workers.push(worker);
     worker.addEventListener('message', onMessage(worker));
     worker.addEventListener('error', (e) => stop(`worker error: ${e.message}`));
-    if (msg.role === 'thread') {
-      starting.add(reject);
-      worker.addEventListener('message', ({ data }) => {
-        if (data.type === 'ready') { starting.delete(reject); resolve(worker); }
-      });
-    }
+    starting.add(reject);
+    worker.addEventListener('message', ({ data }) => {
+      if (data.type === 'ready') { starting.delete(reject); resolve(worker); }
+    });
     worker.postMessage({ ...shared, ...msg });
-    if (msg.role === 'main') resolve(worker);
   });
-  // A worker the browser refuses to create or start stops the others.
+  // The first instance initializes the main thread's TLS in shared memory.
+  // Run its entry point once every thread slot is ready.
   try {
+    const main = await spawn({ role: 'main' });
     await Promise.all(Array.from({ length: POOL }, (_, slot) => spawn({ role: 'thread', slot })));
-    await spawn({ role: 'main' });
+    main.postMessage({ type: 'start' });
   } catch (error) {
     stop(`the server could not start: ${error?.message ?? error}`);
     throw error;
@@ -231,6 +231,14 @@ export async function startServer(url, { env = {}, root = null, files = {}, onLo
     if (!retry) pump();
   }
 
+  const cancelled = () => Object.assign(new Error('Request cancelled'), { code: -32800 });
+  function cancelRequest(id) {
+    const entry = waiting.get(id);
+    if (!entry || entry.cancelled) return;
+    entry.cancelled = true;
+    send({ jsonrpc: '2.0', method: '$/cancelRequest', params: { id } });
+  }
+
   let nextId = 1;
   const notificationHandlers = new Map();
   listeners.add((m) => {
@@ -238,6 +246,7 @@ export async function startServer(url, { env = {}, root = null, files = {}, onLo
       const entry = settle(m.id);
       if (!entry) return;
       if (m.error) entry.reject(Object.assign(new Error(m.error.message), m.error));
+      else if (entry.cancelled) entry.reject(cancelled());
       else entry.resolve(m.result);
     } else if (m.id !== undefined && m.method) {
       // Requests from the server: no settings, every registration accepted.
@@ -253,14 +262,22 @@ export async function startServer(url, { env = {}, root = null, files = {}, onLo
     request(method, params, token) {
       return new Promise((resolve, reject) => {
         if (stopped) { reject(new Error('the server is not running')); return; }
+        if (token?.isCancellationRequested) { reject(cancelled()); return; }
         const id = nextId++;
-        const cancel = token?.onCancellationRequested?.(
-          () => send({ jsonrpc: '2.0', method: '$/cancelRequest', params: { id } }));
-        waiting.set(id, { resolve, reject, cancel });
+        const entry = { resolve, reject, uri: params?.textDocument?.uri, cancelled: false };
+        waiting.set(id, entry);
         send({ jsonrpc: '2.0', id, method, params });
+        entry.subscription = token?.onCancellationRequested?.(() => cancelRequest(id));
       });
     },
-    notify: (method, params) => send({ jsonrpc: '2.0', method, params }),
+    notify(method, params) {
+      // Monaco can leave reads of the previous version running after an edit.
+      if (method === 'textDocument/didChange' || method === 'textDocument/didClose') {
+        for (const [id, entry] of waiting)
+          if (entry.uri === params.textDocument.uri) cancelRequest(id);
+      }
+      send({ jsonrpc: '2.0', method, params });
+    },
     on(method, fn) {
       if (!notificationHandlers.has(method)) notificationHandlers.set(method, new Set());
       notificationHandlers.get(method).add(fn);

@@ -338,6 +338,8 @@ async function run(data) {
   nextFd = 16 + (data.role === 'main' ? 0 : data.slot + 1);
   if (data.role === 'main') {
     const instance = await instantiate();
+    postMessage({ type: 'ready' });
+    await new Promise(resolve => { onmessage = resolve; });
     try { instance.exports._start(); postMessage({ type: 'exit', code: 0 }); }
     catch (error) { report(error); }
     return;
@@ -345,9 +347,9 @@ async function run(data) {
   // Pool worker: instantiate ahead of time, then serve one thread per instance.
   const slot = SLOT0 + data.slot;
   let instance = await instantiate();
+  Atomics.store(ctx.ctl, slot, 0);
   postMessage({ type: 'ready' });
   for (;;) {
-    Atomics.store(ctx.ctl, slot, 0);
     // Waits on the state it read: a spawn published since is not missed.
     for (let state; (state = Atomics.load(ctx.ctl, slot)) !== 2;) Atomics.wait(ctx.ctl, slot, state);
     Atomics.store(ctx.ctl, slot, 3);
@@ -355,6 +357,7 @@ async function run(data) {
     try { instance.exports.wasi_thread_start(tid, arg); }
     catch (error) { report(error); if (error === EXIT) return; }
     instance = await instantiate();
+    Atomics.store(ctx.ctl, slot, 0);
   }
 }
 

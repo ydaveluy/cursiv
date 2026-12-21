@@ -149,11 +149,12 @@ void visit_row_targets(const Documents& store, const ReferenceDescription& row,
 // Where a declaration is written: its name when it has one, its own record
 // otherwise. A node declaring no name still has a site, and
 // `includeDeclaration` asked for it.
-[[nodiscard]] CstNodeView declaration_site(const AstNode& node,
-                                           const Document& document,
-                                           const NameProvider* names) {
+[[nodiscard]] CstNodeView declaration_site(
+    const AstNode& node, const Document& document, const NameProvider* names,
+    const CancellationToken& cancelToken) {
   if (names != nullptr)
-    if (const CstNodeView name = names->getNameNode(node, &document))
+    if (const CstNodeView name =
+            names->getNameNode(node, cancelToken, &document))
       return name;
   const Cst& cst = document.parseResult.cst();
   if (node.cstNodeId == kNoNode || node.cstNodeId >= cst.size()) return {};
@@ -179,7 +180,7 @@ Declaration DefaultReferences::at(const Document& document, TextOffset offset,
   const CoreServices* const language = document.language;
   if (language == nullptr) return found;
   const CstNodeView name =
-      language->nameProvider->getNameNode(*node, &document);
+      language->nameProvider->getNameNode(*node, cancelToken, &document);
   if (!name || offset < name.begin() || offset >= name.end()) return found;
 
   found.span = TextRange{name.begin(), name.end()};
@@ -215,7 +216,7 @@ std::vector<ReferenceDescription> DefaultReferences::getSelfReferences(
     const NameProvider* const names =
         language == nullptr ? nullptr : language->nameProvider.get();
     const CstNodeView site =
-        declaration_site(*member, *declaringDocument, names);
+        declaration_site(*member, *declaringDocument, names, cancelToken);
     if (!site) continue;
     rows.push_back({.sourceDocumentId = declaringDocument->id,
                     .sourceBegin = site.begin(),
@@ -254,7 +255,8 @@ std::vector<ReferenceDescription> DefaultReferences::findReferences(
   const auto wanted = [&](DocumentId source) {
     return options.documentId == kNoDocument || options.documentId == source;
   };
-  const auto site = [](const ReferenceDescription& row) {
+  const auto site = [&](const ReferenceDescription& row) {
+    throwIfCancelled(cancelToken);
     return std::tuple{row.sourceDocumentId, row.sourceBegin, row.sourceEnd};
   };
 
@@ -300,9 +302,10 @@ std::vector<ReferenceDescription> DefaultReferences::findReferences(
         });
   }
 
-  // Sorted, as the inverse table comes from a hash map and a rename's edits
-  // need a stable order; stably, so a site keeps the first target's row.
-  std::ranges::stable_sort(references, {}, site);
+  // Most queries already follow index order. Keep the first target when
+  // several declarations produce a row for the same site.
+  if (!std::ranges::is_sorted(references, {}, site))
+    std::ranges::stable_sort(references, {}, site);
   const auto repeats = std::ranges::unique(references, {}, site);
   references.erase(repeats.begin(), repeats.end());
   return references;

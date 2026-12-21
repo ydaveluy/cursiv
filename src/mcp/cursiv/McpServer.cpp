@@ -169,6 +169,7 @@ std::optional<json::Value> McpServer::handle(
     return handleMessage(message, token, wire, transportVersion.empty());
   json::Array answers;
   for (const auto& item : message.array()) {
+    if (token.stop_requested()) return std::nullopt;
     if (auto answer = handleMessage(item, token, wire, false))
       answers.push_back(std::move(*answer));
   }
@@ -286,6 +287,7 @@ std::optional<json::Value> McpServer::handleMessage(
                               "tool arguments must be an object");
       McpToolResult outcome;
       try {
+        throwIfCancelled(token);
         const json::Value empty(json::Object{});
         outcome = entry->second.handle(arguments ? *arguments : empty, token);
       } catch (const std::exception& error) {
@@ -309,7 +311,8 @@ std::optional<json::Value> McpServer::handleMessage(
       item["uri"] = *uri;
       if (const auto* mimeType = entry->second.descriptor.find("mimeType"))
         item["mimeType"] = *mimeType;
-      item["text"] = entry->second.handle();
+      throwIfCancelled(token);
+      item["text"] = entry->second.handle(token);
       json::Array contents;
       contents.emplace_back(std::move(item));
       json::Object result;
@@ -318,6 +321,8 @@ std::optional<json::Value> McpServer::handleMessage(
     }
     return error_response(id, rpc::Error::MethodNotFound,
                           "unknown method: " + methodName->string());
+  } catch (const OperationCancelled&) {
+    return std::nullopt;
   } catch (const std::exception& error) {
     return error_response(id, rpc::Error::InternalError, error.what());
   } catch (...) {
@@ -339,8 +344,7 @@ std::optional<std::string> McpServer::handleText(
 bool McpServer::serveStdio(std::FILE* input, std::FILE* output) const {
   std::mutex mutex;
   std::unordered_map<RequestId, std::stop_source> pending;
-  const auto write = [&](const json::Value& answer) {
-    const std::string text = json::stringify(answer) + '\n';
+  const auto write = [&](std::string_view text) {
     if (std::fwrite(text.data(), 1, text.size(), output) == text.size())
       std::fflush(output);
   };
@@ -351,27 +355,33 @@ bool McpServer::serveStdio(std::FILE* input, std::FILE* output) const {
     auto error = parse_message(line, message);
     const auto* id = field(&message, "id");
     const auto* method = field(&message, "method");
-    const std::scoped_lock lock(mutex);
-    if (std::ferror(output) != 0) break;
     const auto* protocol = field(&message, "jsonrpc");
     if (!id && method && *method == json::Value("notifications/cancelled") &&
         protocol && *protocol == json::Value("2.0")) {
       const auto* target = field(field(&message, "params"), "requestId");
       if (target && valid_id(*target)) {
-        if (const auto it = pending.find(request_key(*target));
-            it != pending.end())
-          it->second.request_stop();
+        std::stop_source source(std::nostopstate);
+        {
+          const std::scoped_lock lock(mutex);
+          if (const auto it = pending.find(request_key(*target));
+              it != pending.end())
+            source = it->second;
+        }
+        source.request_stop();
       }
       continue;
     }
+    if (std::ferror(output) != 0) break;
     RequestId key;
     std::stop_token token;
     if (id && valid_id(*id)) {
       key = request_key(*id);
+      const std::scoped_lock lock(mutex);
       const auto [it, fresh] = pending.try_emplace(key);
       if (!fresh) {
-        write(error_response(id, rpc::Error::InvalidRequest,
-                             "request id is already in use"));
+        write(json::stringify(error_response(id, rpc::Error::InvalidRequest,
+                                             "request id is already in use")) +
+              '\n');
         continue;
       }
       token = it->second.get_token();
@@ -383,10 +393,15 @@ bool McpServer::serveStdio(std::FILE* input, std::FILE* output) const {
         answer->object()["id"] = nullptr;
       if (!answer && !token.stop_requested())
         answer = handle(std::move(message), token);
-      const std::scoped_lock finished(mutex);
-      if (token.stop_possible()) pending.erase(key);
+      // Keep cancellation available while serializing large replies.
+      std::string text;
       if (answer && !token.stop_requested() && std::ferror(output) == 0)
-        write(*answer);
+        text = json::stringify(*answer) + '\n';
+      if (token.stop_possible()) {
+        const std::scoped_lock finished(mutex);
+        pending.erase(key);
+      }
+      if (!text.empty() && !token.stop_requested()) write(text);
     });
   }
   worker.waitUntilFinished();

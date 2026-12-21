@@ -983,10 +983,11 @@ void exact_dependencies_and_cycles() {
   CHECK(source.grammarText() == dump_wrapped(support::dump_compiled<G>()));
   CHECK(source.ruleNames().front() == "Root");
   CHECK(source.ruleText("missing").empty());
-  CHECK(source.ruleClosure("missing").empty());
+  CHECK(source.ruleClosure("missing", cursiv::kNoCancel).empty());
 
   // Neither the member ID, the quoted ID nor the charset z calls a rule.
-  CHECK(source.ruleClosure("TextOnly") == source.ruleText("TextOnly"));
+  CHECK(source.ruleClosure("TextOnly", cursiv::kNoCancel) ==
+        source.ruleText("TextOnly"));
   CHECK(source.ruleText("z").starts_with("terminal z:"));
   CHECK(source.ruleText("source_test::right::ID") ==
         "terminal source_test::right::ID: 'right';");
@@ -994,11 +995,11 @@ void exact_dependencies_and_cycles() {
       std::string(source.ruleText("Atom")) + '\n' +
       std::string(source.ruleText("ID")) + '\n' +
       std::string(source.ruleText("source_test::right::ID"));
-  CHECK(source.ruleClosure("Atom") == atom);
+  CHECK(source.ruleClosure("Atom", cursiv::kNoCancel) == atom);
 
   // The diamond reaches Atom twice and the cycle reaches Recursive again;
   // each rule appears only once, in first-encounter order.
-  CHECK(source.ruleClosure("Recursive") ==
+  CHECK(source.ruleClosure("Recursive", cursiv::kNoCancel) ==
         std::string(source.ruleText("Recursive")) + '\n' +
             std::string(source.ruleText("Branch")) + '\n' + atom);
 }
@@ -1006,7 +1007,7 @@ void exact_dependencies_and_cycles() {
 void overrides_change_the_graph() {
   Source fixture(support::dump_indexed<Overridden>());
   const auto source = fixture.service();
-  CHECK(source.ruleClosure("ID") ==
+  CHECK(source.ruleClosure("ID", cursiv::kNoCancel) ==
         std::string(source.ruleText("ID")) + '\n' +
             std::string(source.ruleText("source_test::right::ID")));
 }

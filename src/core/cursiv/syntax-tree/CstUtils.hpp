@@ -6,6 +6,7 @@
 
 #include "cursiv/syntax-tree/CstLeaf.hpp"
 #include "cursiv/syntax-tree/CstNodeView.hpp"
+#include "cursiv/utils/Cancellation.hpp"
 
 // Where a member was written, and where a keyword was spelled, asked by
 // name of an AST node, over the records of its document's tree. Pass the
@@ -27,13 +28,14 @@ struct Document;
 // that branch. Empty for a tree that names no grammar.
 [[nodiscard]] std::vector<CstNodeView> findNodesForProperty(
     const AstNode& node, std::string_view property,
-    const Document* document = nullptr);
+    const CancellationToken& token, const Document* document = nullptr);
 
 // The `index`-th in source order, clamped to the last one written -- a list
 // member is what the index is for. An empty view only when the member was
 // never written at all.
 [[nodiscard]] CstNodeView findNodeForProperty(
-    const AstNode& node, std::string_view property, std::size_t index = 0,
+    const AstNode& node, std::string_view property,
+    const CancellationToken& token, std::size_t index = 0,
     const Document* document = nullptr);
 
 // Every visible record of `node`'s own construction that spells `keyword`
@@ -41,24 +43,25 @@ struct Document;
 // that keyword. A record that holds a node of its own ends the search.
 [[nodiscard]] std::vector<CstNodeView> findNodesForKeyword(
     const AstNode& node, std::string_view keyword,
-    const Document* document = nullptr);
+    const CancellationToken& token, const Document* document = nullptr);
 
 [[nodiscard]] CstNodeView findNodeForKeyword(
-    const AstNode& node, std::string_view keyword, std::size_t index = 0,
+    const AstNode& node, std::string_view keyword,
+    const CancellationToken& token, std::size_t index = 0,
     const Document* document = nullptr);
 
 // Every hidden record of `node`'s own construction whose rule is
 // `ruleName`, such as a comment. A nested node's records are its own.
 [[nodiscard]] std::vector<CstNodeView> findHiddenNodes(
     const AstNode& node, std::string_view ruleName,
-    const Document* document = nullptr);
+    const CancellationToken& token, const Document* document = nullptr);
 
 // The siblings between the branches containing the endpoints in their
 // nearest common composite, in document order. That composite is searched
 // below `node`'s record, or the record of its nearest container holding both.
 [[nodiscard]] std::vector<NodeId> interiorNodes(
     const AstNode& node, NodeId open, NodeId close,
-    const Document* document = nullptr);
+    const CancellationToken& token, const Document* document = nullptr);
 
 // The last visible leaf ending at or before `offset`. Trivia and repaired
 // leaves are stepped over: the author wrote neither at a grammar position.
