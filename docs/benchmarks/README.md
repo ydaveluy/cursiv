@@ -43,10 +43,10 @@ Editor requests run on a validated 4 MiB document.
 
 | Language | Build, 16 KiB (MiB/s) | Build, 4 MiB (MiB/s) | Completion (ms) | Semantic tokens (ms) | Memory per input byte |
 |---|---:|---:|---:|---:|---:|
-| Arithmetics | 129 | 161 | 8.7 | 22.5 | 25.5 |
-| DomainModel | 353 | 462 | 2.1 | 9.7 | 13.8 |
-| Requirements | 349 | 627 | 1.5 | 5.8 | 14.3 |
-| Statemachine | 465 | 686 | 1.7 | 7.8 | 10.0 |
+| Arithmetics | 134 | 163 | 8.3 | 21.5 | 25.3 |
+| DomainModel | 375 | 488 | 2.0 | 9.1 | 13.9 |
+| Requirements | 364 | 606 | 1.4 | 5.8 | 14.3 |
+| Statemachine | 512 | 672 | 1.6 | 7.3 | 10.0 |
 
 [Detailed results](results.md) add Clang, WebAssembly, build phases and
 workspaces, with the commands to reproduce them.

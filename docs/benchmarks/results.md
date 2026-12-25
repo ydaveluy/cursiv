@@ -3,9 +3,8 @@
 These are the measurements behind the summary in
 [Language benchmarks](README.md#results-for-the-example-languages).
 
-The 24 December 2026 measurements use
-[`9a3a1efe`](https://github.com/ydaveluy/cursiv/commit/9a3a1efe08a92caacbb5dee0b8658af46a8170fd)
-with local changes to the parser, core, language server and benchmark.
+The 25 December 2026 measurements use
+[`1c60ae1e`](https://github.com/ydaveluy/cursiv/commit/1c60ae1e8ecb48dbd7454d970f939daf459ee006).
 All three targets ran the same generated inputs on an Intel Core i9-13900K
 under Linux, using Release builds with mimalloc.
 
@@ -27,46 +26,46 @@ using the combined size of all files.
 
     | Language | 16 KiB | 256 KiB | 4 MiB |
     |---|---:|---:|---:|
-    | Arithmetics | 129.4 | 154.5 | 161.3 |
-    | DomainModel | 353.5 | 458.6 | 461.6 |
-    | Requirements | 348.5 | 517.0 | 627.3 |
-    | Statemachine | 464.8 | 643.4 | 686.5 |
+    | Arithmetics | 133.8 | 160.3 | 163.0 |
+    | DomainModel | 374.8 | 482.7 | 487.6 |
+    | Requirements | 364.4 | 542.9 | 605.6 |
+    | Statemachine | 512.2 | 669.3 | 671.7 |
 
     **Build phases of a 4 MiB document (MiB/s)**
 
     | Language | Parse | Index | Scopes | Link | Validation |
     |---|---:|---:|---:|---:|---:|
-    | Arithmetics | 193.4 | 7,247.9 | 4,524.2 | 3,982.6 | 2,678.4 |
-    | DomainModel | 814.7 | 4,065.9 | 2,088.6 | 7,337.1 | 35,756.0 |
-    | Requirements | 1,304.4 | 4,609.0 | 8,290.1 | 6,096.8 | 3,091.7 |
-    | Statemachine | 1,047.4 | 8,149.5 | 9,014.1 | 8,026.7 | 8,366.8 |
+    | Arithmetics | 195.3 | 8,341.9 | 5,600.8 | 3,706.8 | 2,788.9 |
+    | DomainModel | 844.6 | 4,291.6 | 2,507.7 | 6,590.2 | 25,397.2 |
+    | Requirements | 1,315.0 | 5,440.3 | 8,253.6 | 5,866.0 | 2,472.3 |
+    | Statemachine | 1,072.6 | 8,581.6 | 9,544.0 | 7,386.5 | 8,272.6 |
 
     **Memory of one cold build (MiB)**
 
     | Language | 16 KiB | 256 KiB | 4 MiB | Bytes per input byte |
     |---|---:|---:|---:|---:|
-    | Arithmetics | 2.0 | 9.0 | 101.9 | 25.5 |
-    | DomainModel | 0.6 | 4.8 | 55.1 | 13.8 |
-    | Requirements | 0.9 | 6.5 | 75.5 | 14.3 |
-    | Statemachine | 0.4 | 3.7 | 40.0 | 10.0 |
+    | Arithmetics | 1.8 | 8.6 | 101.1 | 25.3 |
+    | DomainModel | 0.6 | 4.8 | 55.7 | 13.9 |
+    | Requirements | 0.8 | 6.5 | 75.8 | 14.3 |
+    | Statemachine | 0.5 | 3.6 | 40.1 | 10.0 |
 
     **Editor requests on a validated 4 MiB document (mean ms per call)**
 
     | Language | Hover | Definition | References | Completion | Document symbols | Semantic tokens (full) |
     |---|---:|---:|---:|---:|---:|---:|
-    | Arithmetics | 0.100 | 0.080 | 0.120 | 8.716 | 4.906 | 22.454 |
-    | DomainModel | 0.041 | 0.030 | 0.188 | 2.057 | 9.568 | 9.720 |
-    | Requirements | <0.001 | <0.001 | 0.043 | 1.500 | 2.476 | 5.799 |
-    | Statemachine | 0.034 | 0.025 | 0.031 | 1.689 | 2.790 | 7.758 |
+    | Arithmetics | 0.099 | 0.071 | 0.124 | 8.308 | 4.434 | 21.473 |
+    | DomainModel | 0.038 | 0.027 | 0.176 | 1.963 | 9.350 | 9.147 |
+    | Requirements | <0.001 | <0.001 | 0.042 | 1.421 | 2.985 | 5.754 |
+    | Statemachine | 0.032 | 0.029 | 0.035 | 1.636 | 2.833 | 7.345 |
 
     **16 MiB workspaces (MiB/s at 1 → 32 threads, with speedup)**
 
     | Workspace | DomainModel | Requirements | Statemachine |
     |---|---:|---:|---:|
-    | 1,024 small files | 290.9 → 1,819.6 (6.26×) | 223.0 → 1,151.1 (5.16×) | 282.7 → 1,746.1 (6.18×) |
-    | 16 medium files | 329.4 → 1,232.6 (3.74×) | 260.0 → 1,050.8 (4.04×) | 318.9 → 1,143.7 (3.59×) |
-    | 4 large files | 311.9 → 1,041.5 (3.34×) | 253.9 → 1,032.0 (4.06×) | 286.0 → 906.7 (3.17×) |
-    | 822 mixed-size files | 299.0 → 1,580.9 (5.29×) | 225.8 → 1,122.7 (4.97×) | 296.8 → 1,539.7 (5.19×) |
+    | 1,024 small files | 311.3 → 1,830.6 (5.88×) | 233.0 → 1,146.2 (4.92×) | 299.3 → 1,762.8 (5.89×) |
+    | 16 medium files | 340.0 → 1,261.8 (3.71×) | 267.9 → 1,022.0 (3.82×) | 336.0 → 1,188.0 (3.54×) |
+    | 4 large files | 326.2 → 1,039.4 (3.19×) | 269.9 → 1,047.6 (3.88×) | 294.2 → 911.5 (3.10×) |
+    | 822 mixed-size files | 312.1 → 1,591.7 (5.10×) | 239.6 → 1,120.9 (4.68×) | 307.5 → 1,529.3 (4.97×) |
 
 === "Clang"
 
@@ -76,46 +75,46 @@ using the combined size of all files.
 
     | Language | 16 KiB | 256 KiB | 4 MiB |
     |---|---:|---:|---:|
-    | Arithmetics | 117.5 | 144.0 | 145.5 |
-    | DomainModel | 345.0 | 445.7 | 462.7 |
-    | Requirements | 325.5 | 463.7 | 546.2 |
-    | Statemachine | 410.8 | 576.6 | 606.4 |
+    | Arithmetics | 124.1 | 147.2 | 152.2 |
+    | DomainModel | 373.8 | 486.4 | 502.1 |
+    | Requirements | 336.6 | 498.0 | 532.6 |
+    | Statemachine | 438.8 | 612.3 | 651.6 |
 
     **Build phases of a 4 MiB document (MiB/s)**
 
     | Language | Parse | Index | Scopes | Link | Validation |
     |---|---:|---:|---:|---:|---:|
-    | Arithmetics | 172.9 | 6,244.1 | 5,663.6 | 3,373.0 | 2,331.1 |
-    | DomainModel | 814.3 | 4,444.5 | 2,045.0 | 6,176.5 | 35,348.7 |
-    | Requirements | 1,179.5 | 4,516.3 | 7,129.0 | 5,177.3 | 2,698.2 |
-    | Statemachine | 939.1 | 7,919.4 | 9,236.7 | 5,359.0 | 8,769.8 |
+    | Arithmetics | 182.5 | 6,890.8 | 5,598.5 | 3,801.1 | 2,354.0 |
+    | DomainModel | 883.5 | 5,237.7 | 2,380.8 | 6,127.7 | 27,154.0 |
+    | Requirements | 1,129.0 | 5,201.2 | 8,039.5 | 5,159.2 | 2,720.1 |
+    | Statemachine | 1,053.5 | 8,778.2 | 8,339.9 | 6,272.7 | 8,438.1 |
 
     **Memory of one cold build (MiB)**
 
     | Language | 16 KiB | 256 KiB | 4 MiB | Bytes per input byte |
     |---|---:|---:|---:|---:|
-    | Arithmetics | 1.8 | 8.9 | 101.6 | 25.4 |
-    | DomainModel | 0.5 | 4.8 | 54.8 | 13.7 |
-    | Requirements | 0.9 | 6.4 | 75.3 | 14.2 |
-    | Statemachine | 0.4 | 3.6 | 40.3 | 10.1 |
+    | Arithmetics | 1.6 | 8.6 | 101.1 | 25.3 |
+    | DomainModel | 0.5 | 4.8 | 55.4 | 13.9 |
+    | Requirements | 0.8 | 6.4 | 76.1 | 14.4 |
+    | Statemachine | 0.4 | 3.6 | 40.4 | 10.1 |
 
     **Editor requests on a validated 4 MiB document (mean ms per call)**
 
     | Language | Hover | Definition | References | Completion | Document symbols | Semantic tokens (full) |
     |---|---:|---:|---:|---:|---:|---:|
-    | Arithmetics | 0.093 | 0.080 | 0.131 | 8.686 | 4.150 | 22.273 |
-    | DomainModel | 0.039 | 0.029 | 0.188 | 2.018 | 10.480 | 9.582 |
-    | Requirements | <0.001 | <0.001 | 0.049 | 1.526 | 2.809 | 6.490 |
-    | Statemachine | 0.030 | 0.023 | 0.028 | 1.799 | 2.863 | 7.761 |
+    | Arithmetics | 0.094 | 0.081 | 0.131 | 8.414 | 4.342 | 22.054 |
+    | DomainModel | 0.037 | 0.026 | 0.178 | 1.982 | 11.943 | 9.557 |
+    | Requirements | <0.001 | <0.001 | 0.047 | 1.514 | 2.381 | 6.378 |
+    | Statemachine | 0.029 | 0.030 | 0.029 | 1.744 | 2.890 | 7.628 |
 
     **16 MiB workspaces (MiB/s at 1 → 32 threads, with speedup)**
 
     | Workspace | DomainModel | Requirements | Statemachine |
     |---|---:|---:|---:|
-    | 1,024 small files | 288.3 → 1,807.6 (6.27×) | 203.8 → 1,132.8 (5.56×) | 263.0 → 1,726.0 (6.56×) |
-    | 16 medium files | 325.9 → 1,259.5 (3.86×) | 236.7 → 1,025.5 (4.33×) | 284.2 → 1,152.8 (4.06×) |
-    | 4 large files | 313.3 → 1,035.6 (3.31×) | 234.7 → 1,055.3 (4.50×) | 261.4 → 871.7 (3.33×) |
-    | 822 mixed-size files | 291.6 → 1,571.8 (5.39×) | 212.8 → 1,097.1 (5.16×) | 269.1 → 1,498.4 (5.57×) |
+    | 1,024 small files | 299.7 → 1,836.4 (6.13×) | 213.6 → 1,140.6 (5.34×) | 279.4 → 1,750.0 (6.26×) |
+    | 16 medium files | 341.3 → 1,231.1 (3.61×) | 248.7 → 1,005.9 (4.04×) | 309.2 → 1,147.6 (3.71×) |
+    | 4 large files | 326.2 → 1,008.0 (3.09×) | 249.3 → 1,028.4 (4.13×) | 276.1 → 905.2 (3.28×) |
+    | 822 mixed-size files | 308.4 → 1,620.9 (5.26×) | 220.9 → 1,118.7 (5.06×) | 288.3 → 1,561.6 (5.42×) |
 
 === "WASI"
 
@@ -125,46 +124,46 @@ using the combined size of all files.
 
     | Language | 16 KiB | 256 KiB | 4 MiB |
     |---|---:|---:|---:|
-    | Arithmetics | 62.4 | 87.3 | 96.2 |
-    | DomainModel | 168.5 | 229.8 | 251.5 |
-    | Requirements | 203.1 | 340.8 | 411.6 |
-    | Statemachine | 231.5 | 392.9 | 440.9 |
+    | Arithmetics | 64.3 | 90.7 | 99.2 |
+    | DomainModel | 174.5 | 237.2 | 277.9 |
+    | Requirements | 211.7 | 350.9 | 409.4 |
+    | Statemachine | 241.2 | 419.4 | 470.5 |
 
     **Build phases of a 4 MiB document (MiB/s)**
 
     | Language | Parse | Index | Scopes | Link | Validation |
     |---|---:|---:|---:|---:|---:|
-    | Arithmetics | 109.2 | 3,009.4 | 5,162.8 | 5,498.7 | 2,118.8 |
-    | DomainModel | 411.4 | 2,059.1 | 1,417.9 | 3,639.2 | 29,164.3 |
-    | Requirements | 1,004.8 | 2,825.7 | 6,619.6 | 4,172.9 | 1,577.2 |
-    | Statemachine | 659.1 | 4,841.1 | 7,109.5 | 4,310.9 | 8,839.1 |
+    | Arithmetics | 112.1 | 4,668.5 | 4,442.4 | 5,370.3 | 2,156.8 |
+    | DomainModel | 448.0 | 2,424.0 | 1,661.2 | 3,773.9 | 33,664.9 |
+    | Requirements | 1,046.9 | 3,192.2 | 6,242.8 | 3,792.6 | 1,388.3 |
+    | Statemachine | 701.7 | 5,506.6 | 7,199.1 | 5,236.0 | 8,364.7 |
 
     **Memory of one cold build (MiB)**
 
     | Language | 16 KiB | 256 KiB | 4 MiB | Bytes per input byte |
     |---|---:|---:|---:|---:|
-    | Arithmetics | 11.0 | 58.9 | 187.5 | 46.9 |
-    | DomainModel | 4.0 | 25.5 | 77.8 | 19.4 |
-    | Requirements | 4.0 | 29.5 | 151.8 | 28.7 |
-    | Statemachine | 4.0 | 19.7 | 125.3 | 31.3 |
+    | Arithmetics | 9.1 | 55.8 | 185.6 | 46.4 |
+    | DomainModel | 4.0 | 25.6 | 77.7 | 19.4 |
+    | Requirements | 4.0 | 29.7 | 169.8 | 32.1 |
+    | Statemachine | 2.4 | 17.5 | 122.1 | 30.5 |
 
     **Editor requests on a validated 4 MiB document (mean ms per call)**
 
     | Language | Hover | Definition | References | Completion | Document symbols | Semantic tokens (full) |
     |---|---:|---:|---:|---:|---:|---:|
-    | Arithmetics | 0.101 | 0.063 | 0.170 | 16.495 | 4.384 | 28.164 |
-    | DomainModel | 0.040 | 0.030 | 0.290 | 4.576 | 9.788 | 16.620 |
-    | Requirements | 0.001 | 0.001 | 0.083 | 2.487 | 2.733 | 13.461 |
-    | Statemachine | 0.030 | 0.024 | 0.032 | 2.982 | 2.265 | 13.247 |
+    | Arithmetics | 0.113 | 0.083 | 0.181 | 16.059 | 4.255 | 27.984 |
+    | DomainModel | 0.036 | 0.025 | 0.286 | 4.429 | 9.598 | 16.176 |
+    | Requirements | 0.001 | 0.001 | 0.076 | 2.409 | 2.886 | 13.079 |
+    | Statemachine | 0.030 | 0.023 | 0.030 | 2.924 | 2.535 | 13.462 |
 
     **16 MiB workspaces (MiB/s at 1 → 32 threads, with speedup)**
 
     | Workspace | DomainModel | Requirements | Statemachine |
     |---|---:|---:|---:|
-    | 1,024 small files | 157.4 → 1,862.7 (11.83×) | 133.5 → 863.0 (6.46×) | 175.8 → 2,018.2 (11.48×) |
-    | 16 medium files | 175.7 → 1,341.6 (7.63×) | 153.0 → 803.7 (5.25×) | 190.0 → 1,353.3 (7.12×) |
-    | 4 large files | 172.9 → 823.7 (4.76×) | 155.8 → 754.3 (4.84×) | 179.0 → 860.6 (4.81×) |
-    | 822 mixed-size files | 163.3 → 1,398.9 (8.56×) | 137.2 → 820.7 (5.98×) | 179.7 → 1,497.6 (8.33×) |
+    | 1,024 small files | 167.1 → 1,987.7 (11.89×) | 139.0 → 876.6 (6.31×) | 188.2 → 2,061.3 (10.95×) |
+    | 16 medium files | 187.6 → 1,452.6 (7.74×) | 162.6 → 845.1 (5.20×) | 200.6 → 1,351.1 (6.74×) |
+    | 4 large files | 183.3 → 859.5 (4.69×) | 164.7 → 754.1 (4.58×) | 188.3 → 870.0 (4.62×) |
+    | 822 mixed-size files | 172.3 → 1,483.9 (8.61×) | 143.7 → 833.1 (5.80×) | 193.2 → 1,541.0 (7.98×) |
 
 Each Requirements build includes a `.tst` file covering every requirement.
 The 4 MiB case totals 5.3 MiB with that file. Arithmetics produces 4,984
