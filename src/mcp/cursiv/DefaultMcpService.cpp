@@ -501,11 +501,10 @@ void DefaultMcpService::registerValidateTool(McpServer& server) const {
              false},
             {"languageId", "string", "language of a text that has no 'file'",
              false}})},
-      [&shared = sharedServices, turn = std::make_shared<std::timed_mutex>()](
-          const JsonValue& arguments, const CancellationToken& token) {
+      [this](const JsonValue& arguments, const CancellationToken& token) {
+        SharedCoreServices& shared = sharedServices;
         const TextToValidate input = text_to_validate(arguments, shared);
-        // One call at a time: the write of another would cancel this one's.
-        std::unique_lock alone(*turn, std::defer_lock);
+        std::unique_lock alone(_validating, std::defer_lock);
         while (!alone.try_lock_for(std::chrono::milliseconds(50)))
           throwIfCancelled(token);
         const WorkspaceLock& lock = *shared.workspaceLock;

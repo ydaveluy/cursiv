@@ -207,7 +207,12 @@ void an_mcp_server_follows_the_disk() {
         std::ofstream(root / "a.ws") << "datatype Alpha\ndatatype Gamma\n";
       },
       [&] { std::filesystem::remove_all(root / "sub"); }, [] {},
-      [&] { std::filesystem::remove_all(root); }};
+      [&] {
+        // Windows removes no read-only file.
+        std::filesystem::permissions(root / "locked.ws",
+                                     std::filesystem::perms::owner_all);
+        std::filesystem::remove_all(root);
+      }};
 
   struct WithLibrary final : cursiv::DefaultWorkspaceManager {
     using DefaultWorkspaceManager::DefaultWorkspaceManager;

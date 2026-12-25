@@ -76,11 +76,10 @@ class DefaultWorkspaceLock : public WorkspaceLock {
 
   const SharedCoreServices& _shared;
   mutable std::mutex _m;
-  // `condition_variable_any`: its `stop_token` overload registers the callback
-  // and the wait as one operation, so a cancellation racing the last predicate
-  // test cannot be lost. One for the writes and the destructor, one for the
-  // reads.
-  std::condition_variable_any _writeCv;
+  std::condition_variable _writeCv;  // for the writes and the destructor
+  // For the reads. `condition_variable_any`: its `stop_token` overload
+  // registers the callback and the wait as one operation, so a cancellation
+  // racing the last predicate test cannot be lost.
   std::condition_variable_any _readCv;
 
   std::uint64_t _ticketNext = 0;     // the next rank handed out

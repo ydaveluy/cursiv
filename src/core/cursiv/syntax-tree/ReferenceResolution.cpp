@@ -287,7 +287,8 @@ RefState resolve_in_nest(Frame& frame, const RefAccess& ref, bool far) {
   const auto found = nest.notes.find(&ref);
   const PutOffs::Note* const note =
       found == nest.notes.end() ? nullptr : &found->second;
-  const bool asked = !nest.path.empty() && nest.path.back() == note;
+  const bool asked =
+      note != nullptr && !nest.path.empty() && nest.path.back() == note;
   if (asked && note->cycle) frame.cycle.store(true, std::memory_order_relaxed);
   if (asked || (note == nullptr && !far))
     return settle(ref, frame, [&] { return ref.resolver->resolve(ref); });

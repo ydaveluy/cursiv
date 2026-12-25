@@ -98,8 +98,7 @@ void follow_disk(const SharedLspServices& shared, const std::string& folder,
 // The workspace is the saved files of the folder, as they are at each call.
 int run_mcp(std::string_view folderPath, SharedLspServices& shared,
             StdioStream& stream) {
-  const std::filesystem::path folder =
-      std::filesystem::absolute(std::filesystem::path(folderPath));
+  const std::filesystem::path folder(folderPath);
   const std::vector<WorkspaceFolder> folders{
       {pathToFileUri(detail::utf8_text(folder.u8string())), {}}};
   std::vector<std::string> known = files_in(shared, folders.front().uri);

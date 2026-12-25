@@ -330,27 +330,26 @@ bool DefaultIndexManager::visitReferences(
   throwIfCancelled(token);
   if (query.targetDocument == kNoDocument || query.targetSymbol == kNoNode)
     return true;
-  std::unique_lock lock(_mutex);
-  const auto at = _incoming.find(query.targetDocument);
-  if (at == _incoming.end()) return true;
-  const auto& sources = at->second;
-  // Pin a requested source directly. Workspace queries keep every source
-  // alive in document order. Visitors can update the index in either case.
-  if (query.sourceDocument != kNoDocument) {
-    const auto found = sources.find(query.sourceDocument);
-    if (found == sources.end()) return true;
-    const auto group = found->second;
-    lock.unlock();
-    return group->visit(query, token, visitor);
-  }
-
+  // The groups to visit, kept alive in document order: a visitor can update the
+  // index.
   IncomingView groups;
-  groups.reserve(sources.size());
-  for (const auto& [id, group] : sources) {
-    if ((groups.size() & 0x3ff) == 0) throwIfCancelled(token);
-    groups.push_back(group);
+  {
+    const std::scoped_lock lock(_mutex);
+    const auto at = _incoming.find(query.targetDocument);
+    if (at == _incoming.end()) return true;
+    const auto& sources = at->second;
+    if (query.sourceDocument != kNoDocument) {
+      const auto found = sources.find(query.sourceDocument);
+      if (found == sources.end()) return true;
+      groups.push_back(found->second);
+    } else {
+      groups.reserve(sources.size());
+      for (const auto& [id, group] : sources) {
+        if ((groups.size() & 0x3ff) == 0) throwIfCancelled(token);
+        groups.push_back(group);
+      }
+    }
   }
-  lock.unlock();
   for (const auto& group : groups) {
     if (!group->visit(query, token, visitor)) return false;
   }

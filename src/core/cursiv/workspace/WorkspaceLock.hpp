@@ -49,8 +49,9 @@ class WorkspaceLock {
   // the build failed or left it out, or when a write cut it and none is there
   // to resume it. Throws `OperationCancelled` once the token stops. Never from
   // a notification handler: the build may be behind it.
-  template <std::invocable<const Document&> Action>
-    requires ReadAnswer<std::invoke_result_t<Action&, const Document&>>
+  template <class Action>
+    requires std::invocable<Action&, const Document&> &&
+             ReadAnswer<std::invoke_result_t<Action&, const Document&>>
   auto readAt(std::string_view uri, ServiceRequirement requirement,
               Action&& action, const CancellationToken& token) {
     std::optional<std::invoke_result_t<Action&, const Document&>> answer;
@@ -63,8 +64,9 @@ class WorkspaceLock {
   // The same on every document, once the whole workspace has reached the state
   // and the build-phase listeners have heard it. At `Changed` it is never
   // empty: read only what no build writes, such as which documents there are.
-  template <std::invocable<> Action>
-    requires ReadAnswer<std::invoke_result_t<Action&>>
+  template <class Action>
+    requires std::invocable<Action&> &&
+             ReadAnswer<std::invoke_result_t<Action&>>
   auto readAt(DocumentState state, Action&& action,
               const CancellationToken& token) {
     std::optional<std::invoke_result_t<Action&>> answer;

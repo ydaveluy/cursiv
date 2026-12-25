@@ -39,7 +39,7 @@ std::size_t edit_distance(std::basic_string_view<Unit> a,
     if constexpr (sizeof(Unit) > 1)
       for (std::uint64_t left = eq; left != 0; left &= left - 1)
         if (a[static_cast<std::size_t>(std::countr_zero(left))] != c)
-          eq &= ~(left & -left);
+          eq &= ~(left & ~(left - 1));
     const std::uint64_t swap = ((~d0 & eq) << 1) & before;
     d0 = (((eq & vp) + vp) ^ vp) | eq | vn | swap;
     std::uint64_t hp = vn | ~(d0 | vp);

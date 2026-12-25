@@ -10,7 +10,7 @@ namespace cursiv::detail {
 template <class T>
 CURSIV_COLD CURSIV_NOINLINE void append_grown(std::vector<T>& list,
                                               T&& element) {
-  list.push_back(std::move(element));
+  list.push_back(std::forward<T>(element));
 }
 
 // Adds an element to a list on a hot path: the growth stays out of the caller,

@@ -2842,9 +2842,10 @@ static std::vector<std::uint32_t> pack_rows(std::vector<T>& table,
 // blocks.
 static std::vector<std::uint16_t> pack_blocks(std::vector<std::uint16_t>& table,
                                               std::size_t width) {
+  if (width == 0) return {};
   const std::size_t full =
       LexBlocks::count(static_cast<std::uint32_t>(width)) * LexBlocks::kWidth;
-  std::vector<std::uint16_t> filled(width ? table.size() / width * full : 0);
+  std::vector<std::uint16_t> filled(table.size() / width * full);
   for (std::size_t i = 0; i < table.size(); ++i)
     filled[i / width * full + i % width] = table[i];
   table.swap(filled);

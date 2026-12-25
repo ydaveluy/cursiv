@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 
 #include "cursiv/McpService.hpp"
 
@@ -33,6 +34,11 @@ class DefaultMcpService : public McpService {
 
   SharedCoreServices& sharedServices;
   McpServiceOptions serverOptions;
+
+ private:
+  // One text is validated at a time: the write of another call would cancel
+  // this one's.
+  mutable std::timed_mutex _validating;
 };
 
 }  // namespace cursiv
