@@ -25,8 +25,8 @@ struct ElementFacts {
   bool dataRule = false;
   // A named terminal read the record's leaf.
   bool terminal = false;
-  // 0 means exact, 1 accepts any case, and n >= 2 selects foldedSets[n - 2].
-  std::uint16_t fold = 0;
+  // The leaf reads its words in any letter case.
+  bool folds = false;
   // The text written on the use of a word the record's leaf reads, where the
   // word's uses say several.
   std::string_view doc;
@@ -51,8 +51,6 @@ struct GrammarFacts {
   const TerminalFacts* terminals = nullptr;
   std::uint16_t terminalCount = 0;
   std::span<const GrammarWord> words;
-  const std::span<const FoldedWord>* foldedSets = nullptr;
-  const Tables* lexer = nullptr;
   // What element `e` says, null past the last.
   [[nodiscard]] const ElementFacts* element(std::uint32_t e) const noexcept {
     return e < elementCount ? &elements[elementOf[e]] : nullptr;

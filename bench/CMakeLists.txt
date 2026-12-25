@@ -16,8 +16,7 @@ target_link_libraries(recover_bench PRIVATE cursiv::bench arithmeticsCore
 # here at the optimisation the products use, in a binary of its own.
 cursiv_generate_language(ID benchgrowth
     GRAMMAR      growth_bench/GrowthGrammar.hpp
-    NAMESPACE    tgrowth::G
-    OUT          generated/benchgrowth/generated)
+    NAMESPACE    tgrowth::G)
 set_target_properties(benchgrowthGenerated PROPERTIES EXCLUDE_FROM_ALL ON)
 add_executable(growth_bench EXCLUDE_FROM_ALL recover_bench/main.cpp)
 target_compile_definitions(growth_bench PRIVATE GROWTH_BENCH)
@@ -28,8 +27,7 @@ target_link_libraries(growth_bench PRIVATE cursiv::bench benchgrowthGenerated)
 # read two terminals, generated here at the optimisation the products use.
 cursiv_generate_language(ID benchcaret
     GRAMMAR      caret_bench/CaretPhraseGrammar.hpp
-    NAMESPACE    tcaretphrase::G
-    OUT          generated/benchcaret/generated)
+    NAMESPACE    tcaretphrase::G)
 set_target_properties(benchcaretGenerated PROPERTIES EXCLUDE_FROM_ALL ON)
 add_executable(caret_bench EXCLUDE_FROM_ALL caret_bench/main.cpp)
 target_link_libraries(caret_bench PRIVATE cursiv::bench benchcaretGenerated)

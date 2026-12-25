@@ -1,16 +1,14 @@
 #pragma once
 
-#include <lsp/messages.h>
-
 #include <vector>
 
 #include "cursiv/actions/CodeActionProvider.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 
-// The default quick fixes: the edit rows of a diagnostic's `data` and the
-// spelling fixes of a linking error, as client edits. Reads the document's own
-// diagnostics, not the request's echo, and drops a row with a stale version.
+// The quick fixes of the document's own diagnostics, not of the request's echo,
+// and the spelling fixes of a linking error, as client edits.
 
 namespace cursiv {
 

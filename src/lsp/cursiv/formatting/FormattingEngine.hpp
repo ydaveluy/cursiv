@@ -1,16 +1,16 @@
 #pragma once
 
-#include <lsp/types.h>
-
 #include <cstdint>
 #include <optional>
-#include <string>
-#include <unordered_map>
+#include <string_view>
 #include <vector>
 
 #include "cursiv/formatting/FormattingAction.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
+#include "cursiv/text/Range.hpp"
+#include "cursiv/text/TextEdit.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/workspace/Document.hpp"
@@ -20,83 +20,57 @@
 
 namespace cursiv::detail {
 
-// The rules of one request, keyed by (record, side). A later rule of equal or
-// higher priority replaces an earlier one on the same boundary, so a general
-// rule declared first is refined by a specific one declared after it.
-class FormattingActions final : public FormattingCollector {
- public:
-  // Two slots per record, so a rule is found by indexing rather than by
-  // hashing: the walk asks about every record it visits.
-  explicit FormattingActions(NodeCount records)
-      : _at(std::size_t{records} * 2, kNoAction) {}
-
-  void collect(NodeId node, FormattingMode mode,
-               const FormattingAction& action) override;
-  void replaceHidden(NodeId node, std::string text) override;
-
-  [[nodiscard]] const FormattingAction* find(NodeId node,
-                                             FormattingMode mode) const;
-  [[nodiscard]] const std::string* replacement(NodeId node) const;
-
- private:
-  static constexpr std::uint32_t kNoAction = 0xFFFFFFFFU;
-
-  [[nodiscard]] static constexpr std::size_t key(NodeId node,
-                                                 FormattingMode mode) {
-    return (std::size_t{node} << 1U) |
-           static_cast<std::size_t>(mode == FormattingMode::Append);
-  }
-
-  std::vector<std::uint32_t> _at;
-  std::vector<FormattingAction> _pool;
-  // Sparse: few records are rewritten comments.
-  std::unordered_map<NodeId, std::string> _replacements;
-};
-
-// The whitespace prefix for `indentation` units under `options`. Shared with
-// `HiddenNodeFormatter::indentation`, so an author's margin and the engine's
-// agree by construction.
-[[nodiscard]] std::string indentation_text(
-    std::int32_t indentation, const lsp::FormattingOptions& options);
+// Takes the blanks `line` starts with off it and gives their width in columns;
+// `from` is the column `line` starts at.
+[[nodiscard]] std::int32_t take_margin(std::string_view& line,
+                                       const lsp::FormattingOptions& options,
+                                       std::int32_t from = 0);
 
 // The lines of a range format, held as the offsets where they start: a test on
 // lines compares offsets and converts no span to a position.
 class RangeLines {
  public:
-  RangeLines(const TextDocument& text, const lsp::Range& range);
+  RangeLines(const Cst& cst, const TextDocument& text, const Range& range,
+             const CancellationToken& token);
 
-  // Whether `[begin, end]` has a line among the range's lines.
-  [[nodiscard]] bool overlaps(TextOffset begin, TextOffset end) const noexcept {
-    return end >= _first && begin < _afterLast;
+  [[nodiscard]] static std::uint32_t lastLine(const Range& range) {
+    return range.end.character == 0 && range.end.line > range.start.line
+               ? range.end.line - 1
+               : range.end.line;
+  }
+
+  // Whether the rules of a record over `[begin, end]` can shape the range: it
+  // does not end before the last token in front of the range, and has a line
+  // there or opens with the first token after it.
+  [[nodiscard]] bool reaches(TextOffset begin, TextOffset end) const noexcept {
+    return end >= _previous && (begin < _afterLast || begin == _next);
   }
 
   // Whether a range format keeps an edit over `[begin, end]`, by lines: it
   // holds the range's lines, lies within them, or runs from inside them past
   // their end. An edit that only covers the start of the range is left out.
   [[nodiscard]] bool keeps(TextOffset begin, TextOffset end) const noexcept {
-    return (begin < _afterFirst && end >= _last) ||
-           (begin >= _first && end < _afterLast) ||
-           (begin < _afterLast && end >= _last);
+    return begin < _afterLast && (begin >= _first || end >= _last);
   }
 
  private:
-  // Where the range's first line starts, then the line after it, its last
-  // line and the line after that; past the text for a line it does not have.
+  // Line starts, or past the text for a line it does not have.
   std::uint64_t _first;
-  std::uint64_t _afterFirst;
   std::uint64_t _last;
   std::uint64_t _afterLast;
+  // Where the last token before the range ends, 0 without one, and the first
+  // after it starts.
+  std::uint64_t _previous;
+  std::uint64_t _next;
 };
 
-// Runs the walk and makes the edits. `visitHidden` sees each hidden record
-// first, with the indentation in force, so an `onHidden` callback may add a
-// rule or a replacement.
-[[nodiscard]] std::vector<lsp::TextEdit> run_formatting(
+// Runs the walk and makes the edits. `formatHidden` may give each hidden record
+// a replacement text.
+[[nodiscard]] std::vector<TextEdit> run_formatting(
     const Document& document, const Cst& cst,
     const lsp::FormattingOptions& options,
     const std::optional<RangeLines>& range, FormattingActions& actions,
-    cursiv::FunctionRef<void(NodeId, std::int32_t, std::string_view)>
-        visitHidden,
+    cursiv::FunctionRef<void(HiddenNodeFormatter&)> formatHidden,
     const CancellationToken& token);
 
 }  // namespace cursiv::detail

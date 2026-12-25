@@ -4,21 +4,17 @@
 #pragma once
 
 #include <string>
-#include <string_view>
 #include <variant>
 
 #include "cursiv/ParseHelperOptions.hpp"
+#include "cursiv/ReplacedIndices.hpp"
 
 namespace cursiv::test {
 
 struct ExpectedBase {
   std::string text{};
   ParseHelperOptions parseOptions{};
-  std::string_view indexMarker = "<|>";
-  std::string_view rangeStartMarker = "<|";
-  std::string_view rangeEndMarker = "|>";
-  // Whether the document is dropped as soon as the check has run.
-  bool disposeAfterCheck = false;
+  MarkerSyntax markers{};
 };
 
 namespace detail {
@@ -27,9 +23,7 @@ namespace detail {
 // of input structs holds.
 template <class Input>
 [[nodiscard]] ExpectedBase baseOf(const Input& input) {
-  return ExpectedBase{input.text,           input.parseOptions,
-                      input.indexMarker,    input.rangeStartMarker,
-                      input.rangeEndMarker, input.disposeAfterCheck};
+  return ExpectedBase{input.text, input.parseOptions, input.markers};
 }
 template <class... Inputs>
 [[nodiscard]] ExpectedBase baseOf(const std::variant<Inputs...>& input) {

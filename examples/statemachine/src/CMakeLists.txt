@@ -4,7 +4,6 @@ cursiv_generate_language(ID         statemachine
     GRAMMAR    statemachine/StateMachineGrammar.hpp
     NAMESPACE  sm::SM
     EXTENSIONS .statemachine
-    OUT        statemachine/generated
     TEXTMATE   ../vscode/syntaxes/statemachine.tmLanguage.json)
 
 file(GLOB_RECURSE _core CONFIGURE_DEPENDS

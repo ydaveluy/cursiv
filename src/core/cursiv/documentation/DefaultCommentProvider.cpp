@@ -68,8 +68,8 @@ DocComment parseDocComment(const Document& document, NodeId comment,
   // The text document gives the line, but its columns count code units and a
   // comment's count bytes: measure the column from the line start.
   const TextDocument& text = document.textDocument();
-  const std::uint32_t line = text.positionAt(begin).line;
-  const TextOffset lineStart = text.offsetAt(Position{line, 0});
+  const std::uint32_t line = text.positionAt(begin, kNoCancel).line;
+  const TextOffset lineStart = text.offsetAt(Position{line, 0}, kNoCancel);
   const DocCommentPosition start{
       line, static_cast<std::uint32_t>(begin - lineStart), begin};
   return parseDocComment(cst.text(comment), start, options);

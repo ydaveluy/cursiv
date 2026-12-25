@@ -5,67 +5,63 @@
 #include <cstddef>
 #include <exception>
 #include <functional>
-#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 
+#include "cursiv/references/NameProvider.hpp"
+#include "cursiv/services/CoreServices.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/syntax-tree/CstNodeView.hpp"
 #include "cursiv/syntax-tree/CstUtils.hpp"
 #include "cursiv/syntax-tree/OwnedNodes.hpp"
 #include "cursiv/syntax-tree/SourceTranslation.hpp"
-#include "cursiv/utils/macros.hpp"
+#include "cursiv/text/TextRange.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
 #include "cursiv/workspace/Document.hpp"
 
 namespace cursiv {
 
 ValidationAcceptor::ValidationAcceptor(Sink sink, const Document& document,
-                                       std::string_view source,
-                                       Batches* batches) noexcept
-    : _sink(sink),
-      _document(&document),
-      _cst((document.parseResult.value != nullptr) ? &document.parseResult.cst()
-                                                   : nullptr),
-      _text(document.textDocument().getText()),
-      _source(source),
-      _runs(batches) {}
+                                       std::string_view source) noexcept
+    : _sink(sink), _document(&document), _source(source) {}
 
 namespace {
-
-// How far a diagnostic walks up to its node's root before it looks the node up
-// among the validated document's nodes instead.
+// How far up a node's root is looked for. Past that, the node is searched among
+// the validated document's nodes.
 constexpr int kShortWalk = 16;
-
-// A deep node: one of `validated`'s is found among its nodes by id, with no
-// walk up to the root; any other by its root, or is `validated`'s.
-CURSIV_COLD CURSIV_NOINLINE const Document* deep_document_of(
-    const AstNode& node, const Document* validated) noexcept {
-  if (validated != nullptr) {
-    const OwnedNodes nodes = validated->parseResult.nodes();
-    const auto twins = std::ranges::equal_range(nodes, node.cstNodeId, {},
-                                                &AstNode::cstNodeId);
-    if (std::ranges::find(twins, &node) != twins.end()) return validated;
-  }
-  const Document* const root = node.getDocument();
-  return root != nullptr ? root : validated;
-}
-
 }  // namespace
 
 // A node no document holds is the validated document's, when that one has a
-// tree. A diagnostic never walks a deep chain up to the root.
+// tree.
 const Document* ValidationAcceptor::documentOf(
     const AstNode& node) const noexcept {
   if (node.cstNodeId == kNoNode) return nullptr;
   const AstNode* top = &node;
-  for (int step = 1; top->parent != nullptr; top = top->parent, ++step)
-    if (step == kShortWalk)
-      return deep_document_of(node, _cst != nullptr ? _document : nullptr);
-  if (const Document* const root = ast_cast<Document>(top)) return root;
-  return _cst != nullptr ? _document : nullptr;
+  for (int step = 0; step != kShortWalk && top->parent != nullptr; ++step)
+    top = top->parent;
+  if (top == _document) return _document;
+  if (_document->hasAst()) {
+    const auto twins =
+        std::ranges::equal_range(_document->parseResult.nodes(), node.cstNodeId,
+                                 {}, &AstNode::cstNodeId);
+    if (std::ranges::find(twins, &node) != twins.end()) return _document;
+  }
+  const Document* const root = node.getDocument();
+  return root != nullptr || !_document->hasAst() ? root : _document;
+}
+
+DiagnosticRelatedInformation ValidationAcceptor::relatedInformation(
+    const AstNode& node, std::string_view message) const {
+  const Document* const home = documentOf(node);
+  const bool foreign = home != nullptr && home != _document;
+  TextRange span = spanOf(node);
+  if (home != nullptr && home->language != nullptr)
+    if (const auto name = home->language->nameProvider->getNameNode(node, home);
+        name && name.begin() != name.end())
+      span = {name.begin(), name.end()};
+  return {foreign ? home->uri : std::string(), std::string(message), span};
 }
 
 TextRange ValidationAcceptor::spanOf(const AstNode& node) const noexcept {
@@ -83,9 +79,11 @@ TextRange ValidationAcceptor::spanOf(const AstNode& node) const noexcept {
 TextRange ValidationAcceptor::spanOfName(std::string_view borrowed,
                                          const AstNode& node) const noexcept {
   const SourceTranslation* const translation =
-      _cst != nullptr ? _cst->translation() : nullptr;
-  const std::string_view text =
-      translation != nullptr ? translation->text() : _text;
+      _document->hasAst() ? _document->parseResult.cst().translation()
+                          : nullptr;
+  const std::string_view text = translation != nullptr
+                                    ? translation->text()
+                                    : _document->textDocument().getText();
   const char* const begin = text.data();
   if (const char* const end = begin + text.size();
       borrowed.data() == nullptr || text.data() == nullptr ||
@@ -162,25 +160,6 @@ void ValidationAcceptor::accept(Diagnostic&& diagnostic) const {
 
 void ValidationAcceptor::throwIfDiagnosticLost() const {
   if (_lost != nullptr) std::rethrow_exception(_lost);
-}
-
-void ValidationAcceptor::acceptBatches(Batches batches) const {
-  try {
-    if (_runs != nullptr) {
-      std::erase_if(batches, [](const auto& batch) { return batch.empty(); });
-      if (_runs->empty())
-        _runs->swap(batches);
-      else
-        _runs->insert(_runs->end(), std::make_move_iterator(batches.begin()),
-                      std::make_move_iterator(batches.end()));
-    } else {
-      for (auto& batch : batches)
-        for (auto& diagnostic : batch) _sink(std::move(diagnostic));
-    }
-  } catch (...) {
-    if (_lost == nullptr) _lost = std::current_exception();
-    throw;
-  }
 }
 
 }  // namespace cursiv

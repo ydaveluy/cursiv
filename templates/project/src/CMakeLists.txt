@@ -5,7 +5,6 @@ cursiv_generate_language(ID @CURSIV_NEW_ID@
     GRAMMAR    @CURSIV_NEW_ID@/@CURSIV_NEW_CLASS@Grammar.hpp
     NAMESPACE  @CURSIV_NEW_ID@::@CURSIV_NEW_CLASS@
     EXTENSIONS @CURSIV_NEW_EXT@
-    OUT        @CURSIV_NEW_ID@/generated
     TEXTMATE   ../vscode/syntaxes/@CURSIV_NEW_ID@.tmLanguage.json)
 
 file(GLOB_RECURSE _core CONFIGURE_DEPENDS

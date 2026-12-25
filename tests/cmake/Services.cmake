@@ -5,18 +5,17 @@ cursiv_grammar(caret lsp/completion/CaretGrammar.hpp tcaret::Caret EXTENSIONS .c
 cursiv_grammar(block lsp/completion/BlockGrammar.hpp tblock::Block EXTENSIONS .block)
 # Terminals of words beside the data rule reading the same words.
 cursiv_grammar(wordslr lsp/completion/WordsGrammar.hpp twords::Suite)
-cursiv_grammar(wordscycle lsp/completion/WordsGrammar.hpp twords::Cyclic)
 
 cursiv_grammar(repairmsg core/validation/RepairMessageGrammar.hpp tmsg::MessageG)
-cursiv_test(validation_test core/validation/validation_test.cpp cursiv::lsp wsCore repairmsgGenerated)
+cursiv_test(DefaultParserErrorMessageProvider_test core/parser/DefaultParserErrorMessageProvider_test.cpp
+    repairmsgGenerated)
 
-cursiv_test(mcp_test mcp/mcp_test.cpp cursiv::lsp cursiv::mcp wsLsp
-    wordslrGenerated caretGenerated docgGenerated multirefGenerated)
-get_target_property(_wsGenDir wsGenerated CURSIV_GENERATED_DIR)
-target_compile_definitions(mcp_test PRIVATE
-    CURSIV_WORKSPACE_LANG="${CMAKE_CURRENT_SOURCE_DIR}/languages/workspace"
-    CURSIV_WORKSPACE_GENERATED="${_wsGenDir}"
-    CURSIV_TEST_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+cursiv_test(McpServer_test mcp/McpServer_test.cpp cursiv::mcp)
+cursiv_test(DefaultMcpService_test mcp/DefaultMcpService_test.cpp cursiv::lsp cursiv::mcp wsLsp
+    wordslrGenerated caretGenerated)
+target_compile_definitions(DefaultMcpService_test PRIVATE
+    CURSIV_WORKSPACE_GENERATED="${CMAKE_CURRENT_BINARY_DIR}/generated-src/ws/generated/Workspace")
+cursiv_test(LspMcpService_test lsp/mcp/LspMcpService_test.cpp cursiv::lsp cursiv::mcp wsLsp docgGenerated)
 
 find_program(CURSIV_NODE node)
 if(CURSIV_NODE AND NOT CMAKE_CROSSCOMPILING)
@@ -76,28 +75,91 @@ if(TARGET domainmodel_lsp AND NOT CMAKE_CROSSCOMPILING AND EXISTS /dev/full)
   set_tests_properties(mcp_session_stream_failures PROPERTIES TIMEOUT 60)
 endif()
 
-cursiv_test(navigation_test lsp/navigation_test.cpp cursiv::lsp wsLsp multirefGenerated
-    duallrGenerated)
+# The editor services on the workspace language.
+foreach(_test
+    actions/DefaultCodeActionProvider
+    completion/DefaultFuzzyMatcher
+    content/DefaultTextDocumentContentProvider
+    formatting/AbstractFormatter
+    navigation/DefaultDocumentHighlightProvider
+    navigation/DefaultReferencesProvider
+    navigation/DefaultRenameProvider
+    ranges/DefaultFoldingRangeProvider
+    ranges/DefaultSelectionRangeProvider
+    semantic/SignatureHelpProvider
+    services/AbstractExecuteCommandHandler
+    symbols/DefaultWorkspaceSymbolProvider
+    workspace/DefaultConfigurationProvider
+    workspace/DefaultNotebookDocuments
+    workspace/LspDocumentBuilder)
+  get_filename_component(_name ${_test} NAME)
+  cursiv_test(${_name}_test lsp/${_test}_test.cpp cursiv::lsp wsLsp)
+endforeach()
 
-cursiv_test(presentation_test lsp/presentation_test.cpp cursiv::lsp wsCore
-    duallrGenerated)
+cursiv_test(DefaultDefinitionProvider_test lsp/navigation/DefaultDefinitionProvider_test.cpp
+    cursiv::lsp wsLsp multirefGenerated)
+cursiv_test(DefaultDocumentSymbolProvider_test lsp/symbols/DefaultDocumentSymbolProvider_test.cpp
+    cursiv::lsp wsLsp convGenerated)
+cursiv_test(DefaultHoverProvider_test lsp/hover/DefaultHoverProvider_test.cpp
+    cursiv::lsp wsLsp duallrGenerated)
+cursiv_test(GrammarSemanticTokenProvider_test lsp/semantic/GrammarSemanticTokenProvider_test.cpp
+    cursiv::lsp wsLsp duallrGenerated)
+cursiv_test(LspServices_test lsp/services/LspServices_test.cpp cursiv::lsp docgGenerated)
 
-cursiv_test(server_test lsp/server_test.cpp cursiv::lsp wsCore docgGenerated)
-target_compile_definitions(server_test PRIVATE
-    CURSIV_TEST_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}")
-cursiv_timeout(server_test 30)
-# Refuses one allocation by replacing the global allocator, which the thread
-# sanitizer's runtime also defines: there, nothing is refused.
-if(NOT CMAKE_CXX_FLAGS MATCHES "sanitize=thread")
-  cursiv_own_allocator(server_test)
-  target_compile_definitions(server_test PRIVATE CURSIV_TEST_REFUSES_ALLOCATIONS)
+cursiv_test(Serialization_test lsp/protocol/Serialization_test.cpp cursiv::lsp)
+cursiv_test(Connection_test lsp/runtime/Connection_test.cpp cursiv::lsp)
+cursiv_test(LanguageServerRuntime_test lsp/runtime/LanguageServerRuntime_test.cpp cursiv::lsp wsLsp)
+cursiv_timeout(LanguageServerRuntime_test 30)
+# Redirects the process's own input and output, which WASI cannot.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "WASI")
+  cursiv_test(LanguageServerMain_test lsp/runtime/LanguageServerMain_test.cpp cursiv::lsp wsLsp)
+  target_compile_definitions(LanguageServerMain_test PRIVATE
+      CURSIV_TEST_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 
-cursiv_test(completion_test "lsp/completion/completion_test.cpp;lsp/completion/CaretLane.cpp" cursiv::lsp wsCore
-    caretGenerated blockGenerated wordslrGenerated wordscycleGenerated)
-set_target_properties(completion_test PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 0)
+# Refuses one allocation by replacing the global allocator, which the thread
+# sanitizer's runtime also defines: there, nothing is refused.
+cursiv_test(DefaultLanguageServer_test
+    "lsp/runtime/DefaultLanguageServer_test.cpp;support/RefusedAllocation.cpp" cursiv::lsp wsLsp)
+if(NOT CMAKE_CXX_FLAGS MATCHES "sanitize=thread")
+  cursiv_own_allocator(DefaultLanguageServer_test)
+  target_compile_definitions(DefaultLanguageServer_test PRIVATE CURSIV_TEST_REFUSES_ALLOCATIONS)
+endif()
+cursiv_timeout(DefaultLanguageServer_test 30)
 
-cursiv_test(edits_test $<TARGET_OBJECTS:editsObjects> cursiv::lsp wsLsp)
+cursiv_test(DefaultCompletionProvider_test
+    "lsp/completion/DefaultCompletionProvider_test.cpp;lsp/completion/CaretLane.cpp" cursiv::lsp wsLsp
+    caretGenerated blockGenerated wordslrGenerated)
+set_target_properties(DefaultCompletionProvider_test PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 0)
 
 # The public test helpers, exercised on the workspace fixture language.
-cursiv_test(ValidationHelper_test support/ValidationHelper_test.cpp wsLsp)
+foreach(_test
+    AstAssertions
+    Check
+    CodeActionResult
+    DecodedSemanticTokens
+    Disposable
+    ExpectDiagnosticOptions
+    ExpectedCompletion
+    ExpectedFindReferences
+    ExpectedFoldings
+    ExpectedGoToDefinition
+    ExpectedHighlight
+    ExpectedHover
+    ExpectedRename
+    ExpectedSelectionRanges
+    ExpectedSymbols
+    ExpectedWorkspaceSymbols
+    ExpectFormatting
+    ExpectFunction
+    ParseHelper
+    RangeUtils
+    RecoveryLane
+    ReplacedIndices
+    TestHelpers_integration
+    TestWorkspace
+    ValidationHelper)
+  cursiv_test(${_test}_test test/${_test}_test.cpp wsLsp)
+endforeach()
+target_compile_definitions(RecoveryLane_test PRIVATE
+    CURSIV_TEST_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}")

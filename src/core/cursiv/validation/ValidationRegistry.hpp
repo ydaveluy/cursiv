@@ -125,8 +125,8 @@ class ValidationRegistry {
   virtual void registerCheck(ValidationCheckRegistration,
                              const ValidationCategory* category = &kFast) = 0;
 
-  // The validator must outlive the registry. Methods run in registration
-  // order on their declared node type and its subtypes.
+  // The validator must outlive the registry. Each typed method also
+  // applies to subtypes of its declared node type.
   template <auto... Methods, class V>
     requires(sizeof...(Methods) > 0)
   void registerChecks(V& validator,
@@ -136,7 +136,8 @@ class ValidationRegistry {
      ...);
   }
 
-  // Restrict each method to its declared type.
+  // Restrict each method to its declared type. The universal AstNode target
+  // has no exact type in the grammar and is refused.
   template <auto... Methods, class V>
     requires(sizeof...(Methods) > 0)
   void registerExactChecks(V& validator,
@@ -159,8 +160,8 @@ class ValidationRegistry {
   [[nodiscard]] virtual std::span<const DocumentCheckEntry> checksAfter()
       const noexcept = 0;
 
-  // Run the selected checks in node order. The scheduler may dispatch several
-  // runs concurrently, each with its own acceptor.
+  // For each node run typed checks first, then AstNode checks, each in
+  // registration order. Concurrent runs have separate acceptors.
   virtual void runChecks(OwnedNodes nodes, ValidationAcceptor&,
                          ValidationCategories,
                          const CancellationToken&) const = 0;

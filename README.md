@@ -49,24 +49,25 @@ editor extension.
 
 ## Get started
 
-You need CMake 3.30 or later, Git, and a C++20 compiler with `std::format`
-and `musttail` support. CI uses GCC 16 and Clang 22 on Linux, Clang from
-MSYS2 CLANG64 on Windows, and Apple Clang from Xcode 26.4 or later on macOS.
+You need Git, Ninja, CMake 3.30 or later, and a C++20 compiler with
+`std::format` and `musttail` support. CI uses GCC 16 and Clang 22 on Linux,
+Clang from MSYS2 CLANG64 on Windows, and Apple Clang from Xcode 26.4 or later
+on macOS.
 
 Create a language project, build it and parse its sample document:
 
 ```sh
 curl -fsSLO https://ydaveluy.github.io/cursiv/cursiv-new.cmake
-cmake -DNAME=MyLang -P cursiv-new.cmake
-cd mylang
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-./build/src/mylang_cli example/hello.mylang
+cmake -DNAME=Recipe -P cursiv-new.cmake
+cd recipe
+cmake --preset gcc-release
+cmake --build build
+./build/src/recipe_cli example/hello.recipe
 ```
 
 The project includes a working grammar, AST, validation, CLI, language
 server, tests, benchmark and VS Code extension. The
-[language tutorial](docs/learn/walkthrough.md) turns it into your own
+[language tutorial](docs/learn/walkthrough.md) turns it into a recipe
 language. To add Cursiv to an existing project, see the
 [CMake integration guide](docs/reference/cmake.md#add-cursiv-to-a-project).
 
@@ -80,7 +81,8 @@ language. To add Cursiv to an existing project, see the
 
 ## Examples
 
-Each example includes a grammar, AST, services, tests, a CLI and an editor client:
+Each example includes a grammar, AST, services, tests, a CLI and a VS Code
+extension:
 
 - [Arithmetics](examples/arithmetics): expressions, operator precedence and evaluation.
 - [Statemachine](examples/statemachine): named declarations and cross references.

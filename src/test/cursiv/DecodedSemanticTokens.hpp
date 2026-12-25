@@ -6,18 +6,17 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-#include "cursiv/ParseHelperOptions.hpp"
+#include "cursiv/ExpectedBase.hpp"
 #include "cursiv/text/TextOffset.hpp"
-#include "cursiv/utils/Cancellation.hpp"
 
 namespace cursiv {
 struct LspServices;
-struct Document;
 }  // namespace cursiv
 
 namespace cursiv::test {
@@ -35,9 +34,6 @@ struct DecodedSemanticTokensWithRanges {
   std::vector<DecodedSemanticToken> tokens{};
   std::vector<std::pair<TextOffset, TextOffset>> ranges{};
   std::shared_ptr<const std::string> source{};
-
-  void expectAll(std::string_view tokenType,
-                 std::optional<std::uint32_t> modifiers = {}) const;
 };
 
 struct DecodedTokenOptions {
@@ -46,19 +42,15 @@ struct DecodedTokenOptions {
   std::optional<std::uint32_t> tokenModifiers{};
 };
 
-// `text` carries the markers; what is parsed is the text without them.
+// The tokens of the text without its markers, with the ranges they marked.
 [[nodiscard]] DecodedSemanticTokensWithRanges highlightHelper(
-    const LspServices& services, std::string text,
-    const ParseHelperOptions& options = {});
-
-[[nodiscard]] DecodedSemanticTokensWithRanges decodeTokens(
-    const LspServices& services, const Document& document,
-    std::vector<std::pair<TextOffset, TextOffset>> ranges,
-    const CancellationToken& cancel);
+    const LspServices& services, const ExpectedBase& input,
+    const std::source_location& at = std::source_location::current());
 
 // Exactly one token of that type covering the marked range.
 void expectSemanticToken(
     const DecodedSemanticTokensWithRanges& tokensWithRanges,
-    const DecodedTokenOptions& options);
+    const DecodedTokenOptions& options,
+    const std::source_location& at = std::source_location::current());
 
 }  // namespace cursiv::test

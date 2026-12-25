@@ -25,16 +25,9 @@ class DefaultMcpService : public McpService {
   virtual void registerValidateTool(McpServer& server) const;
   virtual void registerDocumentsTool(McpServer& server) const;
   virtual void registerTextDocumentContentTool(McpServer& server) const;
-  virtual void registerDocumentSymbolsTool(McpServer& server) const;
   virtual void registerSymbolsTool(McpServer& server) const;
-  virtual void registerReferencesTool(McpServer& server) const;
-  virtual void registerHoverTool(McpServer& server) const;
-  virtual void registerRenameTool(McpServer& server) const;
   virtual void registerExpectedAtTool(McpServer& server) const;
-  virtual void registerScopeCandidatesTool(McpServer& server) const;
   virtual void registerLanguagesTool(McpServer& server) const;
-  // One resource per language whose module serves a `GrammarSource`.
-  virtual void registerGrammarResources(McpServer& server) const;
   virtual void registerGrammarTool(McpServer& server) const;
   virtual void registerRuleTool(McpServer& server) const;
 

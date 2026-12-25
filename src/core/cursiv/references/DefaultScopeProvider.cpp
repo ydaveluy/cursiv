@@ -18,7 +18,8 @@ bool DefaultScopeProvider::visitGlobalScope(
     return shared.indexManager->visitElements(nullptr, {}, visitor);
   if (const auto* document = context.getDocument())
     if (auto* references = document->parseResult.references.get())
-      references->importedNames.record(query.hash);
+      references->importedNames.record(query.hash, context.rank,
+                                       references->handles.size());
   return shared.indexManager->visitByName(query, visitor);
 }
 

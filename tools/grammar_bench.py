@@ -5,7 +5,7 @@
     tools/grammar_bench.py run OUT.json --grammars BUILD [--cursiv BUILD] [--base SNAPSHOT]
     tools/grammar_bench.py show OUT.json
 
-`run` measures the `parse+index` stage of each language of a cursiv-grammar
+`run` measures the `parse` stage of each language of a cursiv-grammar
 build, on the inputs its CLI test registers, and of the example languages of a
 Cursiv build, on a generated corpus. The corpus rate divides total cycles by
 total bytes. The paired geometric mean gives each shared grammar equal weight.
@@ -30,7 +30,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-STAGE = "parse+index"
+STAGE = "parse"
 SIDES = ("base", "head")
 
 

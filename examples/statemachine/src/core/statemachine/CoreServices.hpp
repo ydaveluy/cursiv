@@ -18,12 +18,6 @@ struct StateMachineCoreServices
   std::unique_ptr<const StateMachineValidator> validator;
 
   using CoreServicesFor::CoreServicesFor;
-
-  void visitServices(cursiv::FunctionRef<void(const cursiv::ServiceSlot&)>
-                         yield) const override {
-    cursiv::CoreServices::visitServices(yield);
-    yield({"validator", true, validator != nullptr});
-  }
 };
 
 void install_core_module(StateMachineCoreServices& services);

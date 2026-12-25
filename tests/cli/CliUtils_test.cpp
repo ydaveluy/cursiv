@@ -1,4 +1,5 @@
 #include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -7,26 +8,41 @@
 #include <iostream>
 #include <locale>
 #include <memory>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 #include "cursiv/Check.hpp"
 #include "cursiv/cli.hpp"
+#include "cursiv/observability/ObservabilitySink.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/services/CoreServices.hpp"
+#include "cursiv/syntax-tree/Cst.hpp"
+#include "cursiv/syntax-tree/ParseResult.hpp"
+#include "cursiv/text/TextOffset.hpp"
+#include "cursiv/utils/UriUtils.hpp"
+#include "cursiv/validation/Diagnostic.hpp"
 #include "cursiv/workspace/DefaultDocumentFactory.hpp"
+#include "cursiv/workspace/DefaultWorkspaceManager.hpp"
 #include "cursiv/workspace/DocumentFactory.hpp"
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/EmptyFileSystemProvider.hpp"
+#include "cursiv/workspace/FileSystemProvider.hpp"
 #include "cursiv/workspace/LocalFileSystemProvider.hpp"
+#include "cursiv/workspace/MemoryFileSystemProvider.hpp"
 #include "support/World.hpp"
-#include "workspace/generated/Workspace/Module.hpp"
+#include "ws/generated/Workspace/Module.hpp"
 
 namespace {
+
+// What a parse leaves: only the tree when the AST construction fails, nothing
+// when the entry rule does not complete.
+enum class Kept { All, Tree, Nothing };
 
 struct CountingParser final : cursiv::Parser {
   std::unique_ptr<cursiv::Parser> parser =
@@ -34,9 +50,7 @@ struct CountingParser final : cursiv::Parser {
   // Counted on the workspace's worker threads as well.
   mutable std::atomic<int> calls = 0;
   mutable std::atomic<int> grammarQueries = 0;
-  // Off, a parse keeps its tree and drops its AST, as a failed AST
-  // construction does.
-  bool keepsAst = true;
+  Kept kept = Kept::All;
   const cursiv::Grammar& getGrammar() const noexcept override {
     ++grammarQueries;
     return parser->getGrammar();
@@ -45,8 +59,9 @@ struct CountingParser final : cursiv::Parser {
       std::string_view text,
       const cursiv::CancellationToken& token) const override {
     ++calls;
+    if (kept == Kept::Nothing) return cursiv::ParseResult(cursiv::Cst(text));
     cursiv::ParseResult result = parser->parse(text, token);
-    if (!keepsAst) result.value = nullptr;
+    if (kept == Kept::Tree) result.value = nullptr;
     return result;
   }
 };
@@ -113,13 +128,13 @@ struct Run {
 };
 
 Run run_on(cursiv::SharedCoreServices& shared, Arguments& args,
-           bool keepsAst = true) {
+           Kept kept = Kept::All) {
   Capture capture;
   const int status = cursiv::runCommand([&] {
     return cursiv::detail::run_cli_on(
         args.argc(), args.argv.data(),
-        [keepsAst](auto& world) {
-          register_workspace(world).keepsAst = keepsAst;
+        [kept](auto& world) {
+          register_workspace(world).kept = kept;
           return true;
         },
         shared);
@@ -127,9 +142,9 @@ Run run_on(cursiv::SharedCoreServices& shared, Arguments& args,
   return {status, capture.out.str(), capture.err.str()};
 }
 
-Run run(Arguments&& args, bool keepsAst = true) {
+Run run(Arguments&& args, Kept kept = Kept::All) {
   cursiv::SharedCoreServices shared;
-  return run_on(shared, args, keepsAst);
+  return run_on(shared, args, kept);
 }
 
 void help_wins_even_over_invalid_arguments() {
@@ -182,16 +197,56 @@ void diagnostics_use_byte_columns_and_all_line_terminators() {
   CHECK(document.diagnostics.front().message == "third");
 }
 
+void diagnostics_print_their_severity_source_and_code() {
+  using enum cursiv::DiagnosticSeverity;
+  using Code = cursiv::DiagnosticCode;
+  cursiv::Document document(
+      cursiv::TextDocument::create("file:///a.ws", "workspace", 0, "abcd"));
+  document.diagnostics = {
+      {.range = {0, 1},
+       .severity = Error,
+       .message = "first",
+       .source = "ws",
+       .code = Code("unused")},
+      {.range = {1, 2},
+       .severity = Warning,
+       .message = "second",
+       .source = "ws",
+       .code = Code(std::int64_t{42})},
+      {.range = {2, 3},
+       .severity = Information,
+       .message = "third",
+       .source = {},
+       .code = Code(std::int64_t{7})},
+      {.range = {3, 4}, .severity = Hint, .message = "fourth", .source = "ws"}};
+  std::ostringstream out;
+  cursiv::printDiagnostics(document, "a.ws", out);
+  CHECK(out.str() ==
+        "a.ws:1:1: error: first [ws:unused]\n"
+        "a.ws:1:2: warning: second [ws:42]\n"
+        "a.ws:1:3: note: third [7]\n"
+        "a.ws:1:4: hint: fourth [ws]\n");
+}
+
 // A failed AST construction still leaves the parser's tree for inspection.
 void json_keeps_a_cst_without_an_ast() {
   const Scratch files;
   const std::string path = files.file("datatype String");
   const Run expected = run({"cli", "--json", path});
-  const Run json = run({"cli", "--json", path}, false);
-  const Run text = run({"cli", "--dump", path}, false);
-  CHECK(json.out.starts_with("{\"element\":"));
+  const Run json = run({"cli", "--json", path}, Kept::Tree);
+  const Run text = run({"cli", "--dump", path}, Kept::Tree);
   CHECK(json.out == expected.out);
   CHECK(text.out.find("datatype") != std::string::npos);
+}
+
+void a_document_without_a_tree_says_so() {
+  const Scratch files;
+  const std::string path = files.file("datatype String");
+  const Run text = run({"cli", "--dump", path}, Kept::Nothing);
+  const Run json = run({"cli", "--json", path}, Kept::Nothing);
+  CHECK(text.status == cursiv::kDiagnostics);
+  CHECK(text.out == "(no tree: the entry rule did not complete)\n");
+  CHECK(json.out == "null\n");
 }
 
 struct GroupedNumbers final : std::numpunct<char> {
@@ -220,15 +275,47 @@ void json_ignores_stream_number_formatting() {
 // record of a rule that builds a node. Where a node spans its whole parent,
 // the two share a record, and the parent's class is shown.
 void the_dump_names_the_ast_classes() {
+  struct Case {
+    std::string_view source, dump, json;
+  };
   const Scratch files;
-  for (const auto& [source, expected] :
-       {std::pair{"datatype A datatype B",
-                  "Workspace [0..21)\n  DataType [0..10)\n"},
-        std::pair{"datatype A", "Workspace [0..10)\n   [0..8)"}}) {
-    const std::string path = files.file(source);
-    CHECK(run({"cli", "--dump", path}).out.starts_with(expected));
-    CHECK(run({"cli", "--json", path})
-              .out.starts_with("{\"element\":\"\",\"type\":\"Workspace\","));
+  for (
+      const Case& c :
+      {Case{
+           "datatype A datatype B",
+           "Workspace [0..21)\n"
+           "  DataType [0..10)\n"
+           "     [0..8) 'datatype'\n"
+           "    ID [9..10) 'A'\n"
+           "  DataType [11..21)\n"
+           "     [11..19) 'datatype'\n"
+           "    ID [20..21) 'B'\n",
+           R"({"element":"","type":"Workspace","begin":0,"end":21,"children":[)"
+           R"({"element":"","type":"DataType","begin":0,"end":10,"children":[)"
+           R"({"element":"","begin":0,"end":8,"text":"datatype"},)"
+           R"({"element":"ID","begin":9,"end":10,"text":"A"}]},)"
+           R"({"element":"","type":"DataType","begin":11,"end":21,"children":[)"
+           R"({"element":"","begin":11,"end":19,"text":"datatype"},)"
+           R"({"element":"ID","begin":20,"end":21,"text":"B"}]}]})"
+           "\n"},
+       // A hidden comment, and a brace a repair skips.
+       Case{
+           "datatype /* n */ A }",
+           "Workspace [0..20)\n"
+           "   [0..8) 'datatype'\n"
+           "  ML_COMMENT [9..16) hidden '/* n */'\n"
+           "  ID [17..18) 'A'\n"
+           "   [19..20) recovered '}'\n",
+           R"({"element":"","type":"Workspace","begin":0,"end":20,"children":[)"
+           R"({"element":"","begin":0,"end":8,"text":"datatype"},)"
+           R"({"element":"ML_COMMENT","begin":9,"end":16,"hidden":true,)"
+           R"("text":"/* n */"},)"
+           R"({"element":"ID","begin":17,"end":18,"text":"A"},)"
+           R"({"element":"","begin":19,"end":20,"recovered":true,"text":"}"}]})"
+           "\n"}}) {
+    const std::string path = files.file(c.source);
+    CHECK(run({"cli", "--dump", path}).out == c.dump);
+    CHECK(run({"cli", "--json", path}).out == c.json);
   }
 }
 
@@ -257,13 +344,13 @@ void json_replaces_invalid_utf8_without_changing_the_document() {
   const Scratch files;
   const std::pair<std::string, std::string> cases[] = {
       {"é€😀", "é€😀"},
-      {std::string("\xff"), "\\ufffd"},
-      {std::string("\xc0\xaf"), "\\ufffd\\ufffd"},
-      {std::string("\xed\xa0\x80"), "\\ufffd\\ufffd\\ufffd"},
-      {std::string("\xf4\x90\x80\x80"), "\\ufffd\\ufffd\\ufffd\\ufffd"},
-      {std::string("\xe1\x80") + "x", "\\ufffdx"},
-      {std::string("\xf0\x9f\x98"), "\\ufffd"},
-      {std::string("\x80\xe0\x9f\x80"), "\\ufffd\\ufffd\\ufffd\\ufffd"}};
+      {std::string("\xff"), "�"},
+      {std::string("\xc0\xaf"), "��"},
+      {std::string("\xed\xa0\x80"), "���"},
+      {std::string("\xf4\x90\x80\x80"), "����"},
+      {std::string("\xe1\x80") + "x", "�x"},
+      {std::string("\xf0\x9f\x98"), "�"},
+      {std::string("\x80\xe0\x9f\x80"), "����"}};
   for (const auto& [bytes, escaped] : cases) {
     const std::string source = "datatype /*" + bytes + "*/ String";
     cursiv::SharedCoreServices shared;
@@ -319,6 +406,26 @@ void a_file_under_a_name_past_ascii_builds() {
   CHECK(document.diagnostics.empty());
 }
 
+void a_built_in_library_needs_no_folder() {
+  struct LibraryManager final : cursiv::DefaultWorkspaceManager {
+    using DefaultWorkspaceManager::DefaultWorkspaceManager;
+
+   protected:
+    void loadAdditionalDocuments(
+        std::span<const cursiv::WorkspaceFolder>,
+        cursiv::FunctionRef<void(std::string_view, std::string)> add) override {
+      add("builtin:/library.ws", "datatype Text\n");
+    }
+  };
+  const Scratch files;
+  cursiv::SharedCoreServices shared;
+  shared.workspaceManager = std::make_unique<LibraryManager>(shared);
+  Arguments args{"cli", files.file("entity A { x : Text }\n")};
+  const Run answer = run_on(shared, args);
+  CHECK(answer.status == cursiv::kClean);
+  CHECK(shared.documents->all().size() == 2);
+}
+
 void read_failures_are_usage_errors() {
   Scratch files;
   cursiv::SharedCoreServices shared;
@@ -333,16 +440,73 @@ void read_failures_are_usage_errors() {
   CHECK(!answer.err.empty());
 }
 
-void an_unreadable_neighbour_prevents_a_partial_workspace() {
+void an_unusable_path_is_a_usage_error_that_names_it() {
+  const auto refuses = [](Arguments&& args, std::string_view message) {
+    const Run answer = run(std::move(args));
+    CHECK(answer.status == cursiv::kUsage && answer.out.empty());
+    CHECK(answer.err.find(message) != std::string::npos);
+  };
   const Scratch files;
-  cursiv::SharedCoreServices shared;
-  shared.fileSystemProvider =
-      std::make_unique<cursiv::LocalFileSystemProvider>(20);
-  Arguments args{"cli", "--root", files.root.string(),
-                 (files.root / "types.ws").string()};
-  const Run answer = run_on(shared, args);
-  CHECK(answer.status == cursiv::kUsage);
-  CHECK(answer.out.empty() && answer.err.find("main.ws") != std::string::npos);
+  const std::string types = (files.root / "types.ws").string();
+  refuses({"cli", "--root", types, types}, "types.ws is not a directory");
+  const std::filesystem::path notes = files.root / "notes.txt";
+  std::ofstream(notes) << "datatype String\n";
+  refuses({"cli", notes.string()}, "notes.txt: no language claims this file");
+  // Only the length is set, where the file system can: no byte is written.
+  const std::string large = files.file("");
+  std::error_code unsupported;
+  std::filesystem::resize_file(large, std::uintmax_t{cursiv::kMaxDocument} + 1,
+                               unsupported);
+  if (!unsupported) refuses({"cli", large}, "text.ws' is too large to read");
+}
+
+// An unreadable subfolder is reported and skipped. An unreadable root or source
+// file stops the command, which could otherwise write an incomplete result.
+void only_an_unreadable_subfolder_is_skipped() {
+  struct Files final : cursiv::MemoryFileSystemProvider {
+    std::string locked;
+    void check(std::string_view uri) const {
+      if (uri == locked) throw cursiv::FileSystemError("locked");
+    }
+    std::string readFile(std::string_view uri) const override {
+      check(uri);
+      return MemoryFileSystemProvider::readFile(uri);
+    }
+    std::vector<cursiv::FileSystemNode> readDirectory(
+        std::string_view uri) const override {
+      check(uri);
+      return MemoryFileSystemProvider::readDirectory(uri);
+    }
+  };
+  const Scratch scratch;
+  const std::string root = cursiv::pathToFileUri(scratch.root.string());
+  struct Library final : cursiv::DefaultWorkspaceManager {
+    using DefaultWorkspaceManager::DefaultWorkspaceManager;
+  };
+  const auto run = [&](const std::string& locked) {
+    cursiv::SharedCoreServices shared;
+    shared.workspaceManager = std::make_unique<Library>(shared);
+    auto files = std::make_unique<Files>();
+    files->addFile(root + "/types.ws", "datatype String\n");
+    files->addFile(root + "/sub/main.ws", "entity A { x : String }\n");
+    files->locked = locked;
+    shared.fileSystemProvider = std::move(files);
+    const auto& log = support::capture_observations(shared);
+    Arguments args{"cli", "--root", scratch.root.string(),
+                   (scratch.root / "types.ws").string()};
+    return std::pair{run_on(shared, args), log.seen};
+  };
+
+  const auto [clean, seen] = run(root + "/sub");
+  CHECK(clean.status == cursiv::kClean);
+  CHECK(seen.size() == 1 &&
+        seen[0].code == cursiv::ObservationCode::WorkspaceDirectoryReadFailed &&
+        seen[0].uri == root + "/sub" && seen[0].message == "locked");
+  for (const std::string& locked : {root, root + "/sub/main.ws"}) {
+    const Run stopped = run(locked).first;
+    CHECK(stopped.status == cursiv::kUsage && stopped.out.empty());
+    CHECK(stopped.err.find("locked") != std::string::npos);
+  }
 }
 
 void the_factory_selects_the_grammar_used_for_reporting() {
@@ -541,10 +705,11 @@ void a_command_answers_like_the_verdict() {
 }  // namespace
 
 int main() {
-  cursiv::test::countExpectations();
   help_wins_even_over_invalid_arguments();
   diagnostics_use_byte_columns_and_all_line_terminators();
+  diagnostics_print_their_severity_source_and_code();
   json_keeps_a_cst_without_an_ast();
+  a_document_without_a_tree_says_so();
   json_ignores_stream_number_formatting();
   the_dump_names_the_ast_classes();
   text_dump_escapes_control_bytes();
@@ -552,8 +717,10 @@ int main() {
   json_replaces_invalid_utf8_without_changing_the_document();
   root_documents_are_reused_and_references_resolve();
   a_file_under_a_name_past_ascii_builds();
+  a_built_in_library_needs_no_folder();
   read_failures_are_usage_errors();
-  an_unreadable_neighbour_prevents_a_partial_workspace();
+  an_unusable_path_is_a_usage_error_that_names_it();
+  only_an_unreadable_subfolder_is_skipped();
   the_factory_selects_the_grammar_used_for_reporting();
   file_commands_use_the_common_arguments_and_workspace();
   workspace_constructor_errors_are_fatal();

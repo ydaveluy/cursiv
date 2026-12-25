@@ -1,7 +1,5 @@
 #include "cursiv/completion/DefaultCompletionProvider.hpp"
 
-#include <lsp/types.h>
-
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +17,7 @@
 #include "cursiv/grammar/Grammar.hpp"
 #include "cursiv/grammar/NextFeature.hpp"
 #include "cursiv/parser/Parser.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/references/NameProvider.hpp"
 #include "cursiv/references/ScopeProvider.hpp"
 #include "cursiv/runtime/LanguageServer.hpp"
@@ -31,11 +30,14 @@
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/syntax-tree/CstUtils.hpp"
 #include "cursiv/syntax-tree/ReferenceInfo.hpp"
-#include "cursiv/text/LspPosition.hpp"
+#include "cursiv/text/Position.hpp"
+#include "cursiv/text/TextEdit.hpp"
 #include "cursiv/text/scalar_at.hpp"
 #include "cursiv/text/unicode/UnicodeRanges.hpp"
 #include "cursiv/text/word_scalar.hpp"
 #include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/utils/FunctionRef.hpp"
+#include "cursiv/utils/Nearest.hpp"
 #include "cursiv/workspace/AstNodeDescription.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentId.hpp"
@@ -48,33 +50,19 @@ namespace {
 // The owner of the leaf holding `offset`, else of the last one before it: null
 // where neither stands. Trivia and what a repair discarded hold nothing.
 [[nodiscard]] AstNode* node_at(const Cst& cst, TextOffset offset) {
-  if (const NodeId after = cst.leafAfter(offset); after < cst.size())
-    if (const CstLeaf at = cst.asLeaf(after);
-        at.begin <= offset && offset < at.end && !at.hidden && !at.recovered)
-      return ownerOfLeaf(cst, at.id);
+  if (const CstLeaf at = findLeafAtOffset(cst, offset);
+      at && !at.hidden && !at.recovered)
+    return ownerOfLeaf(cst, at.id);
   return ownerAt(cst, offset);
-}
-
-// A hidden leaf is a comment, a recovered one is what a repair discarded --
-// even an unclosed block comment counts, matching no terminal. The caret must
-// sit strictly inside the leaf: `begin < caret < end`.
-[[nodiscard]] bool caret_in_unread_text(const Cst& cst, TextOffset caret) {
-  // The first leaf ending past the caret is the only one that can hold it:
-  // ends never decrease, so every earlier leaf closed before it.
-  const NodeId after = cst.leafAfter(caret);
-  if (after == cst.size()) return false;
-  const CstLeaf leaf = cst.asLeaf(after);
-  return (leaf.hidden || leaf.recovered) && leaf.begin < caret &&
-         caret < leaf.end;
 }
 
 [[nodiscard]] bool is_letter(char32_t scalar) noexcept {
   return unicode::within(unicode::kL, std::size(unicode::kL), scalar);
 }
 
-// A scope stops offering names once the answer holds this many items, keywords
-// included; keywords always come. `isIncomplete` is always true, so what the
-// author types next asks again.
+// An answer is full at this many items. A reference still offers this many
+// names, the nearest to what is typed, and keywords always come. `isIncomplete`
+// is always true, so what the author types next asks again.
 constexpr std::size_t kMaxItems = 1000;
 
 // Kind, label and detail: two homonyms of different types stay apart. Read
@@ -146,30 +134,40 @@ void DefaultCompletionProvider::buildContexts(
     const Document& document, const lsp::CompletionParams& params,
     const CancellationToken& cancelToken,
     FunctionRef<bool(const CompletionContext&)> visit) const {
-  const lsp::Position position = params.position;
+  const Position position = params.position;
   const TextDocument& lines = document.textDocument();
   const std::string_view text = lines.getText();
-  const TextOffset offset = std::min(lines.offsetAt(fromLsp(position)),
+  const TextOffset offset = std::min(lines.offsetAt(position, cancelToken),
                                      static_cast<TextOffset>(text.size()));
   const Cst& cst = document.parseResult.cst();
-  // Nothing is offered inside a comment or inside text a repair discarded: the
-  // parse read neither as grammar.
-  if (caret_in_unread_text(cst, offset)) return;
-  const std::uint32_t line = lines.positionAt(offset).line;
-  const TextOffset lineStart = lines.offsetAt({line, 0});
-  const TextOffset lineEnd =
-      lines.offsetAt({line, std::numeric_limits<std::uint32_t>::max()});
+  if (detail::in_comment(cst, offset)) return;
+  const std::uint32_t line = lines.positionAt(offset, cancelToken).line;
+  const TextOffset lineStart = lines.offsetAt({line, 0}, cancelToken);
+  const TextOffset lineEnd = lines.offsetAt(
+      {line, std::numeric_limits<std::uint32_t>::max()}, cancelToken);
+  // The data rule already asked: a rule of one token is not asked again as that
+  // token.
+  std::optional<std::pair<TextOffset, TextOffset>> asked;
   // One token, `identifier` its part on the caret's line where it spans lines.
   const auto ask = [&](TextOffset begin, TextOffset end, TextOffset nodeOffset,
                        std::string_view identifier) {
+    if (asked == std::pair{begin, end}) return true;
+    // An item is asked in the place of the text it would touch, up to the next
+    // gap: a keyword glued to a word reads as another word.
+    TextOffset resume = end;
+    for (NodeId r = cst.leafAfter(end); r < cst.size(); r = cst.nextLeaf(r)) {
+      const CstLeaf leaf = cst.asLeaf(r);
+      if (leaf.hidden || leaf.begin > resume) break;
+      resume = std::max(resume, leaf.end);
+    }
     std::vector<NextFeature> features;
-    findFeaturesAt(document, begin, end, features, cancelToken);
+    findFeaturesAt(document, begin, resume, features, cancelToken);
     const TextOffset from = std::max(begin, lineStart);
     const CompletionContext context(
         document, features, begin, end, nodeOffset, offset, position,
-        identifier, toLsp(lines.rangeAt(from, offset)),
-        toLsp(lines.rangeAt(from, std::min(end, lineEnd))), params.context,
-        cancelToken);
+        identifier, lines.rangeAt(from, offset, cancelToken),
+        lines.rangeAt(from, std::min(end, lineEnd), cancelToken),
+        params.context, cancelToken);
     return visit(context);
   };
   // What is typed is matched as the parser read it.
@@ -179,10 +177,11 @@ void DefaultCompletionProvider::buildContexts(
 
   // All a data rule holds up to the caret is what is typed of it, so a comment
   // inside it matches nothing.
-  if (const auto rule = findDataTypeRuleStart(cst, offset);
-      rule.has_value() && !ask(rule->first, rule->second, rule->first,
+  const auto rule = findDataTypeRuleStart(cst, offset);
+  if (rule.has_value() && !ask(rule->first, rule->second, rule->first,
                                detail::read_text(cst, rule->first, offset)))
     return;
+  asked = rule;
 
   const CompletionBacktrackingInformation tokens =
       backtrackToAnyToken(cst, offset);
@@ -237,17 +236,8 @@ std::optional<std::pair<TextOffset, TextOffset>>
 DefaultCompletionProvider::findDataTypeRuleStart(const Cst& cst,
                                                  TextOffset offset) const {
   const Grammar& grammar = services.parser->getGrammar();
-  const std::string_view text = cst.text();
-  // The leaf at the caret, or the one behind it where no word goes on there.
-  std::size_t len = 0;
-  const bool word = offset < text.size() &&
-                    detail::word_scalar(scalarAt(text.data() + offset,
-                                                 text.size() - offset, len));
-  const TextOffset at = word || offset == 0 ? offset : offset - 1;
-  const NodeId after = cst.leafAfter(at);
-  if (after == cst.size()) return std::nullopt;
-  const CstLeaf leaf = cst.asLeaf(after);
-  if (leaf.hidden || leaf.begin > at || at >= leaf.end) return std::nullopt;
+  const CstLeaf leaf = detail::leaf_at_caret(cst, offset);
+  if (!leaf || leaf.hidden) return std::nullopt;
   // A data rule of one token has no record but its leaf.
   NodeId found = grammar.recordIsDataRule(cst[leaf.id]) ? leaf.id : kNoNode;
   NodeId from = leaf.id;
@@ -354,38 +344,53 @@ std::optional<ReferenceInfo> DefaultCompletionProvider::referenceInfoOf(
 void DefaultCompletionProvider::completionForCrossReference(
     const CompletionContext& context, const NextFeature&,
     const ReferenceInfo& reference, CompletionAcceptor accept) const {
-  const FuzzyMatcher& matcher = *services.lspShared.fuzzyMatcher;
-  // A declaration the scope gives twice, as a root export does, is offered
-  // once; two declarations of one name both reach
-  // `createReferenceCompletionItem`.
-  struct Seen {
-    std::string_view name;
-    const AstTypeTag* type;
-    DocumentId documentId;
-    NodeId symbolId;
-    bool operator==(const Seen&) const = default;
+  // A candidate kept past its visit, with its name. A declaration the scope
+  // gives twice, as a root export does, is one; two of one name are two.
+  struct Candidate {
+    std::string name;
+    AstNodeDescription entry;
+
+    explicit Candidate(const AstNodeDescription& visited)
+        : name(visited.name), entry(visited) {
+      entry.name = name;
+    }
+    Candidate(const Candidate&) = delete;
+    Candidate& operator=(const Candidate&) = delete;
+    bool operator==(const Candidate& other) const {
+      return name == other.name && entry.type == other.entry.type &&
+             entry.documentId == other.entry.documentId &&
+             entry.symbolId == other.entry.symbolId;
+    }
   };
-  const auto hash = [](const Seen& s) {
-    return std::hash<std::string_view>{}(s.name) ^
-           std::hash<const AstTypeTag*>{}(s.type) ^
+  const auto hash = [](const Candidate& candidate) {
+    const AstNodeDescription& entry = candidate.entry;
+    return std::hash<std::string_view>{}(entry.name) ^
+           std::hash<const AstTypeTag*>{}(entry.type) ^
            std::hash<std::uint64_t>{}(
-               (std::uint64_t{static_cast<std::uint32_t>(s.documentId)} << 32) ^
-               s.symbolId);
+               (std::uint64_t{static_cast<std::uint32_t>(entry.documentId)}
+                << 32) ^
+               entry.symbolId);
   };
-  std::unordered_set<Seen, decltype(hash)> seen(16, hash);
+  std::unordered_set<Candidate, decltype(hash)> candidates(16, hash);
+  detail::Nearest<const Candidate*> nearest(kMaxItems);
   visitReferenceCandidates(
-      reference, context, [&](const AstNodeDescription& candidate) {
+      reference, context, [&](const AstNodeDescription& visited) {
         throwIfCancelled(context.cancelToken);
-        if (!matcher.match(context.identifier, candidate.name)) return true;
-        if (!seen.emplace(candidate.name, candidate.type, candidate.documentId,
-                          candidate.symbolId)
-                 .second)
-          return true;
-        CompletionValueItem item =
-            createReferenceCompletionItem(candidate, reference, context);
-        item.matched = item.label.empty();
-        return accept(context, std::move(item));
+        const std::optional<std::uint64_t> distance =
+            services.lspShared.fuzzyMatcher->match(context.identifier,
+                                                   visited.name);
+        if (!distance.has_value() || !nearest.wants(*distance)) return true;
+        if (const auto [kept, added] = candidates.emplace(visited); added)
+          if (const auto replaced = nearest.add(*distance, &*kept))
+            candidates.erase(candidates.find(**replaced));
+        return nearest.wants(0);
       });
+  for (const Candidate* const candidate : nearest.take()) {
+    CompletionValueItem item =
+        createReferenceCompletionItem(candidate->entry, reference, context);
+    item.matched = item.label.empty();
+    (void)accept(context, std::move(item));
+  }
 }
 
 void DefaultCompletionProvider::visitReferenceCandidates(
@@ -396,16 +401,18 @@ void DefaultCompletionProvider::visitReferenceCandidates(
 
 CompletionValueItem DefaultCompletionProvider::createReferenceCompletionItem(
     const AstNodeDescription& candidate, const ReferenceInfo&,
-    const CompletionContext&) const {
+    const CompletionContext& context) const {
   CompletionValueItem item;
   item.nodeDescription = &candidate;
-  item.kind = lsp::CompletionItemKindEnum(
-      services.lspShared.nodeKindProvider->getCompletionItemKind(candidate));
+  item.kind = candidate.node == nullptr
+                  ? lsp::CompletionItemKind::Reference
+                  : services.lspShared.nodeKindProvider->getCompletionItemKind(
+                        *candidate.node);
   if (candidate.type != nullptr)
     item.detail = std::string(candidate.type->name);
   item.sortText = std::string("0");
   if (std::optional<lsp::MarkupContent> documentation =
-          getReferenceDocumentation(candidate))
+          getReferenceDocumentation(candidate, context.cancelToken))
     item.documentation = std::move(*documentation);
   return item;
 }
@@ -414,17 +421,16 @@ CompletionValueItem DefaultCompletionProvider::createReferenceCompletionItem(
 // global candidate may come from another grammar.
 std::optional<lsp::MarkupContent>
 DefaultCompletionProvider::getReferenceDocumentation(
-    const AstNodeDescription& candidate) const {
+    const AstNodeDescription& candidate, const CancellationToken& token) const {
   if (candidate.node == nullptr) return std::nullopt;
   const Document* const candidateDocument = candidate.node->getDocument();
-  if (candidateDocument == nullptr || candidateDocument->language == nullptr)
-    return std::nullopt;
+  if (candidateDocument == nullptr) return std::nullopt;
   std::optional<std::string> doc =
       candidateDocument->language->documentationProvider->getDocumentation(
-          *candidate.node, candidateDocument);
+          *candidate.node, candidateDocument, token);
   if (!doc.has_value()) return std::nullopt;
   lsp::MarkupContent content;
-  content.kind = lsp::MarkupKindEnum(lsp::MarkupKind::Markdown);
+  content.kind = lsp::MarkupKind::Markdown;
   content.value = std::move(*doc);
   return content;
 }
@@ -435,8 +441,7 @@ void DefaultCompletionProvider::completionForKeyword(
   if (!filterKeyword(context, keyword)) return;
   CompletionValueItem item;
   item.label = std::string(keyword);
-  item.kind =
-      lsp::CompletionItemKindEnum(getKeywordCompletionItemKind(keyword));
+  item.kind = getKeywordCompletionItemKind(keyword);
   item.detail = std::string("Keyword");
   // After the names, which sort `0`.
   item.sortText = std::string("1");
@@ -447,7 +452,7 @@ void DefaultCompletionProvider::completionForKeyword(
           services.parser->getGrammar().terminalDoc(next.feature);
       !doc.empty()) {
     lsp::MarkupContent content;
-    content.kind = lsp::MarkupKindEnum(lsp::MarkupKind::Markdown);
+    content.kind = lsp::MarkupKind::Markdown;
     content.value = std::string(doc);
     item.documentation = std::move(content);
   }
@@ -495,7 +500,7 @@ bool DefaultCompletionProvider::fillCompletionItem(
   return true;
 }
 
-lsp::OneOf<lsp::TextEdit, lsp::InsertReplaceEdit>
+std::variant<TextEdit, lsp::InsertReplaceEdit>
 DefaultCompletionProvider::buildCompletionTextEdit(
     const CompletionContext& context, std::string newText) const {
   if (clientCapabilities.has_value() &&
@@ -508,8 +513,7 @@ DefaultCompletionProvider::buildCompletionTextEdit(
     edit.replace = context.replaceRange;
     return edit;
   }
-  return lsp::TextEdit{.range = context.insertRange,
-                       .newText = std::move(newText)};
+  return TextEdit{.range = context.insertRange, .newText = std::move(newText)};
 }
 
 DefaultCompletionProvider::DefaultCompletionProvider(

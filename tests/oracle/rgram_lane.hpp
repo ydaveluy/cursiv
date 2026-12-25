@@ -4,6 +4,9 @@
 // that names its document.
 #pragma once
 
+#include <span>
+#include <string_view>
+
 namespace cursiv {
 
 class Parser;
@@ -16,9 +19,10 @@ inline constexpr int kRgramUnjudged = 77;
 
 // Zero where the parser and the oracle agree on every document and judged some
 // in the language, one where they disagree, `kRgramUnjudged` where they agree
-// on too little to tell.
+// on too little to tell. It judges `texts` as it does the documents it draws.
 int rgram_lane(unsigned seed, const Parser& parser,
                const AstReflection& reflection, unsigned documents,
+               std::span<const std::string_view> texts,
                const Parser* election = nullptr);
 
 }  // namespace cursiv

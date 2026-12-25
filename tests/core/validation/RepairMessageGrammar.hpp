@@ -2,7 +2,8 @@
 
 // Each body entered by its first token: a tight region, where an extra space
 // can only be deleted, and a right-recursive sum, where an unwind deletes
-// exactly the operator the resumed state expects; a terminal spelled by words.
+// exactly the operator the resumed state expects; a terminal spelled by words;
+// a line end read as a token.
 
 #include "cursiv/grammar/GrammarSpec.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
@@ -30,7 +31,11 @@ struct MessageG : cursiv::GrammarSpec {
                                    ((kw<"list"> + numbers + lit<";">) |
                                     (kw<"tuple"> + numbers + lit<".">)))> {};
   struct Signs : rule<create<Head>(lit<"sign:"> + ref<SIGN> + lit<";">)> {};
-  struct Root : rule<ref<Tight> | ref<Choice> | ref<Series> | ref<Signs>> {};
+  struct Line : rule<create<Head>(tight(lit<"line:"> + ref<NUM> + lit<"\n">))> {
+  };
+  struct Root
+      : rule<ref<Tight> | ref<Choice> | ref<Series> | ref<Signs> | ref<Line>> {
+  };
   using entry = Root;
   using ignored = WS;
 };

@@ -39,9 +39,7 @@ class SourceTranslation {
 
   // The text the parser reads, once `finish` has kept the source's tail.
   [[nodiscard]] std::string_view text() const noexcept { return _text; }
-  [[nodiscard]] std::span<const ParseDiagnostic> errors() const noexcept {
-    return _errors;
-  }
+  [[nodiscard]] std::span<const ParseDiagnostic> errors() const noexcept;
   // Whether the translator wrote anything: when not, the document is parsed
   // as it is.
   [[nodiscard]] bool changed() const noexcept {
@@ -58,11 +56,10 @@ class SourceTranslation {
       TextOffset offset) const noexcept;
   // The spans a parse of the text wrote, moved to the document's offsets.
   void toDocument(std::span<ParseDiagnostic> diagnostics) const noexcept;
-  // The records and repairs of the tree this translation is bound to, back at
-  // the spans the parse wrote: a bound inside a piece widened on the way to
-  // the document, and several tokens of one piece share that widened span.
+  // The records of the tree this translation is bound to, back at the spans
+  // the parse wrote: a bound inside a piece widened on the way to the document,
+  // and several tokens of one piece share that widened span.
   void toText(std::span<CstNode> records) const noexcept;
-  void toText(std::span<ParseDiagnostic> repairs) const noexcept;
 
  private:
   friend class Cst;
@@ -74,9 +71,9 @@ class SourceTranslation {
     TextRange text;
   };
 
-  // The tree's records and repairs moved to the document's offsets, keeping
-  // the spans that cannot find their way back.
-  void bind(std::span<CstNode> records, std::span<ParseDiagnostic> repairs);
+  // The tree's records moved to the document's offsets, keeping the spans that
+  // cannot find their way back.
+  void bind(std::span<CstNode> records);
   // Record `index` of the bound tree, at `span` in the document, back at the
   // span the parse wrote.
   [[nodiscard]] TextRange textOf(std::uint32_t index,
@@ -91,7 +88,6 @@ class SourceTranslation {
   // What `bind` kept: few, since only a piece that spells several tokens
   // holds a bound inside it, and only an inserted piece loses its start.
   std::vector<Kept> _records;
-  std::vector<Kept> _repairs;
 };
 
 // The text a language reads in place of a document's: a language service,

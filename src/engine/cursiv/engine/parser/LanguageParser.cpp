@@ -152,7 +152,7 @@ const Grammar& LanguageParser::getGrammar() const noexcept { return *_grammar; }
 ParseResult LanguageParser::parse(std::string_view text,
                                   const CancellationToken& cancelToken) const {
   Cst cst;
-  engine::parse(_language.tables, text, cst, cancelToken);
+  engine::parse(_language, text, cst, cancelToken);
   ParseResult out =
       AstBuilder::build(_language.ast, std::move(cst), cancelToken);
   out.bindGrammar(_grammar);

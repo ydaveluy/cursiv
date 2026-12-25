@@ -1,19 +1,18 @@
 #include "cursiv/ExpectedFoldings.hpp"
 
-#include <lsp/types.h>
-
 #include <algorithm>
 #include <cstddef>
 #include <memory>
+#include <source_location>
 #include <string>
 #include <vector>
 
-#include "cursiv/Disposable.hpp"
-#include "cursiv/DocumentDisposable.hpp"
 #include "cursiv/ExpectFunction.hpp"
+#include "cursiv/ExpectationError.hpp"
 #include "cursiv/ExpectedBase.hpp"
 #include "cursiv/ParseHelper.hpp"
 #include "cursiv/ReplacedIndices.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/ranges/FoldingRangeProvider.hpp"
 #include "cursiv/services/LspServices.hpp"
 #include "cursiv/text/Position.hpp"
@@ -23,47 +22,37 @@
 
 namespace cursiv::test {
 
-Disposable expectFoldings(const LspServices& services,
-                          const ExpectedFoldings& input) {
-  const ReplacedIndices marked = replaceIndices(detail::baseOf(input));
-  const std::shared_ptr<Document> document =
-      parseDocument(services, marked.output, input.parseOptions);
-  Disposable disposable = detail::documentDisposable(services, document);
-  const detail::DisposeOnThrow cleanup(disposable);
-  std::vector<lsp::FoldingRange> foldings;
-  if (services.foldingRangeProvider != nullptr)
-    foldings =
-        services.foldingRangeProvider->getFoldingRanges(*document, kNoCancel);
-  std::ranges::sort(foldings, {}, &lsp::FoldingRange::startLine);
+void expectFoldings(const LspServices& services, const ExpectedFoldings& input,
+                    const std::source_location& at) {
+  detail::run_check(at, [&] {
+    const ReplacedIndices marked = replaceIndices(detail::baseOf(input), at);
+    const std::shared_ptr<Document> document =
+        parseDocument(services, marked.output, input.parseOptions);
+    const Disposable cleanup = detail::documentDisposable(services, document);
+    std::vector<lsp::FoldingRange> foldings =
+        detail::required(services.foldingRangeProvider, "folding")
+            .getFoldingRanges(*document, kNoCancel);
+    std::ranges::stable_sort(foldings, {}, &lsp::FoldingRange::startLine);
 
-  if (input.assertion) {
-    input.assertion(foldings, marked.ranges);
-  } else {
-    expectedFunction(
-        std::to_string(foldings.size()), std::to_string(marked.ranges.size()),
-        "expected " + std::to_string(marked.ranges.size()) + " but received " +
-            std::to_string(foldings.size()) + " foldings");
-    for (std::size_t at = 0; at < marked.ranges.size() && at < foldings.size();
-         ++at) {
-      const Position start =
-          document->textDocument().positionAt(marked.ranges[at].first);
-      const Position end =
-          document->textDocument().positionAt(marked.ranges[at].second);
-      expectedFunction(
-          std::to_string(foldings[at].startLine), std::to_string(start.line),
-          "expected folding start at line " + std::to_string(start.line) +
-              " but received folding start at line " +
-              std::to_string(foldings[at].startLine) + " instead.");
-      expectedFunction(
-          std::to_string(foldings[at].endLine), std::to_string(end.line),
-          "expected folding end at line " + std::to_string(end.line) +
-              " but received folding end at line " +
-              std::to_string(foldings[at].endLine) + " instead.");
+    if (input.assertion) {
+      input.assertion(foldings, marked.ranges);
+      return;
     }
-  }
-
-  if (input.disposeAfterCheck) disposable.dispose();
-  return disposable;
+    expectedFunction(std::to_string(foldings.size()),
+                     std::to_string(marked.ranges.size()), "number of foldings",
+                     at);
+    const TextDocument& text = document->textDocument();
+    for (std::size_t i = 0; i < std::min(marked.ranges.size(), foldings.size());
+         ++i) {
+      const auto [begin, end] = marked.ranges[i];
+      expectedFunction(std::to_string(foldings[i].startLine),
+                       std::to_string(text.positionAt(begin, kNoCancel).line),
+                       "start line of folding " + std::to_string(i), at);
+      expectedFunction(std::to_string(foldings[i].endLine),
+                       std::to_string(text.positionAt(end, kNoCancel).line),
+                       "end line of folding " + std::to_string(i), at);
+    }
+  });
 }
 
 }  // namespace cursiv::test

@@ -1,9 +1,6 @@
 #pragma once
 
-#include <memory>
-#include <string>
 #include <type_traits>
-#include <utility>
 
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
@@ -29,22 +26,5 @@ struct CoreServicesFor : virtual CoreServices {
     bindShared(sharedServices);
   }
 };
-
-// One language container with the defaults filled, before a module overrides
-// them. `TShared` is deduced, so a custom workspace type reaches the
-// container's constructor as itself.
-template <class TServices = CoreServices, class TShared>
-[[nodiscard]] std::unique_ptr<TServices> makeDefaultCoreServices(
-    TShared& sharedServices, std::string languageId) {
-  static_assert(std::is_base_of_v<CoreServices, TServices>,
-                "TServices derives from cursiv::CoreServices");
-  static_assert(std::is_constructible_v<TServices, TShared&>,
-                "TServices is constructible from TShared&");
-
-  auto services = std::make_unique<TServices>(sharedServices);
-  services->languageMetaData.languageId = std::move(languageId);
-  installDefaultCoreServices(*services);
-  return services;
-}
 
 }  // namespace cursiv

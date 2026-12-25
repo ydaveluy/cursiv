@@ -4,9 +4,9 @@
 #include <string>
 #include <string_view>
 
-// URIs, in the one form everything else compares and keys on. Two spellings of
-// the same file must normalize to the same string, or a document is opened
-// twice and linked to itself.
+// URIs, in the one form everything else compares and keys on: the spelling
+// `vscode-uri` gives them. As there, a host, `.` and `..` stay as written, and
+// make another URI even where they name the same file.
 
 namespace cursiv {
 
@@ -14,8 +14,6 @@ namespace cursiv {
 // drive colon. A decoded path starting with `//` without an authority
 // throws `std::invalid_argument`.
 [[nodiscard]] std::string normalizeUri(std::string_view uri);
-
-[[nodiscard]] bool isFileUri(std::string_view uri);
 
 // The local path a `file:` URI names, if it names one, as UTF-8 text: build a
 // `std::filesystem::path` from it as a `std::u8string_view`.

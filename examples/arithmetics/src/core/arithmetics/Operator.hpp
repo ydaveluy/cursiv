@@ -1,55 +1,38 @@
 #pragma once
 
 #include <cmath>
-#include <stdexcept>
 
 #include "arithmetics/ast.hpp"
 
-// What an operator does, in one table. Division and modulo by zero throw rather
-// than answering an infinity: a caller either reports it as a diagnostic or
-// refuses to fold, and neither wants a NaN travelling silently.
-
 namespace arith {
 
-using BinaryOperator = double (*)(double, double);
-
-inline double add_operator(double left, double right) noexcept {
-  return left + right;
-}
-inline double subtract_operator(double left, double right) noexcept {
-  return left - right;
-}
-inline double multiply_operator(double left, double right) noexcept {
-  return left * right;
-}
-inline double exponent_operator(double left, double right) {
-  return std::pow(left, right);
-}
-inline double modulo_operator(double left, double right) {
-  if (right == 0.0) throw std::runtime_error("Modulo by zero");
-  return std::fmod(left, right);
-}
-inline double divide_operator(double left, double right) {
-  if (right == 0.0) throw std::runtime_error("Division by zero");
-  return left / right;
-}
-
-[[nodiscard]] inline BinaryOperator apply_operator(ast::Operator op) {
+// Replaces `left` by the value of one operation. False for a division or a
+// modulo by zero, which has none.
+[[nodiscard]] inline bool apply_operator(ast::Operator op, double& left,
+                                         double right) {
   switch (op) {
     case ast::Operator::add:
-      return &add_operator;
+      left += right;
+      return true;
     case ast::Operator::subtract:
-      return &subtract_operator;
+      left -= right;
+      return true;
     case ast::Operator::multiply:
-      return &multiply_operator;
-    case ast::Operator::divide:
-      return &divide_operator;
+      left *= right;
+      return true;
     case ast::Operator::exponent:
-      return &exponent_operator;
+      left = std::pow(left, right);
+      return true;
     case ast::Operator::modulo:
-      return &modulo_operator;
+      if (right == 0.0) return false;
+      left = std::fmod(left, right);
+      return true;
+    case ast::Operator::divide:
+      break;
   }
-  throw std::runtime_error("Unknown operator");
+  if (right == 0.0) return false;
+  left /= right;
+  return true;
 }
 
 }  // namespace arith

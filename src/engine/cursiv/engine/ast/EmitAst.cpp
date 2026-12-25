@@ -81,11 +81,10 @@ class Emitter {
         "constinit const ::cursiv::engine::AstTables kAst = {\n    kDeferred, "
         "kRecords, " +
         std::to_string(_packed.deferred) + ", " + std::to_string(_recordCount) +
-        ", " + std::to_string(_packed.elements.size()) + ", kWrites, " +
+        ", " + std::to_string(_packed.elements.size()) + ", write_checked, " +
         (_texts ? "{kTexts}" : "{}") + ", " + (_values ? "{kValues}" : "{}") +
         ", &kMeta, &kGrammar, kMemberOf, kCaretOf, kCaretAt, kCaretWord, "
-        "kCaretSets, " +
-        (_direct ? "read_direct" : "nullptr") + "};\n\n}  // namespace ";
+        "kCaretSets};\n\n}  // namespace ";
     _out += ns;
     _out += "\n";
     return std::move(_out);
@@ -96,6 +95,11 @@ class Emitter {
     std::uint32_t last = kNone;
     std::uint32_t before = kNone;
     std::uint32_t write = kNone;
+    std::uint32_t lastText = kNone;
+    std::uint32_t textBefore = kNone;
+    std::uint32_t value = kNone;
+    std::uint32_t rule = kNone;
+    std::uint32_t call = kNone;
     bool made = false;
     bool builds = false;
   };
@@ -107,8 +111,7 @@ class Emitter {
   // Whether an action makes the node its record holds.
   [[nodiscard]] bool makes(std::size_t action) const {
     const WriteKind kind = _rows[action]->kind;
-    return kind == WriteKind::create || kind == WriteKind::climb ||
-           kind == WriteKind::close || kind == WriteKind::nest;
+    return creates_node(kind) || kind == WriteKind::close;
   }
 
   // Emits what a completion reads of each state: shifted terminals whose leaf
@@ -443,99 +446,8 @@ class Emitter {
     }
   }
 
-  // The deferred elements that begin a pair or list, and the records that
-  // create its owner with at most a final write to the parent.
-  void direct_writes(const std::vector<std::vector<std::size_t>>& sites) {
-    std::vector<bool> matched(_rows.size());
-    std::string pairs, appends;
-    for (std::size_t c = 0; c < _rows.size(); ++c) {
-      if (_rows[c]->kind != WriteKind::create || sites[c].empty()) continue;
-      const auto& writes = _writes[_typeNumber.at(_rows[c]->type)];
-      std::vector<std::size_t> scalars, lists;
-      bool text = true;
-      for (const auto w : writes) {
-        const RowDesc& r = *_rows[w];
-        if (r.node)
-          text = false;
-        else if (r.kind == WriteKind::assign &&
-                 r.member->storage != detail::FieldStorage::vector)
-          scalars.push_back(w);
-        else if (r.kind == WriteKind::append &&
-                 r.member->storage == detail::FieldStorage::vector)
-          lists.push_back(w);
-        else if (r.kind != WriteKind::flag)
-          text = false;
-      }
-      const auto emit = [&](std::string& cases, std::size_t first,
-                            std::string call) {
-        for (auto e : sites[first])
-          cases += "      case " + std::to_string(e) + ":\n";
-        cases += "        return ::cursiv::engine::" + call + ";\n";
-        matched[c] = true;
-      };
-      const auto args = "<DirectWrites, " + std::to_string(c) + ", ";
-      if (text && lists.empty() && scalars.size() == 2 &&
-          std::ranges::any_of(scalars,
-                              [&](auto w) {
-                                return detail::is_ref_content(
-                                    _rows[w]->member->content);
-                              }) &&
-          !sites[scalars[0]].empty() && !sites[scalars[1]].empty()) {
-        matched[scalars[1]] = true;
-        emit(pairs, scalars[0],
-             "direct_pair" + args + std::to_string(scalars[0]) + ", " +
-                 std::to_string(scalars[1]) + ">(b, id, node, root)");
-      }
-      for (auto list : lists) {
-        if (sites[list].empty()) continue;
-        matched[list] = true;
-        emit(appends, list,
-             "direct_list" + args + std::to_string(list) +
-                 ">(b, id, node, root, growth)");
-      }
-    }
-    _direct = !pairs.empty() || !appends.empty();
-    if (!_direct) return;
-    const auto writes = std::to_string(_packed.deferred);
-    _out +=
-        "struct DirectWrites : Does {\n  static constexpr ::std::uint32_t end "
-        "= " +
-        std::to_string(_recordCount) +
-        ";\n  template <::std::uint16_t W> static bool "
-        "matches(::std::uint32_t);\n"
-        "  static const auto& record(::std::uint32_t e) { return kRecords[e "
-        "- " +
-        writes + "]; }\n};\n";
-    for (std::size_t w = 0; w < sites.size(); ++w) {
-      if (!matched[w]) continue;
-      _out += "template <> inline bool DirectWrites::matches<" +
-              std::to_string(w) + ">(::std::uint32_t e) { return ";
-      for (auto e : sites[w]) {
-        if (e != sites[w].front()) _out += " || ";
-        _out += "e == " + std::to_string(e);
-      }
-      _out += "; }\n";
-    }
-    const auto dispatch = [](const std::string& cases,
-                             std::string_view extra) -> std::string {
-      if (cases.empty()) return "b.pending";
-      return "[&](auto e, auto id, const auto* node" + std::string(extra) +
-             ") {\n"
-             "    switch (e) {\n" +
-             cases + "      default: return ::cursiv::kNoNode;\n    }\n  }";
-    };
-    _out +=
-        "void read_direct(::cursiv::engine::AstBuilder& b, ::cursiv::NodeId "
-        "first, ::cursiv::NodeId root) {\n"
-        "  b.read(first, root, ::std::span(kDeferred).first(" +
-        writes + "), ::std::span(kRecords).first(" +
-        std::to_string(_recordCount - _packed.deferred) + "),\n  " +
-        dispatch(pairs, "") + ", " + dispatch(appends, ", auto& growth") +
-        ");\n}\n";
-  }
-
-  // The tree actions kept and the writes and creations seen by completion,
-  // each entry extending the facts of its predecessor.
+  // Each entry extends its predecessor's tree actions, conversions and
+  // completion facts.
   void records() {
     _entries.resize(_cfg.entries.size());
     for (std::uint32_t e = 0; e < _cfg.entries.size(); ++e) {
@@ -544,12 +456,8 @@ class Emitter {
           entry.before == kNone ? EntryFacts{} : _entries[entry.before];
       const RowDesc& r = *_rows[entry.action];
       const WriteKind kind = r.kind;
-      if (k.write == kNone && r.member != nullptr &&
-          (kind == WriteKind::assign || kind == WriteKind::append ||
-           kind == WriteKind::flag))
-        k.write = entry.action;
-      k.builds = k.builds || kind == WriteKind::create ||
-                 kind == WriteKind::nest || kind == WriteKind::climb;
+      if (k.write == kNone && writes_member(kind)) k.write = entry.action;
+      k.builds |= creates_node(kind);
       // A close adopts only where no node is in hand: one after a step that
       // makes or writes a node is left out.
       if (runs(kind) && !(kind == WriteKind::close && k.made)) {
@@ -557,10 +465,25 @@ class Emitter {
         k.last = e;
         k.made = k.made || makes(entry.action) || r.node;
       }
+      if (kind == WriteKind::convert) {
+        if (r.dataRule && k.rule == kNone) k.rule = entry.action;
+        // A data rule without a text conversion joins the chain only when
+        // a later conversion reads it.
+        if (k.call != kNone &&
+            (r.converts == Converts::text || r.converts == Converts::value)) {
+          k.lastText = k.call;
+          k.call = kNone;
+        }
+        k.textBefore = k.lastText;
+        if (r.converts == Converts::text)
+          k.lastText = e;
+        else if (r.dataRule)
+          k.call = e;
+        if (r.converts == Converts::value) k.value = e;
+      }
       _entries[e] = k;
     }
     std::vector<std::string> writesOf, all;
-    std::vector<std::vector<std::size_t>> sites(_rows.size());
     std::vector<bool> used(_rows.size());
     std::vector<std::uint16_t> actions;
     for (std::size_t e = 0; e < _packed.elements.size(); ++e) {
@@ -575,10 +498,6 @@ class Emitter {
       std::ranges::reverse(actions);
       const auto action = actions.front();
       const auto n = actions.size();
-      if (e < _packed.deferred ||
-          (_rows[action]->kind == WriteKind::create &&
-           (n == 1 || (n == 2 && _rows[actions[1]]->node))))
-        sites[action].push_back(e);
       if (e < _packed.deferred) {
         writesOf.push_back("{" + std::to_string(action) + ", " +
                            std::to_string(_memberOf[action]) + "}");
@@ -602,9 +521,6 @@ class Emitter {
         "  static constexpr ::cursiv::engine::AstFill fill = nullptr;\n};\n";
     // A node made or adopted takes the writes of its class's members and of
     // its bases'. Every action that builds a class shares one fill of it.
-    _out +=
-        "template <::std::uint16_t... Is> using Ws = "
-        "::cursiv::engine::MemberWrites<Is...>;\n";
     std::vector<std::size_t> writes;
     std::vector<std::string> fills(_types.size());
     for (std::size_t action = 0; action < _rows.size(); ++action) {
@@ -617,17 +533,9 @@ class Emitter {
           writes.insert(writes.end(), _writes[base].begin(),
                         _writes[base].end());
         std::ranges::sort(writes);
-        fills[type] =
-            "&::cursiv::engine::fill_class<Does, " + std::to_string(action);
-        for (std::size_t i = 0; i < writes.size();) {
-          const auto first = i++;
-          while (i < writes.size() && writes[i] == writes[i - 1] + 1 &&
-                 _memberOf[writes[i]] == _memberOf[writes[first]])
-            ++i;
-          fills[type] +=
-              slot(", Ws<", std::span(writes).subspan(first, i - first));
-        }
-        fills[type] += ">";
+        fills[type] = slot(
+            "&::cursiv::engine::fill_class<Does, " + std::to_string(action),
+            writes);
       }
       _out += "template <>\nconstexpr ::cursiv::engine::AstFill Does::fill<" +
               std::to_string(action) + "> =\n    " + fills[type] + ";\n";
@@ -638,186 +546,40 @@ class Emitter {
     _recordCount = writesOf.size() + all.size();
     table("::cursiv::engine::DeferredWrite", "kDeferred", writesOf, "{}");
     table("::cursiv::engine::AstRecord", "kRecords", all, "{}");
-    direct_writes(sites);
     conversions();
     unknown_writes(used);
     _out += "\n";
   }
 
-  // Marks the member writes a record of `entry` leaves waiting: those after
-  // the last node it makes. True where it makes one, which takes what waits
-  // inside it.
-  bool leaves(std::uint32_t entry, std::vector<bool>& out) const {
-    for (auto at = entry == kNone ? kNone : _entries[entry].last; at != kNone;
-         at = _entries[at].before) {
-      const std::uint16_t action = _cfg.entries[at].action;
-      if (makes(action)) return true;
-      if (_rows[action]->member != nullptr) out[action] = true;
-    }
-    return false;
-  }
-
-  // Per action, whether a value of it can wait inside a record whose entry
-  // runs an action `sink` picks: one written there, or left by a record
-  // under it.
-  template <class Sink>
-  std::vector<bool> waiting(Sink sink) const {
-    std::vector<bool> out(_rows.size()), seen(_cfg.nonterminals);
-    std::vector<std::uint32_t> open;
-    // A symbol read under the record, its own record taking over `take`.
-    const auto read = [&](Symbol s, std::uint32_t take) {
-      if (leaves(take, out)) return;
-      if (is_terminal(s)) {
-        leaves(_cfg.terminals[s].entry, out);
-      } else if (!seen[index_of(s)]) {
-        seen[index_of(s)] = true;
-        open.push_back(index_of(s));
-      }
-    };
-    const auto children = [&](const Production& p) {
-      for (std::size_t at = 0; at < p.rhs.size(); ++at)
-        read(p.rhs[at], p.takes.empty() ? kNone : p.takes[at]);
-    };
-    // Whether the record of `entry` runs a sink; its own writes then wait in it
-    // too.
-    const auto sinks = [&](std::uint32_t entry) {
-      const auto first = entry == kNone ? kNone : _entries[entry].last;
-      bool found = false;
-      for (auto at = first; at != kNone && !found; at = _entries[at].before)
-        found = sink(_cfg.entries[at].action);
-      for (auto at = found ? first : kNone; at != kNone;
-           at = _entries[at].before)
-        if (const auto action = _cfg.entries[at].action;
-            _rows[action]->member != nullptr && !makes(action))
-          out[action] = true;
-      return found;
-    };
-    for (const Production& p : _cfg.productions) {
-      if (sinks(p.entry)) children(p);
-      for (std::size_t at = 0; at < p.takes.size(); ++at)
-        if (sinks(p.takes[at])) read(p.rhs[at], kNone);
-    }
-    while (!open.empty()) {
-      const std::uint32_t nt = open.back();
-      open.pop_back();
-      for (const std::uint32_t q : _cfg.productionsOf[nt])
-        if (!leaves(_cfg.productions[q].entry, out))
-          children(_cfg.productions[q]);
-    }
-    return out;
-  }
-
-  // Per action, its checked write where a node of unknown class can take a
-  // value of it: the node a nest wraps, or one a close adopts whose fill
-  // does not write the member. Elsewhere, a write that takes nothing.
+  // A nest or a close can leave a write whose owner is known only at run time.
   void unknown_writes(const std::vector<bool>& used) {
-    const auto wrapped = waiting(
-        [&](std::uint16_t a) { return _rows[a]->kind == WriteKind::nest; });
-    const auto adopted = waiting([&](std::uint16_t a) {
-      return _rows[a]->kind == WriteKind::close && used[a];
-    });
-    // The owners a node adopted under a closed class can have beyond that
-    // class and its bases: each class a made class is or derives from, unless
-    // all the topmost closed classes over the made class are or derive from it.
-    const std::size_t ntypes = _types.size();
-    std::vector<bool> closed(ntypes), made(ntypes);
-    for (std::size_t a = 0; a < _rows.size(); ++a)
-      if (used[a] && makes(a))
-        (_rows[a]->kind == WriteKind::close
-             ? closed
-             : made)[_typeNumber.at(_rows[a]->type)] = true;
-    std::vector<bool> topmost(ntypes);
-    for (std::size_t t = 0; t < ntypes; ++t)
-      topmost[t] = closed[t] &&
-                   std::ranges::none_of(
-                       _bases[t], [&](std::uint16_t b) { return closed[b]; });
-    // Visits a class, then each of its bases.
-    const auto up = [&](std::size_t t, const auto& visit) {
-      visit(t);
-      for (const std::uint16_t base : _bases[t]) visit(base);
+    const auto is = [&](std::size_t a, WriteKind kind) {
+      return used[a] && _rows[a]->kind == kind;
     };
-    // Per class, how many topmost closed classes over the made class are or
-    // derive from it.
-    std::vector<std::uint32_t> covers(ntypes);
-    Bits owners(ntypes);
-    for (std::size_t type = 0; type < ntypes; ++type) {
-      if (!made[type]) continue;
-      std::uint32_t tops = 0;
-      up(type, [&](std::size_t c) {
-        if (!topmost[c]) return;
-        ++tops;
-        up(c, [&](std::size_t base) { ++covers[base]; });
-      });
-      up(type, [&](std::size_t t) {
-        if (covers[t] < tops) owners.set(t);
-        covers[t] = 0;
-      });
-    }
-    std::vector<std::string> writes;
-    bool checked = false;
-    for (std::size_t a = 0; a < _rows.size(); ++a) {
-      const bool kept =
-          wrapped[a] ||
-          (adopted[a] && owners.test(_typeNumber.at(_rows[a]->member->owner)));
-      writes.push_back(kept ? "W<" + std::to_string(a) + ">" : "U");
-      checked = checked || kept;
-    }
+    bool unknown = false;
+    for (std::size_t a = 0; a < _rows.size(); ++a)
+      unknown |= is(a, WriteKind::nest) || is(a, WriteKind::close);
     _out +=
-        "constexpr ::cursiv::engine::AstWrite U = "
-        "&::cursiv::engine::unwritten;\n";
-    if (checked)
-      _out +=
-          "template <::std::uint16_t I>\nconstexpr ::cursiv::engine::AstWrite "
-          "W =\n"
-          "    &::cursiv::engine::RowWrite<::cursiv::detail::tl_at_t<I, "
-          "Rows>>::run;\n";
-    table("::cursiv::engine::AstWrite", "kWrites", writes, "U");
+        "void write_checked(::cursiv::engine::AstBuilder& b, [[maybe_unused]] "
+        "::cursiv::AstNode* owner, const ::cursiv::engine::Pending& item, "
+        "[[maybe_unused]] const ::cursiv::engine::Pending* top) {\n"
+        "  switch (item.action) {\n";
+    for (std::size_t a = 0; unknown && a < _rows.size(); ++a) {
+      if (!used[a] || !_rows[a]->member || is(a, WriteKind::nest)) continue;
+      const auto id = std::to_string(a);
+      _out += "    case " + id +
+              ": return ::cursiv::engine::RowWrite<tl_at_t<" + id +
+              ", Rows>>::run(b, owner, item, top);\n";
+    }
+    _out += "    default: b.broken(item.record);\n  }\n}\n";
   }
 
-  // Per element, the steps that convert its record's text and the one that
-  // gives its value, each told from the entry before it. A data rule that
-  // converts no text is a step too where a conversion reads it.
+  // Emit the text and value conversions each element reads.
   void conversions() {
-    struct Told {
-      std::uint32_t lastText = kNone;
-      std::uint32_t value = kNone;
-      std::uint32_t textsBeforeValue = kNone;
-      // The conversion of the data rule whose record the entry closes.
-      std::uint32_t rule = kNone;
-      // The last data rule read since the last text step, which converts no
-      // text.
-      std::uint32_t call = kNone;
-    };
-    std::vector<Told> told(_cfg.entries.size());
-    std::vector<std::uint32_t> textBefore(_cfg.entries.size(), kNone);
-    for (std::uint32_t e = 0; e < _cfg.entries.size(); ++e) {
-      const Cfg::Entry& entry = _cfg.entries[e];
-      Told t = entry.before == kNone ? Told{} : told[entry.before];
-      const RowDesc& row = *_rows[entry.action];
-      if (row.kind == WriteKind::convert) {
-        if (row.dataRule && t.rule == kNone) t.rule = entry.action;
-        const bool reads =
-            row.converts == Converts::text || row.converts == Converts::value;
-        if (reads && t.call != kNone) {
-          textBefore[t.call] = t.lastText;
-          t.lastText = t.call;
-          t.call = kNone;
-        }
-        if (row.converts == Converts::text) {
-          textBefore[e] = t.lastText;
-          t.lastText = e;
-        } else if (row.converts == Converts::value) {
-          t.value = e;
-          t.textsBeforeValue = t.lastText;
-        }
-        if (row.dataRule && row.converts != Converts::text) t.call = e;
-      }
-      told[e] = t;
-    }
     // Per nonterminal, whether text is converted in what its productions
     // read: told once, then to the productions that read it.
     const auto converts = [&](std::uint32_t entry) {
-      return entry != kNone && told[entry].lastText != kNone;
+      return entry != kNone && _entries[entry].lastText != kNone;
     };
     const std::size_t nnts = _cfg.nonterminals;
     std::vector<bool> below(nnts, false), anywhere(nnts, false);
@@ -845,7 +607,7 @@ class Emitter {
     for (const auto& [action, nt] : _cfg.dataRules) nested[action] |= below[nt];
     const auto actions = [&](std::uint32_t last) {
       std::vector<std::uint16_t> out;
-      for (std::uint32_t at = last; at != kNone; at = textBefore[at])
+      for (std::uint32_t at = last; at != kNone; at = _entries[at].textBefore)
         out.push_back(_cfg.entries[at].action);
       std::ranges::reverse(out);
       return out;
@@ -854,7 +616,7 @@ class Emitter {
     const bool read = !_cfg.dataRules.empty();
     std::vector<std::string> texts, values;
     for (const std::uint32_t entry : _packed.elements) {
-      const Told& t = told[entry];
+      const EntryFacts& t = _entries[entry];
       // A record converts its text, or joins parts converted on the way, or
       // reads its tokens as they stand.
       const auto rule = nested.find(t.rule);
@@ -866,7 +628,7 @@ class Emitter {
                            : "{}");
       values.push_back(
           value ? slot("V<" + std::to_string(_cfg.entries[t.value].action),
-                       actions(t.textsBeforeValue))
+                       actions(_entries[t.value].textBefore))
                 : "{}");
       _texts |= text;
       _values |= value;
@@ -917,8 +679,7 @@ class Emitter {
     std::vector<std::string> properties, nodes, makes(ntypes, "nullptr");
     for (std::size_t action = 0; action < _rows.size(); ++action) {
       const WriteKind kind = _rows[action]->kind;
-      if (kind == WriteKind::create || kind == WriteKind::climb ||
-          kind == WriteKind::nest) {
+      if (creates_node(kind)) {
         std::string& make = makes[_typeNumber.at(_rows[action]->type)];
         if (make == "nullptr") make = row(action) + ".make";
       }
@@ -965,7 +726,6 @@ class Emitter {
         ";\n  return m;\n}\nconstexpr AstMetaData kMeta = make_meta();\n\n";
   }
 
-  bool _direct = false;
   const Cfg& _cfg;
   const Packed& _packed;
   std::span<const RowDesc* const> _rows;

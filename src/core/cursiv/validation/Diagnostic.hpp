@@ -29,7 +29,7 @@ enum class DiagnosticTag : std::uint8_t { Unnecessary = 1, Deprecated = 2 };
 // comparisons every consumer writes: `*code == "..."` is one expression
 // whichever alternative is held.
 struct DiagnosticCode {
-  std::variant<std::int64_t, std::string> value;
+  std::variant<std::int32_t, std::string> value;
 
   // The owning spellings convert implicitly; the borrowed ones are explicit, so
   // `*code == "..."` means the comparison below and never a conversion into a
@@ -39,26 +39,26 @@ struct DiagnosticCode {
   explicit DiagnosticCode(std::string_view v) : value(std::string(v)) {}
   explicit DiagnosticCode(const char* v)
       : value(v == nullptr ? std::string() : std::string(v)) {}
-  explicit(false) DiagnosticCode(std::int64_t v) noexcept : value(v) {}
+  explicit(false) DiagnosticCode(std::int32_t v) noexcept : value(v) {}
 
   [[nodiscard]] bool isString() const noexcept {
     return std::holds_alternative<std::string>(value);
   }
   [[nodiscard]] bool isInteger() const noexcept {
-    return std::holds_alternative<std::int64_t>(value);
+    return std::holds_alternative<std::int32_t>(value);
   }
   // Precondition on each: the matching alternative is held.
   [[nodiscard]] const std::string& string() const {
     return std::get<std::string>(value);
   }
-  [[nodiscard]] std::int64_t integer() const {
-    return std::get<std::int64_t>(value);
+  [[nodiscard]] std::int32_t integer() const {
+    return std::get<std::int32_t>(value);
   }
 
   [[nodiscard]] bool operator==(std::string_view other) const noexcept {
     return isString() && string() == other;
   }
-  [[nodiscard]] bool operator==(std::int64_t other) const noexcept {
+  [[nodiscard]] bool operator==(std::int32_t other) const noexcept {
     return isInteger() && integer() == other;
   }
   [[nodiscard]] bool operator==(const DiagnosticCode&) const = default;
@@ -72,6 +72,18 @@ struct DiagnosticRelatedInformation {
   TextRange range{};
 };
 
+namespace detail {
+
+// One edit offered on a diagnostic: `newText` replaces `range` of the
+// diagnosed document, and an empty range inserts.
+struct QuickFix {
+  std::string title;
+  TextRange range{};
+  std::string newText;
+};
+
+}  // namespace detail
+
 // A plain diagnostic needs no storage for editor details. Copies own
 // independent fields, including the JSON payload.
 class DiagnosticDetails {
@@ -81,26 +93,21 @@ class DiagnosticDetails {
     std::vector<DiagnosticTag> tags;
     std::vector<DiagnosticRelatedInformation> relatedInformation;
     std::optional<JsonValue> data;
+    // Offered by the code actions, never published with the diagnostic.
+    std::vector<detail::QuickFix> quickFixes;
   };
 
   DiagnosticDetails() = default;
   DiagnosticDetails(DiagnosticDetails&&) noexcept = default;
-  DiagnosticDetails(const DiagnosticDetails& other) {
-    if (other._fields) _fields = std::make_unique<Fields>(*other._fields);
-  }
+  DiagnosticDetails(const DiagnosticDetails& other);
+  ~DiagnosticDetails();
   DiagnosticDetails& operator=(DiagnosticDetails other) noexcept {
     _fields.swap(other._fields);
     return *this;
   }
 
-  [[nodiscard]] const Fields& read() const noexcept {
-    static const Fields empty;
-    return _fields ? *_fields : empty;
-  }
-  [[nodiscard]] Fields& edit() {
-    if (!_fields) _fields = std::make_unique<Fields>();
-    return *_fields;
-  }
+  [[nodiscard]] const Fields& read() const noexcept;
+  [[nodiscard]] Fields& edit();
 
  private:
   std::unique_ptr<Fields> _fields;
@@ -132,7 +139,7 @@ inline constexpr std::string_view kDataCode = "code";
 inline void setDataCode(Diagnostic& d, std::string_view code) {
   auto& data = d.details.edit().data;
   if (!data || !data->isObject()) data.emplace(JsonValue::Object{});
-  data->object().insert_or_assign(std::string(kDataCode), std::string(code));
+  data->object()[kDataCode] = std::string(code);
 }
 
 }  // namespace cursiv

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <functional>
 #include <optional>
 #include <span>
@@ -26,65 +27,49 @@ struct Document;
 // the consumer.
 template <class K, class V = void, class Hash = std::hash<K>,
           class KeyEqual = std::equal_to<K>>
-class WorkspaceCache : public SimpleCache<K, V, Hash, KeyEqual>,
-                       private BuildPhaseListener,
-                       private DocumentUpdateListener {
+class WorkspaceCache : public SimpleCache<K, V, Hash, KeyEqual> {
  public:
   // Deleting a document always empties the cache at once.
   explicit WorkspaceCache(SharedCoreServices& sharedServices,
                           std::optional<DocumentState> state = std::nullopt);
-  ~WorkspaceCache() noexcept override;
 
   WorkspaceCache(const WorkspaceCache&) = delete;
   WorkspaceCache& operator=(const WorkspaceCache&) = delete;
 
  private:
-  void onBuildPhase(DocumentState reached, std::span<Document* const>,
-                    const CancellationToken&) override {
-    if (_state == reached) this->clear();
-  }
-
-  // A deleted document reaches no state, so it empties the cache here.
-  void onUpdate(std::span<const std::string_view>,
-                std::span<const std::string_view> deleted) override {
-    if (!_state.has_value() || !deleted.empty()) this->clear();
-  }
-
-  void onReset(const Document&, DocumentState state) override {
-    if (_state.has_value() ? state < *_state : state == DocumentState::Changed)
-      this->clear();
-  }
-
-  DocumentBuilder* _builder = nullptr;
-  std::optional<DocumentState> _state;
+  std::array<Subscription, 3> _subscriptions;
 };
 
 template <class K, class V, class Hash, class KeyEqual>
 WorkspaceCache<K, V, Hash, KeyEqual>::WorkspaceCache(
-    SharedCoreServices& sharedServices, std::optional<DocumentState> state)
-    : _builder(sharedServices.documentBuilder.get()), _state(state) {
+    SharedCoreServices& sharedServices, std::optional<DocumentState> state) {
   // `Changed` is never published: a cache waiting for it would never empty.
   if (state == DocumentState::Changed)
     throw std::invalid_argument(
         "cursiv: a WorkspaceCache state must be one a build reaches, not "
         "Changed");
-  if (_builder == nullptr)
+  DocumentBuilder* const builder = sharedServices.documentBuilder.get();
+  if (builder == nullptr)
     throw std::logic_error(
         "cursiv: a WorkspaceCache is built once the shared services hold their "
         "document builder, which empties it");
-  if (state) _builder->addBuildPhaseListener(*this);
-  try {
-    _builder->addDocumentUpdateListener(*this);
-  } catch (...) {
-    if (state) _builder->removeBuildPhaseListener(*this);
-    throw;
-  }
-}
-
-template <class K, class V, class Hash, class KeyEqual>
-WorkspaceCache<K, V, Hash, KeyEqual>::~WorkspaceCache() noexcept {
-  if (_state) _builder->removeBuildPhaseListener(*this);
-  _builder->removeDocumentUpdateListener(*this);
+  if (state.has_value())
+    _subscriptions[0] = builder->onBuildPhase(
+        *state, [this](std::span<Document* const>, const CancellationToken&) {
+          this->clear();
+        });
+  _subscriptions[1] =
+      builder->onReset([this, kept = state.value_or(DocumentState::Parsed)](
+                           const Document&, DocumentState reached) {
+        if (reached < kept) this->clear();
+      });
+  // A deleted document reaches no state, so it empties the cache here.
+  _subscriptions[2] =
+      builder->onUpdate([this, stateless = !state.has_value()](
+                            std::span<const std::string_view>,
+                            std::span<const std::string_view> deleted) {
+        if (stateless || !deleted.empty()) this->clear();
+      });
 }
 
 }  // namespace cursiv

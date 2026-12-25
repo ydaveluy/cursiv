@@ -5,9 +5,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <string_view>
-#include <vector>
 
-#include "cursiv/text/unicode/UnicodeRange.hpp"
+#include "cursiv/text/ClassRanges.hpp"
 
 namespace cursiv::engine::gen {
 
@@ -16,21 +15,11 @@ struct ByteRange {
   std::uint8_t hi = 0;
 };
 
-struct CharClass {
-  // Ascending, disjoint, surrogates excluded.
-  std::vector<unicode::Range> ranges;
-  // Also reads one byte that spells no scalar.
-  bool invalid = false;
-
-  // The class of a `cpset` image node: its Unicode properties, its spelling
-  // and whether it is complemented.
-  static CharClass of(std::uint64_t props, bool complement,
-                      std::string_view spec);
-
-  [[nodiscard]] bool has(char32_t scalar) const {
-    return unicode::within(ranges.data(), ranges.size(), scalar);
-  }
-};
+// The scalars a `cpset` image node reads: its Unicode properties and its
+// spelling, or all others where it is complemented. It holds no surrogate, and
+// `holdsInvalid` tells whether it also reads one byte that spells no scalar.
+cursiv::detail::ClassRanges class_of(std::uint64_t props, bool complement,
+                                     std::string_view spec);
 
 // Calls `emit(const ByteRange* seq, unsigned length)` for sequences of byte
 // ranges that together spell exactly the scalars of `[first, last]`, in

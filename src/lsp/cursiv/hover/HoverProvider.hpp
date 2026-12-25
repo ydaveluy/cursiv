@@ -1,9 +1,9 @@
 #pragma once
 
-#include <lsp/types.h>
-
 #include <optional>
 
+#include "cursiv/protocol/Types.hpp"
+#include "cursiv/text/Position.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 
@@ -18,7 +18,7 @@ class HoverProvider {
 
   // Precondition: called under the workspace read lock.
   [[nodiscard]] virtual std::optional<lsp::Hover> getHoverContent(
-      const Document& document, lsp::Position position,
+      const Document& document, Position position,
       const CancellationToken&) const = 0;
 };
 

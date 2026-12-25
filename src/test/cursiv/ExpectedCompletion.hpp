@@ -2,17 +2,17 @@
 // against a list of labels or handed whole to the caller's own assertion.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <cstddef>
 #include <functional>
+#include <source_location>
 #include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
 
-#include "cursiv/Disposable.hpp"
 #include "cursiv/ParseHelperOptions.hpp"
+#include "cursiv/ReplacedIndices.hpp"
+#include "cursiv/protocol/Types.hpp"
 
 namespace cursiv {
 struct LspServices;
@@ -27,10 +27,7 @@ struct ExpectedCompletionItems {
   // Empty prints an item's `label`.
   std::function<std::string(const lsp::CompletionItem&)> itemToString{};
   ParseHelperOptions parseOptions{};
-  std::string_view indexMarker = "<|>";
-  std::string_view rangeStartMarker = "<|";
-  std::string_view rangeEndMarker = "|>";
-  bool disposeAfterCheck = false;
+  MarkerSyntax markers{};
 };
 
 struct ExpectedCompletionCallback {
@@ -38,16 +35,18 @@ struct ExpectedCompletionCallback {
   std::size_t index = 0;
   std::function<void(const lsp::CompletionList&)> assertion{};
   ParseHelperOptions parseOptions{};
-  std::string_view indexMarker = "<|>";
-  std::string_view rangeStartMarker = "<|";
-  std::string_view rangeEndMarker = "|>";
-  bool disposeAfterCheck = false;
+  MarkerSyntax markers{};
 };
 
 using ExpectedCompletion =
     std::variant<ExpectedCompletionItems, ExpectedCompletionCallback>;
 
-[[nodiscard]] Disposable expectCompletion(
-    const LspServices& services, const ExpectedCompletion& expectedCompletion);
+void expectCompletion(
+    const LspServices& services, const ExpectedCompletion& expectedCompletion,
+    const std::source_location& at = std::source_location::current());
+
+// Whether the list has an item labelled `label`.
+[[nodiscard]] bool offers(const lsp::CompletionList& completions,
+                          std::string_view label);
 
 }  // namespace cursiv::test

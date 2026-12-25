@@ -1,7 +1,5 @@
 #include <algorithm>
-#include <charconv>
 #include <cstddef>
-#include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <functional>
@@ -29,11 +27,10 @@
 #include "cursiv/syntax-tree/ParseResult.hpp"
 #include "cursiv/text/scalar_at.hpp"
 #include "cursiv/utils/HostDirectory.hpp"
-#include "cursiv/utils/JsonString.hpp"
+#include "cursiv/utils/JsonWriter.hpp"
 #include "cursiv/utils/UriUtils.hpp"
 #include "cursiv/utils/Utf8Path.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
-#include "cursiv/workspace/DefaultWorkspaceManager.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentBuilder.hpp"
 #include "cursiv/workspace/Documents.hpp"
@@ -178,14 +175,6 @@ Document& build_document(std::string_view path, SharedCoreServices& shared,
   const std::string uri =
       cursiv::pathToFileUri(detail::utf8_text(absolute.u8string()));
 
-  // `TextOffset` is 32 bits; a document past this bound would parse into a
-  // tree whose offsets have wrapped.
-  if (const std::uintmax_t bytes = std::filesystem::file_size(absolute, error);
-      !error && bytes > cursiv::kMaxDocument)
-    throw UsageError(absolute.string() + " is larger than the " +
-                     std::to_string(cursiv::kMaxDocument) +
-                     " byte limit a document offset can address");
-
   if (!shared.serviceRegistry->hasServices(uri))
     throw UsageError(absolute.string() +
                      ": no language claims this file. This binary serves " +
@@ -194,6 +183,8 @@ Document& build_document(std::string_view path, SharedCoreServices& shared,
     initializeRoot(root, shared);
   else if (loadSiblings)
     initializeRoot(absolute.parent_path().string(), shared);
+  else if (!shared.workspaceManager->isReady())
+    shared.workspaceManager->initializeWorkspace({}, kNoCancel);
 
   std::shared_ptr<Document> document;
   try {
@@ -361,23 +352,6 @@ void dump_cst(const Document& document, const Grammar& grammar,
   }
 }
 
-void write_json_string(std::ostream& out, std::string_view text) {
-  out << '"';
-  detail::escape_json_string(
-      text, [&](std::string_view s) { out << s; }, "\\ufffd");
-  out << '"';
-}
-
-// Offsets are uint32_t: ten decimal digits suffice. Stream flags and locale
-// must not change JSON numbers into hexadecimal or grouped decimal text.
-void write_json_offset(std::ostream& out, TextOffset offset) {
-  char digits[10];
-  const auto [end, error] =
-      std::to_chars(digits, digits + sizeof(digits), offset);
-  (void)error;
-  out.write(digits, end - digits);
-}
-
 // The same tree as one line of JSON: per node `element`, `begin`, `end`, plus
 // `type`, `hidden` and `recovered` when set, and `text` on a leaf. Ill-formed
 // UTF-8 is written as U+FFFD.
@@ -393,52 +367,50 @@ void dump_cst_json(const Document& document, const Grammar& grammar,
   // documents off the native stack.
   struct Frame {
     cursiv::NodeId id;
-    bool close;
-    bool comma;
+    // Where a node to close, and its children, start in the text.
+    std::size_t object = 0;
+    std::size_t children = 0;
   };
   const std::vector<std::string_view> classes =
       ast_classes(document.parseResult);
-  std::vector<Frame> stack{{cst.entryRoot(), false, false}};
+  detail::JsonWriter json;
+  const auto member = [&](std::string_view key, auto value) {
+    json.plainKey(key);
+    json.write(value);
+  };
+  std::vector<Frame> stack{{cst.entryRoot()}};
   while (!stack.empty()) {
     const Frame frame = stack.back();
     stack.pop_back();
-    if (frame.close) {
-      out << "]}";
+    if (frame.children != 0) {
+      json.endArray(frame.children);
+      json.endObject(frame.object);
       continue;
     }
-    if (frame.comma) out << ',';
+    if (frame.id != cst.entryRoot()) json.element();
     const cursiv::CstNode& node = cst[frame.id];
-    out << "{\"element\":";
-    write_json_string(out, grammar.recordRule(node));
-    if (!classes[frame.id].empty()) {
-      out << ",\"type\":";
-      write_json_string(out, classes[frame.id]);
-    }
-    out << ",\"begin\":";
-    write_json_offset(out, node.begin);
-    out << ",\"end\":";
-    write_json_offset(out, node.end);
-    if (node.isHidden()) out << ",\"hidden\":true";
-    if (node.isRecovered()) out << ",\"recovered\":true";
+    const auto object = json.begin();
+    member("element", grammar.recordRule(node));
+    if (!classes[frame.id].empty()) member("type", classes[frame.id]);
+    member("begin", node.begin);
+    member("end", node.end);
+    if (node.isHidden()) member("hidden", true);
+    if (node.isRecovered()) member("recovered", true);
     if (cst.childless(frame.id)) {
       // Untruncated: the text dump's cut serves a human's terminal, this
       // spelling serves a parser.
-      out << ",\"text\":";
-      write_json_string(out, cst.text(frame.id));
-      out << '}';
+      member("text", cst.text(frame.id));
+      json.endObject(object);
       continue;
     }
-    out << ",\"children\":[";
-    stack.push_back({frame.id, true, false});
-    const std::size_t before = stack.size();
+    json.plainKey("children");
+    stack.push_back({frame.id, object, json.begin()});
     // `reverseChildren` yields the last child first, so pushing in that
-    // order pops them back in source order; the last one pushed is first
-    // in source order, whose comma is then cleared.
+    // order pops them back in source order.
     for (const cursiv::NodeId child : cst.reverseChildren(frame.id))
-      stack.push_back({child, false, true});
-    if (stack.size() > before) stack.back().comma = false;
+      stack.push_back({child});
   }
-  out << '\n';
+  out << json.text() << '\n';
 }
 
 // The tree (`--json` wins over `--dump`) on `out`, and the diagnostics and
@@ -490,11 +462,8 @@ int run_cli_on(
     const std::function<void(SharedCoreServices&)>& registerLanguageServices,
     SharedCoreServices& shared, std::span<const CliCommand> commands) {
   if (!shared.fileSystemProvider)
-    shared.fileSystemProvider =
-        std::make_unique<LocalFileSystemProvider>(kMaxDocument);
-  if (!shared.workspaceManager)
-    shared.workspaceManager = std::make_unique<DefaultWorkspaceManager>(
-        shared, DefaultWorkspaceManager::ReadErrors::Throw);
+    shared.fileSystemProvider = std::make_unique<LocalFileSystemProvider>();
+  shared.readErrors = SharedCoreServices::ReadErrors::Throw;
   installDefaultSharedCoreServices(shared);
   if (registerLanguageServices) registerLanguageServices(shared);
 

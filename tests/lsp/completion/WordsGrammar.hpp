@@ -67,34 +67,18 @@ struct Suite : cursiv::GrammarSpec {
   // A reference first in its rule: the caret enters the rule to write it.
   struct NewItem : rule<create<ast::Item>(assign<&ast::Item::target>(ref<ID>) +
                                           lit<";">)> {};
-  // A dot and eight letters or more as one token, which only a condition reads.
-  struct DOTTED : terminal<lit<"."> + repeat<8, 8>(cr<"a-zA-Z">) + many(w)> {};
-  // A run of `y`, and a count of them that the run reads on into.
-  struct RUN : terminal<some(lit<"y">)> {};
-  struct AT : terminal<cr<"@">> {};
-  struct COUNT : terminal<repeat<1, 32>(repeat<1, 32>(lit<"y">))> {};
-  // A dash, a tilde and eight letters or more as one token, which only a
-  // condition that begins a token earlier reads.
-  struct DASHED
-      : terminal<lit<"-~"> + repeat<8, 8>(cr<"a-v">) + many(cr<"a-v">)> {};
-  // The same with digits, which no keyword spells.
-  struct NUMBERED
-      : terminal<lit<"-~"> + repeat<8, 8>(cr<"0-9">) + many(cr<"0-9">)> {};
-  struct DIGITS : terminal<some(cr<"0-9">)> {};
   // A letter of a to f, a dash as a token of its own, and either with the
   // text up to a semicolon, read only after `runon:`.
   struct LETTER : terminal<cr<"a-f">> {};
   struct DASH : terminal<lit<"-">> {};
   struct RUNON : terminal<(cr<"a-f"> | lit<"-">)+many(cr<"^;">)> {};
-  // Counts of `w` read only at the end of the text, a long one and a short one.
-  struct LAST : terminal<repeat<1, 32>(repeat<1, 32>(lit<"w">)) + eof> {};
-  struct FEW : terminal<repeat<1, 8>(repeat<1, 8>(lit<"w">)) + eof> {};
-  struct LAST_MIXED : terminal<repeat<1, 32>(repeat<1, 32>(cr<"wx">)) + eof> {};
-  struct FEW_MIXED : terminal<repeat<1, 8>(repeat<1, 8>(cr<"wx">)) + eof> {};
+  struct QUOTED : terminal<lit<"\""> + many(cr<R"(^"\r\n)">) + lit<"\"">> {};
+  // Letters read only at the end of the text.
+  struct TAIL : terminal<some(lit<"w">) + eof> {};
   struct END_GUARD : terminal<some(lit<"w">) + &(lit<";"> + eof)> {};
   struct END_PAIRS : terminal<some(lit<"wx">) + &(lit<";;"> + eof)> {};
-  struct END_UTF8 : terminal<some(lit<"é">) + &(lit<"→"> + eof)> {};
   struct END_OTHER : terminal<some(lit<"wx">) + &(lit<";;"> + eof)> {};
+  struct END_UTF8 : terminal<some(lit<"é">) + &(lit<"→"> + eof)> {};
   struct LONG : terminal<some(lit<"a">) + lit<"b">> {};
   // A group whose body reads two ways until it closes, in a list that reads
   // two ways to its end.
@@ -110,23 +94,6 @@ struct Suite : cursiv::GrammarSpec {
             (lit<"path:"> + many(append<&ast::Items::items>(ref<PathItem>))) |
             (lit<"cap:"> + many(append<&ast::Items::items>(ref<CapItem>))) |
             (lit<"new:"> + many(append<&ast::Items::items>(ref<NewItem>))) |
-            // A condition reads the name with the dot before it.
-            (lit<"dotted:"> +
-             append<&ast::Items::items>(create<ast::Item>(
-                 (&(lit<"-"> + ref<DOTTED>)+lit<"-"> + lit<"."> +
-                  assign<&ast::Item::name>(ref<ID>)) |
-                 (lit<"-"> + lit<"."> + lit<";">)))) |
-            (lit<"chain:"> + ref<RUN> + option(ref<COUNT>)) |
-            (lit<"crossed:"> +
-             append<&ast::Items::items>(create<ast::Item>(
-                 (&(lit<"x"> + ref<DASHED>)+lit<"x"> + lit<"-"> + lit<"~"> +
-                  assign<&ast::Item::name>(ref<ID>)) |
-                 (lit<"x"> + lit<"-"> + lit<"~"> + lit<";">)))) |
-            (lit<"crossnum:"> +
-             append<&ast::Items::items>(create<ast::Item>(
-                 (&(lit<"x"> + ref<NUMBERED>)+lit<"x"> + lit<"-"> + lit<"~"> +
-                  assign<&ast::Item::name>(ref<DIGITS>)) |
-                 (lit<"x"> + lit<"-"> + lit<"~"> + lit<";">)))) |
             // A range of two letters or dashes, or three items of one.
             (lit<"ranges:"> +
              many(append<&ast::Items::items>(create<ast::Item>(
@@ -137,22 +104,14 @@ struct Suite : cursiv::GrammarSpec {
              append<&ast::Items::items>(create<ast::Item>(
                  assign<&ast::Item::name>(ref<RUNON>) + lit<";">))) |
             (lit<"nested:"> + (ref<NestedBody> | ref<NestedTwin>)) |
-            (lit<"last:"> + (ref<LAST> | lit<";">)) |
-            (lit<"few:"> + (ref<FEW> | lit<";">)) |
-            (lit<"mixedlast:"> + (ref<LAST_MIXED> | lit<";">)) |
-            (lit<"mixedfew:"> + (ref<FEW_MIXED> | lit<";">)) |
+            (lit<"tail:"> + (ref<TAIL> | lit<";">)) |
             (lit<"guardend:"> + append<&ast::Items::items>(create<ast::Item>(
                                     (assign<&ast::Item::name>(ref<END_GUARD>) |
                                      lit<"#">)+lit<";">))) |
             (lit<"guardpairs:"> + append<&ast::Items::items>(create<ast::Item>((
                                       assign<&ast::Item::name>(ref<END_PAIRS>) |
                                       lit<"#">)+lit<";;">))) |
-            (lit<"crossing:"> + append<&ast::Items::items>(create<ast::Item>(
-                                    many(ref<LONG> | lit<"a">) +
-                                    assign<&ast::Item::name>(lit<"x">)))) |
-            (lit<"guardutf8:"> + append<&ast::Items::items>(create<ast::Item>(
-                                     (assign<&ast::Item::name>(ref<END_UTF8>) |
-                                      lit<"#">)+lit<"→">))) |
+            // Two tokens that end alike, told apart by the gap.
             (lit<"guardelect:"> +
              append<&ast::Items::items>(create<ast::Item>(
                  (gap::none + assign<&ast::Item::name>(ref<END_PAIRS>) +
@@ -160,6 +119,22 @@ struct Suite : cursiv::GrammarSpec {
                  (gap::line + assign<&ast::Item::size>(ref<END_OTHER>) +
                   lit<";;">) |
                  (lit<"#"> + lit<";;">)))) |
+            (lit<"guardutf8:"> + append<&ast::Items::items>(create<ast::Item>(
+                                     (assign<&ast::Item::name>(ref<END_UTF8>) |
+                                      lit<"#">)+lit<"→">))) |
+            (lit<"quoted:"> + many(append<&ast::Items::items>(create<ast::Item>(
+                                  (assign<&ast::Item::name>(ref<QUOTED>) |
+                                   kw<"done">)+lit<";">)))) |
+            // A `:` glued to the word behind it belongs to a name, before the
+            // body, and any other to a line of the body.
+            (lit<"style:"> +
+             many(append<&ast::Items::items>(create<ast::Item>(
+                 some(ref<ID> + option(lit<":"> + gap::none + ref<ID>)) +
+                 lit<"{"> + many(ref<ID> + lit<":"> + kw<"done"> + lit<";">) +
+                 lit<"}">)))) |
+            (lit<"crossing:"> + append<&ast::Items::items>(create<ast::Item>(
+                                    many(ref<LONG> | lit<"a">) +
+                                    assign<&ast::Item::name>(lit<"x">)))) |
             // A literal `a` read only before `;c`, beside a name.
             (lit<"guard:"> +
              ((ref<ID> + lit<";"> + option(lit<"c"> | lit<"e">)) |
@@ -168,12 +143,6 @@ struct Suite : cursiv::GrammarSpec {
              ((ref<ID> + lit<";"> + lit<":"> + option(lit<"e">)) |
               (lit<"a", &lit<";:c">> + lit<";"> + lit<":"> + lit<"c"> +
                lit<"!">))) |
-            (lit<"middle:"> +
-             append<&ast::Items::items>(create<ast::Item>(
-                 lit<"!@~#"> |
-                 (lit<"!"> + ((lit<"@", &lit<"~qqq">> + lit<"~"> +
-                               assign<&ast::Item::name>(ref<ID>)) |
-                              (ref<AT> + lit<"~"> + lit<";">)))))) |
             (lit<"hide:"> + append<&ast::Items::items>(create<ast::Named>(
                                 assign<&ast::Item::target>(ref<ID>) + lit<":"> +
                                 assign<&ast::Named::target>(kw<"done">)))) |
@@ -194,12 +163,6 @@ struct Suite : cursiv::GrammarSpec {
   using entry = Root;
   using ignored = WS;
   using hidden = COMMENT;
-};
-
-struct Cyclic : cursiv::GrammarSpec {
-  struct WORD : terminal<many(lit<"wx">) + lit<"y"> + eof> {};
-  struct Root : rule<create<ast::Item>(assign<&ast::Item::name>(ref<WORD>))> {};
-  using entry = Root;
 };
 
 }  // namespace twords

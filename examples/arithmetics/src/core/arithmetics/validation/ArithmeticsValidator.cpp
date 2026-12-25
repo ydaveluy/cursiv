@@ -5,7 +5,6 @@
 #include <optional>
 #include <ranges>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -16,6 +15,7 @@
 #include "arithmetics/Interpreter.hpp"
 #include "arithmetics/Operator.hpp"
 #include "cursiv/utils/JsonValue.hpp"
+#include "cursiv/workspace/Document.hpp"
 
 namespace arith {
 
@@ -111,18 +111,15 @@ void fold(const ast::Expression& root,
       continue;
     }
 
-    const std::optional<double> left = known(binary.left, folded);
+    std::optional<double> value = known(binary.left, folded);
     const std::optional<double> right = known(binary.right, folded);
-    if (!left.has_value() || !right.has_value()) continue;
-    double value = 0.0;
-    try {
-      value = apply_operator(binary.op)(*left, *right);
-    } catch (const std::runtime_error&) {
-      continue;  // a division by zero is the other check's to report
-    }
-    if (!std::isfinite(value) || number_text(value).size() > 8) continue;
+    if (!value || !right) continue;
+    // A division by zero is the other check's to report.
+    if (!apply_operator(binary.op, *value, *right) || !std::isfinite(*value)
+        || number_text(*value).size() > 8)
+      continue;
 
-    if (folded.try_emplace(expression, value).second)
+    if (folded.try_emplace(expression, *value).second)
       order.push_back(expression);
     if (const ast::Expression* const child = unwrap(binary.left))
       folded.erase(child);
@@ -147,53 +144,20 @@ void ArithmeticsValidator::checkDivByZero(
         .property<&ast::BinaryExpression::right>();
 }
 
-namespace {
-
-// Every holder of a shared name is an error. A name's first holder is reported
-// when its first duplicate turns up, so a name held once costs one entry.
-class Duplicates {
- public:
-  explicit Duplicates(std::size_t holders) { _first.reserve(holders); }
-
-  void visit(const ast::AbstractDefinition& holder,
-             cursiv::ValidationAcceptor& accept) {
-    if (holder.name.empty()) return;
-    const auto [at, fresh] = _first.try_emplace(holder.name, &holder);
-    if (fresh) return;
-    if (at->second != nullptr) say(*std::exchange(at->second, nullptr), accept);
-    say(holder, accept);
-  }
-
- private:
-  static void say(const ast::AbstractDefinition& holder,
-                  cursiv::ValidationAcceptor& accept) {
+// Every holder of a shared name is an error: two definitions of a module, or
+// two parameters of a definition.
+void ArithmeticsValidator::checkUniqueName(
+    const ast::AbstractDefinition& holder,
+    cursiv::ValidationAcceptor& accept) const {
+  const bool unique = accept.document().localSymbols.visitNamed(
+      holder.parent, cursiv::NameQuery(holder.name, true),
+      [&](const cursiv::AstNodeDescription& other) {
+        return other.node == &holder;
+      });
+  if (!unique)
     accept
         .error(holder, "Duplicate definition name: " + std::string(holder.name))
         .property<&ast::AbstractDefinition::name>();
-  }
-
-  // The first holder of each name, null once reported.
-  std::unordered_map<std::string_view, const ast::AbstractDefinition*> _first;
-};
-
-}  // namespace
-
-void ArithmeticsValidator::checkUniqueParameters(
-    const ast::Definition& definition,
-    cursiv::ValidationAcceptor& accept) const {
-  if (definition.args.size() < 2) return;
-  Duplicates duplicates(definition.args.size());
-  for (const ast::DeclaredParameter* const arg : definition.args)
-    if (arg != nullptr) duplicates.visit(*arg, accept);
-}
-
-void ArithmeticsValidator::checkUniqueDefinitions(
-    const ast::Module& module, cursiv::ValidationAcceptor& accept) const {
-  Duplicates duplicates(module.statements.size());
-  for (const ast::Statement* const statement : module.statements)
-    if (statement != nullptr
-        && statement->type == &cursiv::kAstTypeTag<ast::Definition>)
-      duplicates.visit(static_cast<const ast::Definition&>(*statement), accept);
 }
 
 void ArithmeticsValidator::checkMatchingParameters(
@@ -235,9 +199,7 @@ void ArithmeticsValidator::checkFunctionRecursion(
   std::vector<Visit> open;
 
   for (const ast::Statement* const statement : module.statements) {
-    if (statement == nullptr
-        || statement->type != &cursiv::kAstTypeTag<ast::Definition>)
-      continue;
+    if (statement->type != &cursiv::kAstTypeTag<ast::Definition>) continue;
     const auto& start = static_cast<const ast::Definition&>(*statement);
     if (!levelOf.try_emplace(&start, 0).second) continue;
     open.push_back({&start, nullptr, select_calls(start)});

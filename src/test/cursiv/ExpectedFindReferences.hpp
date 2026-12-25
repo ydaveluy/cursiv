@@ -2,11 +2,11 @@
 // answer must be exactly the set of marked ranges.
 #pragma once
 
+#include <source_location>
 #include <string>
-#include <string_view>
 
-#include "cursiv/Disposable.hpp"
 #include "cursiv/ParseHelperOptions.hpp"
+#include "cursiv/ReplacedIndices.hpp"
 
 namespace cursiv {
 struct LspServices;
@@ -18,14 +18,11 @@ struct ExpectedFindReferences {
   std::string text{};
   bool includeDeclaration = false;
   ParseHelperOptions parseOptions{};
-  std::string_view indexMarker = "<|>";
-  std::string_view rangeStartMarker = "<|";
-  std::string_view rangeEndMarker = "|>";
-  bool disposeAfterCheck = false;
+  MarkerSyntax markers{};
 };
 
-[[nodiscard]] Disposable expectFindReferences(
-    const LspServices& services,
-    const ExpectedFindReferences& expectedFindReferences);
+void expectFindReferences(
+    const LspServices& services, const ExpectedFindReferences& input,
+    const std::source_location& at = std::source_location::current());
 
 }  // namespace cursiv::test

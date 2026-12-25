@@ -25,8 +25,8 @@ template <class V>
 class ConcurrentValue;
 
 // Epoch-based reclamation shared by every table. A reader publishes its
-// epoch in a slot of its own thread; what a writer releases is freed once every
-// reader has moved to a later epoch, or left.
+// epoch in its own thread; what a writer releases is freed once every reader
+// has moved to a later epoch, or left.
 class TableEpochs {
   template <class, class, class, class>
   friend class ConcurrentTable;
@@ -44,6 +44,7 @@ class TableEpochs {
     std::uint64_t epoch = 0;
   };
 
+ public:
   // A reader's stay. Only the outermost guard of a thread publishes its epoch:
   // a nested read costs nothing more.
   class Guard {
@@ -51,32 +52,23 @@ class TableEpochs {
     Guard() noexcept {
       Reader& s = reader;
       if (s.depth++ != 0) return;
-      if (s.slot == nullptr) [[unlikely]] {
-        s.slot = takeSlot();
-        if (s.slot == nullptr) {
-          enterWithoutSlot();
-          return;
-        }
-      }
+      if (!s.listed) [[unlikely]]
+        list(s);
       // Acquire: a reader that sees a `freeLater`'s epoch sees what it took out
       // of reach. Where a writer can fence every thread, the epoch is stored
       // plainly; elsewhere the store fences itself.
       const std::uint64_t epoch = current.load(std::memory_order_acquire);
       if (asymmetric) [[likely]] {
-        s.slot->store(epoch, std::memory_order_relaxed);
+        s.epoch.store(epoch, std::memory_order_relaxed);
         std::atomic_signal_fence(std::memory_order_seq_cst);
       } else {
-        s.slot->exchange(epoch, std::memory_order_seq_cst);
+        s.epoch.exchange(epoch, std::memory_order_seq_cst);
       }
     }
     ~Guard() {
       Reader& s = reader;
       if (--s.depth != 0) return;
-      if (s.slot == nullptr) [[unlikely]] {
-        leaveWithoutSlot();
-        return;
-      }
-      s.slot->store(kIdle, std::memory_order_release);
+      s.epoch.store(kIdle, std::memory_order_release);
       if (s.onLeave != 0) [[unlikely]]
         leave(s);
     }
@@ -84,6 +76,7 @@ class TableEpochs {
     Guard& operator=(const Guard&) = delete;
   };
 
+ private:
   // `object` is out of every new reader's reach and is freed once the readers
   // that may hold it have left; `record` lives in it. Called under a guard,
   // whose outermost one collects as it leaves.
@@ -132,37 +125,38 @@ class TableEpochs {
     }
   };
 
-  // What the outermost guard does as it leaves: give the slot back, once the
-  // thread ends, and collect what the thread released while it read.
-  static constexpr std::uint8_t kGiveBack = 1;
+  // What the outermost guard does as it leaves: take the reader off the list,
+  // once the thread ends, and collect what the thread released while it read.
+  static constexpr std::uint8_t kUnlist = 1;
   static constexpr std::uint8_t kCollect = 2;
 
+  // One per thread, on the list of readers from its first read to its end.
   // Trivial and `constinit`, so a read needs no initialisation check. Defined
   // in the source file: Apple's linker refuses an inline thread-local.
   struct Reader {
-    std::atomic<std::uint64_t>* slot = nullptr;
+    std::atomic<std::uint64_t> epoch{kIdle};
     std::uint32_t depth = 0;
     std::uint8_t onLeave = 0;
+    bool listed = false;
+    Reader* previous = nullptr;
+    Reader* next = nullptr;
   };
   static constinit thread_local Reader reader;
   static std::atomic<std::uint64_t> current;
   // Set once, before any reader, when the process can fence all its threads.
   static const bool asymmetric;
 
-  // Gives the slot back at thread exit; defined where it is taken.
+  // Takes the reader off the list at thread exit.
   struct Release;
   static thread_local Release release;
 
-  // The slots and the released list; defined in the source file.
+  // The readers and the released list; defined in the source file.
   struct State;
   static State& state() noexcept;
 
-  // Null when every slot is held.
-  static std::atomic<std::uint64_t>* takeSlot() noexcept;
-  static void giveBack(Reader& s) noexcept;
+  static void list(Reader& s) noexcept;
+  static void unlist(Reader& s) noexcept;
   static void leave(Reader& s) noexcept;
-  static void enterWithoutSlot() noexcept;
-  static void leaveWithoutSlot() noexcept;
 };
 
 inline std::atomic<std::uint64_t> TableEpochs::current{0};
@@ -178,12 +172,12 @@ class ConcurrentTable {
   static constexpr bool kKeepHash = !std::is_scalar_v<K>;
   struct Pair {
     K key;
-    V value;
+    [[no_unique_address]] V value;
   };
   struct HashedPair {
     std::uint64_t hash;
     K key;
-    V value;
+    [[no_unique_address]] V value;
   };
   using Slotted = std::conditional_t<kKeepHash, HashedPair, Pair>;
   // Copied from const references, so no other constructor can be chosen,
@@ -380,18 +374,14 @@ class ConcurrentTable {
     return computed;
   }
 
-  // Takes every entry out of reach; with `keepCapacity`, the next table is
-  // sized as this one.
-  void clear(bool keepCapacity = false) noexcept {
+  // Takes every entry out of reach. The next table is sized as this one.
+  void clear() noexcept {
     _slot.clear([&](const Table* old) {
-      if (!keepCapacity)
-        _groups = kMinGroups;
-      else if (old)
-        _groups = old->groups();
+      if (old) _groups = old->groups();
     });
   }
 
-  // Every value, in no particular order.
+  // Every key and its value, in no particular order.
   template <class Fn>
   void forEach(Fn&& fn) const {
     const TableEpochs::Guard guard;
@@ -401,8 +391,12 @@ class ConcurrentTable {
       const Group& group = t->group(g);
       const std::uint64_t word = group.ctrl.load(std::memory_order_acquire);
       for (std::uint64_t m = word & kHighs; m != 0; m &= m - 1)
-        if (const Item* item = group.readyItem(byte_of(m)))
-          fn(item_value(*item));
+        if (const Item* item = group.readyItem(byte_of(m))) {
+          if constexpr (kInline)
+            fn(item->key, item->value);
+          else
+            fn(std::as_const((*item)->key), std::as_const((*item)->value));
+        }
     }
   }
 
@@ -554,12 +548,6 @@ class ConcurrentTable {
       return item->hash == hash && KeyEqual{}(item->key, key) ? &item->value
                                                               : nullptr;
     }
-  }
-  [[nodiscard]] static const V& item_value(const Item& item) noexcept {
-    if constexpr (kInline)
-      return item.value;
-    else
-      return item->value;
   }
   [[nodiscard]] static std::uint64_t item_hash(const Item& item) noexcept {
     if constexpr (!kInline)

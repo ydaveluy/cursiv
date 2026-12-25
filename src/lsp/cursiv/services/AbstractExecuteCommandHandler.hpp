@@ -2,8 +2,6 @@
 // this finds and runs a command by name. The table is built once, lazily.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <mutex>
 #include <optional>
 #include <string>
@@ -12,6 +10,7 @@
 #include <vector>
 
 #include "cursiv/services/ExecuteCommandHandler.hpp"
+#include "cursiv/utils/JsonValue.hpp"
 
 namespace cursiv {
 
@@ -19,8 +18,8 @@ class AbstractExecuteCommandHandler : public ExecuteCommandHandler {
  public:
   [[nodiscard]] std::vector<std::string> commands() const override;
 
-  [[nodiscard]] std::optional<lsp::LSPAny> executeCommand(
-      std::string_view name, const lsp::LSPArray& arguments,
+  [[nodiscard]] JsonValue executeCommand(
+      std::string_view name, const JsonValue::Array& arguments,
       const CancellationToken&) const override;
 
  protected:

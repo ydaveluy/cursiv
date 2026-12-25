@@ -3,9 +3,10 @@
 // names.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <optional>
+
+#include "cursiv/protocol/Types.hpp"
+#include "cursiv/utils/Cancellation.hpp"
 
 namespace cursiv {
 
@@ -31,18 +32,18 @@ class FileOperationHandler {
   }
 
   // The edit the client applies, and waits for, before it moves the files, such
-  // as a rename's references. `nullopt` sends null. Called under the workspace
-  // read lock.
+  // as a rename's references. `nullopt` sends null. Called once the workspace
+  // reaches `RequestStates::fileOperations`.
   [[nodiscard]] virtual std::optional<lsp::WorkspaceEdit> willCreateFiles(
-      const lsp::CreateFilesParams&) const {
+      const lsp::CreateFilesParams&, const CancellationToken&) const {
     return std::nullopt;
   }
   [[nodiscard]] virtual std::optional<lsp::WorkspaceEdit> willRenameFiles(
-      const lsp::RenameFilesParams&) const {
+      const lsp::RenameFilesParams&, const CancellationToken&) const {
     return std::nullopt;
   }
   [[nodiscard]] virtual std::optional<lsp::WorkspaceEdit> willDeleteFiles(
-      const lsp::DeleteFilesParams&) const {
+      const lsp::DeleteFilesParams&, const CancellationToken&) const {
     return std::nullopt;
   }
 };

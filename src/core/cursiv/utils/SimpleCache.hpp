@@ -33,7 +33,7 @@ class SimpleCache {
   }
 
   // Free the entries and remember the table size for its next fill.
-  virtual void clear() { _values.clear(true); }
+  virtual void clear() { _values.clear(); }
 
  private:
   mutable detail::ConcurrentTable<K, V, Hash, KeyEqual> _values;

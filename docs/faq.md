@@ -8,10 +8,9 @@ derives from `cursiv::GrammarSpec` in a C++ header. See the
 
 ### Where does the generated code go, and do I commit it?
 
-It goes in the `OUT` directory of
-[`cursiv_generate_language`](reference/cmake.md#cursiv_generate_language). It
-is build output: do not edit or commit it. A normal build regenerates it when
-the grammar changes; there is no separate generate step.
+It goes [under `generated-src/`](reference/cmake.md#cursiv_generate_language)
+in the build tree. It is build output: do not edit or commit it. A normal build
+regenerates it when the grammar changes; there is no separate generate step.
 
 ### Why does my rule not build the AST class I expected?
 
@@ -23,12 +22,9 @@ node from a rule that writes no member. See
 
 ### Can a rule match the empty string?
 
-Yes. A rule can match empty input. Each turn of an unbounded repetition
-should consume input, and a cycle of rule calls must consume input before
-returning to the same position. See [grammar errors](reference/refusals.md#rules-and-repetitions).
-
-For a list of names, `many(ref<ID>)` accepts an empty list when `ID` consumes
-at least one character.
+Yes. For a list that may be empty, write `many(ref<ID>)`; what you repeat with
+`many` or `some` should read something on each turn. See
+[grammar errors](reference/refusals.md#rules-and-repetitions).
 
 ### My keyword matches inside a longer word
 
@@ -64,13 +60,12 @@ server then offers formatting to the editor. See
 
 ### Does the server run on Windows and macOS?
 
-Ship the WebAssembly server: the VS Code extension runs it with Node.js, on
-every platform VS Code supports. See
-[Cross-compiling to wasm](recipes/wasm.md). The native CI builds and runs
-tests on Linux, Windows (Clang from MSYS2 CLANG64) and macOS (Apple Clang).
+Yes. One WebAssembly server runs on every platform VS Code supports; see
+[Cross-compiling to WebAssembly](recipes/wasm.md). You can also build a native
+server on Linux, Windows (Clang from MSYS2 CLANG64) and macOS (Apple Clang).
 
 ### What C++ do I need?
 
 C++20, with a compiler that supports `std::format` and guaranteed tail calls
-(`musttail`). The tested compilers are GCC 16 and Clang 22, and wasi-sdk 35
-for WebAssembly. Older versions are not validated.
+(`musttail`). The tested compilers are GCC 16, Clang 22, Apple Clang from Xcode
+26.4, and wasi-sdk 35 for WebAssembly. Older versions are not validated.

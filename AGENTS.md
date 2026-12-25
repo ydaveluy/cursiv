@@ -4,7 +4,8 @@ This is a C++20 language-engineering framework with an LR parser engine.
 
 For project documentation, read:
 
-- `README.md`: Build, tests, benchmarks, and WebAssembly.
+- `README.md`: What Cursiv is and how to create a language project.
+- `CONTRIBUTING.md`: Build, tests, benchmarks, and packaging.
 - `docs/reference/grammar.md`: Grammar DSL and parser contracts.
 - `docs/reference/ast.md`: AST types and construction.
 - `docs/reference/services.md`: Services, linking, workspaces, and LSP.

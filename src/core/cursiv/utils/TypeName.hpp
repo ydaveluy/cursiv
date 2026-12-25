@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -34,58 +35,6 @@ constexpr std::size_t cpp_literal_end(std::string_view s, std::size_t at) {
     if (ch == '\\' && at < s.size()) ++at;
   }
   return at;
-}
-
-// None has an identifier to reflect on and the two compilers disagree on the
-// pretty form, so the portable spelling is written out. Anything not listed
-// answers empty and falls through to the pretty split.
-template <class T>
-consteval std::string_view fundamental_name() {
-  using U = std::remove_cv_t<T>;
-  if constexpr (std::is_same_v<U, void>)
-    return "void";
-  else if constexpr (std::is_same_v<U, bool>)
-    return "bool";
-  else if constexpr (std::is_same_v<U, char>)
-    return "char";
-  else if constexpr (std::is_same_v<U, signed char>)
-    return "signed char";
-  else if constexpr (std::is_same_v<U, unsigned char>)
-    return "unsigned char";
-  else if constexpr (std::is_same_v<U, char8_t>)
-    return "char8_t";
-  else if constexpr (std::is_same_v<U, char16_t>)
-    return "char16_t";
-  else if constexpr (std::is_same_v<U, char32_t>)
-    return "char32_t";
-  else if constexpr (std::is_same_v<U, wchar_t>)
-    return "wchar_t";
-  else if constexpr (std::is_same_v<U, short>)
-    return "short";
-  else if constexpr (std::is_same_v<U, unsigned short>)
-    return "unsigned short";
-  else if constexpr (std::is_same_v<U, int>)
-    return "int";
-  else if constexpr (std::is_same_v<U, unsigned int>)
-    return "unsigned int";
-  else if constexpr (std::is_same_v<U, long>)
-    return "long";
-  else if constexpr (std::is_same_v<U, unsigned long>)
-    return "unsigned long";
-  else if constexpr (std::is_same_v<U, long long>)
-    return "long long";
-  else if constexpr (std::is_same_v<U, unsigned long long>)
-    return "unsigned long long";
-  else if constexpr (std::is_same_v<U, float>)
-    return "float";
-  else if constexpr (std::is_same_v<U, double>)
-    return "double";
-  else if constexpr (std::is_same_v<U, long double>)
-    return "long double";
-  else if constexpr (std::is_same_v<U, std::nullptr_t>)
-    return "nullptr_t";
-  else
-    return {};
 }
 
 // What follows `prefix` in the compiler's rendering, up to the `;` before the
@@ -231,29 +180,14 @@ struct name_store {
 };
 
 template <class T>
-consteval std::string_view type_name_view() {
-  if constexpr (!fundamental_name<T>().empty())
-    return fundamental_name<T>();
-  else
-    return without_decorations(last_component(raw_type_name<T>()));
-}
-template <class T>
-inline constexpr std::string_view kTypeNameView = type_name_view<T>();
+inline constexpr std::string_view kTypeNameView =
+    without_decorations(last_component(raw_type_name<T>()));
 
-// The one accessor: a fundamental type is spelled by hand, the compilers
-// agreeing on the rest.
+// The one accessor. The compilers disagree on `short` and the `long` types,
+// which no caller names.
 template <class T>
 constexpr std::string_view type_name() {
   return name_store<kTypeNameView<T>>::view;
-}
-
-// The name of one probed value, empty when it is not an enumerator.
-template <auto E>
-constexpr std::string_view enumerator_name() {
-  if constexpr (is_enumerator<E>())
-    return without_decorations(last_component(raw_enum_name<E>()));
-  else
-    return {};
 }
 
 // The name of the value probed at `I`, empty when it names no enumerator. An
@@ -265,30 +199,43 @@ constexpr std::string_view probed_name() {
       requires { M{0}; } ||
       requires {
         typename std::integral_constant<M, static_cast<M>(I + kEnumProbeMin)>;
-      })
-    return enumerator_name<static_cast<M>(I + kEnumProbeMin)>();
-  else
-    return {};
+      }) {
+    constexpr auto value = static_cast<M>(I + kEnumProbeMin);
+    if constexpr (is_enumerator<value>())
+      return without_decorations(last_component(raw_enum_name<value>()));
+  }
+  return {};
 }
 
-// The enumerator whose name is `text`, or that `same` holds equal to it;
-// nothing where none is, or two of different values are. Probing one value
-// per index keeps every comparison against a literal.
-template <class M, int... I>
+// Keep only named values in the lookup table.
+template <class M>
+inline constexpr auto kEnumerators =
+    []<int... I>(std::integer_sequence<int, I...>) {
+      constexpr std::array<std::string_view, sizeof...(I)> names{
+          probed_name<M, I>()...};
+      constexpr auto count =
+          names.size() - std::ranges::count(names, std::string_view{});
+      std::array<std::pair<std::string_view, M>, count> entries{};
+      std::size_t n = 0;
+      for (int i = 0; i < static_cast<int>(names.size()); ++i)
+        if (!names[i].empty())
+          entries[n++] = {names[i], static_cast<M>(i + kEnumProbeMin)};
+      return entries;
+    }(enum_probes{});
+
+// A folded spelling must identify a single value.
+template <class M>
 constexpr bool find_enumerator(std::string_view text, M& out,
-                               std::integer_sequence<int, I...>,
                                bool (*same)(std::string_view,
                                             std::string_view) = nullptr) {
   bool found = false;
-  bool twice = false;
-  const auto take = [&](int value, std::string_view name) {
-    if (name.empty() || !(same == nullptr ? name == text : same(name, text)))
-      return;
-    twice = twice || (found && static_cast<M>(value) != out);
-    out = static_cast<M>(value);
+  for (const auto& [name, value] : kEnumerators<M>) {
+    if (!(same ? same(name, text) : name == text)) continue;
+    if (found && value != out) return false;
+    out = value;
+    if (!same) return true;
     found = true;
-  };
-  (take(I + kEnumProbeMin, probed_name<M, I>()), ...);
-  return found && !twice;
+  }
+  return found;
 }
 }  // namespace cursiv::detail

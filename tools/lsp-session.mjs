@@ -144,21 +144,16 @@ try {
     if (legend.length) console.log(`            legend: ${legend.join(', ')}`);
     console.log(`            hoverProvider=${JSON.stringify(capabilities.hoverProvider)} ` +
         `workspaceFolders=${JSON.stringify(capabilities.workspace?.workspaceFolders?.supported)}`);
-    // The acknowledgement, and with a folder open it is where the scan happens:
-    // every document the folder holds is in the workspace, built, and published
-    // before anything below sends a `didOpen`.
+    // The acknowledgement, and with a folder open it is where the scan happens.
     send({ method: 'initialized', params: {} });
 
+    // Answered once the scan has indexed every document of the folders.
     if (workspaceFolders.length) {
-        const first = documentPaths[0];
-        const firstUri = fileUri(first);
-        await waitFor(
-            (m) => m.method === 'textDocument/publishDiagnostics' && m.params?.uri === firstUri,
-            `the scan's diagnostics snapshot for ${path.basename(first)}`);
-        const scanned = new Set(received
-            .filter((m) => m.method === 'textDocument/publishDiagnostics')
-            .map((m) => m.params?.uri));
-        console.log(`workspace scan: ${scanned.size} document(s) found and built -- ` +
+        const found = await request(
+            { method: 'workspace/symbol', params: { query: '' } }, 'the workspace symbols');
+        const scanned = new Set((found.result ?? []).map((symbol) => symbol.location.uri));
+        if (scanned.size === 0) throw new Error('the scan found no symbol in the folders');
+        console.log(`workspace scan: ${scanned.size} document(s) with symbols -- ` +
             [...scanned].map((uri) => path.basename(uri)).sort().join(', '));
     }
 
@@ -259,8 +254,8 @@ try {
         }
     }
 
-    // `prepareRename` first, in the editor's own order: a null there is the
-    // server refusing, worth seeing on its own before the edit is asked for.
+    // `prepareRename` first, in the editor's own order: a null there means that
+    // nothing renames, an error on the rename that the new name is refused.
     if (renameCursor !== null) {
         const [where, newName] = renameCursor.split('=');
         const [line, character] = where.split(':').map(Number);
@@ -271,15 +266,18 @@ try {
         const span = prepared.result;
         console.log(`prepareRename at ${line}:${character} of ${last.name}: ` +
             (span ? `${span.start.line + 1}:${span.start.character + 1}-` +
-                `${span.end.line + 1}:${span.end.character + 1}` : 'refused'));
+                `${span.end.line + 1}:${span.end.character + 1}` : 'nothing to rename'));
 
         const renamed = await request({
             method: 'textDocument/rename',
             params: { textDocument: { uri: last.uri }, position: { line, character }, newName }
-        }, 'the rename result');
+        }, 'the rename result').catch((error) => {
+            if (!error.cause) throw error;
+            return { refusal: error.cause.message };
+        });
         const changes = renamed.result?.changes ?? null;
         if (changes === null) {
-            console.log(`rename to "${newName}": refused`);
+            console.log(`rename to "${newName}": ${renamed.refusal ?? 'nothing to rename'}`);
         } else {
             const files = Object.keys(changes).sort();
             const total = files.reduce((n, uri) => n + changes[uri].length, 0);

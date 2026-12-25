@@ -23,7 +23,7 @@
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #ifdef GROWTH_BENCH
-#include "benchgrowth/generated/G/Module.hpp"
+#include "growth_bench/generated/G/Module.hpp"
 #else
 #include "arithmetics/generated/Arith/Module.hpp"
 #include "domainmodel/generated/DomainModel/Module.hpp"
@@ -31,13 +31,14 @@
 
 namespace {
 
-std::uint64_t fingerprint(const cursiv::Cst& tree, bool accepted) {
+std::uint64_t fingerprint(const cursiv::ParseResult& result) {
+  const cursiv::Cst& tree = result.cst();
   std::uint64_t h = 1469598103934665603ull;
   const auto mix = [&](std::uint64_t v) {
     h ^= v;
     h *= 1099511628211ull;
   };
-  mix(accepted);
+  mix(result.diagnostics.empty());
   mix(tree.size());
   for (cursiv::NodeId id = 0; id < tree.size(); ++id) {
     const auto& n = tree[id];
@@ -46,8 +47,8 @@ std::uint64_t fingerprint(const cursiv::Cst& tree, bool accepted) {
     mix(n.subtreeSize);
     mix(n.engine());
   }
-  mix(tree.diagnostics().size());
-  for (const auto& d : tree.diagnostics()) {
+  mix(result.diagnostics.size());
+  for (const auto& d : result.diagnostics) {
     mix(static_cast<unsigned>(d.kind));
     mix(d.element);
     mix(d.begin);
@@ -192,7 +193,7 @@ int main(int argc, char** argv) {
       altered(text, sites, faults, alterations);
 
   // The clean document, then the copies of each alteration: their best time
-  // and the notes their trees carry.
+  // and the diagnostics of their parses.
   const auto group = [&](std::size_t doc) {
     return doc == 0 ? 0 : 1 + (doc - 1) % alterations.size();
   };
@@ -215,8 +216,8 @@ int main(int argc, char** argv) {
         const cursiv::bench::PerfSample before = perf.read();
         spent[group(i)] += bench::seconds_of([&] {
           cursiv::ParseResult res = parser->parse(docs[i], cursiv::kNoCancel);
-          h ^= fingerprint(res.cst(), res.cst().diagnostics().empty());
-          if (r == 0) notes[group(i)] += res.cst().diagnostics().size();
+          h ^= fingerprint(res);
+          if (r == 0) notes[group(i)] += res.diagnostics.size();
         });
         const cursiv::bench::PerfSample used =
             cursiv::bench::perfDelta(before, perf.read());
@@ -238,8 +239,7 @@ int main(int argc, char** argv) {
     for (const std::string& d : docs) {
       cursiv::ParseResult res = parser->parse(d, cursiv::kNoCancel);
       std::printf("%zu %016llx\n", d.size(),
-                  static_cast<unsigned long long>(
-                      fingerprint(res.cst(), res.cst().diagnostics().empty())));
+                  static_cast<unsigned long long>(fingerprint(res)));
     }
   // A fault costs what its copy takes past the clean document.
   for (std::size_t g = 0; g < (sites == 0 ? 1 : bestOf.size()); ++g) {

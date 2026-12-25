@@ -52,18 +52,12 @@ class DocumentFactory {
                                        TextDocument textDocument) const = 0;
 
   // Applies the changes to the document's own text, in place, and takes it back
-  // to `Changed`. False, with nothing touched, when a lone change rewrites its
-  // range with the same bytes or there is no change.
+  // to `Changed`. With no change, or a lone one that rewrites its range with
+  // the same bytes, only the version moves and the answer is false.
   virtual bool updateTextDocument(
       Document& document,
       std::span<const TextDocumentContentChangeEvent> changes,
-      std::int64_t version) const = 0;
-
-  // The client's version over bytes that did not move. An open of a document
-  // the scan already read leaves the disk's version 0 on it otherwise, and
-  // that number goes back out on every diagnostic and every edit.
-  virtual Document& attachVersion(Document& document,
-                                  std::int64_t version) const = 0;
+      std::int32_t version) const = 0;
 
  protected:
   // The write surface of a document's rebuild, for implementations only: a

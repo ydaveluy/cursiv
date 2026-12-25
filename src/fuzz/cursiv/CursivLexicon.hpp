@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <initializer_list>
 #include <string>
 #include <string_view>
@@ -17,10 +18,10 @@
 #include "cursiv/GrammarLexicon.hpp"
 #include "cursiv/GrammarModel.hpp"
 #include "cursiv/grammar/ElementId.hpp"
-#include "cursiv/grammar/InGrammar.hpp"
 #include "cursiv/grammar/RuleTraits.hpp"
 #include "cursiv/grammar/expr.hpp"
 #include "cursiv/grammar/word_final_in.hpp"
+#include "cursiv/text/ClassRanges.hpp"
 #include "cursiv/text/scalar_at.hpp"
 #include "cursiv/utils/CaseFold.hpp"
 #include "cursiv/utils/ctstring.hpp"
@@ -108,8 +109,9 @@ struct SpellCtx {
 template <std::uint64_t M, bool N, str S>
 inline constexpr cursiv::detail::CharSet kClassAscii = [] {
   cursiv::detail::CharSet s;
+  const auto spelled = cursiv::detail::ClassRanges::of(S.view());
   for (unsigned b = 0; b < 0x80; ++b)
-    if (cursiv::detail::word_class<cursiv::detail::CpSet<M, N, S>>::has(b))
+    if (cursiv::detail::class_holds(M, N, spelled, b))
       s.set(static_cast<unsigned char>(b));
   return s;
 }();
@@ -125,10 +127,9 @@ inline constexpr auto run_bytes<cursiv::detail::Repeat<
 // byte past ASCII when it may hold a scalar there.
 template <std::uint64_t M, bool N, str S>
 inline constexpr cursiv::detail::CharSet kClassVeto = [] {
-  bool beyond = N || M != 0;
-  cursiv::detail::for_class_ranges(S.view(), [&beyond](char32_t, char32_t hi) {
-    beyond = beyond || hi >= 0x80;
-  });
+  const auto spelled = cursiv::detail::ClassRanges::of(S.view()).r;
+  const bool beyond =
+      N || M != 0 || (!spelled.empty() && spelled.back().hi >= 0x80);
   cursiv::detail::CharSet s = kClassAscii<M, N, S>;
   for (unsigned b = 0x80; beyond && b < 0x100; ++b)
     s.set(static_cast<unsigned char>(b));
@@ -145,8 +146,8 @@ struct veto_of<cursiv::detail::CpSet<M, N, S>> {
   static constexpr const cursiv::detail::CharSet& set = kClassVeto<M, N, S>;
 };
 // Avoiding the first byte of each spelling suffices to satisfy its refusal.
-template <str S, bool CI, class Gd, bool K>
-struct veto_of<cursiv::detail::Lit<S, CI, Gd, K>> {
+template <str S, bool CI, class Gd>
+struct veto_of<cursiv::detail::Lit<S, CI, Gd>> {
   static constexpr bool any = S.size() != 0;
   static constexpr auto set = [] {
     cursiv::detail::CharSet bytes;
@@ -263,14 +264,22 @@ template <class C, str S, bool CI>
 struct lit_guard<C, S, CI, void> {
   using type = cursiv::detail::Epsilon;
 };
+template <class C>
+using word_boundary_t =
+    std::remove_cvref_t<decltype(cursiv::detail::Normalize<C>::word_boundary)>;
+template <str S, bool CI, std::uint64_t M, bool N, str Word>
+consteval bool ends_in(cursiv::detail::CpSet<M, N, Word> /*word*/) {
+  return cursiv::detail::word_final_in(S.view(), M, N, Word.view(), CI);
+}
 template <class C, str S, bool CI>
 struct lit_guard<C, S, CI, cursiv::detail::WordBound>
-    : lit_guard<C, S, CI,
-                typename cursiv::detail::scoped_guard<
-                    C, S, CI, cursiv::detail::WordBound>::type> {};
+    : lit_guard<
+          C, S, CI,
+          std::conditional_t<ends_in<S, CI>(word_boundary_t<C>{}),
+                             cursiv::detail::Not<word_boundary_t<C>>, void>> {};
 
-template <class C, str S, bool CI, class Gd, bool Keyword, unsigned D>
-struct SpellOf<C, cursiv::detail::Lit<S, CI, Gd, Keyword>, D> {
+template <class C, str S, bool CI, class Gd, unsigned D>
+struct SpellOf<C, cursiv::detail::Lit<S, CI, Gd>, D> {
   static constexpr std::size_t min = S.size();
   static constexpr Reach reach() {
     cursiv::detail::CharSet f, l;
@@ -304,8 +313,9 @@ struct SpellOf<C, cursiv::detail::CpSet<M, N, S>, D> {
   }
   static bool run(std::string& out, SpellStyle st, SpellCtx& cx) {
     if (ascii) return spell_byte(kClassAscii<M, N, S>, st, cx, out);
+    const auto spelled = cursiv::detail::ClassRanges::of(S.view());
     for (char32_t cp = 0x80; cp <= 0x10FFFF; ++cp)
-      if (cursiv::detail::word_class<cursiv::detail::CpSet<M, N, S>>::has(cp)) {
+      if (cursiv::detail::class_holds(M, N, spelled, cp)) {
         const std::size_t at = out.size();
         appendScalar(out, cp);
         return cx.admits(out[at]);
@@ -570,8 +580,8 @@ void guard_extension(cursiv::detail::Repeat<Min, cursiv::detail::kUnbounded,
   const auto& bytes = kClassAscii<M, N, S>;
   if (word.size() >= Min && all_bytes(word, bytes)) after.forbid(bytes);
 }
-template <str S, bool CI, bool K>
-void guard_extension(cursiv::detail::Lit<S, CI, void, K>, std::string_view word,
+template <str S, bool CI>
+void guard_extension(cursiv::detail::Lit<S, CI, void>, std::string_view word,
                      Veto& after) {
   if (S.size() == word.size() + 1 && S.view().starts_with(word)) {
     after.bytes.set(static_cast<unsigned char>(S[word.size()]));

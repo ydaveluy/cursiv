@@ -46,14 +46,20 @@ void MemoryFileSystemProvider::erase(std::string_view uri) {
   const std::string prefix = folder_prefix(uri);
   _files.erase(normalizeUri(uri));
   auto at = _files.lower_bound(prefix);
-  while (at != _files.end() && at->first.starts_with(prefix))
-    at = _files.erase(at);
+  while (at != _files.end() && at->first.starts_with(prefix)) {
+    if (containsUri(prefix, at->first))
+      at = _files.erase(at);
+    else
+      ++at;
+  }
 }
 
 bool MemoryFileSystemProvider::isFolder(std::string_view uri) const {
   const std::string prefix = folder_prefix(uri);
-  const auto at = _files.lower_bound(prefix);
-  return at != _files.end() && std::string_view(at->first).starts_with(prefix);
+  for (auto at = _files.lower_bound(prefix);
+       at != _files.end() && at->first.starts_with(prefix); ++at)
+    if (containsUri(prefix, at->first)) return true;
+  return false;
 }
 
 FileSystemNode MemoryFileSystemProvider::stat(std::string_view uri) const {
@@ -80,6 +86,8 @@ std::string MemoryFileSystemProvider::readFile(std::string_view uri) const {
 
 std::vector<FileSystemNode> MemoryFileSystemProvider::readDirectory(
     std::string_view uri) const {
+  if (!stat(uri).isDirectory)
+    throw FileSystemError("cursiv: no folder at '" + std::string(uri) + "'");
   std::vector<FileSystemNode> nodes;
   const std::string prefix = folder_prefix(uri);
   // The keys under one prefix are a contiguous run of an ordered map: the walk
@@ -87,6 +95,7 @@ std::vector<FileSystemNode> MemoryFileSystemProvider::readDirectory(
   for (auto at = _files.lower_bound(prefix); at != _files.end(); ++at) {
     const std::string_view name(at->first);
     if (!name.starts_with(prefix)) break;
+    if (!containsUri(prefix, name)) continue;
     const std::string_view rest = name.substr(prefix.size());
     // Keep repeated separators in the URI, but descend by a nonempty name.
     const std::size_t first = rest.find_first_not_of('/');

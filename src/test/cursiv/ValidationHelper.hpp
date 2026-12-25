@@ -1,6 +1,7 @@
 // One text, built with its checks run.
 #pragma once
 
+#include <source_location>
 #include <string>
 
 #include "cursiv/ParseHelperOptions.hpp"
@@ -19,6 +20,7 @@ struct ValidationHelperOptions : ParseHelperOptions {
 
 [[nodiscard]] ValidationResult validationHelper(
     const CoreServices& services, std::string text,
-    const ValidationHelperOptions& options = {});
+    const ValidationHelperOptions& options = {},
+    const std::source_location& at = std::source_location::current());
 
 }  // namespace cursiv::test

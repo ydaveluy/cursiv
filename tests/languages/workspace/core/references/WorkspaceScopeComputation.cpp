@@ -10,7 +10,7 @@
 #include "cursiv/grammar/Conversion.hpp"
 #include "cursiv/references/NameProvider.hpp"
 #include "cursiv/syntax-tree/AstReflection.hpp"
-#include "cursiv/workspace/AstNodeDescriptionProvider.hpp"
+#include "cursiv/workspace/AstNodeDescription.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "workspace/core/CoreServices.hpp"
 #include "workspace/core/references/QualifiedNameProvider.hpp"
@@ -74,9 +74,7 @@ void WorkspaceScopeComputation::addExportedSymbol(
   const std::string_view qualified = keep(
       document,
       _dm.qualifiedNameProvider->getQualifiedName(document, *package, *own));
-  if (auto description = _dm.astNodeDescriptionProvider->createDescription(
-          node, qualified, &document))
-    exported.push_back(*std::move(description));
+  exported.push_back(cursiv::describe(node, qualified, document.id));
 }
 
 // A declaration is visible in its package by its bare name, and in each
@@ -87,18 +85,15 @@ void WorkspaceScopeComputation::addLocalSymbol(
     cursiv::LocalSymbols::Builder& symbols) const {
   const auto* const type = cursiv::ast_cast<const ast::Type>(&node);
   if (type == nullptr || type->name.empty()) return;
-  auto description = _dm.astNodeDescriptionProvider->createDescription(
-      node, type->name, &document);
-  if (!description) return;
+  auto description = cursiv::describe(node, type->name, document.id);
   for (const cursiv::AstNode* at = node.parent;
        at != nullptr && at != &document; at = at->parent) {
-    symbols.add(at, *description);
+    symbols.add(at, description);
     if (at->type != &cursiv::kAstTypeTag<ast::PackageDeclaration>) return;
     const auto& package = static_cast<const ast::PackageDeclaration&>(*at);
     // A package whose name is missing qualifies nothing.
     if (!package.name.empty())
-      description->name =
-          symbols.keepText(package.name, ".", description->name);
+      description.name = symbols.keepText(package.name, ".", description.name);
   }
 }
 

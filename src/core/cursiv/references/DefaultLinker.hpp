@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include "cursiv/references/Linker.hpp"
@@ -20,10 +21,9 @@ class DefaultLinker : public Linker, protected DefaultCoreService {
   [[nodiscard]] std::vector<const AstNodeDescription*> getCandidates(
       const ReferenceInfo& reference) const override;
 
-  [[nodiscard]] LinkingError createLinkingError(
+  [[nodiscard]] std::string buildErrorMessage(
       const ReferenceInfo& reference,
-      LinkingErrorKind why = LinkingErrorKind::NotFound,
-      const AstNodeDescription* targetDescription = nullptr) const override;
+      LinkingErrorKind why = LinkingErrorKind::NotFound) const override;
 
   ~DefaultLinker() noexcept override = default;
 };

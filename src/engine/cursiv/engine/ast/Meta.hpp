@@ -32,17 +32,11 @@ consteval RowMeta row_meta() {
   RowMeta m;
   if constexpr (R::kind == WriteKind::convert) return m;
   m.type = &kAstTypeTag<typename R::type>;
-  if constexpr (R::kind == WriteKind::create || R::kind == WriteKind::climb ||
-                R::kind == WriteKind::nest)
+  if constexpr (creates_node(R::kind))
     m.make = &detail::new_ast_node<typename R::type>;
   using F = typename R::field;
   if constexpr (!std::is_void_v<F>) {
-    using Targets = typename detail::held_targets<typename F::held>::type;
-    m.property = {F::name,
-                  F::content,
-                  F::storage,
-                  &kAstTypeTag<typename F::owner>,
-                  {TagsOf<Targets>::all, TagsOf<Targets>::count}};
+    m.property = kMember<F::ptr>;
     if constexpr (F::content == detail::FieldContent::node ||
                   F::content == detail::FieldContent::variant)
       m.yield = &detail::visit_member<F>;
@@ -57,7 +51,7 @@ template <class Targets, class N>
 inline constexpr ReferenceFilter kNarrow = []<class... Ts>(TypeList<Ts...>) {
   using Family =
       detail::tl_cat_t<TypeList<N>, typename detail::bases_of<N>::types>;
-  return ReferenceFilter{{TagsOf<TypeList<N>>::all, 1},
+  return ReferenceFilter{kTargets<TypeList<N>>,
                          detail::branch_index<Family, Ts...>};
 }(Targets{});
 

@@ -12,12 +12,11 @@
 
 namespace ws {
 
-struct WorkspaceCoreServices;
+struct WorkspaceServices;
 
 class WorkspaceRenameProvider final : public cursiv::DefaultRenameProvider {
  public:
-  explicit WorkspaceRenameProvider(
-      const WorkspaceCoreServices& services) noexcept;
+  explicit WorkspaceRenameProvider(const WorkspaceServices& services) noexcept;
 
  protected:
   [[nodiscard]] std::vector<RenameSite> renameSites(
@@ -25,7 +24,7 @@ class WorkspaceRenameProvider final : public cursiv::DefaultRenameProvider {
       const cursiv::CancellationToken& token) const override;
 
  private:
-  const WorkspaceCoreServices& _dm;
+  const WorkspaceServices& _dm;
 };
 
 }  // namespace ws

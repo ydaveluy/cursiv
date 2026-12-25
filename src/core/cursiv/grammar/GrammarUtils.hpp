@@ -1,6 +1,5 @@
-// The stages a declared grammar goes through before an engine reads it, and
-// `Normalize`, which is all of them. Each stage takes the one before and
-// answers per rule, from `entry` down.
+// What a declared grammar goes through before an engine reads it: its
+// overrides, then the creations its rules imply.
 #pragma once
 
 #include <cstddef>
@@ -121,6 +120,12 @@ template <class B, class D>
 struct plug<B, SuperT<D>, TypeList<>> {
   using type = typename B::type;
 };
+// A write takes the parent's body as the operand it would take written out.
+template <class B, template <auto, class> class Write, auto Sp, class E>
+  requires writes_value<Write<Sp, E>>
+struct plug<B, Write<Sp, E>, TypeList<E>> {
+  using type = Write<Sp, typename operand_of<plug_t<B, E>>::type>;
+};
 // A sequence and a choice rebuild through their own operator, which
 // flattens. An unordered group does not: a group spliced in as one of its
 // items stays one item.
@@ -227,36 +232,14 @@ struct slots_agree<R, TypeList<P, Ps...>>
                   typename eff_rule<Ps, R>::type>::type::slot> &&
           ...)> {};
 
+// A rule's own body, with its root create removed.
 template <class X, bool Node = std::is_same_v<typename X::kind, node_kind>>
-struct declared_stage_body {
+struct stage_body {
   using type = rule_body_t<X>;
 };
 template <class X>
-struct declared_stage_body<X, true> {
+struct stage_body<X, true> {
   using type = unnamed_data_operands_t<rule_body_t<X>>;
-};
-
-// A body a stage produced (`produced_body`) is read as it stands; only a
-// declared body has its root create removed.
-template <class X>
-struct stage_body {
-  using type = typename declared_stage_body<X>::type;
-};
-template <class X>
-  requires requires { X::produced_body; }
-struct stage_body<X> {
-  using type = std::remove_cv_t<decltype(X::body)>;
-};
-
-// `ignored` and `hidden` each accept a rule or a list and resolve like any
-// rule.
-template <class G, class X>
-struct as_rules {
-  using type = TypeList<typename eff_rule<G, X>::type>;
-};
-template <class G, class... Ts>
-struct as_rules<G, TypeList<Ts...>> {
-  using type = TypeList<typename eff_rule<G, Ts>::type...>;
 };
 
 // The class a grammar declares as its word boundary; `w` by default.
@@ -338,53 +321,6 @@ struct hidden_of<G> {
 
 }  // namespace ov
 
-// First stage: the rule a reference names in `G`, the declared one unless an
-// override replaces it.
-template <class G>
-struct ResolveOverride {
-  // Whether this grammar, or one it extends, overrides `R`.
-  template <class R>
-  static constexpr bool overrides = ov::overrides_rule<G, R>;
-
-  // The rule a reference to `R` actually names here.
-  template <class R>
-  using rule = typename ov::eff_rule<G, R>::type;
-
-  // That rule's body, with `super` replaced and a root `create` removed.
-  template <class R>
-  using body = typename ov::stage_body<rule<R>>::type;
-
-  static_assert(
-      requires { typename G::entry; },
-      "this grammar names no entry rule: declare `using entry = "
-      "...;` with the rule a document is read as");
-  static_assert(
-      !requires { typename G::ignore; } && !requires { typename G::hide; },
-      "this grammar declares `ignore` or `hide` as a setting: the "
-      "settings are `using ignored = ...;` and `using hidden = "
-      "...;`. `ignore<...>` and `hide<...>` are the arguments of "
-      "skip()");
-  // Every stage republishes the whole surface: the next stage has no other
-  // way to reach it.
-  using entry = rule<typename G::entry>;
-  using ignored =
-      typename ov::as_rules<G, typename ov::ignored_of<G>::type>::type;
-  using hidden =
-      typename ov::as_rules<G, typename ov::hidden_of<G>::type>::type;
-  static constexpr auto word_boundary = ov::bound_of<G>();
-  static constexpr bool case_insensitive = ov::case_of<G>();
-};
-
-// Whether grammar G folds the case of literal `S`: G is case-insensitive and
-// `S` holds a letter with another case.
-template <class G, str S>
-consteval bool folds_case() {
-  if constexpr (ResolveOverride<G>::case_insensitive)
-    return holds_a_letter<S>();
-  else
-    return false;
-}
-
 // A node rule's creation is either spelled in every alternative or carried by
 // the rule's own element. Two shapes, one meaning; this leaves only the first.
 namespace mat {
@@ -429,12 +365,10 @@ struct look<Flag<P, E>> : look<E> {
 
 // The head comes from the callee and the rule adopts it.
 template <class R>
-struct look_ref : blank {
+struct look<Ref<R>> : blank {
   static constexpr bool heads = is_node_rule<R> || is_infix_rule<R>;
   static constexpr bool may = heads, adopts = heads;
 };
-template <class R>
-struct look<Ref<R>> : look_ref<named_rule_t<R>> {};
 
 // A nest wraps the current node: it heads nothing, what follows is the
 // wrapper's, and a head inside it replaces the wrapper.
@@ -476,9 +410,14 @@ struct look<Unordered<Es...>> : look<Seq<Es...>> {
       ((look<Es>::may &&
         wrapOperands > static_cast<unsigned>(look<Es>::wraps)) ||
        ...);
+  // Each operand follows every other one in some order.
+  static constexpr unsigned touchOperands =
+      (0u + ... + static_cast<unsigned>(look<Es>::touches));
   static constexpr bool late =
-      (look<Es>::late || ...) ||
-      ((look<Es>::touches || ...) && (look<Es>::adopts || ...));
+      ((look<Es>::late ||
+        (look<Es>::adopts &&
+         touchOperands > static_cast<unsigned>(look<Es>::touches))) ||
+       ...);
 };
 
 // A choice gives the head only if every branch does -- but one branch that
@@ -508,12 +447,6 @@ struct look<Repeat<Mn, Mx, E>> : look<E> {
 
 template <class I, class H, class E>
 struct look<Skip<I, H, E>> : look<E> {};
-template <class G, class E>
-struct look<Embed<G, E>> : look<E> {};
-
-// Whether E gives the head on every path.
-template <class E>
-inline constexpr bool look_heads = look<E>::heads;
 
 // An alternative is one sequence, or one part that is not one.
 template <class A>
@@ -611,11 +544,25 @@ struct head_of<void, RT, A, TypeList<>, Rest> {
   using type = A;
 };
 
+// Whether a head region creates nodes of `RootClass`, or of classes derived
+// from it, and no other.
+template <class RootClass, class Head>
+inline constexpr bool refines = false;
+template <class RootClass, class E, class... Es>
+inline constexpr bool refines<RootClass, TypeList<E, Es...>> = [] {
+  using made =
+      typename in_hand<TypeList<>, typename seq_of<TypeList<E, Es...>>::type,
+                       false>::type;
+  return !std::is_same_v<made, TypeList<>> && all_derive<made, RootClass>;
+}();
+
 // A spelled creation claims the whole alternative, so a call in it is a second
-// head even where the alternative would adopt it.
+// head, and so is a creation that does not refine it.
 template <class RootClass, class RT, class A,
           bool Heads =
-              look<A>::heads && (std::is_void_v<RootClass> || !look<A>::adopts)>
+              look<A>::heads && (std::is_void_v<RootClass> ||
+                                 (!look<A>::adopts &&
+                                  refines<RootClass, typename parts<A>::head>))>
 struct headed_of : head_of<RootClass, RT, A, typename parts<A>::head,
                            typename parts<A>::rest> {};
 template <class RootClass, class RT, class A>
@@ -652,7 +599,7 @@ struct chain<TypeList<E, Rest...>, Head, Any> {
   using next = chain<TypeList<Rest...>, Head || L::heads || L::writes || wraps,
                      Any || L::may || wraps>;
   static constexpr bool twice = (L::may && Any) || L::inside || next::twice;
-  static constexpr bool bare = (wraps && !Head) || next::bare;
+  static constexpr bool bare = (L::wraps && !L::heads && !Head) || next::bare;
 };
 
 // A failure here is a grammar this stage cannot complete. `Over` marks an
@@ -709,10 +656,34 @@ struct materialize<RT, RootClass, Choice<As...>, Over> {
   using type = Choice<typename checked_alt<RT, RootClass, As, Over>::type...>;
 };
 
+// Whether the members of an infix rule's operands hold each of them: a node of
+// the primary, or one the chain built.
+template <class R, auto P, class Held = typename field_tag<P>::held>
+inline constexpr bool operand_ok =
+    buries_ok<TypeList<infix_answer_t<R>>, Held> &&
+    stores_ok<typename handed_back<typename R::primary>::type, Held>;
+template <class R, class L, bool Unary = is_unary_level<L>>
+inline constexpr bool level_ok =
+    operand_ok<R, R::left_pointer> && operand_ok<R, R::right_pointer>;
+template <class R, class L>
+inline constexpr bool level_ok<R, L, true> = operand_ok<R, L::operand_pointer>;
+template <class R, bool Infix = is_infix_rule<R>>
+inline constexpr bool operands_ok = true;
+template <class R>
+inline constexpr bool operands_ok<R, true> = []<class... Ls>(Levels<Ls...>) {
+  return (level_ok<R, Ls> && ...);
+}(typename R::levels{});
+
 // Only a node rule needs a head: an infix rule's body is the climb's, and a
 // terminal or data rule builds nothing.
 template <class X, bool Node = is_node_rule<X>>
 struct rule_body {
+  static_assert(operands_ok<X>,
+                "an operand member of this infix rule cannot hold every "
+                "operand: an operand is a node of the primary rule, or one "
+                "that another operator built. Make the primary a rule that "
+                "builds a node, and give the member a type that all these "
+                "classes derive from");
   using type = typename ov::stage_body<X>::type;
 };
 template <class X>
@@ -722,13 +693,11 @@ struct rule_body<X, true>
           typename root_create_class<std::remove_cv_t<decltype(X::body)>>::type,
           typename ov::stage_body<X>::type, is_overridden<X>> {};
 
-// The stage hands back a rule, not a body on the side: asking the rule and
-// asking the stage must not give two answers.
+// The rule with the body its alternatives' creations are spelled in.
 template <class R, auto B>
 struct Materialized : R {
   using declared = R;
   static constexpr auto body = B;
-  static constexpr bool produced_body = true;
 };
 
 // An override keeps its rule's kind, node or value: one that stops building a
@@ -767,43 +736,48 @@ struct mat_rule<X, true> {
   using type = X;
 };
 
-template <class L>
-struct mat_each;
-template <class... Xs>
-struct mat_each<TypeList<Xs...>> {
-  using type = TypeList<typename mat_rule<Xs>::type...>;
-};
-
 }  // namespace mat
 
-// The creation, spelled: every alternative of a node rule heads itself here,
-// so the rule's own element is a pure label in every grammar. `S` is the stage
-// before, and everything it published is published again.
-template <class S>
-struct MaterializeCreate {
-  template <class R>
-  using rule = typename mat::mat_rule<typename S::template rule<R>>::type;
-
-  template <class R>
-  using body = typename ov::stage_body<rule<R>>::type;
-
-  // Whether this stage rewrote the rule. A root `create` is removed before
-  // this reads it, so `rule<create<T>(x)>` is rewritten to the same body.
-  template <class R>
-  static constexpr bool rewritten =
-      !std::is_same_v<rule<R>, typename S::template rule<R>>;
-
-  // `entry` and the lists hold this stage's rules, so asking through them or
-  // through `rule` gives one answer.
-  using entry = typename mat::mat_rule<typename S::entry>::type;
-  using ignored = typename mat::mat_each<typename S::ignored>::type;
-  using hidden = typename mat::mat_each<typename S::hidden>::type;
-  static constexpr auto word_boundary = S::word_boundary;
-  static constexpr bool case_insensitive = S::case_insensitive;
+// `ignored` and `hidden` each accept a rule or a list.
+template <template <class> class Rule, class X>
+struct rules_of {
+  using type = TypeList<Rule<X>>;
+};
+template <template <class> class Rule, class... Ts>
+struct rules_of<Rule, TypeList<Ts...>> {
+  using type = TypeList<Rule<Ts>...>;
 };
 
-// The pipeline, as one name. A stage added here reaches every reader.
+// A declared grammar as an engine reads it, rule by rule from `entry` down:
+// overrides applied, and a creation spelled in every alternative of a node
+// rule.
 template <class G>
-using Normalize = MaterializeCreate<ResolveOverride<G>>;
+struct Normalize {
+  template <class R>
+  using in_force = typename ov::eff_rule<G, declared_of_t<R>>::type;
 
+  // The rule a reference to `R` names here.
+  template <class R>
+  using rule = typename mat::mat_rule<in_force<R>>::type;
+  // Its body as an engine reads it; `rule<R>::body` may still be as written.
+  template <class R>
+  using body = typename mat::rule_body<in_force<R>>::type;
+
+  static_assert(
+      requires { typename G::entry; },
+      "this grammar names no entry rule: declare `using entry = "
+      "...;` with the rule a document is read as");
+  static_assert(
+      !requires { typename G::ignore; } && !requires { typename G::hide; },
+      "this grammar declares `ignore` or `hide` as a setting: the "
+      "settings are `using ignored = ...;` and `using hidden = "
+      "...;`. `ignore<...>` and `hide<...>` are the arguments of "
+      "skip()");
+  using entry = rule<typename G::entry>;
+  using ignored =
+      typename rules_of<rule, typename ov::ignored_of<G>::type>::type;
+  using hidden = typename rules_of<rule, typename ov::hidden_of<G>::type>::type;
+  static constexpr auto word_boundary = ov::bound_of<G>();
+  static constexpr bool case_insensitive = ov::case_of<G>();
+};
 }  // namespace cursiv::detail

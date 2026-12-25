@@ -2,11 +2,10 @@
 // It reads the index, so a symbol of a file nobody opened is reachable.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <string_view>
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 
 namespace cursiv {

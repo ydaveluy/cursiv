@@ -1,8 +1,6 @@
 #pragma once
 
-#include <lsp/types.h>
-
-#include "cursiv/completion/CompletionProviderOptions.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 
@@ -17,7 +15,7 @@ class CompletionProvider {
 
   // The trigger and commit characters, sent once at initialize. Empty by
   // default.
-  [[nodiscard]] virtual CompletionProviderOptions completionOptions() const {
+  [[nodiscard]] virtual lsp::CompletionOptions completionOptions() const {
     return {};
   }
 

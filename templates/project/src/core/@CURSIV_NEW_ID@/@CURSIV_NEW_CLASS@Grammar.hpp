@@ -32,7 +32,7 @@ struct @CURSIV_NEW_CLASS@ : cursiv::GrammarSpec {
   };
 
   struct Model : rule<create<ast::Model>
-                      + some(append<&ast::Model::persons>(ref<Person>)
+                      + many(append<&ast::Model::persons>(ref<Person>)
                              | append<&ast::Model::greetings>(ref<Greeting>))> {
   };
 

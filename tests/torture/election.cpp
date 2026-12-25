@@ -18,6 +18,7 @@
 #include "cursiv/syntax-tree/ParseResult.hpp"
 #include "election/generated/Election/Module.hpp"
 #include "election/generated/Election/Table.hpp"
+#include "support/Checks.hpp"
 #include "torture/DeepIfGrammar.hpp"
 #include "torture/ElectionGrammar.hpp"
 
@@ -30,10 +31,6 @@ using Stmt = tdang::ast::Stmt;
 const cursiv::Parser& parser() {
   static const std::unique_ptr<cursiv::Parser> instance = e::createParser();
   return *instance;
-}
-
-bool clean(const cursiv::ParseResult& r) {
-  return r.cst().accepted() && !r.cst().recovered();
 }
 
 // One case of the election table, read clean. The tree reads the document in
@@ -136,23 +133,8 @@ std::string nested(std::string_view opener, unsigned depth, unsigned elses) {
   return s;
 }
 
-void common_tokens_distinguish_siblings_in_their_stack_context() {
+void common_tokens_distinguish_arms_in_their_stack_context() {
   constexpr std::string_view siblings = "tags <r><a>#</a><b>#</b></r>";
-  static unsigned predicted;
-  auto tables = e::kTables;
-  CHECK(tables.predict != nullptr);
-  if (!tables.predict) return;
-  tables.predict = [](cursiv::engine::Machine& m) {
-    const auto choice = e::kTables.predict(m);
-    if (choice.arm != cursiv::engine::kNoStack && m.src[m.tok.begin(m)] == '#')
-      ++predicted;
-    return choice;
-  };
-  cursiv::Cst tree;
-  predicted = 0;
-  CHECK(parse(tables, siblings, tree, cursiv::kNoCancel) &&
-        tree.diagnostics().empty());
-  CHECK(predicted != 0);
   const auto both = elect(siblings);
   const auto* root = both.valueAs<ast::Tag>();
   CHECK(root && root->children.size() == 2 && root->children[0]->close == "a" &&
@@ -161,6 +143,20 @@ void common_tokens_distinguish_siblings_in_their_stack_context() {
   root = one.valueAs<ast::Tag>();
   CHECK(root && root->children.size() == 1 &&
         root->children[0]->close.empty() && root->close == "r");
+
+  // The label is common to three arms. Two still admit '#'.
+  const auto check = [&](std::string_view text, std::string_view name,
+                         std::string_view close) {
+    const auto result = elect(text);
+    const auto* tag = result.valueAs<ast::Tag>();
+    CHECK(tag && tag->name == name && tag->close == close);
+    CHECK(tag && tag->label && tag->label->name == "a" &&
+          tag->label->link.refText == "b" && tag->label->value == "c");
+  };
+  check("three n a:b;c!", "n", "");
+  check("three n a:b;c?", "", "n");
+  check("three n a:b;c~", "", "");
+  check("three n a:b;c#", "n", "");
 }
 
 void small_ast_checks() {
@@ -333,7 +329,7 @@ void overlap() {
 }  // namespace
 
 void torture_election() {
-  common_tokens_distinguish_siblings_in_their_stack_context();
+  common_tokens_distinguish_arms_in_their_stack_context();
   // X declared first: X wins; Y declared first: Y wins.
   rank_elects("rankxy", true);
   rank_elects("rankyx", false);

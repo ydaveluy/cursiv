@@ -1,11 +1,13 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <string_view>
 #include <vector>
 
 #include "cursiv/services/DefaultCoreService.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/syntax-tree/ReferenceInfo.hpp"
 #include "cursiv/text/TextRange.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
@@ -30,28 +32,28 @@ class DefaultDocumentValidator : public DocumentValidator,
   explicit DefaultDocumentValidator(const CoreServices& core) noexcept
       : DefaultCoreService(core) {}
 
-  // Adds the parse diagnostics, linking errors and check results, then sorts
-  // the whole vector by start offset; equal offsets keep their order.
-  void validateDocument(const Document&, std::vector<Diagnostic>&,
-                        const CancellationToken&,
-                        const ValidationOptions& = {}) const override;
+  // The parse diagnostics, linking errors and check results. Those at the same
+  // offset keep that order.
+  [[nodiscard]] std::vector<Diagnostic> validateDocument(
+      const Document&, const CancellationToken&,
+      const ValidationOptions& = {}) const override;
   ~DefaultDocumentValidator() noexcept override = default;
 
  protected:
   // The parser's diagnostics in the client's shape, each with its code.
   virtual void processParsingErrors(const Document&, std::vector<Diagnostic>&,
                                     const CancellationToken&) const;
-  // The possible repairs of a recovered error, as machine data: the spellings
-  // of the tokens it expected, one edit row each.
+  // The possible repairs of a recovered error, as quick fixes: one for each
+  // spelling of the tokens it expected.
   virtual void attachRepairActions(const Document&, TextRange range,
                                    const ParseDiagnostic& parseDiagnostic,
                                    Diagnostic&) const;
   // The diagnostic for a parse the parser refused without repair.
   [[nodiscard]] Diagnostic unrepairedParseError(const Document&) const;
-  // Each failed reference, in the linker's words: `Linker::createLinkingError`
-  // is where a language rewords it.
-  virtual void processLinkingErrors(const Document&, std::vector<Diagnostic>&,
-                                    const CancellationToken&) const;
+  // The diagnostic of one failed reference, in the linker's words
+  // (`Linker::buildErrorMessage`), or nullopt to report nothing.
+  [[nodiscard]] virtual std::optional<Diagnostic> linkingDiagnostic(
+      const ReferenceInfo& site, LinkingErrorKind why, TextRange range) const;
   // The registry's checks over every node of the tree. Builds the acceptor the
   // three parts below write through; it lives on this frame, so its sink stays
   // valid for the whole walk.
@@ -76,12 +78,16 @@ class DefaultDocumentValidator : public DocumentValidator,
   // under another name overrides this one function.
   [[nodiscard]] virtual std::string_view getSource() const noexcept;
 
-  // An empty filter checks every node. Otherwise the scheduler asks the filter
-  // once per node before any checks run.
+  // An empty filter checks every node. Otherwise it is asked from the root
+  // down, before any node is checked, and not under a node it refuses to enter.
   using NodeFilter = std::function<ValidateSingleNodeOptions(const AstNode&)>;
   [[nodiscard]] virtual NodeFilter nodeFilter(const ValidationOptions&) const {
     return {};
   }
+
+ private:
+  void processLinkingErrors(const Document&, std::vector<Diagnostic>&,
+                            const CancellationToken&) const;
 };
 
 }  // namespace cursiv

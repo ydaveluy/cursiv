@@ -2,16 +2,15 @@
 // the lines it opens and closes -- the unit the protocol answers in.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <functional>
+#include <source_location>
 #include <span>
 #include <string>
-#include <string_view>
 #include <utility>
 
-#include "cursiv/Disposable.hpp"
 #include "cursiv/ParseHelperOptions.hpp"
+#include "cursiv/ReplacedIndices.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/text/TextOffset.hpp"
 
 namespace cursiv {
@@ -27,13 +26,11 @@ struct ExpectedFoldings {
                      std::span<const std::pair<TextOffset, TextOffset>>)>
       assertion{};
   ParseHelperOptions parseOptions{};
-  std::string_view indexMarker = "<|>";
-  std::string_view rangeStartMarker = "<|";
-  std::string_view rangeEndMarker = "|>";
-  bool disposeAfterCheck = false;
+  MarkerSyntax markers{};
 };
 
-[[nodiscard]] Disposable expectFoldings(const LspServices& services,
-                                        const ExpectedFoldings& input);
+void expectFoldings(
+    const LspServices& services, const ExpectedFoldings& input,
+    const std::source_location& at = std::source_location::current());
 
 }  // namespace cursiv::test

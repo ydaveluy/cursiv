@@ -35,9 +35,9 @@ class UsageError : public std::runtime_error {
 // from the workspace manager are reported as `UsageError`.
 void initializeRoot(std::string_view root, cursiv::SharedCoreServices& shared);
 
-// Reads `path`, adds it to the workspace and builds it fully. Throws
-// `UsageError` when no language claims the file or it cannot be read. The
-// reference stays valid while `shared.documents` holds the document.
+// Builds `path` fully in the workspace, set up without a folder if none was.
+// Throws `UsageError` when no language claims the file or it cannot be read.
+// The reference stays valid while `shared.documents` holds the document.
 [[nodiscard]] cursiv::Document& buildDocumentFromPath(
     std::string_view path, cursiv::SharedCoreServices& shared);
 

@@ -1,0 +1,9 @@
+The types and messages of the Language Server Protocol, in
+src/lsp/cursiv/protocol/Types.hpp and src/lsp/cursiv/protocol/Messages.hpp, are
+generated from the meta model of its specification, comments included:
+https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.18/metaModel/metaModel.json
+
+Copyright (c) Microsoft Corporation.
+
+Licensed under the Creative Commons Attribution 4.0 International License
+(CC BY 4.0): https://creativecommons.org/licenses/by/4.0/

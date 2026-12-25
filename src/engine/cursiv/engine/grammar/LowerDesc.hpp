@@ -1,6 +1,6 @@
 // What a lowering reads of a grammar besides its image: the actions it
-// publishes, in the order that numbers them, and its entry rule. All of it
-// constant, made of the grammar's types.
+// publishes, in the order that numbers them. All of it constant, made of the
+// grammar's types.
 #pragma once
 
 #include <cstddef>
@@ -8,14 +8,9 @@
 #include <span>
 #include <string_view>
 
-#include "cursiv/syntax-tree/AstField.hpp"
-#include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/syntax-tree/ReferenceInfo.hpp"
 
 namespace cursiv::engine {
-
-namespace gen {
-struct ImageRuleDesc;
-}
 
 // Actions up to nest build or fill the tree. The remaining kinds describe
 // what the record read, including the suffix of a nest.
@@ -36,17 +31,17 @@ enum class WriteKind : std::uint8_t {
 // Whether the record of an action runs it on the tree.
 constexpr bool runs(WriteKind kind) { return kind <= WriteKind::nest; }
 
-// A member a grammar writes, as data: one constant per member, told by its
-// address.
-struct MemberDesc {
-  std::string_view name;
-  detail::FieldContent content = detail::FieldContent::value;
-  detail::FieldStorage storage = detail::FieldStorage::direct;
-  const AstTypeTag* owner = nullptr;
-  // The classes it points at: a node member's, a reference's candidates, a
-  // variant's node alternatives.
-  std::span<const AstTypeTag* const> targets;
-  // Where it stands in its class, which orders the members of one class.
+constexpr bool creates_node(WriteKind kind) {
+  return kind == WriteKind::create || kind == WriteKind::climb ||
+         kind == WriteKind::nest;
+}
+
+constexpr bool writes_member(WriteKind kind) {
+  return kind >= WriteKind::assign && kind <= WriteKind::flag;
+}
+
+// The generator orders properties by their offsets in the declaring class.
+struct MemberDesc : PropertyMetaData {
   std::ptrdiff_t (*offset)() = nullptr;
 };
 
@@ -63,14 +58,12 @@ struct RowDesc {
   bool dataRule = false;
   Converts converts = Converts::nothing;
   bool node = false;
-  std::uint16_t fold = 0;
-  // Whether the built-in conversion may read the text as an enumerator's name.
-  bool namesEnumerator = false;
+  // The write reads neither a node nor a text that its member can hold.
+  bool noValue = false;
 };
 
 struct LowerDesc {
   std::span<const RowDesc* const> rows;
-  const gen::ImageRuleDesc* entry = nullptr;
 };
 
 }  // namespace cursiv::engine

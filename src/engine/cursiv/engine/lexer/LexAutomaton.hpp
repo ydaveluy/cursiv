@@ -19,19 +19,9 @@
 #include "cursiv/engine/lexer/ByteSet.hpp"
 #include "cursiv/engine/parser/Bits.hpp"
 #include "cursiv/engine/parser/Tables.hpp"
-#include "cursiv/grammar/word_final_in.hpp"
 #include "cursiv/utils/Descent.hpp"
 
 namespace cursiv::engine::gen {
-
-// Whether literal `n` reads only where no word goes on past it: a keyword
-// whose spelling ends in the grammar's word class.
-inline bool word_guarded(const GrammarImage& image, const ImageNode& n) {
-  return (n.flags & kLitGuardWord) != 0 &&
-         detail::word_final_in(n.text, image.bound.props,
-                               image.bound.complement, image.bound.scalars,
-                               (n.flags & kLitFolded) != 0);
-}
 
 // A DFA over byte classes with shared sets of endings. State 0 is dead
 // and acceptance set 0 is empty.
@@ -88,10 +78,8 @@ struct LexDfa : LexAutomaton {
   std::vector<std::vector<std::uint16_t>> predecessors;
   // What reads the terminals the automaton reads the first bytes of only.
   LexMatcher matcher;
-  // The monitors the runtime reads, and the conditions left to be read once a
-  // token ends: lists of (monitor, whether it must not match, its state).
+  // The monitors gap tests read.
   std::vector<LexMonitor> monitors;
-  std::vector<std::vector<std::array<std::uint32_t, 3>>> waits;
 };
 
 struct Terminal;
@@ -106,10 +94,6 @@ class LexAutomatonBuilder {
   // begins with `anywhere`: a place among the automaton's monitors. Throws
   // `Refused` where it is not regular.
   std::uint32_t pattern(ImageId body, bool anywhere);
-  // The guard the AST reads for a folded branch of a mixed terminal: the
-  // branch read again with letter case read by its folded literals alone, or
-  // a literal's own guard.
-  std::uint32_t fold_guard(ImageId branch);
 
   // The automaton of the terminals added, `nterms` being how many the
   // grammar has, made from the builder's own tables, which it takes.
@@ -156,21 +140,14 @@ class LexAutomatonBuilder {
             std::uint8_t claim = 0);
   void eps(std::uint32_t from, std::uint32_t to);
   // `_term` ending as the branch being added reads.
-  [[nodiscard]] LexAccept ending(std::uint8_t back, LexTest guard,
-                                 std::uint16_t waits) const;
-  void accept(std::uint32_t at, std::uint8_t back, LexTest guard,
-              std::uint16_t waits = 0);
+  [[nodiscard]] LexAccept ending(LexTest guard, std::uint16_t entry = 0) const;
+  void accept(std::uint32_t at, LexTest guard);
   void test(std::uint32_t from, std::uint32_t to, std::uint32_t monitor,
             bool unless);
   // The monitor of what condition body `body` reads, read `how`; of one
   // character of the word class.
   std::uint32_t monitor(ImageId body, std::uint8_t how = kAt);
   std::uint32_t add_monitor(const LexAutomatonBuilder& reads);
-  // The number of `monitor` among those the runtime reads, given when first
-  // read.
-  std::uint32_t read_monitor(std::uint32_t monitor);
-  // The list of `waits`, its monitors numbered as the runtime reads them.
-  std::uint16_t wait_list(Waits waits);
   std::uint32_t word_monitor();
   std::uint32_t end_monitor();
   // `waits` with a test begun, or moved on by a byte, or at the end of
@@ -178,7 +155,13 @@ class LexAutomatonBuilder {
   [[nodiscard]] bool begun(Waits& waits, const Test& test) const;
   [[nodiscard]] bool moved(const Waits& waits, unsigned byte,
                            Waits& left) const;
+  // The bytes of `on` that fail no test of `waits`, by the tests they leave.
+  [[nodiscard]] std::map<Waits, ByteSet> moves(const Waits& waits,
+                                               const ByteSet& on) const;
   [[nodiscard]] bool ended(const Waits& waits) const;
+  // The entry the matcher reads on from where `waits` wait: an end wherever
+  // they hold.
+  std::uint16_t waiting(const Waits& waits);
   // A state where what is read ends as `accept` once no test waits.
   using End = std::pair<std::uint32_t, LexAccept>;
   // Turns the states from `first` on, whose tests are no steps, into states
@@ -186,31 +169,30 @@ class LexAutomatonBuilder {
   // body's own; ends from `stops` on are a lead's, where the matcher reads on.
   void expand(std::uint32_t first, const std::vector<End>& ends,
               std::size_t inner, std::size_t stops);
-  // `ends` accepted: expanded where the states from `first` on hold a test.
-  void finish(std::uint32_t first, const std::vector<End>& ends,
-              std::size_t inner, std::size_t stops);
-
+  static constexpr std::size_t kNoLimit = ~std::size_t{0};
   // The automaton read from each NFA state of `starts`, made its own start:
-  // dead state 0, the first start 1.
-  void automaton(std::vector<std::uint32_t>& starts, LexAutomaton& dfa) const;
+  // dead state 0, the first start 1. With `furthest`, only the furthest end of
+  // a token counts. False past `limit` states, `starts` then left as it was.
+  bool automaton(std::vector<std::uint32_t>& starts, LexAutomaton& dfa,
+                 bool furthest = true, std::size_t limit = kNoLimit) const;
 
   // Adds the first bytes of `body` as `_term`, each end of them accepted
   // with `guard`.
-  bool add_lead(ImageId body, LexTest guard);
+  void add_lead(ImageId body, LexTest guard);
   // Starts a body: no test met, no rule being inlined.
   void begin_body();
   // Opens `id` for reading inside itself; false where it is open already.
   bool enter(ImageId id);
   void leave();
   // Adds one regular terminal body to the automaton.
-  bool add_body(std::uint16_t term, ImageId body, bool tail);
+  void add_body(std::uint16_t term, ImageId body, bool tail);
+  // A terminal the matcher may read whole, an open repetition or one with a
+  // condition that reads one: its place among the start's steps and its ends,
+  // from `ends` to `limit`.
   struct Run {
-    ByteSet bytes;
     std::size_t root, ends, limit;
-    bool nullable, ignored;
+    bool open;
   };
-  void consider(std::size_t first, std::size_t ends, std::size_t root,
-                bool ignored);
   void factor(const Run& run);
   // What a branch of a terminal reads: one keyword or other literal with
   // tests around it, or a pattern.
@@ -242,16 +224,18 @@ class LexAutomatonBuilder {
   // `body` stand; with `unless`, where they do not, `f.out` is reached.
   void exit_ahead(const Frag& f, ImageId body, MatchAction action,
                   std::uint32_t arg, bool unless);
-  // The exit `action` at `at`, the matcher going on from `to`.
+  // The exit `action`, the matcher going on from `to`.
+  LexAccept leaves(MatchAction action, std::uint32_t arg, std::uint32_t to);
   void exit(std::uint32_t at, MatchAction action, std::uint32_t arg,
             std::uint32_t to);
+  // Turns the ends from `first` to `last` that tests wait at into exits that
+  // ask them.
+  void ask_ahead(std::size_t first, std::size_t last);
   // The entry the matcher reads from at NFA state `state`.
-  std::uint32_t entry(std::uint32_t state);
+  std::uint16_t entry(std::uint32_t state);
   // The entry of the matcher's reading of `body`, which `programs` reads;
-  // with `most`, of `least` to `most` copies of it; with `foldedOnly`, as a
-  // fold guard reads it.
-  std::uint32_t program(ImageId body, bool foldedOnly,
-                        std::uint32_t family = kOwnFamily,
+  // with `most`, of `least` to `most` copies of it.
+  std::uint32_t program(ImageId body, std::uint32_t family = kOwnFamily,
                         std::uint64_t least = 0, std::uint64_t most = 0);
   // The tag of a mark or an echo.
   std::uint32_t tag(std::string_view name);
@@ -286,8 +270,6 @@ class LexAutomatonBuilder {
   std::map<std::pair<ImageId, std::uint8_t>, std::uint32_t> _monitorOf;
   std::uint32_t _wordMonitor = ~std::uint32_t{0};
   std::uint32_t _endMonitor = ~std::uint32_t{0};
-  // Why the last terminal refused was not regular.
-  const char* _why = "";
   // Matcher exits, entries and bodies waiting to be compiled. Exit 0 ends a
   // reading.
   bool _matching = false;
@@ -305,17 +287,12 @@ class LexAutomatonBuilder {
     std::uint32_t family = 0;
     std::uint64_t least = 0;
     std::uint64_t most = 0;
-    bool foldedOnly = false;
   };
-  std::map<
-      std::tuple<ImageId, std::uint32_t, std::uint64_t, std::uint64_t, bool>,
-      std::uint32_t>
+  std::map<std::tuple<ImageId, std::uint32_t, std::uint64_t, std::uint64_t>,
+           std::uint32_t>
       _programOf;
   std::vector<ToRead> _toRead;
   std::uint32_t _family = 0;
-  // Whether the body being read is a fold guard's: one where only its folded
-  // literals read a scalar that has another case.
-  bool _foldedOnly = false;
   std::map<std::pair<std::uint32_t, std::string_view>, std::uint32_t> _tags;
   std::map<std::uint32_t, std::uint32_t> _tagCount;
   // Whether the lead being added passed a condition only the matcher reads.
@@ -327,22 +304,19 @@ class LexAutomatonBuilder {
   std::map<std::tuple<ImageId, std::uint32_t, bool>, Frag> _led;
   // Features per expression, or its local graph index while computing them.
   std::unordered_map<ImageId, std::uint32_t> _needs;
-  // The monitors read at run time, by a gap test or a list of conditions:
-  // each with its number among them.
+  // The monitors gap tests read, each with its number among them.
   std::map<std::uint32_t, std::uint32_t> _readOf;
-  // The lists of conditions left to be read at run time, each numbered once.
-  std::vector<Waits> _waits;
-  std::map<Waits, std::uint32_t> _waitOf;
+  // The tests that wait at each end left to the matcher, by the end's state,
+  // and the state it reads on from for each list of them.
+  std::map<std::uint32_t, Waits> _left;
+  std::map<Waits, std::uint32_t> _waitingAt;
   // Each end of a token with the tests that wait at it, numbered from 1.
   std::map<std::pair<LexAccept, Waits>, std::uint32_t> _endedOf;
-  // First bytes seen among all branching repetitions and among the ignored
-  // ones.
-  ByteSet _loopLeads, _ignoredLeads;
-  std::vector<Run> _isolated;
-  // Tests in the current body, unbounded lookahead in its terminal, and monitor
-  // nesting.
+  std::vector<Run> _runs;
+  // Whether the current body has a test, and a condition with an open
+  // repetition; monitor nesting.
   bool _tested = false;
-  bool _unboundedTest = false;
+  bool _looks = false;
   unsigned _depth = 0;
 };
 

@@ -3,12 +3,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <exception>
-#include <iterator>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -20,15 +19,17 @@
 #include "cursiv/references/Linker.hpp"
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
-#include "cursiv/syntax-tree/AstBuildError.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/syntax-tree/AstReflection.hpp"
+#include "cursiv/syntax-tree/AstWalk.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/syntax-tree/DocumentReferences.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/syntax-tree/ReferenceInfo.hpp"
+#include "cursiv/text/scalar_at.hpp"
+#include "cursiv/text/word_scalar.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/JsonValue.hpp"
-#include "cursiv/validation/DefaultCodeActionProtocol.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
 #include "cursiv/validation/DocumentValidator.hpp"
 #include "cursiv/validation/ValidationAcceptor.hpp"
@@ -39,60 +40,24 @@
 namespace cursiv {
 namespace {
 
-// Batch size for long validation walks and for collecting diagnostics.
+// Base number of nodes per task.
 constexpr std::size_t kCheckRun = 512;
 
-// Nodes sharing a CST record can occur in either order. Collect decisions
-// before following parent links, then remember the result for shared paths.
+// The nodes the filter keeps, a parent before what it contains.
 template <class Filter>
-std::vector<AstNode*> filtered_nodes(OwnedNodes nodes, AstNode* root,
-                                     const Filter& filter,
-                                     TaskScheduler& scheduler,
+std::vector<AstNode*> filtered_nodes(const AstReflection& reflection,
+                                     AstNode& root, const Filter& filter,
                                      const CancellationToken& token) {
-  throwIfCancelled(token);
-  const auto first = filter(*root);
-  std::vector<ValidateSingleNodeOptions> choices(nodes.size());
-  scheduler.parallelFor(token, nodes, kCheckRun, [&](OwnedNodes run) {
-    auto out = choices.begin() + (run.data() - nodes.data());
-    for (const auto* node : run) {
-      throwIfCancelled(token);
-      *out++ = node == root ? first : filter(*node);
-    }
-  });
-
   std::vector<AstNode*> selected;
-  if (first.validateNode) selected.push_back(root);
-  if (!first.validateChildren) return selected;
-  std::unordered_map<const AstNode*, bool> pruned;
-  for (std::size_t i = 0; i < nodes.size(); ++i)
-    if (!choices[i].validateChildren) pruned.emplace(nodes[i], true);
-
-  std::vector<const AstNode*> path;
-  for (std::size_t i = 0; i < nodes.size(); ++i) {
+  const auto select = [&](AstNode& node) {
     throwIfCancelled(token);
-    auto* node = nodes[i];
-    if (node == root || !choices[i].validateNode) continue;
-    if (!pruned.empty()) {
-      path.clear();
-      bool skip = false;
-      for (auto* up = node->parent; up; up = up->parent) {
-        if (const auto hit = pruned.find(up); hit != pruned.end()) {
-          skip = hit->second;
-          break;
-        }
-        throwIfCancelled(token);
-        path.push_back(up);
-      }
-      for (auto* up : path) pruned.emplace(up, skip);
-      if (skip) continue;
-    }
-    selected.push_back(node);
-  }
+    const ValidateSingleNodeOptions options = filter(node);
+    if (options.validateNode) selected.push_back(&node);
+    return options.validateChildren ? AstWalk::Enter : AstWalk::Prune;
+  };
+  if (select(root) == AstWalk::Enter)
+    visitAllContents(reflection, root, select);
   return selected;
-}
-
-[[nodiscard]] bool parse_failed(const ParseResult& parsed) noexcept {
-  return !parsed.accepted || parsed.error != AstBuildError::None;
 }
 
 // Whether the parse reported a fault; a `bounded` note alone is none.
@@ -104,17 +69,20 @@ std::vector<AstNode*> filtered_nodes(OwnedNodes nodes, AstNode* root,
 
 }  // namespace
 
-void DefaultDocumentValidator::validateDocument(
-    const Document& document, std::vector<Diagnostic>& diagnostics,
-    const CancellationToken& token, const ValidationOptions& options) const {
+std::vector<Diagnostic> DefaultDocumentValidator::validateDocument(
+    const Document& document, const CancellationToken& token,
+    const ValidationOptions& options) const {
   throwIfCancelled(token);
+  std::vector<Diagnostic> diagnostics;
+  // The document keeps the room of its last diagnostics.
+  diagnostics.reserve(document.diagnostics.capacity());
   const auto categories = options.categories;
   bool stop = false;
   if (detail::runs_category(categories, &kBuiltIn)) {
     processParsingErrors(document, diagnostics, token);
     const auto& parsed = document.parseResult;
-    stop = options.stopAfterParsingErrors &&
-           (parse_failed(parsed) || has_parse_fault(parsed));
+    stop =
+        options.stopAfterParsingErrors && (!parsed || has_parse_fault(parsed));
     if (!stop) {
       const auto before = diagnostics.size();
       processLinkingErrors(document, diagnostics, token);
@@ -146,11 +114,12 @@ void DefaultDocumentValidator::validateDocument(
     diagnostics.swap(ordered);
   }
   throwIfCancelled(token);
+  return diagnostics;
 }
 
-// The tokens a repair needed, as edit rows the code-action provider turns into
-// quick fixes: a misspelling's are written over its text, any other repair's
-// after the text it covers, which stays as the author wrote it.
+// The tokens a repair needed, as quick fixes: a misspelling's are written over
+// its text, any other repair's after the text it covers, which stays as the
+// author wrote it.
 void DefaultDocumentValidator::attachRepairActions(
     const Document& document, TextRange range,
     const ParseDiagnostic& parseDiagnostic, Diagnostic& diagnostic) const {
@@ -163,7 +132,6 @@ void DefaultDocumentValidator::attachRepairActions(
   constexpr std::size_t kMaxActions = 4;
   const std::vector<std::string_view> spellings = expectedSpellings(
       services.parser->getGrammar(), parseDiagnostic, kMaxActions);
-  if (spellings.empty()) return;
 
   const std::string_view text = document.textDocument().getText();
   const bool insert = parseDiagnostic.kind != DiagnosticKind::Replaced ||
@@ -174,19 +142,25 @@ void DefaultDocumentValidator::attachRepairActions(
           ? std::string_view{}
           : text.substr(range.begin, range.end - range.begin);
 
-  JsonValue::Array rows;
+  const std::string_view before = text.substr(0, at.begin);
+  const std::string_view after =
+      text.substr(std::min<std::size_t>(at.end, text.size()));
+  // Against a word, a keyword would read as part of it.
+  const auto glued = [](std::string_view left, std::string_view right) {
+    std::size_t len = 0;
+    return !left.empty() && !right.empty() &&
+           detail::word_scalar(detail::last_scalar(left)) &&
+           detail::word_scalar(scalarAt(right.data(), right.size(), len));
+  };
   for (const std::string_view spelling : spellings) {
     if (spelling == replaced) continue;
-    rows.push_back(detail::make_action_row(
-        (insert ? "Insert '" : "Replace with '") + std::string(spelling) + "'",
-        at, std::string(spelling), document.buildRevision));
+    std::string written(glued(before, spelling) ? " " : "");
+    written += spelling;
+    if (glued(spelling, after)) written += ' ';
+    diagnostic.details.edit().quickFixes.push_back(
+        {(insert ? "Insert " : "Replace with ") + quote(spelling), at,
+         std::move(written)});
   }
-  if (rows.empty()) return;
-
-  JsonValue::Object payload;
-  payload.try_emplace(std::string(detail::kDefaultCodeActionsKey),
-                      std::move(rows));
-  diagnostic.details.edit().data.emplace(std::move(payload));
 }
 
 // One diagnostic per parse diagnostic, its code from its kind. The range comes
@@ -197,7 +171,7 @@ void DefaultDocumentValidator::processParsingErrors(
   const ParseResult& parsed = document.parseResult;
   // A failed parse with no repair would read as a clean document: the parse or
   // build verdict is reported instead.
-  if (parse_failed(parsed) && !has_parse_fault(parsed))
+  if (!parsed && !has_parse_fault(parsed))
     diagnostics.push_back(unrepairedParseError(document));
   // Not gated on the tree: a document too damaged to build one still reports
   // its repairs.
@@ -255,38 +229,39 @@ Diagnostic DefaultDocumentValidator::unrepairedParseError(
   return d;
 }
 
-// Every message names the reference text: a linking error that says
-// "unresolved reference" and nothing else makes the reader hunt for which one.
 void DefaultDocumentValidator::processLinkingErrors(
     const Document& document, std::vector<Diagnostic>& diagnostics,
     const CancellationToken& token) const {
   const DocumentReferences* const references =
       document.parseResult.references.get();
   if (references == nullptr) return;
-  const std::string_view source = getSource();
-  references->visitUnresolved([&](LinkingErrorKind why, TextOffset begin,
-                                  TextOffset end, const ReferenceInfo& site) {
-    // Tested per reference, not only per document: one workspace-sized
-    // file is the case a between-documents test never reaches.
-    throwIfCancelled(token);
-    const std::string_view text = site.referenceText;
-    Diagnostic d;
-    d.range = TextRange{begin, end};
-    d.severity = DiagnosticSeverity::Error;
-    d.message = services.linker->createLinkingError(site, why).message;
-    d.source = source;
-    JsonValue::Object payload;
-    payload.try_emplace(std::string(kDataCode), std::string(kLinkingError));
-    payload.try_emplace(std::string(kLinkingRefText), std::string(text));
-    if (site.container && site.container->type)
-      payload.try_emplace(std::string(kLinkingContainerType),
-                          std::string(site.container->type->name));
-    if (site.property)
-      payload.try_emplace(std::string(kLinkingProperty),
-                          std::string(site.property->name));
-    d.details.edit().data.emplace(std::move(payload));
-    diagnostics.push_back(std::move(d));
-  });
+  references->visitUnresolved(
+      token, [&](LinkingErrorKind why, TextOffset begin, TextOffset end,
+                 const ReferenceInfo& site) {
+        throwIfCancelled(token);
+        if (auto d = linkingDiagnostic(site, why, {begin, end}))
+          diagnostics.push_back(*std::move(d));
+      });
+}
+
+// Every message names the reference text: a linking error that says
+// "unresolved reference" and nothing else makes the reader hunt for which one.
+std::optional<Diagnostic> DefaultDocumentValidator::linkingDiagnostic(
+    const ReferenceInfo& site, LinkingErrorKind why, TextRange range) const {
+  Diagnostic d;
+  d.range = range;
+  d.severity = DiagnosticSeverity::Error;
+  d.message = services.linker->buildErrorMessage(site, why);
+  d.source = getSource();
+  JsonValue::Object payload;
+  payload.append(std::string(kDataCode), std::string(kLinkingError));
+  payload.append(std::string(kLinkingRefText), std::string(site.referenceText));
+  payload.append(std::string(kLinkingContainerType),
+                 std::string(site.container->type->name));
+  payload.append(std::string(kLinkingProperty),
+                 std::string(site.property->name));
+  d.details.edit().data.emplace(std::move(payload));
+  return d;
 }
 
 namespace {
@@ -315,29 +290,16 @@ void run_document_checks(const ValidationRegistry& registry,
 void DefaultDocumentValidator::validateAst(
     const Document& document, std::vector<Diagnostic>& diagnostics,
     const ValidationOptions& options, const CancellationToken& token) const {
-  ValidationAcceptor::Batches batches;
   const auto collect = [&](Diagnostic&& diagnostic) {
-    auto* batch = batches.empty() ? &diagnostics : &batches.back();
-    if (batch->size() == batch->capacity() && batch->size() >= kCheckRun) {
-      batch = &batches.emplace_back();
-      batch->reserve(kCheckRun);
-    }
-    batch->push_back(std::move(diagnostic));
+    diagnostics.push_back(std::move(diagnostic));
   };
-  ValidationAcceptor accept(collect, document, getSource(), &batches);
+  ValidationAcceptor accept(collect, document, getSource());
 
   validateAstBefore(document, accept, options, token);
   if (document.parseResult.value != nullptr)
     validateAstNodes(document, accept, options, token);
   validateAstAfter(document, accept, options, token);
   accept.throwIfDiagnosticLost();
-  if (!batches.empty()) {
-    auto total = diagnostics.size();
-    for (const auto& run : batches) total += run.size();
-    diagnostics.reserve(total);
-    for (auto& run : batches)
-      std::ranges::move(run, std::back_inserter(diagnostics));
-  }
 }
 
 std::string_view DefaultDocumentValidator::getSource() const noexcept {
@@ -363,52 +325,44 @@ void DefaultDocumentValidator::validateAstNodes(
   if (!categories.empty() && count == registry.checkCount()) categories = {};
 
   auto& scheduler = *shared.taskScheduler;
-  auto* root = document.parseResult.value;
+  AstNode* const root = document.parseResult.value;
   OwnedNodes nodes = document.parseResult.nodes();
   std::vector<AstNode*> selected;
   if (const auto filter = nodeFilter(options); filter && root) {
-    selected = filtered_nodes(nodes, root, filter, scheduler, token);
+    selected = filtered_nodes(*services.astReflection, *root, filter, token);
     nodes = selected;
-    root = nullptr;
-  } else if (root && !nodes.empty()) {
-    // The root runs first. It normally ends the arena, but a wrapper can
-    // share its record and an external root need not be in the arena at all.
-    if (nodes.back() == root) {
-      nodes = nodes.first(nodes.size() - 1);
-    } else {
-      selected.reserve(nodes.size());
-      std::ranges::remove_copy(nodes, std::back_inserter(selected), root);
-      nodes = selected;
-    }
   }
-  const auto checkRun = [&](OwnedNodes run, ValidationAcceptor& target) {
-    if (root && run.data() == nodes.data())
-      registry.runChecks({&root, 1}, target, categories, token);
-    if (!run.empty()) registry.runChecks(run, target, categories, token);
-  };
   const auto workers =
       nodes.size() < 2 * kCheckRun ? 0 : scheduler.workerCount();
   if (workers == 0) {
-    checkRun(nodes, accept);
+    registry.runChecks(nodes, accept, categories, token);
     throwIfCancelled(token);
     return;
   }
-  // Each worker fills a private vector and publishes it once in run order.
+  // Runs are emitted in order but started from the last: without a filter it
+  // holds the root, whose checks can take the longest.
   const auto runSize =
       nodes.size() / kCheckRun < 4 * workers ? kCheckRun / 4 : kCheckRun;
-  ValidationAcceptor::Batches found(nodes.size() / runSize);
-  scheduler.parallelFor(token, nodes, runSize, [&](OwnedNodes run) {
-    std::vector<Diagnostic> kept;
-    const auto keep = [&kept](Diagnostic&& diagnostic) {
-      kept.push_back(std::move(diagnostic));
-    };
-    ValidationAcceptor local(keep, document, accept.source());
-    checkRun(run, local);
-    local.throwIfDiagnosticLost();
-    found[static_cast<std::size_t>(run.data() - nodes.data()) / runSize] =
-        std::move(kept);
-  });
-  accept.acceptBatches(std::move(found));
+  std::vector<std::vector<Diagnostic>> found(
+      TaskScheduler::runCount(nodes.size(), runSize));
+  const auto last = found.size() - 1;
+  scheduler.parallelFor(
+      token, std::views::iota(std::size_t{0}, found.size()),
+      [&](std::size_t started) {
+        const std::size_t index = last - started;
+        const OwnedNodes run = nodes.subspan(
+            index * runSize, index == last ? std::dynamic_extent : runSize);
+        std::vector<Diagnostic> kept;
+        const auto keep = [&kept](Diagnostic&& diagnostic) {
+          kept.push_back(std::move(diagnostic));
+        };
+        ValidationAcceptor local(keep, document, accept.source());
+        registry.runChecks(run, local, categories, token);
+        local.throwIfDiagnosticLost();
+        found[index] = std::move(kept);
+      });
+  for (auto& run : found)
+    for (auto& diagnostic : run) accept.accept(std::move(diagnostic));
 }
 
 void DefaultDocumentValidator::validateAstAfter(

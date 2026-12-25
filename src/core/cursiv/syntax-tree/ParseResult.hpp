@@ -1,19 +1,18 @@
 #pragma once
 
 #include <memory>
-#include <memory_resource>
 #include <span>
 #include <string_view>
 #include <vector>
 
-#include "cursiv/syntax-tree/AstBuildError.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/syntax-tree/BlockArena.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/DocumentReferences.hpp"
 #include "cursiv/syntax-tree/OwnedNodes.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 
-// What one parse left behind: the CST and the AST nodes its pool holds, the
+// What one parse left behind: the CST and the AST nodes over it, the
 // references to link, and what the repairs had to do.
 
 namespace cursiv {
@@ -29,16 +28,21 @@ class ParseResult {
   };
 
  private:
-  // The CST owns the storage for the AST and its node list in record order.
-  // Declare it first so its pool outlives the list.
+  // Room made for nodes is left as it is until one is written there.
+  struct NodeRoom : std::allocator<AstNode*> {
+    template <class>
+    struct rebind {
+      using other = NodeRoom;
+    };
+    void construct(AstNode** at) noexcept { ::new (at) AstNode*; }
+  };
   struct Tree {
-    explicit Tree(Cst&& tree) : cst(std::move(tree)), nodes(pool()) {}
-    [[nodiscard]] detail::BlockArena* pool() const noexcept {
-      return cst._pool.get();
-    }
+    explicit Tree(Cst&& tree) : cst(std::move(tree)) {}
 
     Cst cst;
-    std::pmr::vector<AstNode*> nodes;
+    // The nodes, in record order, and their storage.
+    detail::BlockArena pool;
+    std::vector<AstNode*, NodeRoom> nodes;
     std::vector<PropertyOrigin> origins;
   };
   std::shared_ptr<const Grammar> _grammarOwner;
@@ -56,8 +60,7 @@ class ParseResult {
   // Destroy the current nodes before releasing their tree and leave src empty.
   ParseResult& operator=(ParseResult&& src) noexcept;
 
-  // Const only: `Cst::reset` on a mutable tree would free the pool the AST
-  // nodes live on.
+  // Const only: the AST points into the tree's text and names its records.
   [[nodiscard]] const Cst& cst() const noexcept;
   // Called by the language parser once the build is over, so readers get the
   // grammar from the tree.
@@ -69,13 +72,14 @@ class ParseResult {
   void bindTranslation(std::string_view document,
                        std::unique_ptr<SourceTranslation> translation);
 
+  // Null when no tree could be built: `diagnostics` says why.
   AstNode* value = nullptr;
   // What answers the tree's references, null where its language has none.
   // Held by pointer: this result moves, and every reference stores its address.
   std::unique_ptr<DocumentReferences> references;
-  // What the repairs said, then what the conversions added, in one list.
+  // What each repair did, in the order they were made and not by offset, then
+  // what the conversions added.
   std::vector<ParseDiagnostic> diagnostics;
-  AstBuildError error = AstBuildError::None;
   bool accepted = false;
 
   explicit operator bool() const noexcept;
@@ -88,17 +92,12 @@ class ParseResult {
 
   // Former records that directly filled an adopted node, in record order.
   [[nodiscard]] std::span<const PropertyOrigin> propertyOrigins()
-      const noexcept {
-    if (!_tree) return {};
-    return _tree->origins;
-  }
+      const noexcept;
 
   // Every node the builder created, sorted by `cstNodeId`: postorder, so the
   // first hit containing an offset is the innermost. An id is not a key: a
   // wrapper shares its content's record.
-  [[nodiscard]] OwnedNodes nodes() const noexcept {
-    return _tree != nullptr ? OwnedNodes(_tree->nodes) : OwnedNodes();
-  }
+  [[nodiscard]] OwnedNodes nodes() const noexcept;
 };
 
 }  // namespace cursiv

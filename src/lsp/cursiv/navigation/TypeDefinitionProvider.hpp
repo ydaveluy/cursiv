@@ -2,11 +2,10 @@
 // language.
 #pragma once
 
-#include <lsp/types.h>
-
-#include <optional>
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
+#include "cursiv/text/Position.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 
@@ -16,11 +15,11 @@ class TypeDefinitionProvider {
  public:
   virtual ~TypeDefinitionProvider() noexcept = default;
 
-  // Called under the workspace read lock. `nullopt` and an empty list both
-  // answer an empty list.
-  [[nodiscard]] virtual std::optional<std::vector<lsp::LocationLink>>
-  getTypeDefinition(const Document& document, lsp::Position position,
-                    const CancellationToken&) const = 0;
+  // Called under the workspace read lock. Empty when the position leads
+  // nowhere.
+  [[nodiscard]] virtual std::vector<lsp::LocationLink> getTypeDefinition(
+      const Document& document, Position position,
+      const CancellationToken&) const = 0;
 };
 
 }  // namespace cursiv

@@ -1,34 +1,30 @@
 #include "cursiv/workspace/LocalSymbols.hpp"
 
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
 #include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/utils/CaseFold.hpp"
 #include "cursiv/workspace/AstNodeDescription.hpp"
 #include "cursiv/workspace/Document.hpp"
 
 namespace cursiv {
 
-void LocalSymbols::Builder::add(const AstNode* container,
-                                AstNodeDescription description) {
-  assert(container != nullptr && "a local symbol needs a container");
-  if (_open.runs.empty() || _open.runs.back().container != container)
-    _open.runs.push_back(
-        {container, static_cast<std::uint32_t>(_open.entries.size())});
-  _open.entries.push_back(std::move(description));
-}
-
 std::string_view LocalSymbols::Builder::keepParts(
     std::span<const std::string_view> parts) {
-  if (_texts.empty()) _texts.push_back(std::make_unique<detail::BlockArena>());
+  if (_texts.empty()) {
+    _texts.push_back(std::make_unique<detail::BlockArena>());
+    _last = {};
+  }
   return detail::keepJoined(*_texts.back(), parts, &_last);
 }
 
@@ -37,6 +33,7 @@ void LocalSymbols::Builder::append(Builder&& next) {
   for (auto& part : next._parts) _parts.push_back(std::move(part));
   if (!next._open.entries.empty()) _parts.push_back(std::move(next._open));
   for (auto& texts : next._texts) _texts.push_back(std::move(texts));
+  _last = {};
   next = {};
 }
 
@@ -50,80 +47,58 @@ LocalSymbols LocalSymbols::Builder::build() {
 }
 
 void LocalSymbols::index(std::vector<Part> parts) {
-  std::size_t count = 0;
-  for (const Part& part : parts) count += part.entries.size();
+  std::size_t count = 0, runs = 0;
+  for (const Part& part : parts) {
+    count += part.entries.size();
+    runs += part.runs.size();
+  }
   if (count == 0) return;
-  if (count > (std::size_t{1} << 31u) || count > _names.max_size())
+  if (count > (std::size_t{1} << 31u) || count > _chains.max_size() / 2)
     throw std::length_error("cursiv: too many local symbols in one document");
 
-  {
-    // Every run in order, each linked to the next run of its container.
-    struct Span {
-      const AstNode* container;
-      const AstNodeDescription* from;
-      std::uint32_t size;
-      std::uint32_t next;
-    };
-    std::vector<Span> runs;
-    for (const Part& part : parts)
-      for (std::size_t i = 0; i < part.runs.size(); ++i) {
-        const std::size_t end = i + 1 < part.runs.size()
-                                    ? part.runs[i + 1].begin
-                                    : part.entries.size();
-        runs.push_back(
-            {part.runs[i].container, part.entries.data() + part.runs[i].begin,
-             static_cast<std::uint32_t>(end - part.runs[i].begin), kNone});
-      }
-    std::vector<std::uint32_t> first(detail::table_size(runs.size()), kNone);
-    std::size_t scopes = 0;
-    for (auto i = static_cast<std::uint32_t>(runs.size()); i-- > 0;) {
-      auto& run = runs[i];
+  std::vector<Run*> first(detail::table_size(runs));
+  // The slots of `first` in use, the document's last scope first.
+  std::vector<std::uint32_t> used(runs);
+  std::size_t scopes = 0;
+  for (auto& part : parts | std::views::reverse) {
+    auto* end = part.entries.data() + part.entries.size();
+    for (auto& run : part.runs | std::views::reverse) {
+      if (!run.count) continue;
+      end -= run.count;
+      run.from = end;
       std::size_t at = mix(run.container) & (first.size() - 1);
-      while (first[at] != kNone && runs[first[at]].container != run.container)
+      while (first[at] && first[at]->container != run.container)
         at = (at + 1) & (first.size() - 1);
-      run.next = std::exchange(first[at], i);
-      if (run.next == kNone) ++scopes;
-    }
-
-    _groups.assign(detail::table_size(scopes), {});
-    const auto mask = _groups.size() - 1;
-    const auto words = _groups.size() / 2;
-    _held = std::make_unique<std::uint64_t[]>(1 + words);
-    _held[0] = words * 64 - 1;
-    _entries.reserve(count);
-    for (const auto start : first) {
-      if (start == kNone) continue;
-      const auto* container = runs[start].container;
-      std::size_t at = mix(container) & mask;
-      while (_groups[at].container) at = (at + 1) & mask;
-      Group& scope = _groups[at];
-      scope.container = container;
-      const auto bit = heldBit(container, _held[0]);
-      _held[1 + (bit >> 6u)] |= std::uint64_t{1} << (bit & 63u);
-      scope.begin = static_cast<std::uint32_t>(_entries.size());
-      for (auto i = start; i != kNone; i = runs[i].next) {
-        scope.count += runs[i].size;
-        _entries.insert(_entries.end(), runs[i].from,
-                        runs[i].from + runs[i].size);
-      }
+      run.next = std::exchange(first[at], &run);
+      used[scopes] = static_cast<std::uint32_t>(at);
+      scopes += run.next == nullptr;
     }
   }
 
+  _groups.assign(first.size(), {});
+  _entries.reserve(count);
+  _chains.assign(count * 2, kNone);
+  _next.resize(count);
   _shortcuts = std::make_unique<Shortcuts>();
-  _names.resize(count);
-  for (const auto& scope : _groups) {
-    if (!scope.container) continue;
+  while (scopes-- != 0) {
+    const auto* start = first[used[scopes]];
+    Group& scope = _groups[used[scopes]];
+    scope.container = start->container;
+    scope.begin = static_cast<std::uint32_t>(_entries.size());
+    for (const auto* run = start; run; run = run->next) {
+      scope.count += run->count;
+      _entries.insert(_entries.end(), run->from, run->from + run->count);
+    }
+    _shortcuts->types |= typeBit(scope.container);
     if (ast_cast<Document>(scope.container->parent))
-      _shortcuts->root = scope.container;
+      _shortcuts->root = &scope;
     else
       _shortcuts->lastNested =
           std::max(_shortcuts->lastNested, scope.container->cstNodeId);
     // Prepend backwards so the first declaration wins, even on collisions.
     for (auto i = scope.begin + scope.count; i-- > scope.begin;) {
-      const auto hash = foldedHash(_entries[i].name);
-      _names[i].key = nameKey(scope.container, hash);
-      auto& head = _names[bucket(scope.container, hash)].first;
-      _names[i].next = std::exchange(head, i);
+      auto& head = scope.chain(_chains, foldedHash(_entries[i].name));
+      _next[i] = std::exchange(head, i);
     }
   }
 }
@@ -166,6 +141,35 @@ const AstNode* LocalSymbols::shortcut(const AstNode* node,
   if (cache.top != document) return node;
   const auto found = cache.holders.find(node);
   return found == cache.holders.end() ? node : found->second;
+}
+
+void LocalSymbols::visitHomonyms(
+    const AstNode* container, const CancellationToken& token,
+    FunctionRef<void(std::span<const AstNodeDescription* const>)> visit) const {
+  const auto* scope = group(container);
+  if (!scope) return;
+  std::vector<const AstNodeDescription*> chain;
+  for (std::uint32_t at = 0; at != scope->count; ++at) {
+    if ((at & 0x3ff) == 0) throwIfCancelled(token);
+    const auto head = scope->begin + at;
+    if (_next[head] == kNone ||
+        scope->chain(_chains, foldedHash(_entries[head].name)) != head)
+      continue;
+    chain.clear();
+    for (auto i = head; i != kNone; i = _next[i]) chain.push_back(&_entries[i]);
+    std::ranges::sort(chain, {},
+                      [](const auto* e) { return std::pair(e->name, e); });
+    for (auto from = chain.begin(); from != chain.end();) {
+      const auto end = std::find_if(from, chain.end(), [&](const auto* e) {
+        return e->name != (*from)->name;
+      });
+      if (end - from > 1) {
+        throwIfCancelled(token);
+        visit({from, end});
+      }
+      from = end;
+    }
+  }
 }
 
 std::span<const AstNodeDescription> LocalSymbols::forContainer(

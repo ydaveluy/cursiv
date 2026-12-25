@@ -26,24 +26,6 @@ constexpr std::string_view kInvisible = " \t\v\f\r\n";
 
 }  // namespace
 
-std::string TextBuilder::cutFrom(std::size_t at) {
-  std::string cut = _text.substr(at);
-  _text.resize(at);
-  _started = !_text.empty() && _text.back() != '\n';
-  // Drops the regions that start in the cut text, an open one waiting again for
-  // its first character; those that ran past the cut end at its last visible
-  // character.
-  while (!_regions.empty() && _regions.back().begin >= at) _regions.pop_back();
-  for (OpenRegion& open : _open)
-    if (open.region != kNoRegion && open.region >= _regions.size())
-      open.region = kNoRegion;
-  if (_regions.empty()) return cut;
-  const std::size_t end = _text.find_last_not_of(kInvisible) + 1;
-  for (auto r = _regions.size() - 1; r != kNoRegion; r = _regions[r].parent)
-    _regions[r].end = std::min(_regions[r].end, end);
-  return cut;
-}
-
 std::string TextBuilder::take() {
   while (!_open.empty()) closeRegion();
   if (_trace != nullptr) {
@@ -72,7 +54,7 @@ std::string TextBuilder::take() {
                           written.sourceSpan,
                           written.sourceRange,
                           {begin, end},
-                          target.rangeAt(begin, end),
+                          target.rangeAt(begin, end, kNoCancel),
                           {}});
       path.emplace_back(r, &siblings.back());
     }
@@ -97,9 +79,10 @@ bool TextBuilder::openRegion(const AstNode& node, std::string_view member,
   auto found = _sources.find(document->uri);
   if (found == _sources.end())
     found = _sources.try_emplace(document->uri, _sources.size()).first;
-  _open.push_back({found->second, TextRange{at.begin(), at.end()},
-                   document->textDocument().rangeAt(at.begin(), at.end()),
-                   kNoRegion});
+  _open.push_back(
+      {found->second, TextRange{at.begin(), at.end()},
+       document->textDocument().rangeAt(at.begin(), at.end(), kNoCancel),
+       kNoRegion});
   return true;
 }
 
@@ -134,7 +117,7 @@ void TextBuilder::append(std::string_view piece) {
 
 bool TextBuilder::holds(std::string_view text) const noexcept {
   return std::less_equal<>()(_text.data(), text.data()) &&
-         std::less<>()(text.data(), _text.data() + _text.size());
+         std::less_equal<>()(text.data(), _text.data() + _text.size());
 }
 
 void TextBuilder::addText(std::string_view text) {

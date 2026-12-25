@@ -31,13 +31,9 @@ class DefaultServiceRegistry : public ServiceRegistry,
   [[nodiscard]] const CoreServices* findServices(
       std::string_view uri, std::string_view languageId = {}) const override;
 
-  [[nodiscard]] bool hasServices(std::string_view uri) const override {
-    return findServices(uri) != nullptr;
-  }
-
   [[nodiscard]] std::span<const CoreServices* const> all()
       const noexcept override {
-    return _all;
+    return _routes.all;
   }
 
  private:
@@ -48,14 +44,18 @@ class DefaultServiceRegistry : public ServiceRegistry,
   [[nodiscard]] static const CoreServices* lookup(
       const ByName& table, std::string_view key) noexcept;
 
+  // `all` lists the current routing targets, in registration order.
+  struct Routes {
+    std::vector<const CoreServices*> all;
+    ByName byLanguageId;
+    ByName byExtension;
+    ByName byFileName;
+  };
+
   // Owns active and released containers: documents may still name a released
-  // language. `_all` lists only the current routing targets, in registration
-  // order.
+  // language.
   std::vector<std::unique_ptr<CoreServices>> _owned;
-  std::vector<const CoreServices*> _all;
-  ByName _byLanguageId;
-  ByName _byExtension;
-  ByName _byFileName;
+  Routes _routes;
 };
 
 }  // namespace cursiv

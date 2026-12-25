@@ -9,7 +9,7 @@
 #include "workspace/core/references/WorkspaceScopeComputation.hpp"
 #include "workspace/core/references/WorkspaceScopeProvider.hpp"
 #include "workspace/core/validation/WorkspaceValidator.hpp"
-#include "workspace/generated/Workspace/Module.hpp"
+#include "ws/generated/Workspace/Module.hpp"
 
 namespace ws {
 
@@ -27,8 +27,8 @@ void install_core_module(WorkspaceCoreServices& services) {
   services.validator = std::make_unique<const V>(services);
   services.validationRegistry
       ->registerChecks<&V::checkEntityNameStartsWithCapital,
-                       &V::checkDataTypeNameStartsWithCapital,
-                       &V::checkEntityDoesNotExtendItself>(*services.validator);
+                       &V::checkDataTypeNameStartsWithCapital>(
+          *services.validator);
 }
 
 }  // namespace ws

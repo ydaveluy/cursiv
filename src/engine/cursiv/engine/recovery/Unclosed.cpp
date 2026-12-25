@@ -36,11 +36,11 @@ Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work,
   std::map<std::uint16_t, bool> matches;
   const auto match = [&](const LexResolution& r, TextOffset i) {
     // Every lead of this entry asks about the same token starting at p.
-    const auto [it, fresh] = matches.try_emplace(r.waits, false);
+    const auto [it, fresh] = matches.try_emplace(r.entry, false);
     if (!fresh) return it->second;
     const char* found = nullptr;
     const auto read = mode.m.on_text([&] {
-      found = mode.m.match(r.waits, src + p);
+      found = mode.m.match(r.entry, src + p);
       return found != nullptr;
     });
     if (found) {
@@ -57,10 +57,11 @@ Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work,
     Walked w{kNoToken, i, i};
     visits.add(s);
     for (;;) {
-      if (src + i >= mode.m.mark) mode.m.watch(src + i);
+      if (src + i >= mode.m.watchedTo) mode.m.watch(src + i);
       bool ended = false;
-      const auto e = mode.ending(s, i, work, [&](const LexResolution& r) {
+      const auto e = mode.ending(s, i, [&](const LexResolution& r) {
         if (resets && match(r, i)) ended = true;
+        return !work.cut;
       });
       if (e.terminal != kNoToken) {
         ended = true;
@@ -94,7 +95,7 @@ Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work,
   if (body == 0) return {};
   for (;;) {
     const bool admits = i < len && step(body, byte(i)) != 0;
-    if (i >= len || (!admits && (src[i] == '\n' || src[i] == '\r'))) {
+    if (i >= len || (!admits && is_line_end(src[i]))) {
       // Where its body read the `\r` of a CRLF, the token ends before it.
       out.body = body;
       out.end =

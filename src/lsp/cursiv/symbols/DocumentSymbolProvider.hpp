@@ -2,10 +2,9 @@
 // takes the document alone, so offsets and their index always match.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 

@@ -1,7 +1,5 @@
 #include "cursiv/ranges/DefaultSelectionRangeProvider.hpp"
 
-#include <lsp/types.h>
-
 #include <algorithm>
 #include <cstddef>
 #include <memory>
@@ -12,9 +10,10 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
-#include "cursiv/text/LspPosition.hpp"
+#include "cursiv/text/Position.hpp"
 #include "cursiv/text/scalar_at.hpp"
 #include "cursiv/text/word_scalar.hpp"
 #include "cursiv/utils/Cancellation.hpp"
@@ -83,9 +82,8 @@ class Children {
   std::unordered_map<NodeId, std::vector<NodeId>> _of;
 };
 
-// The chain, outermost first, hidden records excluded -- a comment is not
-// a step of any selection. Roots are walked backwards via `subtreeBegin`;
-// empty when no visible record covers the offset.
+// The chain, outermost first. Roots are walked backwards via `subtreeBegin`;
+// empty when no record covers the offset.
 [[nodiscard]] std::vector<NodeId> chain_at(const Cst& cst, Children& children,
                                            TextOffset offset,
                                            const CancellationToken& token) {
@@ -95,9 +93,7 @@ class Children {
     throwIfCancelled(token);
     const NodeId root = cursor - 1;
     if (covers(cst[root], offset)) {
-      // Roots are disjoint: a hidden root covering the offset means no
-      // visible one does.
-      if (!cst[root].isHidden()) found = root;
+      found = root;
       break;
     }
     cursor = cst.subtreeBegin(root);
@@ -111,8 +107,7 @@ class Children {
         under, offset, {}, [&](NodeId child) { return cst[child].begin; });
     found = kNoNode;
     if (after != under.begin())
-      if (const NodeId child = *(after - 1);
-          !cst[child].isHidden() && covers(cst[child], offset))
+      if (const NodeId child = *(after - 1); covers(cst[child], offset))
         found = child;
   }
   return chain;
@@ -122,7 +117,7 @@ class Children {
 
 std::vector<lsp::SelectionRange>
 DefaultSelectionRangeProvider::getSelectionRanges(
-    const Document& document, std::span<const lsp::Position> positions,
+    const Document& document, std::span<const Position> positions,
     const CancellationToken& token) const {
   throwIfCancelled(token);
   std::vector<lsp::SelectionRange> answer;
@@ -130,10 +125,9 @@ DefaultSelectionRangeProvider::getSelectionRanges(
 
   answer.reserve(positions.size());
   Children children(cst);
-  for (const lsp::Position& position : positions) {
+  for (const Position& position : positions) {
     throwIfCancelled(token);
-    const TextOffset offset =
-        document.textDocument().offsetAt(fromLsp(position));
+    const TextOffset offset = document.textDocument().offsetAt(position, token);
     // The chain is read where the word under the caret starts, so a caret
     // just past a word also reaches every record the word ends. Off a word,
     // one retry one byte back when nothing covers the caret.
@@ -164,7 +158,7 @@ DefaultSelectionRangeProvider::getSelectionRanges(
     // cursor after it onto another cursor's answer.
     if (spans.empty()) {
       lsp::SelectionRange bare;
-      bare.range = toLsp(document.textDocument().rangeAt(offset, offset));
+      bare.range = document.textDocument().rangeAt(offset, offset, token);
       answer.push_back(std::move(bare));
       continue;
     }
@@ -178,7 +172,7 @@ DefaultSelectionRangeProvider::getSelectionRanges(
     for (const auto& span : std::views::reverse(spans)) {
       auto next = std::make_unique<lsp::SelectionRange>();
       next->range =
-          toLsp(document.textDocument().rangeAt(span.begin, span.end));
+          document.textDocument().rangeAt(span.begin, span.end, token);
       next->parent = std::move(parent);
       parent = std::move(next);
     }

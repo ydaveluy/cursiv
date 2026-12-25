@@ -2,7 +2,7 @@
 // application uses.
 #include <cstdio>
 
-#include "tiny/generated/Tiny/Module.hpp"
+#include "generated/Tiny/Module.hpp"
 
 int main() {
   const auto parser = tiny::generated::Tiny::createParser();

@@ -1,11 +1,11 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <functional>
-#include <mutex>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -40,14 +40,12 @@ namespace cursiv {
 // consumer a reference it must not keep.
 template <class K, class V = void, class Hash = std::hash<K>,
           class KeyEqual = std::equal_to<K>>
-class DocumentCache : private DocumentPhaseListener,
-                      private DocumentUpdateListener {
+class DocumentCache {
   using Value = std::conditional_t<std::is_void_v<V>, K, V>;
 
  public:
   explicit DocumentCache(SharedCoreServices& sharedServices,
                          std::optional<DocumentState> state = std::nullopt);
-  ~DocumentCache() noexcept override;
 
   DocumentCache(const DocumentCache&) = delete;
   DocumentCache& operator=(const DocumentCache&) = delete;
@@ -105,36 +103,16 @@ class DocumentCache : private DocumentPhaseListener,
   }
 
   // Empties the document's entries; a keyed cache keeps their table size.
-  void clear(DocumentId document) { clear(document, true); }
+  void clear(DocumentId document) {
+    if (const auto values = _documents.find(document)) (*values)->clear();
+  }
 
   void clear() {
-    _documents.forEach([](Values* values) { values->clear(); });
+    _documents.forEach(
+        [](const auto&, const auto& values) { values->clear(); });
   }
 
  private:
-  void onDocumentPhase(Document& document, DocumentState reached,
-                       const CancellationToken&) override {
-    if (_state == reached) clear(document.id);
-  }
-
-  void onReset(const Document& document, DocumentState state) override {
-    if (_state.has_value() ? state < *_state : state == DocumentState::Changed)
-      clear(document.id);
-  }
-
-  void onUpdate(std::span<const std::string_view> changed,
-                std::span<const std::string_view> deleted) override;
-
-  // A deleted document may never come back: it keeps no room.
-  void clear(DocumentId document, bool keepCapacity) {
-    if (const std::optional<Values*> values = _documents.find(document)) {
-      if constexpr (std::is_void_v<V>)
-        (*values)->clear();
-      else
-        (*values)->clear(keepCapacity);
-    }
-  }
-
   using Values =
       std::conditional_t<std::is_void_v<V>, detail::ConcurrentValue<Value>,
                          detail::ConcurrentTable<K, V, Hash, KeyEqual>>;
@@ -152,24 +130,15 @@ class DocumentCache : private DocumentPhaseListener,
     if (last.serial == _serial && last.document == document) [[likely]]
       return last.values;
     if (document == kNoDocument) return nullptr;
-    Values* const found = findOrCreate(document, create);
-    if (found) last = Last{_serial, document, found};
-    return found;
-  }
-
-  [[nodiscard]] Values* findOrCreate(DocumentId document, bool create) const {
     auto found = _documents.find(document);
+    // Of concurrent first reads, all keep the winner's partition.
     if (!found && create) {
-      Values* values;
-      {
-        const std::lock_guard lock(_creating);
-        values = &_owned.emplace_back();
-      }
-      // A growth may collect values that reenter this cache. Publish outside
-      // the lock and remember only the winner of concurrent first reads.
+      auto values = std::make_shared<Values>();
       found = _documents.insert(0, document, values);
     }
-    return found.value_or(nullptr);
+    if (!found) return nullptr;
+    last = Last{_serial, document, found->get()};
+    return last.values;
   }
 
   [[nodiscard]] static std::uint64_t next_serial() noexcept {
@@ -177,63 +146,50 @@ class DocumentCache : private DocumentPhaseListener,
     return serials.fetch_add(1, std::memory_order_relaxed) + 1;
   }
 
-  SharedCoreServices& _shared;
-  DocumentBuilder* _builder = nullptr;
-  std::optional<DocumentState> _state;
   const std::uint64_t _serial = next_serial();
 
   // One stable partition per document read with a provider; a deleted
-  // document's stays empty. Kept where nothing moves them, and found by id.
-  mutable std::deque<Values> _owned;
-  mutable std::mutex _creating;
-  mutable detail::ConcurrentTable<DocumentId, Values*> _documents;
+  // document's stays empty.
+  mutable detail::ConcurrentTable<DocumentId, std::shared_ptr<Values>>
+      _documents;
+
+  std::array<Subscription, 2> _subscriptions;
 };
 
 template <class K, class V, class Hash, class KeyEqual>
 DocumentCache<K, V, Hash, KeyEqual>::DocumentCache(
-    SharedCoreServices& sharedServices, std::optional<DocumentState> state)
-    : _shared(sharedServices),
-      _builder(sharedServices.documentBuilder.get()),
-      _state(state) {
+    SharedCoreServices& sharedServices, std::optional<DocumentState> state) {
   if (state.has_value() && *state != DocumentState::Linked &&
       *state != DocumentState::IndexedReferences)
     throw std::invalid_argument(
         "cursiv: a DocumentCache evicts on Linked or IndexedReferences");
-  if (_builder == nullptr)
+  DocumentBuilder* const builder = sharedServices.documentBuilder.get();
+  if (builder == nullptr)
     throw std::logic_error(
         "cursiv: a DocumentCache is built once the shared services hold their "
         "document builder, which empties it");
-  if (state.has_value()) _builder->addDocumentPhaseListener(*this);
-  try {
-    _builder->addDocumentUpdateListener(*this);
-  } catch (...) {
-    if (state.has_value()) _builder->removeDocumentPhaseListener(*this);
-    throw;
-  }
-}
-
-template <class K, class V, class Hash, class KeyEqual>
-DocumentCache<K, V, Hash, KeyEqual>::~DocumentCache() noexcept {
-  if (_state.has_value()) _builder->removeDocumentPhaseListener(*this);
-  _builder->removeDocumentUpdateListener(*this);
-}
-
-// The update gives URIs; the partition is by id, so the store translates. A
-// URI it does not know names nothing to evict.
-template <class K, class V, class Hash, class KeyEqual>
-void DocumentCache<K, V, Hash, KeyEqual>::onUpdate(
-    std::span<const std::string_view> changed,
-    std::span<const std::string_view> deleted) {
-  const Documents& store = *_shared.documents;
-  // A cache with a state still drops a deleted document at once: it reaches
-  // no state.
-  if (!_state.has_value())
-    for (const std::string_view uri : changed)
-      if (const DocumentId id = store.getDocumentId(uri); id != kNoDocument)
-        clear(id);
-  for (const std::string_view uri : deleted)
-    if (const DocumentId id = store.getDocumentId(uri); id != kNoDocument)
-      clear(id, false);
+  _subscriptions[0] =
+      builder->onReset([this, kept = state.value_or(DocumentState::Parsed)](
+                           const Document& document, DocumentState reached) {
+        if (reached < kept) clear(document.id);
+      });
+  // The update gives URIs; the partition is by id, so the store translates. A
+  // URI it does not know names nothing to evict.
+  if (state.has_value())
+    _subscriptions[1] = builder->onDocumentPhase(
+        *state, [this](const Document& document, const CancellationToken&) {
+          clear(document.id);
+        });
+  else
+    _subscriptions[1] = builder->onUpdate(
+        [this, &sharedServices](std::span<const std::string_view> changed,
+                                std::span<const std::string_view>) {
+          for (const std::string_view uri : changed)
+            if (const DocumentId id =
+                    sharedServices.documents->getDocumentId(uri);
+                id != kNoDocument)
+              clear(id);
+        });
 }
 
 }  // namespace cursiv

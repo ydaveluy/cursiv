@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <bit>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <ios>
 #include <iterator>
@@ -36,7 +38,7 @@
 #include "cursiv/LanguageBench.hpp"
 #include "cursiv/execution/TaskScheduler.hpp"
 #include "cursiv/utils/HostDirectory.hpp"
-#include "cursiv/utils/JsonString.hpp"
+#include "cursiv/utils/JsonValue.hpp"
 
 namespace cursiv::bench {
 namespace {
@@ -50,7 +52,8 @@ struct StageInfo {
 };
 
 constexpr StageInfo kStages[detail::kStageCount] = {
-    {"parse+index", "token", &detail::DocumentCounts::tokens},
+    {"parse", "token", &detail::DocumentCounts::tokens},
+    {"index", "AST node", &detail::DocumentCounts::nodes},
     {"scopes", "AST node", &detail::DocumentCounts::nodes},
     {"link", "reference", &detail::DocumentCounts::references},
     {"validate", "AST node", &detail::DocumentCounts::nodes},
@@ -163,20 +166,19 @@ void DocumentCounts::count_documents(std::span<Document* const> documents) {
     if (result.references) {
       references += result.references->handles.size();
       result.references->visitResolved(
-          result.references->handles,
+          result.references->handles, cursiv::kNoCancel,
           [&](TextOffset, TextOffset, const AstNode&, bool) { ++resolved; });
     }
   }
 }
 
 void parse_probe(const char* name, const cursiv::Parser& engine,
-                 const std::string& src, DocumentCounts* counts) {
+                 const std::string& src) {
   {
     const cursiv::ParseResult r = engine.parse(src, cursiv::kNoCancel);
     if (!r.cst().accepted() || r.cst().recovered())
       refused(name, "refused by the parser");
     if (!r || r.value == nullptr) refused(name, "refused by the builder");
-    if (counts) counts->add_tree(r);
   }
 
   // Instruction-count mode: the whole parse N times, no clock, for
@@ -226,20 +228,6 @@ void print_binary_age() {
 
 namespace {
 
-std::size_t parse_size(std::string_view text) {
-  char* end = nullptr;
-  const std::string owned(text);
-  const unsigned long long n = std::strtoull(owned.c_str(), &end, 10);
-  auto bytes = static_cast<std::size_t>(n);
-  if (end != nullptr && (*end == 'k' || *end == 'K'))
-    bytes <<= 10;
-  else if (end != nullptr && (*end == 'm' || *end == 'M'))
-    bytes <<= 20;
-  else if (end != nullptr && (*end == 'g' || *end == 'G'))
-    bytes <<= 30;
-  return bytes;
-}
-
 [[noreturn]] void usage_error(const std::string& message) {
   std::fprintf(stderr, "language_bench: %s\n", printable(message).c_str());
   std::fprintf(stderr,
@@ -251,6 +239,25 @@ std::size_t parse_size(std::string_view text) {
                " [--list] [--file PATH] [filter]\n"
                "       <language>_bench [options] file [file ...]\n");
   throw Stop{2};
+}
+
+// The number `option` is given, with an optional K, M or G.
+std::size_t number(std::string_view option, std::string_view text) {
+  std::size_t value = 0;
+  const char* const end = text.data() + text.size();
+  auto [at, error] = std::from_chars(text.data(), end, value);
+  unsigned shift = 0;
+  if (error == std::errc{} && at + 1 == end) {
+    const std::size_t unit = std::string_view("kKmMgG").find(*at);
+    if (unit != std::string_view::npos) {
+      shift = 10 * static_cast<unsigned>(unit / 2 + 1);
+      ++at;
+    }
+  }
+  if (error != std::errc{} || at != end || value > (SIZE_MAX >> shift))
+    usage_error(std::string(option) + " needs a number, not '" +
+                std::string(text) + "'");
+  return value << shift;
 }
 
 const char* env(const char* name) { return std::getenv(name); }
@@ -284,7 +291,7 @@ Options options(int argc, char** argv, std::span<const Language> languages) {
     else if (arg == "--recovery")
       o.recovery = true;
     else if (arg == "--iterations")
-      o.iterations = std::atoi(value(i).c_str());
+      o.iterations = static_cast<int>(number(arg, value(i)));
     else if (arg == "--json")
       o.jsonPath = value(i);
     else if (arg == "--csv")
@@ -294,8 +301,8 @@ Options options(int argc, char** argv, std::span<const Language> languages) {
     else if (arg == "--corpus")
       o.corpusDir = value(i);
     else if (arg == "--pause") {
-      const int ms = std::atoi(value(i).c_str());
-      if (ms <= 0)
+      const std::size_t ms = number(arg, value(i));
+      if (ms == 0)
         usage_error("--pause needs a positive number of milliseconds");
       o.pause = std::chrono::milliseconds(ms);
     } else if (arg == "--rss") {
@@ -310,21 +317,20 @@ Options options(int argc, char** argv, std::span<const Language> languages) {
       o.stages = false;
       o.multi = true;
     } else if (arg == "--multi-bytes")
-      o.multiBytes = parse_size(value(i));
+      o.multiBytes = number(arg, value(i));
     else if (arg == "--single-workers") {
-      o.singleWorkers = static_cast<std::size_t>(std::stoull(value(i)));
+      o.singleWorkers = number(arg, value(i));
       singleWorkersGiven = true;
     } else if (arg == "--workers") {
       std::stringstream in(value(i));
       std::string token;
       while (std::getline(in, token, ','))
-        if (!token.empty())
-          o.workers.push_back(static_cast<std::size_t>(std::stoull(token)));
+        if (!token.empty()) o.workers.push_back(number(arg, token));
     } else if (arg == "--sizes") {
       std::stringstream in(value(i));
       std::string token;
       while (std::getline(in, token, ','))
-        if (!token.empty()) explicitSizes.push_back(parse_size(token));
+        if (!token.empty()) explicitSizes.push_back(number(arg, token));
     } else if (arg.starts_with("--")) {
       usage_error("unknown option " + std::string(arg));
     } else if (fileInputs) {
@@ -340,7 +346,7 @@ Options options(int argc, char** argv, std::span<const Language> languages) {
     if (const char* v = env("CURSIV_BENCH_FILTER")) o.filter = v;
   if (o.iterations <= 0)
     if (const char* v = env("CURSIV_BENCH_ITERATIONS"))
-      o.iterations = std::atoi(v);
+      o.iterations = static_cast<int>(number("CURSIV_BENCH_ITERATIONS", v));
   if (o.jsonPath.empty())
     if (const char* v = env("CURSIV_BENCH_JSON")) o.jsonPath = v;
   if (!o.full && env("CURSIV_BENCH_FULL") != nullptr) o.full = true;
@@ -376,10 +382,6 @@ Options options(int argc, char** argv, std::span<const Language> languages) {
           "[file ...]");
     if (!o.dumpDir.empty() && language.corpus == nullptr)
       usage_error("--dump-corpus requires a corpus generator");
-    if (o.rss && language.workspace == nullptr)
-      usage_error("--rss requires workspace stages on this target");
-    if (o.recovery && language.workspace == nullptr)
-      usage_error("--recovery requires workspace stages on this target");
   }
   if (!any) usage_error("the filter selects no language");
   if (!o.stages && !anyMulti)
@@ -393,8 +395,8 @@ Options options(int argc, char** argv, std::span<const Language> languages) {
   } else if (const char* v = env("CURSIV_BENCH_BYTES")) {
     // A corpus smaller than this measures the generator's preamble, not the
     // language: statemachine alone opens with 70 declarations.
-    o.sizes = {std::max<std::size_t>(
-        static_cast<std::size_t>(std::strtoull(v, nullptr, 10)), 16u << 10)};
+    o.sizes = {
+        std::max<std::size_t>(number("CURSIV_BENCH_BYTES", v), 16u << 10)};
   } else if (o.full) {
     o.sizes.assign(std::begin(kFullSizes), std::end(kFullSizes));
   } else {
@@ -596,7 +598,9 @@ void print_row(const Row& row) {
   if (std::ranges::any_of(row.lsp, [](const ServiceMeasurement& service) {
         return service.ms >= 0;
       })) {
-    std::printf("\n  LSP providers (validated document, direct calls)\n");
+    std::printf(
+        "\n  LSP providers (validated document, direct calls, %zu workers)\n",
+        row.singleWorkers);
     const bool repeated = std::ranges::any_of(
         row.lsp,
         [](const ServiceMeasurement& service) { return service.samples > 1; });
@@ -671,10 +675,8 @@ void print_multi(const MultiRow& row) {
 
 // Names, paths and file names are free text, quotes and backslashes included.
 std::string json_escape(std::string_view text) {
-  std::string out;
-  cursiv::detail::escape_json_string(text,
-                                     [&](std::string_view s) { out += s; });
-  return out;
+  const std::string quoted = cursiv::JsonValue(text).toJsonString();
+  return quoted.substr(1, quoted.size() - 2);
 }
 
 std::string csv_field(std::string_view text) {
@@ -830,11 +832,11 @@ void write_json(const std::string& path, const std::vector<Row>& rows,
     }
     out += "}";
     if (row.recovery) out += ", \"recovery\": true";
-    out += ", \"references\": " + std::to_string(row.references) +
-           ", \"resolved\": " + std::to_string(row.resolved) +
-           ", \"diagnostics\": " + std::to_string(row.diagnostics) +
-           ", \"rss\": " + rss_json(row, resident) +
-           ", \"perf\": " + perf_json(row) + ", \"lsp\": {";
+    out += std::format(
+        R"(, "single_workers": {}, "references": {}, "resolved": {}, )"
+        R"("diagnostics": {}, "rss": {}, "perf": {}, "lsp": {{)",
+        row.singleWorkers, row.references, row.resolved, row.diagnostics,
+        rss_json(row, resident), perf_json(row));
     for (std::size_t s = 0; s < row.lsp.size(); ++s) {
       const auto& service = row.lsp[s];
       if (s != 0) out += ", ";
@@ -1082,6 +1084,8 @@ int cursiv::bench::run(int argc, char** argv,
         "  --rss                  one input, one cold workspace build\n"
         "  --pause MS             idle before each timed build (median "
         "build)\n"
+        "  --single-workers N     workers for document builds and LSP "
+        "requests\n"
         "  --no-lsp               skip LSP provider timings\n"
         "  --recovery             require repaired input files, skip LSP "
         "probes\n"
@@ -1161,20 +1165,18 @@ int cursiv::bench::run(int argc, char** argv,
       row.iterations =
           o.iterations > 0 ? o.iterations : iterations_for(row.bytes);
       row.pause = o.pause;
+      row.singleWorkers = o.singleWorkers;
       row.recovery = o.recovery;
 
       if (irMode) {
-        language.parse(source, nullptr);
+        language.parse(source);
         return;
       }
 
-      if (!o.rss && !o.recovery)
-        language.parse(source, language.workspace ? nullptr : &row);
-      if (language.workspace != nullptr)
-        language.workspace(row.iterations, o.rss, o.pause, o.singleWorkers,
-                           sources, row);
-      if (!o.rss && o.lsp && language.lsp != nullptr)
-        language.lsp(row.iterations, source, row);
+      if (!o.rss && !o.recovery) language.parse(source);
+      language.workspace(row.iterations, o.rss, o.pause, row.singleWorkers,
+                         sources, row);
+      if (!o.rss && o.lsp) language.lsp(row.iterations, source, row);
       if (o.rss)
         detail::print_rss_row(row);
       else

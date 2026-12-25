@@ -2,6 +2,7 @@
 
 #include <memory>
 
+#include "cursiv/Check.hpp"
 #include "cursiv/FuzzLane.hpp"
 #include "statemachine/StateMachineGrammar.hpp"
 #include "statemachine/generated/SM/Module.hpp"
@@ -12,8 +13,9 @@ void fuzz_statemachine() {
   const std::unique_ptr<cursiv::Parser> parser = g::createParser();
   const std::unique_ptr<cursiv::AstReflection> reflection =
       g::createAstReflection();
-  cursiv::fuzzer::lane<sm::SM>("statemachine", *parser, *reflection, 400,
-                               0x5eed07);
+  CHECK(cursiv::fuzzer::lane<sm::SM>("statemachine", *parser, *reflection, 400,
+                                     0x5eed07)
+        == 0);
 }
 }  // namespace
 

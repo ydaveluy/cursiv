@@ -1,18 +1,17 @@
-// Exercises one code-action fix end to end: the input carries exactly one
-// finding with the code, and the offered action must give the output and
-// clear it. The result's `document` is the input, kept until `dispose()`.
+// Exercises one code action end to end: the finding, the action offered for it,
+// the text it gives, and that text checked again.
 #pragma once
-
-#include <lsp/types.h>
 
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "cursiv/Disposable.hpp"
 #include "cursiv/ParseHelperOptions.hpp"
+#include "cursiv/ReplacedIndices.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
 
 namespace cursiv {
@@ -22,6 +21,20 @@ struct LspServices;
 
 namespace cursiv::test {
 
+struct ExpectedCodeAction {
+  // A <|> chooses the diagnostic when several have the code.
+  std::string text{};
+  std::string code{};
+  // The text after the fix. Absent expects no action.
+  std::optional<std::string> after{};
+  // Chooses the action when several are offered.
+  std::optional<std::string> title{};
+  ParseHelperOptions parseOptions{};
+  // Only the index marker is read.
+  MarkerSyntax markers{};
+};
+
+// `document` is the input, which leaves the workspace with the result.
 struct CodeActionResult : Disposable {
   std::shared_ptr<Document> document;
   std::vector<Diagnostic> diagnosticsAll;
@@ -31,9 +44,7 @@ struct CodeActionResult : Disposable {
 };
 
 [[nodiscard]] CodeActionResult testCodeAction(
-    const LspServices& services, std::string input,
-    std::string_view diagnosticCode,
-    std::optional<std::string_view> outputAfterFix,
-    const ParseHelperOptions& options = {});
+    const LspServices& services, const ExpectedCodeAction& input,
+    const std::source_location& at = std::source_location::current());
 
 }  // namespace cursiv::test

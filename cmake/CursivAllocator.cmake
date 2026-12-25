@@ -7,8 +7,7 @@ else()
   set(_allocator_default ON)
 endif()
 option(CURSIV_MIMALLOC "Link mimalloc into every executable" ${_allocator_default})
-if(NOT CURSIV_MIMALLOC OR
-   (CMAKE_SYSTEM_NAME STREQUAL "WASI" AND NOT CURSIV_WASI_THREADS))
+if(NOT CURSIV_MIMALLOC)
   return()
 endif()
 
@@ -17,12 +16,12 @@ endif()
 get_directory_property(_allocator_compile_options COMPILE_OPTIONS)
 get_directory_property(_allocator_link_options LINK_OPTIONS)
 set(_allocator_flags
-    "${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS} ${_allocator_compile_options} ${_allocator_link_options}")
+    "${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS} ${_allocator_compile_options} ${_allocator_link_options}")
 set(_allocator_configs ${CMAKE_CONFIGURATION_TYPES} ${CMAKE_BUILD_TYPE})
 foreach(_config IN LISTS _allocator_configs)
   string(TOUPPER "${_config}" _config)
   string(APPEND _allocator_flags
-      " ${CMAKE_C_FLAGS_${_config}} ${CMAKE_CXX_FLAGS_${_config}} ${CMAKE_EXE_LINKER_FLAGS_${_config}}")
+      " ${CMAKE_CXX_FLAGS_${_config}} ${CMAKE_EXE_LINKER_FLAGS_${_config}}")
 endforeach()
 if(_allocator_flags MATCHES "[-/]fsanitize=")
   message(STATUS "cursiv: mimalloc off under a sanitizer")
@@ -75,16 +74,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
         WORKING_DIRECTORY "${cursiv_mimalloc_SOURCE_DIR}"
         COMMAND_ERROR_IS_FATAL ANY)
   endif()
+  target_link_libraries(cursivAllocator PRIVATE cursivWasi)
   target_compile_definitions(cursivAllocator PRIVATE
       # WASI cannot protect guard pages; keep debug builds on the same backend.
       MI_STATS=0 MI_PROFILE=0 MI_GUARDED=0
       # Even very large blocks need recyclable arenas: WASM cannot release an
       # OS allocation. mimalloc clamps this KiB limit to its 32-bit arena size.
-      MI_DEFAULT_ARENA_MAX_OBJECT_SIZE=2097152)
-  # Thread exit and the lock around memory growth need pthreads.
-  if(CURSIV_WASI_THREADS)
-    target_compile_definitions(cursivAllocator PRIVATE MI_USE_PTHREADS=1)
-  endif()
+      MI_DEFAULT_ARENA_MAX_OBJECT_SIZE=2097152
+      # Thread exit and the lock around memory growth need pthreads.
+      MI_USE_PTHREADS=1)
 endif()
 
 # Sanitized targets and targets defining their own allocator opt out explicitly.

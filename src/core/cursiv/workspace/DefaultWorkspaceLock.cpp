@@ -1,19 +1,30 @@
 #include "cursiv/workspace/DefaultWorkspaceLock.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <new>
+#include <stdexcept>
 #include <stop_token>
+#include <string_view>
 #include <thread>
+#include <utility>
 
+#include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/workspace/BuildProgress.hpp"
+#include "cursiv/workspace/Document.hpp"
+#include "cursiv/workspace/DocumentId.hpp"
+#include "cursiv/workspace/DocumentState.hpp"
+#include "cursiv/workspace/Documents.hpp"
+#include "cursiv/workspace/ServiceRequirement.hpp"
 
 namespace cursiv {
 
 DefaultWorkspaceLock::~DefaultWorkspaceLock() noexcept {
-  std::stop_source active{std::nostopstate};
   std::stop_source latest{std::nostopstate};
   {
     std::scoped_lock lock(_m);
@@ -23,25 +34,23 @@ DefaultWorkspaceLock::~DefaultWorkspaceLock() noexcept {
     assert(_ticketNext - _ticketServing <= 1 &&
            "a write was still waiting for its ticket at destruction");
     _stopping = true;
-    active = _active;
     latest = _latest;
   }
   // Unblock first, cancel second, and never under the mutex: `request_stop`
   // invokes user callbacks synchronously and one may want in here.
-  _cv.notify_all();
-  if (active.stop_possible()) active.request_stop();
+  _readCv.notify_all();
   if (latest.stop_possible()) latest.request_stop();
   {
     std::unique_lock lock(_m);
-    // Everyone out: gated reads, immediate reads running beside a write, and
-    // every entered write.
-    _cv.wait(lock, [this]() {
-      return _inGate == 0 && _ticketNext == _ticketServing;
+    // Everyone out: waiting reads, reads running beside a write, and every
+    // entered write.
+    _writeCv.wait(lock, [this]() {
+      return _waiting == 0 && _readers == 0 && _ticketNext == _ticketServing;
     });
   }
 }
 
-void DefaultWorkspaceLock::write(WriteAction action, WriteMode mode) {
+void DefaultWorkspaceLock::write(WriteAction action) {
   // With no memory for a stop source, the write runs uncancellable: its action
   // always runs.
   std::stop_source mine{std::nostopstate};
@@ -54,24 +63,16 @@ void DefaultWorkspaceLock::write(WriteAction action, WriteMode mode) {
   {
     std::scoped_lock lock(_m);
     ticket = _ticketNext++;
-    // A protected latest is not cancelled here but at the end of its
-    // protection. Everything else keeps the low-latency model: the newest
-    // write wins.
-    if (!_latestProtected) superseded = _latest;
-    _latest = mine;
-    _latestProtected = mode == WriteMode::Protected;
-    _latestCancelled = false;
+    superseded = std::exchange(_latest, mine);
   }
   // Outside the lock: see the destructor.
   if (superseded.stop_possible()) superseded.request_stop();
 
   {
     std::unique_lock lock(_m);
-    _cv.wait(lock, [this, ticket]() {
+    _writeCv.wait(lock, [this, ticket]() {
       return _ticketServing == ticket && _readers == 0;
     });
-    _activeProtected = mode == WriteMode::Protected;
-    _active = mine;
     // From here to the end of the action this thread's reads are the writer's
     // own and run inline in `read()`.
     _writerThread = std::this_thread::get_id();
@@ -92,47 +93,124 @@ void DefaultWorkspaceLock::write(WriteAction action, WriteMode mode) {
   // out. Only `request_stop` runs outside it, as it calls user callbacks.
   {
     std::scoped_lock lock(_m);
-    // A write that never allowed immediate reads ends its protection here,
-    // so no mode outlives its action.
-    if (!_immediateReadsAllowed) (void)endProtectionLocked();
-    _immediateReadsAllowed = false;
+    _readsAllowed = false;
+    if (_build == Build::Ended && !mine.stop_requested())
+      _build = Build::Settled;
     ++_ticketServing;
-    _active = std::stop_source{std::nostopstate};
     _writerThread = {};
-    _cv.notify_all();
+    _writeCv.notify_all();
+    _readCv.notify_all();
   }
   if (failure != nullptr) std::rethrow_exception(failure);
 }
 
-bool DefaultWorkspaceLock::read(ReadAction action,
-                                const CancellationToken& token,
-                                ReadPriority priority) {
+void DefaultWorkspaceLock::read(ReadAction action,
+                                const CancellationToken& token) {
+  readWhen(
+      [this] {
+        return onWriter() || _ticketNext == _ticketServing ? Admission::Run
+                                                           : Admission::Wait;
+      },
+      action, token);
+}
+
+void DefaultWorkspaceLock::readWorkspace(DocumentState state, ReadAction action,
+                                         const CancellationToken& token) {
+  const Awaited awaited{.state = state};
+  readWhen(
+      [&] {
+        if (readableState() >= state) return Admission::Run;
+        return unreached();
+      },
+      action, token, &awaited);
+}
+
+void DefaultWorkspaceLock::readDocument(std::string_view uri,
+                                        ServiceRequirement requirement,
+                                        DocumentReadAction action,
+                                        const CancellationToken& token) {
+  assert(requirement.state >= DocumentState::Parsed &&
+         "a document is read from `Parsed` on: a build writes its text before");
+  Awaited awaited{.state = requirement.state,
+                  .ofDocument = !requirement.workspace};
+  DocumentId& id = awaited.id;
+  std::shared_ptr<const Document> document;
+  readWhen(
+      [&] {
+        const bool reached = readableState() >= requirement.state;
+        if (requirement.workspace && !reached) return unreached();
+        // Asked each time: a write can replace the document of an id. A read
+        // that sleeps keeps none alive.
+        if (id == kNoDocument) id = _shared.documents->getDocumentId(uri);
+        auto held = _shared.documents->getDocument(id);
+        if (held == nullptr) return Admission::Never;
+        if (held->state.load() >= requirement.state) {
+          document = std::move(held);
+          return Admission::Run;
+        }
+        // A document below a state the workspace reached was skipped.
+        return reached || held->buildFailed ? Admission::Never : unreached();
+      },
+      [&] {
+        // Let go of before the read ends: the workspace may go next.
+        const auto held = std::move(document);
+        action(*held);
+      },
+      token, &awaited);
+}
+
+void DefaultWorkspaceLock::readWhen(cursiv::FunctionRef<Admission()> admit,
+                                    ReadAction action,
+                                    const CancellationToken& token,
+                                    const Awaited* awaited) {
+  std::exception_ptr failure;
+  auto admission = Admission::Wait;
   {
     std::unique_lock lock(_m);
     // The writer's own read runs inline: it already holds exclusivity, and
-    // gating it would wait on this same thread.
-    if (_writerThread == std::this_thread::get_id()) {
+    // what it waited for would never come.
+    if (onWriter()) {
+      admission = admit();
       lock.unlock();
-      action();
-      return true;
+      throwIfCancelled(token);
+      if (admission == Admission::Run) action();
+      return;
     }
-    ++_inGate;
-    // Normal reads wait for all tickets. Immediate reads wait only for
-    // the serving writer to open the gate.
-    const bool proceed = _cv.wait(lock, token, [this, priority] {
+    const auto answered = [&]() noexcept {
       if (_stopping) return true;
-      if (priority == ReadPriority::Immediate)
-        return _writerThread == std::thread::id{} || _immediateReadsAllowed;
-      return _ticketNext == _ticketServing;
-    });
-    if (!proceed || _stopping) {
-      if (--_inGate == 0) _cv.notify_all();
-      return false;
+      // A write that waits for its turn goes first.
+      if (_ticketNext - _ticketServing == (_readsAllowed ? 1U : 0U)) try {
+          admission = admit();
+        } catch (...) {
+          failure = std::current_exception();
+          return true;
+        }
+      return admission != Admission::Wait;
+    };
+    if (!answered()) {
+      if (awaited != nullptr) _awaited.push_back(awaited);
+      // Counted before the next test: a worker that reads no waiter has stored
+      // its document's state before this count, and the test sees it.
+      const bool ofDocument = awaited != nullptr && awaited->ofDocument;
+      if (ofDocument) _documentReads.fetch_add(1);
+      ++_waiting;
+      (void)_readCv.wait(lock, token, answered);
+      --_waiting;
+      if (ofDocument) _documentReads.fetch_sub(1);
+      if (awaited != nullptr) {
+        *std::ranges::find(_awaited, awaited) = _awaited.back();
+        _awaited.pop_back();
+      }
+      if (_stopping) _writeCv.notify_all();
     }
+    // Tested last: the token can stop as the read is admitted.
+    throwIfCancelled(token);
+    if (_stopping) OperationCancelled::raise();
+    if (failure != nullptr) std::rethrow_exception(failure);
+    if (admission == Admission::Never) return;
     ++_readers;
   }
 
-  std::exception_ptr failure;
   try {
     action();
   } catch (...) {
@@ -141,60 +219,104 @@ bool DefaultWorkspaceLock::read(ReadAction action,
 
   {
     std::scoped_lock lock(_m);
-    // Only the last reader out changes what a waiter tests: a write waits for
-    // no reader, the destructor for no thread in the gate, and a gated read
-    // never waits on another read.
-    --_inGate;
+    // Only the last reader out changes what a write or the destructor tests.
     if (--_readers == 0) [[likely]]
-      _cv.notify_all();
+      _writeCv.notify_all();
   }
   if (failure != nullptr) std::rethrow_exception(failure);
-  return true;
 }
 
-// Ends the protection, and returns whether the write cancels itself at once:
-// a newer write is waiting, or a cancel came while it was protected.
-bool DefaultWorkspaceLock::endProtectionLocked() {
-  if (!_activeProtected) return false;
-  _activeProtected = false;
-  if (_ticketNext - _ticketServing > 1) return true;
-  _latestProtected = false;
-  if (_latestCancelled) {
-    _latestCancelled = false;
-    return true;
+class DefaultWorkspaceLock::Progress final : public BuildProgress {
+ public:
+  Progress(DefaultWorkspaceLock& lock, bool isolated) noexcept
+      : _lock(lock), _isolated(isolated) {}
+
+  void allowReads() override {
+    {
+      const std::scoped_lock lock(_lock._m);
+      // Only the write itself lets reads in: a build outside of one has none
+      // to run beside.
+      if (_isolated || !_lock.onWriter()) return;
+      _lock._readsAllowed = true;
+    }
+    _lock._readCv.notify_all();
   }
-  return false;
-}
 
-void DefaultWorkspaceLock::allowImmediateReads() {
-  bool cancelSelf = false;
+  void reachState(DocumentState state) override {
+    if (!_isolated) _lock._reached = state;
+  }
+
+  void publishState(DocumentState state) override {
+    if (_isolated) return;
+    reachState(state);
+    {
+      const std::scoped_lock lock(_lock._m);
+      _lock._published = state;
+      if (std::ranges::none_of(_lock._awaited, [&](const Awaited* read) {
+            return read->state <= state;
+          }))
+        return;
+    }
+    _lock._readCv.notify_all();
+  }
+
+  void notifyDocument(const Document& document) override {
+    if (_isolated || _lock._documentReads.load() == 0) return;
+    {
+      // Taken: a read between its test and its sleep holds it.
+      const std::scoped_lock lock(_lock._m);
+      if (std::ranges::none_of(_lock._awaited, [&](const Awaited* read) {
+            return read->id == document.id &&
+                   (read->state <= document.state.load() ||
+                    document.buildFailed);
+          }))
+        return;
+    }
+    _lock._readCv.notify_all();
+  }
+
+ private:
+  DefaultWorkspaceLock& _lock;
+  const bool _isolated;
+};
+
+void DefaultWorkspaceLock::runBuild(bool isolated, BuildAction build) {
   {
-    std::scoped_lock lock(_m);
-    // Only the write itself may allow them: a caller from anywhere else would
-    // let reads in beside a write it does not own.
-    if (_writerThread != std::this_thread::get_id() || _immediateReadsAllowed)
-      return;
-    _immediateReadsAllowed = true;
-    cancelSelf = endProtectionLocked();
-    _cv.notify_all();
+    const std::scoped_lock lock(_m);
+    if (_build == Build::Running || _readsAllowed)
+      throw std::logic_error(
+          "cursiv: a write runs one build, after any isolated ones, and never "
+          "one inside another");
+    _build = Build::Running;
+    _reached = _published = DocumentState::Changed;
   }
-  // Outside the mutex, as every `request_stop` here is.
-  if (cancelSelf && _active.stop_possible()) _active.request_stop();
+  const auto end = [&](Build how) {
+    const std::scoped_lock lock(_m);
+    _build = onWriter() ? how : Build::Settled;
+    if (_build == Build::Settled) _readCv.notify_all();
+  };
+  Progress progress(*this, isolated);
+  try {
+    build(progress);
+  } catch (const OperationCancelled&) {
+    end(Build::Ended);
+    throw;
+  } catch (...) {
+    end(Build::Settled);
+    throw;
+  }
+  end(Build::Ended);
 }
 
-bool DefaultWorkspaceLock::immediateReadsAllowed() const {
-  std::scoped_lock lock(_m);
-  return _immediateReadsAllowed;
+bool DefaultWorkspaceLock::readsAllowed() const {
+  const std::scoped_lock lock(_m);
+  return _readsAllowed;
 }
 
 void DefaultWorkspaceLock::cancelWrite() {
   std::stop_source latest{std::nostopstate};
   {
     std::scoped_lock lock(_m);
-    if (_latestProtected) {
-      _latestCancelled = true;
-      return;
-    }
     latest = _latest;
   }
   if (latest.stop_possible()) latest.request_stop();

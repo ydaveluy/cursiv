@@ -5,15 +5,17 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include "cursiv/Check.hpp"
 #include "cursiv/ExpectDiagnosticOptions.hpp"
+#include "cursiv/ExpectFormatting.hpp"
+#include "cursiv/ExpectedRename.hpp"
 #include "cursiv/ValidationHelper.hpp"
 #include "cursiv/ValidationResult.hpp"
 #include "cursiv/services/CoreLanguage.hpp"
@@ -21,6 +23,7 @@
 #include "cursiv/workspace/Document.hpp"
 #include "statemachine/CoreServices.hpp"
 #include "statemachine/Generator.hpp"
+#include "statemachine/LspModule.hpp"
 
 namespace {
 
@@ -48,6 +51,59 @@ ct::ExpectDiagnosticOptionsWithoutContent at(std::size_t offset,
                                              std::size_t length) {
   return {.offset = static_cast<cursiv::TextOffset>(offset),
           .length = static_cast<cursiv::TextOffset>(length)};
+}
+
+void a_command_can_take_an_event_name() {
+  const auto services = sm::create_lsp_services();
+  ct::expectRename(
+      services.language,
+      {.text = "statemachine Lamp\nevents Start\ncommands <|<|>Blink|>\n"
+               "initialState Off\nstate Off\nactions { <|Blink|> }\n"
+               "Start => Off\nend\n",
+       .newName = "Start"});
+}
+
+// A comment is indented with the event or the transition it describes, and
+// stays next to the state it describes.
+void a_comment_follows_what_it_describes() {
+  const auto services = sm::create_lsp_services();
+  const std::string shaped =
+      "statemachine Lamp\n"
+      "events\n"
+      "    // The operator pressed the button.\n"
+      "    press\n"
+      "initialState Off\n"
+      "\n"
+      "// The lamp is dark.\n"
+      "state Off\n"
+      "    // Any press lights it.\n"
+      "    press => On\n"
+      "    // Nothing else does.\n"
+      "end\n"
+      "\n"
+      "state On actions { press }\n"
+      "    press => Off\n"
+      "end\n"
+      "\n"
+      "state Broken end\n";
+  for (const std::string& before :
+       {shaped, std::string("statemachine Lamp\n"
+                            "events\n"
+                            "// The operator pressed the button.\n"
+                            "press\n"
+                            "initialState Off\n"
+                            "\n"
+                            "// The lamp is dark.\n"
+                            "state Off\n"
+                            "// Any press lights it.\n"
+                            "press => On\n"
+                            "// Nothing else does.\n"
+                            "end\n"
+                            "state On actions { press } press => Off end\n"
+                            "state Broken\n"
+                            "end\n")})
+    ct::expectFormatting(services.language,
+                         {.before = before, .after = shaped});
 }
 
 // The case a table per family lets through: one name, two families.
@@ -131,12 +187,6 @@ void a_keyword_prefix_is_part_of_the_identifier() {
                      "EnD"));
 }
 
-std::string read_file(const std::filesystem::path& path) {
-  std::ifstream in(path, std::ios::binary);
-  CHECK(in.is_open());
-  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-}
-
 const sm::ast::Statemachine& machine_of(const ct::ValidationResult& said) {
   return static_cast<const sm::ast::Statemachine&>(
       *said.document->parseResult.value);
@@ -148,13 +198,14 @@ void the_shipped_machines_generate_their_golden_programs() {
   const std::filesystem::path root(CURSIV_EXAMPLE_DIR);
   for (const std::string_view name : {"doors", "trafficlight"}) {
     const World world;
-    const ct::ValidationResult said = world.validate(
-        read_file(root / "example" / (std::string(name) + ".statemachine")));
+    const ct::ValidationResult said = world.validate(ct::readFile(
+        (root / "example" / (std::string(name) + ".statemachine")).string()));
     CHECK(said.document->parseResult.value != nullptr);
     if (said.document->parseResult.value == nullptr) continue;
-    CHECK(
-        sm::generate_cpp_content(machine_of(said))
-        == read_file(root / "tests" / "golden" / (std::string(name) + ".cpp")));
+    CHECK(sm::generate_cpp_content(machine_of(said))
+          == ct::readFile(
+              (root / "tests" / "golden" / (std::string(name) + ".cpp"))
+                  .string()));
   }
 }
 
@@ -164,10 +215,18 @@ void one_event_makes_one_handler_per_state() {
   const World world;
   const ct::ValidationResult said = world.validate(
       "statemachine M events go stop initialState A\n"
-      "state A go => B go => A stop => A end\n"
-      "state B go => A end\n");
+      "state A go => B go => A stop /* stop here */ => A end\n"
+      "state B go => /* back */ A end\n");
   CHECK(said.document->parseResult.value != nullptr);
   if (said.document->parseResult.value == nullptr) return;
+  const auto& parsed = said.document->parseResult;
+  CHECK(parsed.diagnostics.empty());
+  const auto& cst = parsed.cst();
+  std::vector<std::string_view> comments;
+  for (cursiv::NodeId i = 0; i < cst.size(); ++i)
+    if (cst[i].isHidden()) comments.push_back(cst.text(i));
+  CHECK((comments
+         == std::vector<std::string_view>{"/* stop here */", "/* back */"}));
   const std::string program = sm::generate_cpp_content(machine_of(said));
   const auto occurrences = [&program](std::string_view text) {
     std::size_t found = 0;
@@ -206,7 +265,7 @@ void a_failed_generation_is_an_error_and_keeps_the_old_output() {
     refused = true;
   }
   CHECK(refused);
-  CHECK(read_file(output) == "older\n");
+  CHECK(ct::readFile(output.string()) == "older\n");
 
 #if defined(__linux__)
   // A disk that is full: the file opens, and the write fails.
@@ -233,6 +292,8 @@ void a_failed_generation_is_an_error_and_keeps_the_old_output() {
 
 int main() {
   cursiv::test::countExpectations();
+  a_command_can_take_an_event_name();
+  a_comment_follows_what_it_describes();
   a_state_and_an_event_of_one_name_collide();
   two_states_of_one_name_still_collide();
   two_events_of_one_name_still_collide();

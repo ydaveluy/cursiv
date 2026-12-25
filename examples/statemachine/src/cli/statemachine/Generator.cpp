@@ -9,7 +9,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
-#include <utility>
 #include <vector>
 
 #include "cursiv/text/TextBuilder.hpp"
@@ -47,12 +46,9 @@ using Handlers = std::vector<std::vector<const Transition*>>;
   Handlers handlers(model.states.size());
   for (std::size_t at = 0; at < model.states.size(); ++at) {
     const State* const state = model.states[at];
-    if (!state) {
-      continue;
-    }
     std::unordered_set<std::string_view> seenEvents;
     for (const auto& transition : state->transitions) {
-      if (!transition || !transition->event || !transition->state) {
+      if (!transition->event || !transition->state) {
         continue;
       }
       if (seenEvents.insert(transition->event->name).second) {
@@ -82,9 +78,6 @@ void write_state_base(TextBuilder& out, const Statemachine& model) {
   out.line(R"(return "Unknown";)");
   out.close("}");
   for (const auto& event : model.events) {
-    if (!event) {
-      continue;
-    }
     out.line();
     out.open("virtual void ", event->name, "() {");
     out.line(
@@ -128,9 +121,6 @@ void write_machine_class(TextBuilder& out, const Statemachine& model) {
   out.line("state = new_state;");
   out.close("}");
   for (const auto& event : model.events) {
-    if (!event) {
-      continue;
-    }
     out.line();
     out.open("void ", event->name, "() {");
     out.line("state->", event->name, "();");
@@ -141,13 +131,9 @@ void write_machine_class(TextBuilder& out, const Statemachine& model) {
 
 void write_state_declarations(TextBuilder& out, const Statemachine& model,
                               const Handlers& handlers) {
-  bool first = true;
   for (std::size_t at = 0; at < model.states.size(); ++at) {
     const State* const state = model.states[at];
-    if (!state) {
-      continue;
-    }
-    if (!std::exchange(first, false)) {
+    if (at != 0) {
       out.line();
     }
     out.line("class ", state->name, " : public State {");
@@ -165,9 +151,6 @@ void write_state_definitions(TextBuilder& out, const Statemachine& model,
                              const Handlers& handlers) {
   for (std::size_t at = 0; at < model.states.size(); ++at) {
     const State* const state = model.states[at];
-    if (!state) {
-      continue;
-    }
     out.line();
     out.line("// ", state->name);
     const auto& transitions = handlers[at];
@@ -198,9 +181,6 @@ void write_main(TextBuilder& out, const Statemachine& model) {
   out.line();
   out.line("static std::map<std::string, Event> event_by_name;");
   for (const auto& event : model.events) {
-    if (!event) {
-      continue;
-    }
     out.line(R"(event_by_name[")", event->name, R"("] = &)", model.name,
              "::", event->name, ";");
   }

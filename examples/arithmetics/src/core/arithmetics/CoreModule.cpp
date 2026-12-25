@@ -16,11 +16,9 @@ void install_core_module(ArithmeticsCoreServices& services) {
   using V = ArithmeticsValidator;
   services.interpreter = std::make_unique<const DefaultInterpreter>();
   services.validator = std::make_unique<const V>(services);
-  services.validationRegistry
-      ->registerChecks<&V::checkDivByZero, &V::checkUniqueParameters,
-                       &V::checkUniqueDefinitions, &V::checkMatchingParameters,
-                       &V::checkFunctionRecursion, &V::checkNormalizable>(
-          *services.validator);
+  services.validationRegistry->registerChecks<
+      &V::checkDivByZero, &V::checkUniqueName, &V::checkMatchingParameters,
+      &V::checkFunctionRecursion, &V::checkNormalizable>(*services.validator);
 }
 
 }  // namespace arith

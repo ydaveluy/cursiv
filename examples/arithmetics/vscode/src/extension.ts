@@ -182,7 +182,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     };
     const serverOptions: ServerOptions = { run: executable, debug: executable };
     const clientOptions: LanguageClientOptions = {
-        documentSelector: LANGUAGES.map((language) => ({ scheme: 'file', language })),
+        documentSelector: LANGUAGES.flatMap((language) => [
+            { scheme: 'file', language },
+            { scheme: 'untitled', language }
+        ]),
         outputChannel
     };
 

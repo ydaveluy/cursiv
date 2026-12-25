@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -84,6 +85,8 @@ struct ReferenceInfo {
   // What the lookup of a failed site threw, for its diagnostic. Empty
   // otherwise.
   std::string_view failure = {};
+  // The place of a linked site among its document's references.
+  std::uint32_t rank = std::numeric_limits<std::uint32_t>::max();
 };
 
 namespace detail {

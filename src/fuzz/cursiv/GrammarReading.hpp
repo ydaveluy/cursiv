@@ -138,8 +138,7 @@ class GrammarReading final : public DecisionSource {
       case ElementKind::terminal_rule:
       case ElementKind::through:
         return offered(e, at).empty() ? Ends{} : Ends{at + 1};
-      case ElementKind::ordered_choice:
-      case ElementKind::unordered_choice: {
+      case ElementKind::ordered_choice: {
         if (children.empty()) return {at};
         Ends found;
         for (const ElementId c : children) merge(found, ends(c, at));

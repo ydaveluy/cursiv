@@ -7,6 +7,6 @@ valid.dmodel	acc=1 cov=1 rec=0 tok=115/115 inv=0
 06_truncated.dmodel	acc=1 cov=1 rec=1 tok=104/115 inv=2 ins:}@694<Expecting '}'.>
 07_two_faults.dmodel	acc=1 cov=1 rec=1 tok=115/115 inv=2 rep:entity@98<Expecting 'entity' but found 'entiy'.> ins:}@798<Expecting '}'.>
 08_head_fault.dmodel	acc=1 cov=1 rec=1 tok=115/115 inv=1 rep:entity@88<Expecting 'entity' but found 'entty'.>
-09_list_delim.dmodel	acc=1 cov=1 rec=1 tok=116/115 inv=2 ins::@654<Expecting ':'.>
+09_list_delim.dmodel	acc=1 cov=1 rec=1 tok=115/115 inv=1 ins:.@650<Expecting '.'.>
 10_noise.dmodel	acc=1 cov=1 rec=1 tok=115/115 inv=0 [295,298) [299,302) [303,306) del:entity@295<Unexpected '@@@ ??? @@@', expecting 'entity'.>
 11_head_typo.dmodel	acc=1 cov=1 rec=1 tok=115/115 inv=1 rep:entity@79<Expecting 'entity' but found 'ntity'.>

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <optional>
+#include <source_location>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -22,18 +24,19 @@ constexpr std::string_view kUnpaired =
 // `kind` names one marker: "index marker" or "range".
 template <class Marker>
 const Marker* marker(const std::vector<Marker>& markers, std::size_t index,
-                     std::string_view kind) {
+                     std::string_view kind, const std::source_location& at) {
   if (index < markers.size()) return &markers[index];
   expectedFunction(std::to_string(markers.size()) + " " + std::string(kind) +
                        (markers.size() == 1 ? "" : "s"),
                    std::string(kind) + " " + std::to_string(index),
                    "the expectation's text has no such marker (they count "
-                   "from 0)");
+                   "from 0)",
+                   at);
   return nullptr;
 }
 
-// Cache each delimiter's next occurrence while the cursor moves forward.
-struct Delimiter {
+// Caches a spelling's next place while the cursor moves forward.
+struct Spelling {
   std::string_view text;
   std::size_t next = 0;
   std::size_t find(std::string_view input, std::size_t from) {
@@ -42,6 +45,82 @@ struct Delimiter {
     return next;
   }
 };
+
+bool in_name(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         (c >= '0' && c <= '9') || c == '_';
+}
+
+// One pass over the text as written, the output built as it goes: the text on
+// each side of a marker never joins into a marker of its own. The markers come
+// in the order they close.
+std::string read_markers(std::string_view text, const MarkerSyntax& syntax,
+                         bool named, std::vector<NamedMarker>& markers,
+                         const std::source_location& at) {
+  Spelling index{syntax.indexStart};
+  Spelling open{syntax.rangeStart};
+  Spelling close{syntax.rangeEnd};
+  std::vector<NamedMarker> opened;
+  std::string output;
+  std::size_t from = 0;
+  while (true) {
+    const std::size_t indexAt = index.find(text, from);
+    const std::size_t openAt = open.find(text, from);
+    const std::size_t closeAt = close.find(text, from);
+    const std::size_t next = std::min({indexAt, openAt, closeAt});
+    if (next == std::string_view::npos) break;
+    output.append(text.substr(from, next - from));
+    const auto here = static_cast<TextOffset>(output.size());
+
+    // The name between `start` and `end`, read when both are there.
+    const auto name =
+        [&](std::string_view start,
+            std::string_view end) -> std::optional<std::string_view> {
+      const std::size_t first = next + start.size();
+      std::size_t last = first;
+      while (named && last < text.size() && in_name(text[last])) ++last;
+      if (!text.substr(last).starts_with(end)) return std::nullopt;
+      from = last + end.size();
+      return text.substr(first, last - first);
+    };
+
+    // A caret outranks a range at one place: `<|>` opens with `<|`.
+    if (indexAt == next) {
+      if (const auto label = name(syntax.indexStart, syntax.indexEnd)) {
+        markers.push_back({std::string(*label), {here, here}, true});
+        continue;
+      }
+    }
+    if (openAt == next) {
+      const auto label = name(syntax.rangeStart, syntax.delimiter);
+      if (!label || label->empty()) from = next + syntax.rangeStart.size();
+      opened.push_back({std::string(label.value_or("")), {here, here}, false});
+    } else if (closeAt == next) {
+      from = next + syntax.rangeEnd.size();
+      if (opened.empty()) {
+        expectedFunction("an unopened '" + std::string(syntax.rangeEnd) +
+                             "' at offset " + std::to_string(here),
+                         "balanced range markers", kUnpaired, at);
+        continue;
+      }
+      NamedMarker& range = markers.emplace_back(std::move(opened.back()));
+      opened.pop_back();
+      range.range.end = here;
+      if (named && range.label.empty())
+        range.label = output.substr(range.range.begin);
+    } else {
+      output += syntax.indexStart;
+      from = next + syntax.indexStart.size();
+    }
+  }
+  output.append(text.substr(from));
+  if (!opened.empty())
+    expectedFunction("an unclosed '" + std::string(syntax.rangeStart) +
+                         "' at offset " +
+                         std::to_string(opened.back().range.begin),
+                     "balanced range markers", kUnpaired, at);
+  return output;
+}
 
 }  // namespace
 
@@ -52,59 +131,17 @@ TextOffset ReplacedIndices::singleCaret() const {
   return indices.front();
 }
 
-ReplacedIndices detail::scan_indices(const ExpectedBase& base) {
+ReplacedIndices replaceIndices(const ExpectedBase& base,
+                               const std::source_location& at) {
   ReplacedIndices replaced;
-  Delimiter markers[] = {
-      {base.indexMarker}, {base.rangeStartMarker}, {base.rangeEndMarker}};
-  std::vector<TextOffset> rangeStack;
-  const std::string_view input = base.text;
-
-  // One pass over the text as written, the output built as it goes: the text
-  // on each side of a marker never joins into a marker of its own. Each
-  // marker's next place is looked for again only once the pass is past it.
-  std::size_t from = 0;
-  while (true) {
-    // The index marker outranks the range ones at one position: `<|>` opens
-    // with `<|`, and reading it as a range start would swallow every index.
-    std::size_t at = std::string_view::npos;
-    int which = -1;
-    for (int marker = 0; marker < 3; ++marker) {
-      const std::size_t found = markers[marker].find(input, from);
-      if (found < at || (found == at && marker < which)) {
-        at = found;
-        which = marker;
-      }
-    }
-    if (which < 0) break;
-
-    replaced.output.append(input.substr(from, at - from));
-    from = at + markers[which].text.size();
-    const auto offset = static_cast<TextOffset>(replaced.output.size());
-    if (which == 0) {
-      replaced.indices.push_back(offset);
-    } else if (which == 1) {
-      rangeStack.push_back(offset);
-    } else if (rangeStack.empty()) {
-      // A typo in the expectation, never a range from the start of the text.
-      expectedFunction("an unopened '" + std::string(base.rangeEndMarker) +
-                           "' at offset " + std::to_string(offset),
-                       "balanced range markers", kUnpaired);
-    } else {
-      replaced.ranges.emplace_back(rangeStack.back(), offset);
-      rangeStack.pop_back();
-    }
+  std::vector<NamedMarker> markers;
+  replaced.output = read_markers(base.text, base.markers, false, markers, at);
+  for (const NamedMarker& marker : markers) {
+    if (marker.caret)
+      replaced.indices.push_back(marker.range.begin);
+    else
+      replaced.ranges.emplace_back(marker.range.begin, marker.range.end);
   }
-  replaced.output.append(input.substr(from));
-  if (!rangeStack.empty())
-    expectedFunction("an unclosed '" + std::string(base.rangeStartMarker) +
-                         "' at offset " + std::to_string(rangeStack.back()),
-                     "balanced range markers", kUnpaired);
-
-  return replaced;
-}
-
-ReplacedIndices replaceIndices(const ExpectedBase& base) {
-  auto replaced = detail::scan_indices(base);
   std::ranges::stable_sort(replaced.ranges, {},
                            &std::pair<TextOffset, TextOffset>::first);
   return replaced;
@@ -112,67 +149,22 @@ ReplacedIndices replaceIndices(const ExpectedBase& base) {
 
 std::string extractMarkers(std::string_view text,
                            std::vector<NamedMarker>& markers,
-                           const MarkerSyntax& syntax) {
-  if (text.size() > kMaxDocument)
-    throw std::overflow_error("fixture text exceeds the document size limit");
-  Delimiter range{syntax.rangeStart},
-      index{syntax.indexStart.empty() ? syntax.rangeStart : syntax.indexStart};
-  Delimiter rangeEnd{syntax.rangeEnd}, indexEnd{syntax.indexEnd};
-  if (range.text.empty() || rangeEnd.text.empty() || indexEnd.text.empty() ||
-      syntax.delimiter.empty() ||
-      (range.text == index.text && rangeEnd.text == indexEnd.text))
-    throw ExpectationError("ambiguous or empty marker delimiter");
+                           const MarkerSyntax& syntax,
+                           const std::source_location& at) {
   markers.clear();
-  std::string output;
-  output.reserve(text.size());
-  std::size_t from = 0;
-  while (from < text.size()) {
-    const auto r = range.find(text, from), i = index.find(text, from);
-    const auto open = std::min(r, i);
-    if (open == std::string_view::npos) break;
-    output.append(text.substr(from, open - from));
-    const bool indexOnly =
-        i < r || (i == r && index.text.size() > range.text.size());
-    const auto prefix = indexOnly ? index.text : range.text;
-    from = open + prefix.size();
-    const auto re =
-        indexOnly ? std::string_view::npos : rangeEnd.find(text, from);
-    const auto ie = indexOnly || index.text == range.text
-                        ? indexEnd.find(text, from)
-                        : std::string_view::npos;
-    const auto end = std::min(re, ie);
-    if (end == std::string_view::npos) {
-      output += prefix;
-      continue;
-    }
-    const bool caret =
-        ie < re || (ie == re && indexEnd.text.size() > rangeEnd.text.size());
-    const auto inner = text.substr(from, end - from);
-    const auto split =
-        caret ? std::string_view::npos : inner.find(syntax.delimiter);
-    const auto begin = static_cast<TextOffset>(output.size());
-    if (!caret)
-      output.append(split == std::string_view::npos
-                        ? inner
-                        : inner.substr(split + syntax.delimiter.size()));
-    markers.push_back({std::string(inner.substr(0, split)),
-                       {begin, static_cast<TextOffset>(output.size())},
-                       caret});
-    from = end + (caret ? indexEnd.text.size() : rangeEnd.text.size());
-  }
-  output.append(text.substr(from));
-  return output;
+  return read_markers(text, syntax, true, markers, at);
 }
 
 const TextOffset* detail::markerAt(const std::vector<TextOffset>& indices,
-                                   std::size_t index) {
-  return marker(indices, index, "index marker");
+                                   std::size_t index,
+                                   const std::source_location& at) {
+  return marker(indices, index, "index marker", at);
 }
 
 const std::pair<TextOffset, TextOffset>* detail::markerAt(
     const std::vector<std::pair<TextOffset, TextOffset>>& ranges,
-    std::size_t index) {
-  return marker(ranges, index, "range");
+    std::size_t index, const std::source_location& at) {
+  return marker(ranges, index, "range", at);
 }
 
 }  // namespace cursiv::test

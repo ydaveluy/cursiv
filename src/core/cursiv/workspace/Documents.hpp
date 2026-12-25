@@ -40,15 +40,10 @@ class Documents {
       const CancellationToken& cancelToken) = 0;
 
   // The document for `uri`, read from disk if it is not held yet. It changes
-  // the store like `addDocument`: a write calls it before it allows immediate
-  // reads -- never a build's phases, which read the store unlocked beside it.
+  // the store like `addDocument`: a write calls it before its build -- never a
+  // build's phases, which read the store unlocked beside it.
   virtual std::shared_ptr<Document> getOrCreateDocument(
       std::string_view uri, const CancellationToken& cancelToken) = 0;
-
-  // Back down to `Changed`, its derived halves dropped, and returned. Null when
-  // nothing is held for `uri`.
-  virtual std::shared_ptr<Document> invalidateDocument(
-      std::string_view uri) = 0;
 
   [[nodiscard]] virtual bool hasDocument(std::string_view uri) const = 0;
   [[nodiscard]] virtual std::shared_ptr<Document> getDocument(
@@ -64,8 +59,10 @@ class Documents {
       std::string_view uri) = 0;
   [[nodiscard]] virtual std::string getDocumentUri(DocumentId id) const = 0;
 
-  // The caller purges the index and unlinks dependents before the returned
-  // document dies, as `DocumentBuilder::update` does. Debug builds assert it.
+  // For a document no build has seen. Any other is deleted by
+  // `DocumentBuilder::update`, or taken back to `Changed` with `resetToState`
+  // first: the index, its dependents and its request forget it there. A debug
+  // build asserts that nothing refers to it any more.
   [[nodiscard]] virtual std::shared_ptr<Document> deleteDocument(
       std::string_view uri) = 0;
   [[nodiscard]] virtual std::shared_ptr<Document> deleteDocument(
@@ -82,13 +79,9 @@ class Documents {
     return result;
   }
 
-  // Every document under a folder, and the same set removed: a workspace
-  // folder that is closed, renamed or deleted moves all of them at once, and
-  // asking by URI one at a time means knowing the list first.
+  // The document at that URI, if any, and every document under it.
   [[nodiscard]] virtual std::vector<std::shared_ptr<Document>> getDocuments(
       std::string_view folderUri) const = 0;
-  [[nodiscard]] virtual std::vector<std::shared_ptr<Document>> deleteDocuments(
-      std::string_view folderUri) = 0;
 };
 
 }  // namespace cursiv

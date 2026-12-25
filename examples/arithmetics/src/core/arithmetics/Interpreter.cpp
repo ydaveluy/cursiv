@@ -178,12 +178,8 @@ class Machine {
 
     // Evaluate arguments in the caller's frame before entering the body.
     _tasks.emplace_back(Kind::call, nullptr, &state);
-    for (std::size_t i = call.args.size(); i-- > 1;) {
-      if (!definition.args[i] || !call.args[i]) return {Kind::failed, nullptr};
+    for (std::size_t i = call.args.size(); i-- > 1;)
       _tasks.emplace_back(Kind::evaluate, call.args[i]);
-    }
-    if (!definition.args.front() || !call.args.front())
-      return {Kind::failed, nullptr};
     return {Kind::evaluate, call.args.front()};
   }
 
@@ -209,17 +205,8 @@ class Machine {
   bool apply(const ast::BinaryExpression& binary) {
     const double right = _values.back();
     _values.pop_back();
-    const double left = _values.back();
-    // A zero divisor leaves the expression without a value.
-    if ((binary.op == ast::Operator::divide
-         || binary.op == ast::Operator::modulo)
-        && right == 0.0) {
-      _values.pop_back();
-      return false;
-    }
-    // The left operand's slot now holds the result; the stack only shrinks.
-    _values.back() = apply_operator(binary.op)(left, right);
-    return true;
+    // The left operand's slot takes the result; the stack only shrinks.
+    return apply_operator(binary.op, _values.back(), right);
   }
 
   const std::size_t _limit;

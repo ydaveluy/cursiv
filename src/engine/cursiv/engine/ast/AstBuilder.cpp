@@ -1,14 +1,11 @@
 #include "cursiv/engine/ast/AstBuilder.hpp"
 
 #include <algorithm>
-#include <bit>
 #include <functional>
-#include <iterator>
+#include <ranges>
 #include <utility>
 
 #include "cursiv/engine/parser/Language.hpp"
-#include "cursiv/engine/parser/Machine.hpp"
-#include "cursiv/syntax-tree/AstBuildError.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/utils/CaseFold.hpp"
 
@@ -21,26 +18,15 @@ struct BrokenTape {
   NodeId id;
 };
 
-// Takes the first node from `item` up to `end` that no write names yet and
-// whose class `fits`; null where there is none.
-template <class Fits>
-AstNode* claim(Pending* item, const Pending* end, Fits fits) {
-  for (; item != end; ++item)
-    if (item->action == kNoAction && item->node != nullptr &&
-        fits(item->node->type))
-      return std::exchange(item->node, nullptr);
-  return nullptr;
+// Take the first unclaimed node of a fitting class or reject the record.
+AstNode* claim(auto items, NodeId id, auto fits) {
+  for (auto& item : items)
+    if (item.action == kNoAction && item.node && fits(item.node->type))
+      return std::exchange(item.node, nullptr);
+  throw BrokenTape{id};
 }
 
 }  // namespace
-
-struct AstBuilder::Reading {
-  CstRun unused;
-  Machine machine;
-  Reading(const Tables& tables, std::string_view source,
-          const CancellationToken& stop)
-      : machine(tables, source, unused, stop) {}
-};
 
 AstBuilder::AstBuilder(const AstTables& tables, ParseResult& result,
                        const CancellationToken& cancelToken)
@@ -56,15 +42,15 @@ AstBuilder::~AstBuilder() {
   if (_base != _small) delete[] _base;
 }
 
-void AstBuilder::grow(std::size_t extra) {
-  const auto depth = static_cast<std::size_t>(_top - _base);
-  const auto capacity = std::bit_ceil(depth + extra);
+Pending* AstBuilder::grow() {
+  const auto depth = static_cast<std::size_t>(_limit - _base);
+  const auto capacity = 2 * depth;
   auto* const wider = new Pending[capacity];
   std::copy_n(_base, depth, wider);
   if (_base != _small) delete[] _base;
   _base = wider;
-  _top = wider + depth;
   _limit = wider + capacity;
+  return wider + depth;
 }
 
 void AstBuilder::broken(NodeId id) const { throw BrokenTape{id}; }
@@ -78,37 +64,32 @@ ParseResult AstBuilder::build(const AstTables& tables, Cst&& tree,
     const Cst& cst = self.cst;
     if (!cst.hasEntry()) {
       // A parse that reported its own faults has said why no tree stands.
-      if (cst.diagnostics().empty()) {
+      if (result.diagnostics.empty()) {
         ParseDiagnostic nothing;
         nothing.kind = DiagnosticKind::ConversionError;
         nothing.message = "the entry rule matched nothing to build from";
         self.out.report(std::move(nothing));
       }
-      self.out.finish(nullptr, AstBuildError::NoEntry);
+      self.out.finish(nullptr);
       return result;
     }
     const NodeId root = cst.entryRoot();
     AstNode* value = nullptr;
-    AstBuildError error = AstBuildError::None;
     try {
       const NodeId first = cst.subtreeBegin(root);
       // An extent that reaches past the tape's start wraps above the root.
       if (first > root) [[unlikely]]
         self.broken(root);
-      const auto count = root - first + 1;
-      self.out.reserve(count, count / 2);
-      self.run(first, root);
-      // The entry's node is the one value left.
-      for (const Pending* left = self._base + 1; left != self._top; ++left)
-        if (left->action == kNoAction && left->node != nullptr)
-          value = left->node;
-      if (value == nullptr) self.broken(root);
-      if (!cst.accepted()) error = AstBuildError::NotAccepted;
+      // Tokens and trivia occupy records without producing nodes.
+      self.out.reserve((root - first) / 2 + 1);
+      Pending* const top = self.run(first, root);
+      // The entry owns the last unclaimed node.
+      value = claim(std::span(self._base + 1, top) | std::views::reverse, root,
+                    [](const AstTypeTag*) { return true; });
     } catch (const BrokenTape& tape) {
-      error = AstBuildError::MalformedCst;
       self.fail("the AST could not be materialised from this node", tape.id);
     }
-    self.out.finish(value, error);
+    self.out.finish(value);
   }
   throwIfCancelled(cancelToken);
   return result;
@@ -146,23 +127,12 @@ bool AstBuilder::parts(NodeId id, std::span<const std::string_view>& out,
   };
   if (!open(id, true, true, forConverter)) return false;
   for (NodeCount steps = 0; !_gathering.empty(); ++steps) {
-    if (steps == kStopRecords) [[unlikely]] {
-      throwIfCancelled(stop);
-      steps = 0;
-    }
+    poll(steps);
     Gathering& at = _gathering.back();
     if (at.left == 0) {
       // Its parts are whole, the later first.
-      auto first = _parts.begin() + static_cast<std::ptrdiff_t>(at.base);
-      auto last = _parts.end();
-      while (static_cast<std::size_t>(last - first) > 2 * kStopRecords) {
-        std::swap_ranges(first, first + kStopRecords,
-                         std::make_reverse_iterator(last));
-        first += kStopRecords;
-        last -= kStopRecords;
-        throwIfCancelled(stop);
-      }
-      std::reverse(first, last);
+      std::reverse(_parts.begin() + static_cast<std::ptrdiff_t>(at.base),
+                   _parts.end());
       if (_gathering.size() == 1) break;
       // A rule read inside another is one part of it: converted where its
       // element converts text, else its own parts joined.
@@ -278,10 +248,9 @@ bool AstBuilder::value(NodeId id, const char* type, void* out) {
 
 bool AstBuilder::folds(NodeId id) {
   if (tables.grammar == nullptr) return false;
-  const GrammarFacts& g = *tables.grammar;
   bool read = false;
   for (NodeId at = cst.subtreeBegin(id); at <= id; ++at) {
-    if ((at & (kStopRecords - 1)) == kStopRecords - 1) throwIfCancelled(stop);
+    poll(at);
     const CstNode& node = cst[at];
     if (node.subtreeSize != 1 || node.element() >= kSkippedElement ||
         node.begin == node.end)
@@ -289,38 +258,8 @@ bool AstBuilder::folds(NodeId id) {
     // A token with no letter case reads the same in any case.
     const auto text = cst.text(at);
     if (!cursiv::detail::has_cased_letter(text)) continue;
-    const ElementFacts* const facts = g.element(node.element());
-    const auto fold = facts != nullptr ? facts->fold : std::uint16_t{0};
-    if (!fold) return false;
-    if (fold > 1) {
-      // A set's one word with no text reads any token by its guard.
-      const std::span<const FoldedWord> set = g.foldedSets[fold - 2];
-      const auto words = set.front().text.empty()
-                             ? set
-                             : std::span(std::ranges::equal_range(
-                                   set, GrammarWord::key(text), {},
-                                   [](const FoldedWord& word) {
-                                     return GrammarWord::key(word.text);
-                                   }));
-      if (std::ranges::none_of(words, [&](const FoldedWord& word) {
-            if (!word.text.empty() && !foldedEqual(word.text, text))
-              return false;
-            if (word.guard == FoldedWord::kPlain) return true;
-            if (word.guard == FoldedWord::kNever) return false;
-            const auto end = cst.text().data() + node.end;
-            if (word.guard == FoldedWord::kWord)
-              return !g.lexer->word_width(
-                  end, cst.text().data() + cst.text().size());
-            if (!_reading)
-              _reading = std::make_unique<Reading>(*g.lexer, cst.text(), stop);
-            auto& m = _reading->machine;
-            if (word.guard & FoldedWord::kMatcher)
-              return m.match(word.guard ^ FoldedWord::kMatcher,
-                             m.src + node.begin, end) == end;
-            return m.settles(word.guard, end);
-          }))
-        return false;
-    }
+    const ElementFacts* const facts = tables.grammar->element(node.element());
+    if (facts == nullptr || !facts->folds) return false;
     read = true;
   }
   return read;
@@ -336,7 +275,7 @@ bool AstBuilder::joined(NodeId id, std::string_view& out, bool forConverter) {
   TextOffset end = 0;
   const CstNode* const first = &top - (top.subtreeSize - 1);
   for (const CstNode* node = first; node <= &top; ++node) {
-    if (((node - first) & 0xFFFF) == 0xFFFF) throwIfCancelled(stop);
+    poll(static_cast<NodeCount>(node - first));
     if (node->element() >= kSkippedElement || node->subtreeSize != 1) continue;
     if (forConverter && !node->hasMatchedText()) return false;
     if (node->begin == node->end) {
@@ -363,17 +302,14 @@ void AstBuilder::fail(std::string message, NodeId at) {
   ParseDiagnostic d;
   d.kind = DiagnosticKind::ConversionError;
   d.message = std::move(message);
-  if (at != kNoNode) {
-    d.begin = cst[at].begin;
-    d.end = cst[at].end;
-  }
+  d.begin = cst[at].begin;
+  d.end = cst[at].end;
   out.report(std::move(d));
 }
 
 bool AstBuilder::invented(NodeId id) {
   for (; _unchecked <= id; ++_unchecked) {
-    if ((_unchecked & (kStopRecords - 1)) == kStopRecords - 1)
-      throwIfCancelled(stop);
+    poll(_unchecked);
     const CstNode& n = cst[_unchecked];
     if (n.isRecovered() && n.begin == n.end && n.subtreeSize == 1 &&
         n.element() != kSkippedElement)
@@ -383,18 +319,34 @@ bool AstBuilder::invented(NodeId id) {
   return first != _invented.end() && *first <= id;
 }
 
-void AstBuilder::run(NodeId first, NodeId root) {
-  if (tables.readDirect) return tables.readDirect(*this, first, root);
-  read(first, root, std::span(tables.deferred, tables.writeCount),
-       std::span(tables.records, tables.recordCount - tables.writeCount),
-       pending, pending);
+Pending* AstBuilder::run(NodeId first, NodeId root) {
+  const CstNode* node = &cst[first];
+  const auto writes = tables.writeCount, acts = tables.recordCount;
+  const DeferredWrite* const deferred = tables.deferred;
+  const AstRecord* const records = tables.records;
+  Pending* top = _base + 1;
+  for (NodeId id = first; id <= root; throwIfCancelled(stop)) {
+    const auto end = id + std::min(root - id, kStopRecords - 1);
+    for (; id <= end; ++node, ++id) {
+      const auto element = node->element();
+      if (element >= acts) continue;
+      if (element < writes) {
+        const auto [action, member] = deferred[element];
+        top = push(top, {id, action, member, nullptr});
+      } else {
+        const AstRecord& record = records[element - writes];
+        top = record.run(*this, id, *node, top, record.write);
+      }
+    }
+  }
+  return top;
 }
 
-AstNode* AstBuilder::adopt(const AstTypeTag* type, Pending* first, NodeId id) {
-  AstNode* const owner = claim(first, _top, [type](const AstTypeTag* t) {
-    return t->derivesFrom(type);
-  });
-  if (owner == nullptr) broken(id);
+AstNode* AstBuilder::adopt(const AstTypeTag* type, Pending* first, Pending* top,
+                           NodeId id) {
+  AstNode* const owner =
+      claim(std::span(first, top), id,
+            [type](const AstTypeTag* t) { return t->derivesFrom(type); });
   // The node spans what its rule read.
   const auto element = cst[owner->cstNodeId].element();
   const ElementFacts* const facts =
@@ -406,17 +358,17 @@ AstNode* AstBuilder::adopt(const AstTypeTag* type, Pending* first, NodeId id) {
 
 AstNode* AstBuilder::wrapped(Pending* first, Pending* end, NodeId id) {
   AstNode* const inner =
-      claim(first, end, [](const AstTypeTag*) { return true; });
-  if (inner == nullptr) broken(id);
-  for (const Pending* item = first; item != end; ++item)
-    if (item->action != kNoAction)
-      tables.writes[item->action](*this, inner, *item);
+      claim(std::span(first, end), id, [](const AstTypeTag*) { return true; });
+  for (const Pending* item = first; item != end; ++item) {
+    if (item->action != kNoAction) tables.write(*this, inner, *item, end);
+    poll(static_cast<NodeCount>(item - first));
+  }
   return inner;
 }
 
 AstNode* AstBuilder::take(bool (*takes)(const AstTypeTag*) noexcept, NodeId id,
-                          const CstNode& node) {
-  return claim(inside(id, node), _top, takes);
+                          const CstNode& node, Pending* top) {
+  return claim(std::span(inside(id, node, top), top), id, takes);
 }
 
 }  // namespace cursiv::engine

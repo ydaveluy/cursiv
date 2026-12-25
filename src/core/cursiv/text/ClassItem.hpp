@@ -184,19 +184,4 @@ constexpr void class_escape_ranges(char klass, Sink sink) {
   sink(next, char32_t{0x10FFFF});
 }
 
-// Every range a spelling names, in spelling order, up to its first fault.
-template <class Sink>
-constexpr ClassFault for_class_ranges(std::string_view s, Sink sink) {
-  for (std::size_t i = 0; i < s.size();) {
-    const ClassItem it = class_item_at(s, i);
-    if (it.fault != ClassFault::none) return it.fault;
-    if (it.klass != 0)
-      class_escape_ranges(it.klass, sink);
-    else
-      sink(it.lo, it.hi);
-    i = it.end;
-  }
-  return ClassFault::none;
-}
-
 }  // namespace cursiv::detail

@@ -1,26 +1,24 @@
 #include "cursiv/engine/lexer/CharClass.hpp"
 
-#include <utility>
-
-#include "cursiv/text/ClassRanges.hpp"
 #include "cursiv/text/unicode/UnicodeProperty.hpp"
 #include "cursiv/text/unicode/UnicodeRanges.hpp"
 
 namespace cursiv::engine::gen {
 
-CharClass CharClass::of(std::uint64_t props, bool complemented,
-                        std::string_view spec) {
+detail::ClassRanges class_of(std::uint64_t props, bool complement,
+                             std::string_view spec) {
   static const detail::ClassRanges surrogates{{{0xD800, 0xDFFF}}};
   auto chars = detail::ClassRanges::of(spec);
-  const bool invalid = chars.holdsInvalid != complemented;
+  const bool invalid = chars.holdsInvalid != complement;
   for (unsigned i = 0; i < static_cast<unsigned>(unicode::Property::Count); ++i)
     if ((props >> i) & 1)
       chars.r.insert(chars.r.end(), unicode::kTables[i].begin(),
                      unicode::kTables[i].end());
-  if (complemented) chars.r.push_back(surrogates.r.front());
+  if (complement) chars.r.push_back(surrogates.r.front());
   chars.merge();
-  auto scalars = complemented ? chars.complemented() : chars.minus(surrogates);
-  return {std::move(scalars.r), invalid};
+  auto scalars = complement ? chars.complemented() : chars.minus(surrogates);
+  scalars.holdsInvalid = invalid;
+  return scalars;
 }
 
 }  // namespace cursiv::engine::gen

@@ -1,6 +1,6 @@
-// What one validated text left behind: the findings, the document they
-// were measured in, and the container whose grammar says where a member
-// was written.
+// What one validated text left behind: the findings and the document they were
+// measured in. Destroying or disposing the result removes the document from the
+// workspace, which ends the checks on it.
 #pragma once
 
 #include <memory>
@@ -10,7 +10,6 @@
 #include "cursiv/validation/Diagnostic.hpp"
 
 namespace cursiv {
-struct CoreServices;
 struct Document;
 }  // namespace cursiv
 
@@ -19,7 +18,6 @@ namespace cursiv::test {
 struct ValidationResult : Disposable {
   std::vector<Diagnostic> diagnostics;
   std::shared_ptr<Document> document;
-  const CoreServices* services = nullptr;
 };
 
 }  // namespace cursiv::test

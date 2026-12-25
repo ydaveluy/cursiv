@@ -15,5 +15,5 @@ int main() {
   std::free(allocation);
   if (!owned) return 1;
 #endif
-  return document.lineCount() == 2 ? 0 : 1;
+  return document.lineCount(cursiv::kNoCancel) == 2 ? 0 : 1;
 }

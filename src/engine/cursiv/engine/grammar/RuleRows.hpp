@@ -8,7 +8,6 @@
 #include <utility>
 
 #include "cursiv/engine/grammar/Distribute.hpp"
-#include "cursiv/engine/grammar/InfixOp.hpp"
 #include "cursiv/engine/grammar/LowerDesc.hpp"
 #include "cursiv/engine/grammar/Row.hpp"
 #include "cursiv/grammar/ExprShape.hpp"
@@ -66,8 +65,7 @@ template <class S, class T, class Ops>
 struct op_rows;
 template <class S, class T, class... Ops>
 struct op_rows<S, T, TypeList<Ops...>> {
-  using type =
-      TypeList<owned_row<T::op_pointer, infix_src<S, Ops, T::op_pointer>>...>;
+  using type = TypeList<owned_row<T::op_pointer, infix_src_t<S, Ops>>...>;
 };
 // A prefix or postfix level builds its own node and writes its own members.
 template <class S, class T, class L, bool Unary = detail::is_unary_level<L>>

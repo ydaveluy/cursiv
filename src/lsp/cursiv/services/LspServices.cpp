@@ -1,11 +1,12 @@
-// Every slot's type must be complete here: a `ServiceSlot`'s `unique_ptr`
-// needs it to destroy. These includes are used even where no name is.
+// Every service's type must be complete here: its `unique_ptr` needs it to
+// destroy. These includes are used even where no name is.
 #include "cursiv/services/LspServices.hpp"  // NOLINT(misc-include-cleaner)
 
 #include <memory>
 
 #include "cursiv/actions/CodeLensProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/actions/DefaultCodeActionProvider.hpp"  // NOLINT(misc-include-cleaner)
+#include "cursiv/actions/DocumentColorProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/actions/DocumentLinkProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/completion/DefaultCompletionProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/formatting/Formatter.hpp"  // NOLINT(misc-include-cleaner)
@@ -18,6 +19,7 @@
 #include "cursiv/navigation/DefaultReferencesProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/navigation/DefaultRenameProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/navigation/ImplementationProvider.hpp"  // NOLINT(misc-include-cleaner)
+#include "cursiv/navigation/LinkedEditingRangeProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/navigation/TypeDefinitionProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/ranges/DefaultFoldingRangeProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/ranges/DefaultSelectionRangeProvider.hpp"  // NOLINT(misc-include-cleaner)
@@ -25,7 +27,6 @@
 #include "cursiv/semantic/SemanticTokenProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/semantic/SignatureHelpProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/symbols/DefaultDocumentSymbolProvider.hpp"  // NOLINT(misc-include-cleaner)
-#include "cursiv/utils/FunctionRef.hpp"
 
 namespace cursiv {
 
@@ -35,43 +36,6 @@ LspServices::LspServices(SharedLspServices& sharedServices) noexcept
 }
 
 LspServices::~LspServices() noexcept = default;
-
-// The core rows first, then the LSP ones: `firstMissingService` reports the
-// first missing slot.
-void LspServices::visitServices(
-    cursiv::FunctionRef<void(const ServiceSlot&)> yield) const {
-  CoreServices::visitServices(yield);
-  visitOwnServices(yield);
-}
-
-// The LSP rows alone, so a container combining several layers lists each set
-// once. None is required: a language answers the requests it has a provider
-// for.
-void LspServices::visitOwnServices(
-    cursiv::FunctionRef<void(const ServiceSlot&)> yield) const {
-  yield({"documentSymbolProvider", false, documentSymbolProvider != nullptr});
-  yield({"declarationProvider", false, declarationProvider != nullptr});
-  yield({"implementationProvider", false, implementationProvider != nullptr});
-  yield({"typeDefinitionProvider", false, typeDefinitionProvider != nullptr});
-  yield({"callHierarchyProvider", false, callHierarchyProvider != nullptr});
-  yield({"typeHierarchyProvider", false, typeHierarchyProvider != nullptr});
-  yield({"signatureHelpProvider", false, signatureHelpProvider != nullptr});
-  yield({"inlayHintProvider", false, inlayHintProvider != nullptr});
-  yield({"documentLinkProvider", false, documentLinkProvider != nullptr});
-  yield({"codeLensProvider", false, codeLensProvider != nullptr});
-  yield({"definitionProvider", false, definitionProvider != nullptr});
-  yield({"referencesProvider", false, referencesProvider != nullptr});
-  yield({"renameProvider", false, renameProvider != nullptr});
-  yield({"documentHighlightProvider", false,
-         documentHighlightProvider != nullptr});
-  yield({"semanticTokenProvider", false, semanticTokenProvider != nullptr});
-  yield({"foldingRangeProvider", false, foldingRangeProvider != nullptr});
-  yield({"selectionRangeProvider", false, selectionRangeProvider != nullptr});
-  yield({"hoverProvider", false, hoverProvider != nullptr});
-  yield({"completionProvider", false, completionProvider != nullptr});
-  yield({"formatter", false, formatter != nullptr});
-  yield({"codeActionProvider", false, codeActionProvider != nullptr});
-}
 
 void installDefaultLspServices(LspServices& services) {
   installDefaultCoreServices(services);

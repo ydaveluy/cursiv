@@ -1,13 +1,11 @@
 // The core container is the base: a language that is both core and LSP is one
-// object, and `visitServices` lists both sets of services.
+// object.
 #pragma once
 
 #include <memory>
 
 #include "cursiv/services/CoreServices.hpp"
-#include "cursiv/services/ServiceSlot.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
-#include "cursiv/utils/FunctionRef.hpp"
 
 namespace cursiv {
 
@@ -21,8 +19,10 @@ class CallHierarchyProvider;
 class InlayHintProvider;
 class SignatureHelpProvider;
 class DeclarationProvider;
+class DocumentColorProvider;
 class DocumentLinkProvider;
 class ImplementationProvider;
+class LinkedEditingRangeProvider;
 class TypeDefinitionProvider;
 class TypeHierarchyProvider;
 class FoldingRangeProvider;
@@ -54,6 +54,8 @@ struct LspServices : virtual CoreServices {
   std::unique_ptr<const SignatureHelpProvider> signatureHelpProvider;
   std::unique_ptr<const InlayHintProvider> inlayHintProvider;
   std::unique_ptr<const DocumentLinkProvider> documentLinkProvider;
+  std::unique_ptr<const DocumentColorProvider> documentColorProvider;
+  std::unique_ptr<const LinkedEditingRangeProvider> linkedEditingRangeProvider;
   std::unique_ptr<const CodeLensProvider> codeLensProvider;
   // Separate slots: a language may replace rename and keep the stock
   // find-references.
@@ -68,12 +70,6 @@ struct LspServices : virtual CoreServices {
   // Null by default: without a formatter, no formatting is announced.
   std::unique_ptr<const Formatter> formatter;
   std::unique_ptr<const CodeActionProvider> codeActionProvider;
-
-  void visitServices(
-      cursiv::FunctionRef<void(const ServiceSlot&)> yield) const override;
-  // The LSP rows alone, for a container that combines several sets.
-  void visitOwnServices(
-      cursiv::FunctionRef<void(const ServiceSlot&)> yield) const;
 };
 
 // Installs the core defaults, then the LSP ones.

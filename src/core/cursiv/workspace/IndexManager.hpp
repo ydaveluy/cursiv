@@ -19,6 +19,12 @@ namespace cursiv {
 
 struct Document;
 
+struct ReferenceQuery {
+  DocumentId targetDocument;
+  NodeId targetSymbol;
+  DocumentId sourceDocument = kNoDocument;
+};
+
 class IndexManager {
  public:
   virtual ~IndexManager() noexcept = default;
@@ -61,7 +67,8 @@ class IndexManager {
       const NameQuery& query) const = 0;
 
   // Every match of that name, in `visitElements` order, for a reference that
-  // names several. False when the visitor stopped early.
+  // names several. Keep the visitor short: no cache frees memory while it runs.
+  // False when it stopped early.
   [[nodiscard]] virtual bool visitByName(
       const NameQuery& query,
       cursiv::FunctionRef<bool(const AstNodeDescription&)> visitor) const = 0;
@@ -70,7 +77,7 @@ class IndexManager {
   // document and then by offset. A visitor, as the rows live in a snapshot
   // held open during the walk. False when the visitor stopped.
   [[nodiscard]] virtual bool visitReferences(
-      DocumentId targetDocument, NodeId targetSymbol,
+      const ReferenceQuery& query, const CancellationToken& token,
       cursiv::FunctionRef<bool(const ReferenceDescription&)> visitor) const = 0;
 };
 

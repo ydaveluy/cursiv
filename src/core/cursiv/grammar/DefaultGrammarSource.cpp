@@ -15,12 +15,9 @@ std::vector<std::string_view> DefaultGrammarSource::ruleNames() const {
   return names;
 }
 
-std::string_view DefaultGrammarSource::ruleText(std::string_view name) const {
-  const auto* rule = find(name);
-  return rule == nullptr ? std::string_view{} : rule->text;
-}
-
-std::string DefaultGrammarSource::ruleClosure(std::string_view name) const {
+std::string DefaultGrammarSource::ruleClosure(
+    std::string_view name, const CancellationToken& token) const {
+  throwIfCancelled(token);
   const auto* first = find(name);
   if (first == nullptr) return {};
   const auto start = static_cast<std::size_t>(first - _data.rules.data());
@@ -29,6 +26,7 @@ std::string DefaultGrammarSource::ruleClosure(std::string_view name) const {
   seen[start] = true;
   std::string out;
   for (std::size_t i = 0; i < queue.size(); ++i) {
+    throwIfCancelled(token);
     const auto& rule = _data.rules[queue[i]];
     if (!out.empty()) out += '\n';
     out += rule.text;

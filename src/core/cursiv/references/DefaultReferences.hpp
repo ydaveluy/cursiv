@@ -27,16 +27,18 @@ class DefaultReferences : public References, protected DefaultCoreService {
   ~DefaultReferences() noexcept override = default;
 
  protected:
-  // The group a declaration stands for, the same for each of its members: the
-  // targets of the first multi reference, in (document, offset) order, that
-  // names `node`, or `{node}` otherwise.
+  // Return the same members for every node of a group. An empty answer
+  // lets the index infer the group from the first incoming multi-reference.
   [[nodiscard]] virtual std::vector<const AstNode*> getSelfNodes(
-      const AstNode& node, const CancellationToken& cancelToken) const;
+      const AstNode&, const CancellationToken&) const {
+    return {};
+  }
 
   // One row per member with a declaration site: its name, or its own record.
   // findReferences keeps the first at each site.
   [[nodiscard]] virtual std::vector<ReferenceDescription> getSelfReferences(
-      const AstNode& node, const CancellationToken& cancelToken) const;
+      std::span<const AstNode* const> members,
+      const CancellationToken& cancelToken) const;
 
  private:
   // Both lookups of `findDeclarations` at one offset. The retry one byte back

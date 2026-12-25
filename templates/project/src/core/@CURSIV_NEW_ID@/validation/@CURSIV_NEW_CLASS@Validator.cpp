@@ -25,7 +25,7 @@ void @CURSIV_NEW_CLASS@Validator::checkUniquePersons(
     const ast::Model& model, cursiv::ValidationAcceptor& accept) const {
   std::unordered_map<std::string_view, std::vector<const ast::Person*>> names;
   for (const ast::Person* const person : model.persons)
-    if (person != nullptr) names[person->name].push_back(person);
+    names[person->name].push_back(person);
 
   for (const auto& [name, people] : names) {
     if (people.size() <= 1) continue;

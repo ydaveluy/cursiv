@@ -1,4 +1,5 @@
-// The memory a tree and its AST are allocated from, freed all at once.
+// The memory nodes and the texts they keep are allocated from, freed all at
+// once.
 #pragma once
 
 #include <cstddef>
@@ -10,28 +11,38 @@
 
 namespace cursiv::detail {
 
-// Blocks grow with demand up to the cap. A request over half the cap that
-// cannot fit gets its own block, returned on deallocation.
-class BlockArena final : public std::pmr::memory_resource {
+// Blocks grow with demand up to the cap; a request over half the cap that
+// cannot fit gets its own.
+class BlockArena {
  public:
   explicit BlockArena(
       std::pmr::memory_resource* upstream = std::pmr::new_delete_resource())
       : _upstream(upstream) {}
   BlockArena(const BlockArena&) = delete;
   BlockArena& operator=(const BlockArena&) = delete;
-  ~BlockArena() override { release(); }
+  ~BlockArena();
 
   // The caller destroys the object before releasing its storage.
   template <class T>
   T* make() {
-    void* const storage = do_allocate(sizeof(T), alignof(T));
+    void* const storage = allocate(sizeof(T), alignof(T));
     return std::construct_at(static_cast<T*>(storage));
   }
 
-  // Every block back to the upstream resource.
-  void release() noexcept;
-
+  [[nodiscard]] void* allocate(std::size_t bytes, std::size_t align) {
+    if (bytes == 0) bytes = 1;
+    const auto address = reinterpret_cast<std::uintptr_t>(_at);
+    const auto pad =
+        align <= kAlignment ? 0 : roundUp(address, align) - address;
+    const auto left = static_cast<std::size_t>(_end - _at);
+    if (pad > left || bytes > left - pad) [[unlikely]]
+      return grow(bytes, align);
+    char* const at = _at + pad;
+    _at = at + roundUp(bytes, kAlignment);
+    return at;
+  }
   static constexpr std::size_t kCap = std::size_t{4} << 20;
+  static constexpr std::size_t kLeast = 1024;
 
  private:
   // The cursor stays aligned for consecutive AST nodes, even after text.
@@ -44,34 +55,16 @@ class BlockArena final : public std::pmr::memory_resource {
     Block* prev;
     std::size_t size;
     std::size_t align;
-    bool dedicated;
 
     char* data() noexcept {
       return reinterpret_cast<char*>(this) + roundUp(sizeof(Block), align);
     }
   };
 
-  void* do_allocate(std::size_t bytes, std::size_t align) override {
-    if (bytes == 0) bytes = 1;
-    const auto address = reinterpret_cast<std::uintptr_t>(_at);
-    const auto pad =
-        align <= kAlignment ? 0 : roundUp(address, align) - address;
-    const auto left = static_cast<std::size_t>(_end - _at);
-    if (pad > left || bytes > left - pad) [[unlikely]]
-      return grow(bytes, align);
-    char* const at = _at + pad;
-    _at = at + roundUp(bytes, kAlignment);
-    return at;
-  }
   void* grow(std::size_t bytes, std::size_t align);
-  void do_deallocate(void* p, std::size_t bytes,
-                     std::size_t align) noexcept override;
-  [[nodiscard]] bool do_is_equal(
-      const std::pmr::memory_resource& other) const noexcept override {
-    return this == &other;
-  }
 
   std::size_t _next = 0;
+  std::size_t _held = 0;
   std::pmr::memory_resource* _upstream;
   Block* _blocks = nullptr;
   char* _at = nullptr;

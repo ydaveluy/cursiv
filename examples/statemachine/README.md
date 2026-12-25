@@ -38,18 +38,16 @@ Add `--dump` to inspect the syntax tree. `example/broken.statemachine` shows a
 misspelled keyword and an incomplete state declaration.
 
 `statemachine_cli generate FILE` writes a C++ program that runs the machine;
-`-d DIR` chooses where. The generator only shows how to turn a model into
-code: the validation does not check C++'s reserved words or name collisions,
-so a valid model can still give C++ that does not compile, for example an
-event named `delete`. The program only follows transitions: it ignores the
-`commands` and the `actions` of each state, so it never runs a command.
+`-d DIR` chooses where. It only shows how to turn a model into code: it follows
+the transitions and ignores `commands` and `actions`.
 
 ## Read the implementation
 
 - [Grammar](src/core/statemachine/StateMachineGrammar.hpp): `ikw` for keywords,
   `.doc` for hover text, and rules that assign names and references.
 - [AST](src/core/statemachine/ast.hpp): states, events, commands and transitions.
-- [Services](src/core/statemachine/): validation and reference resolution.
+- [Validation](src/core/statemachine/validation/): the checks, which the
+  [core module](src/core/statemachine/CoreModule.cpp) registers.
 
 ## Try it in VS Code
 

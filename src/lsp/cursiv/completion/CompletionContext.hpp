@@ -1,12 +1,13 @@
 #pragma once
 
-#include <lsp/types.h>
-
 #include <optional>
 #include <span>
 #include <string_view>
 
 #include "cursiv/grammar/NextFeature.hpp"
+#include "cursiv/protocol/Types.hpp"
+#include "cursiv/text/Position.hpp"
+#include "cursiv/text/Range.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
@@ -24,9 +25,9 @@ struct CompletionContext {
   CompletionContext(const Document& document,
                     std::span<const NextFeature> features,
                     TextOffset tokenOffset, TextOffset tokenEndOffset,
-                    TextOffset nodeOffset, TextOffset offset,
-                    lsp::Position position, std::string_view identifier,
-                    lsp::Range insertRange, lsp::Range replaceRange,
+                    TextOffset nodeOffset, TextOffset offset, Position position,
+                    std::string_view identifier, Range insertRange,
+                    Range replaceRange,
                     const std::optional<lsp::CompletionContext>& trigger,
                     const CancellationToken& cancelToken)
       : document(document),
@@ -49,13 +50,13 @@ struct CompletionContext {
   TextOffset tokenOffset;
   TextOffset tokenEndOffset;
   TextOffset offset;
-  lsp::Position position;
+  Position position;
   // What an item must match: what is typed of the token.
   std::string_view identifier;
   // What an item replaces, on the caret's line as the protocol requires: up to
   // the caret, or the whole token.
-  lsp::Range insertRange;
-  lsp::Range replaceRange;
+  Range insertRange;
+  Range replaceRange;
   // The request's `triggerKind` and `triggerCharacter`; absent when the client
   // does not send them.
   const std::optional<lsp::CompletionContext>& trigger;
@@ -79,8 +80,8 @@ struct CompletionValueItem : lsp::CompletionItem {
   bool matched = false;
 };
 
-// Takes one value. False once the answer is full: nothing more is worth
-// offering.
+// Takes one value. False once the answer is full: a hook that builds many
+// values stops there.
 using CompletionAcceptor =
     FunctionRef<bool(const CompletionContext&, CompletionValueItem&&)>;
 

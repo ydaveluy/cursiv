@@ -36,7 +36,7 @@ THRESHOLDS = {"time": 0.03, "instructions": 0.005, "cycles": 0.02,
               "memory": 0.01}
 # Shorter times are shown but never reported: they mostly measure code layout.
 MIN_TIME_MS = 0.05
-STAGES = ("parse+index", "scopes", "link", "validate", "build")
+STAGES = ("parse", "index", "scopes", "link", "validate", "build")
 RECOVERY = {"recover_bench": ("arithmetics", "domainmodel")}
 SUITES = {
     "build": "Document builds (language_bench)",
@@ -55,9 +55,9 @@ LEGEND = {
                      "repetition of all documents.",
 }
 NATIVE_LEGEND = {
-    "build": "Instructions and cycles: fewest-cycle counted build, on one "
-             "thread. Memory: peak resident bytes one cold build adds on the "
-             "pool.",
+    "build": "Instructions and cycles come from the fastest single-threaded "
+             "build with valid counters. Memory measures peak resident bytes "
+             "added by one cold build on the pool.",
     "recover_bench": "Memory: the process's peak resident bytes.",
 }
 RECOVERY_LINE = re.compile(
@@ -387,6 +387,15 @@ def cpu_list(text):
     return sorted(cpus)
 
 
+def default_cpus():
+    # A core of another type runs the same instructions in other cycles.
+    allowed = os.sched_getaffinity(0)
+    cores = Path("/sys/devices/cpu_core/cpus")
+    if cores.exists():
+        allowed = allowed.intersection(cpu_list(cores.read_text())) or allowed
+    return sorted(allowed)
+
+
 def cpu_ranges(cpus):
     spans = []
     for cpu in cpus:
@@ -421,7 +430,8 @@ def main():
                         help="bytes, sites and repetitions of recover_bench")
     parser.add_argument("--cpus", type=cpu_list,
                         help="the CPUs to run on, as `2-9` or `0,2,4` "
-                             "(default: every allowed CPU)")
+                             "(default: every allowed CPU, the performance "
+                             "cores alone on a hybrid processor)")
     parser.add_argument("--confidence", type=float, default=0.99)
     parser.add_argument("--timeout", type=int, default=600,
                         help="seconds allowed to one run")
@@ -440,7 +450,7 @@ def main():
     dirs = {"base": args.base.resolve(), "head": args.head.resolve()}
     started = time.monotonic()
 
-    cpus = args.cpus or sorted(os.sched_getaffinity(0))
+    cpus = args.cpus or default_cpus()
     os.sched_setaffinity(0, cpus)
     work_dir = Path(tempfile.mkdtemp(prefix="bench-compare-"))
     corpus = work_dir / "corpus"

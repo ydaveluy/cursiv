@@ -14,26 +14,15 @@
 
 #include "cursiv/text/Position.hpp"
 #include "cursiv/text/Range.hpp"
+#include "cursiv/text/TextEdit.hpp"
 #include "cursiv/text/TextOffset.hpp"
+#include "cursiv/utils/Cancellation.hpp"
 
 // The text and the two units it is addressed in: byte offsets for a parse,
 // lines and UTF-16 columns for a client. It owns the bytes and the table
 // between them, with the LSP text document contract.
 
 namespace cursiv {
-
-// One notification's change: a ranged replacement, or -- range absent -- a
-// text that replaces the whole document.
-struct TextDocumentContentChangeEvent {
-  std::optional<Range> range;
-  std::string text;
-};
-
-// A replacement an editor asks for, in the client's unit.
-struct TextEdit {
-  Range range;
-  std::string newText;
-};
 
 class TextDocument {
  public:
@@ -50,20 +39,21 @@ class TextDocument {
   // `std::overflow_error`.
   [[nodiscard]] static TextDocument create(std::string uri,
                                            std::string languageId,
-                                           std::int64_t version,
+                                           std::int32_t version,
                                            std::string text);
 
   // The changes apply in order, each one over the text its predecessor left.
   static TextDocument& update(
       TextDocument& document,
       std::span<const TextDocumentContentChangeEvent> changes,
-      std::int64_t version);
+      std::int32_t version);
 
   // The text the edits leave; `document` is not changed. Edits may touch but
   // not overlap (`std::invalid_argument`); insertions at one point keep array
   // order.
-  [[nodiscard]] static std::string applyEdits(const TextDocument& document,
-                                              std::span<const TextEdit> edits);
+  [[nodiscard]] static std::string applyEdits(
+      const TextDocument& document, std::span<const TextEdit> edits,
+      const CancellationToken& token = kNoCancel);
 
   [[nodiscard]] std::string_view uri() const noexcept { return _uri; }
   [[nodiscard]] std::string_view languageId() const noexcept {
@@ -72,30 +62,37 @@ class TextDocument {
   void setDefaultLanguageId(std::string_view languageId) {
     if (_languageId.empty()) _languageId = languageId;
   }
-  [[nodiscard]] std::int64_t version() const noexcept { return _version; }
+  [[nodiscard]] std::int32_t version() const noexcept { return _version; }
   [[nodiscard]] std::string_view getText() const noexcept { return _text; }
-  [[nodiscard]] std::string_view getText(const Range& range) const;
+  [[nodiscard]] std::string_view getText(
+      const Range& range, const CancellationToken& token = kNoCancel) const;
 
-  [[nodiscard]] std::uint32_t lineCount() const;
+  [[nodiscard]] std::uint32_t lineCount(
+      const CancellationToken& token = kNoCancel) const;
 
   // Clamped at both ends: an offset past the text answers the last position,
   // and one that would fall between the `\r` and the `\n` of a pair answers
   // the end of the line before it -- there is no position inside a terminator.
-  [[nodiscard]] Position positionAt(TextOffset offset) const;
+  [[nodiscard]] Position positionAt(
+      TextOffset offset, const CancellationToken& token = kNoCancel) const;
 
   // The inverse over everything `positionAt` can produce: a line past the end
   // answers the end of the text, a column past its line the end of that line.
-  [[nodiscard]] TextOffset offsetAt(const Position& position) const;
+  [[nodiscard]] TextOffset offsetAt(
+      const Position& position,
+      const CancellationToken& token = kNoCancel) const;
 
   // The pair every diagnostic is published as, with `end` before `begin` read
   // as an empty range at `begin`.
-  [[nodiscard]] Range rangeAt(TextOffset begin, TextOffset end) const;
+  [[nodiscard]] Range rangeAt(TextOffset begin, TextOffset end,
+                              const CancellationToken& token = kNoCancel) const;
 
   // `positionAt` over ascending offsets in one pass, for semantic tokens. It
   // starts at the first offset, so a range never walks its document's prefix.
   class Cursor {
    public:
-    explicit Cursor(const TextDocument& document, TextOffset first = 0);
+    Cursor(const TextDocument& document, TextOffset first,
+           const CancellationToken& token = kNoCancel);
     [[nodiscard]] Position positionAt(TextOffset offset);
     [[nodiscard]] bool crossesLine(TextOffset offset) const noexcept;
     [[nodiscard]] Position lineEnd();
@@ -149,16 +146,19 @@ class TextDocument {
                                        std::uint32_t units,
                                        TextOffset to) const;
 
-  // Built on the first question, then patched by ranged changes. Read actions
-  // run on many threads, hence the mutex.
-  void ensureLineIndex() const;
+  struct Line {
+    TextOffset start = 0;
+    // Its UTF-16 column is its byte column.
+    bool ascii = true;
+    // Decodes without a replacement: the eight-byte count is only true there.
+    bool wellFormed = true;
+  };
+  // Only an interrupted build needs a retry.
+  void ensureLineIndex(const CancellationToken& token) const;
   // Scan from a line start to the next unchanged line or, when last, EOF.
-  // Append subsequent starts and record non-ASCII and malformed lines from bit
-  // 0.
   void scanLines(TextOffset from, TextOffset to, bool last,
-                 std::vector<TextOffset>& starts,
-                 std::vector<std::uint64_t>& nonAscii,
-                 std::vector<std::uint64_t>& malformed) const;
+                 std::vector<Line>& lines,
+                 const CancellationToken& token) const;
 
   // The offset the line's content ends at, its terminator excluded -- both
   // bytes of it when the line ends `\r\n`.
@@ -166,23 +166,14 @@ class TextDocument {
 
   [[nodiscard]] std::uint32_t lineOf(TextOffset clamped) const noexcept;
 
-  // No byte of it leads a sequence, so its UTF-16 column is its byte column
-  // and neither unit has to be counted out of the other.
-  [[nodiscard]] bool asciiLine(std::uint32_t line) const noexcept;
-  // Decodes without a replacement: the eight-byte count is only true there.
-  [[nodiscard]] bool wellFormedLine(std::uint32_t line) const noexcept;
-
   std::string _uri;
   std::string _languageId;
-  std::int64_t _version = 0;
+  std::int32_t _version = 0;
   std::string _text;
-  mutable std::vector<TextOffset> _lineStarts;
-  // One bit per line each, in line order, built with the starts.
-  mutable std::vector<std::uint64_t> _nonAsciiLines;
-  mutable std::vector<std::uint64_t> _malformedLines;
+  mutable std::vector<Line> _lines;
   // By line, under the index's lock, and dropped with any change.
   mutable std::unordered_map<std::uint32_t, std::vector<Mark>> _marks;
-  mutable std::mutex _lineIndexMutex;
+  mutable std::timed_mutex _lineIndexMutex;
   mutable std::atomic<bool> _lineIndexReady = false;
 };
 

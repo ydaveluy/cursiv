@@ -60,7 +60,7 @@ bool Document::hasLinkingErrors() const noexcept {
 
 std::string_view Document::keepParts(
     std::span<const std::string_view> parts) const {
-  return detail::keepJoined(*parseResult._tree->pool(), parts);
+  return detail::keepJoined(parseResult._tree->pool, parts);
 }
 
 const TextDocument& Document::textDocument() const noexcept {

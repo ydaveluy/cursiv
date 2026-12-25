@@ -3,10 +3,10 @@
 // did not write.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
+#include "cursiv/text/Range.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 
@@ -17,7 +17,7 @@ class InlayHintProvider {
   virtual ~InlayHintProvider() noexcept = default;
 
   [[nodiscard]] virtual std::vector<lsp::InlayHint> getInlayHints(
-      const Document& document, lsp::Range range,
+      const Document& document, Range range,
       const CancellationToken&) const = 0;
 };
 

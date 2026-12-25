@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -90,22 +91,21 @@ std::vector<std::string> DefaultWorkspaceManager::searchFolder(
     std::vector<FileSystemNode> entries;
     try {
       entries = files.readDirectory(folder);
-    } catch (const FileSystemError&) {
-      if (_readErrors == ReadErrors::Throw) throw;
-      // Reported and skipped, a root's refusal included: one folder that cannot
-      // be listed must not hide the others. A folder an update saw change is no
-      // root.
+    } catch (const FileSystemError& failure) {
+      // One folder that cannot be listed must not hide the others. A folder an
+      // update saw change is no root.
       const bool root = std::ranges::any_of(
           workspaceFolders(), [&](const WorkspaceFolder& open) {
             return getRootFolder(open) == normalizeUri(folder);
           });
+      if (root && shared.readErrors == SharedCoreServices::ReadErrors::Throw)
+        throw;
       shared.observabilitySink->publish(
           {.severity =
                root ? ObservationSeverity::Error : ObservationSeverity::Warning,
            .code = root ? ObservationCode::WorkspaceBootstrapFailed
                         : ObservationCode::WorkspaceDirectoryReadFailed,
-           .message = root ? "failure to read the workspace root"
-                           : "failure to read directory content",
+           .message = failure.what(),
            .uri = folder,
            .languageId = {}});
       continue;
@@ -122,31 +122,34 @@ std::vector<std::string> DefaultWorkspaceManager::searchFolder(
   return kept;
 }
 
-bool DefaultWorkspaceManager::waitUntilReady(
-    const CancellationToken& cancelToken) const {
-  if (isReady()) return true;
-  std::unique_lock lock(_readyMutex);
-  return _readyCv.wait(lock, cancelToken, [this] { return isReady(); });
-}
-
-void DefaultWorkspaceManager::markReady() noexcept {
-  {
-    const std::scoped_lock lock(_readyMutex);
-    _ready.store(true, std::memory_order_release);
-  }
-  _readyCv.notify_all();
-}
-
 void DefaultWorkspaceManager::initializeWorkspace(
     std::span<const WorkspaceFolder> folders,
     const CancellationToken& cancelToken) {
   Documents& store = *shared.documents;
   const DocumentFactory& factory = *shared.documentFactory;
+  const bool first = !isReady();
 
-  // A document already in the store is not replaced: what is there is newer
-  // than the disk it came from.
+  // What stood in a folder no longer given or in its root, unless a given one
+  // holds it.
+  const auto held = [&](const std::string& uri) {
+    return std::ranges::any_of(folders, [&](const WorkspaceFolder& folder) {
+      return containsUri(folder.uri, uri) ||
+             containsUri(getRootFolder(folder), uri);
+    });
+  };
+  std::set<std::string> gone;
+  for (const WorkspaceFolder& former : _folders)
+    for (const std::string& place : {former.uri, getRootFolder(former)})
+      for (const auto& document : store.getDocuments(place))
+        if (!document->isOpen && !held(document->uri))
+          gone.insert(document->uri);
+
+  // A document already in the store stays, and is not replaced: what is there
+  // is newer than the disk it came from.
   const auto add = [&](std::string_view uri, std::string text) {
-    if (store.getDocument(uri) == nullptr)
+    if (const auto held = store.getDocument(uri))
+      gone.erase(held->uri);
+    else
       store.addDocument(factory.fromString(std::move(text), uri, kNoCancel));
   };
 
@@ -176,12 +179,15 @@ void DefaultWorkspaceManager::initializeWorkspace(
       });
       for (std::size_t i = 0; i < uris.size(); ++i) {
         const std::string& uri = uris[i];
-        if (store.getDocument(uri) != nullptr) continue;
+        if (const auto held = store.getDocument(uri)) {
+          gone.erase(held->uri);
+          continue;
+        }
         try {
           if (failures[i] != nullptr) std::rethrow_exception(failures[i]);
           store.addDocument(std::move(loaded[i]));
         } catch (const FileSystemError&) {
-          if (_readErrors == ReadErrors::Throw) throw;
+          if (shared.readErrors == SharedCoreServices::ReadErrors::Throw) throw;
           shared.observabilitySink->publish(
               {.severity = ObservationSeverity::Warning,
                .code = ObservationCode::WorkspaceDocumentReadFailed,
@@ -200,20 +206,25 @@ void DefaultWorkspaceManager::initializeWorkspace(
 
   // (3) One build over the whole store, after a failed scan too: a document
   // already there and still broken links against what just arrived, and every
-  // waiter is answered. The scan's own failure is rethrown last.
+  // waiter is answered. A later scan builds as an update does, from the texts
+  // just loaded. The scan's own failure is rethrown last.
   try {
-    throwIfCancelled(cancelToken);
-    const std::vector<std::shared_ptr<Document>> held = store.all();
-    std::vector<Document*> all;
-    all.reserve(held.size());
-    for (const std::shared_ptr<Document>& document : held) {
-      if (document->state.load() >= DocumentState::IndexedReferences &&
-          document->hasLinkingErrors())
-        shared.documentBuilder->resetToState(*document,
-                                             DocumentState::ComputedScopes);
-      all.push_back(document.get());
+    if (first) {
+      const std::vector<std::shared_ptr<Document>> held = store.all();
+      std::vector<Document*> all;
+      all.reserve(held.size());
+      for (const std::shared_ptr<Document>& document : held) {
+        if (document->state.load() >= DocumentState::IndexedReferences &&
+            document->hasLinkingErrors())
+          shared.documentBuilder->resetToState(*document,
+                                               DocumentState::ComputedScopes);
+        all.push_back(document.get());
+      }
+      shared.documentBuilder->build(all, cancelToken, _initialBuildOptions);
+    } else {
+      const std::vector<std::string_view> deleted(gone.begin(), gone.end());
+      shared.documentBuilder->update({}, deleted, cancelToken);
     }
-    shared.documentBuilder->build(all, cancelToken, _initialBuildOptions);
   } catch (...) {
     if (failure == nullptr) throw;
   }

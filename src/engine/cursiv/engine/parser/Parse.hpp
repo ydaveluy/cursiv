@@ -3,16 +3,16 @@
 
 #include <string_view>
 
-#include "cursiv/engine/parser/Tables.hpp"
+#include "cursiv/engine/parser/Language.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 
 namespace cursiv::engine {
 
 // Fills `cst` with the records of `text` and answers whether the whole text
-// was read as the entry rule. A stop leaves `cst` empty and throws
-// `OperationCancelled`.
-bool parse(const Tables& tables, std::string_view text, Cst& cst,
+// was read as the entry rule. An exception leaves `cst` empty:
+// `OperationCancelled` on a stop.
+bool parse(const Language& language, std::string_view text, Cst& cst,
            const CancellationToken& cancelToken);
 
 // Reserves in `tape` the room the records of a text of `bytes` take.

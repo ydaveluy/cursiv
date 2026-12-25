@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <thread>
 
 #include "cursiv/utils/AtomicWait.hpp"
@@ -14,24 +15,26 @@
 
 namespace cursiv::detail {
 
-WorkerPool::WorkerPool(std::size_t workers) : _workers(workers) {
+namespace {
+constexpr std::size_t kSpins = 256;
+}  // namespace
+
+void WorkerPool::start() noexcept {
   try {
     for (auto& worker : _workers)
       worker = std::thread([this] { workerLoop(); });
   } catch (...) {
-    stopAndJoin();
-    throw;
+    // The publisher and the threads that did start share the work.
   }
 }
 
-void WorkerPool::stopAndJoin() noexcept {
-  _stopping.store(true, std::memory_order_release);
-  _idle.notifyN(_workers.size());
+WorkerPool::~WorkerPool() noexcept {
+  _stopping.store(true, std::memory_order_relaxed);
+  _ready.store(1);
+  detail::wake_all(_ready);
   for (auto& worker : _workers)
     if (worker.joinable()) worker.join();
 }
-
-WorkerPool::~WorkerPool() noexcept { stopAndJoin(); }
 
 void WorkerPool::Job::drain() noexcept {
   for (;;) {
@@ -56,7 +59,7 @@ bool WorkerPool::help() noexcept {
                                                 std::memory_order_acquire))
         continue;
       if (left == 1)
-        _ready.fetch_and(~(std::uint64_t{1} << index),
+        _ready.fetch_and(~(std::uint32_t{1} << index),
                          std::memory_order_relaxed);
       cell.job->drain();
       // The last helper may still signal after the job has gone.
@@ -69,34 +72,34 @@ bool WorkerPool::help() noexcept {
 }
 
 void WorkerPool::workerLoop() noexcept {
-  const auto spins = 2 * (_workers.size() + 1);
   std::size_t misses = 0;
   while (!_stopping.load(std::memory_order_relaxed)) {
     if (help()) {
       misses = 0;
-    } else if (++misses <= spins + 100) {
-      if (misses > spins) std::this_thread::yield();
+    } else if (++misses <= kSpins) {
+      detail::pause_once();
     } else {
       misses = 0;
-      _idle.wait([&] {
-        return _ready.load(std::memory_order_relaxed) != 0 ||
-               _stopping.load(std::memory_order_relaxed);
-      });
+      // Counted before the word is read, as a run sets its bit before it reads
+      // the count: one of the two sees the other.
+      _asleep.fetch_add(1);
+      detail::wait_while_equal(_ready, std::uint32_t{0},
+                               std::memory_order_seq_cst);
+      _asleep.fetch_sub(1, std::memory_order_relaxed);
     }
   }
 }
 
-// Workers keep helping nested runs. External publishers may sleep.
+// Only pool workers help other jobs while waiting for nested runs.
 void WorkerPool::corun(Cell& cell) noexcept {
-  constexpr std::size_t kCorunSpins = 256;
   const bool isWorker =
       std::ranges::find(_workers, std::this_thread::get_id(),
                         &std::thread::get_id) != _workers.end();
   std::size_t misses = 0;
   while (cell.pending.load(std::memory_order_acquire) != 1) {
-    if (help()) {
+    if (isWorker && help()) {
       misses = 0;
-    } else if (++misses < kCorunSpins) {
+    } else if (++misses <= kSpins) {
       detail::pause_once();
     } else if (isWorker) {
       std::this_thread::yield();
@@ -125,21 +128,26 @@ void WorkerPool::run(std::size_t count,
       if (!body(i)) break;
     return;
   }
+  std::call_once(_started, [this] { start(); });
 
   Job job{body, count};
-  const auto bit = std::uint64_t{1} << (cell - _cells.data());
+  const auto bit = std::uint32_t{1} << (cell - _cells.data());
   cell->job = &job;
   // Set the bit before publishing the job. The last claim clears it.
-  _ready.fetch_or(bit, std::memory_order_relaxed);
+  _ready.fetch_or(bit);
   cell->available.store(parts - 1, std::memory_order_release);
-  _idle.notifyN(parts - 1);
+  if (const auto asleep = _asleep.load(); asleep >= parts)
+    for (auto n = parts; --n;) detail::wake_one(_ready);
+  else if (asleep)
+    detail::wake_all(_ready);
   job.drain();
 
   // Withdraw unclaimed parts. Each helper keeps one part until it returns.
   const auto unused = cell->available.exchange(0, std::memory_order_relaxed);
   if (unused) {
     _ready.fetch_and(~bit, std::memory_order_relaxed);
-    cell->pending.fetch_sub(unused, std::memory_order_relaxed);
+    cell->pending.fetch_sub(static_cast<std::uint32_t>(unused),
+                            std::memory_order_relaxed);
   }
   if (cell->pending.load(std::memory_order_acquire) != 1) corun(*cell);
   cell->pending.store(0, std::memory_order_release);
@@ -147,9 +155,10 @@ void WorkerPool::run(std::size_t count,
 
 WorkerPool::Cell* WorkerPool::claimCell(std::size_t parts) noexcept {
   for (Cell& cell : _cells) {
-    std::size_t free = 0;
+    std::uint32_t free = 0;
     if (cell.pending.compare_exchange_strong(
-            free, parts, std::memory_order_acquire, std::memory_order_relaxed))
+            free, static_cast<std::uint32_t>(parts), std::memory_order_acquire,
+            std::memory_order_relaxed))
       return &cell;
   }
   return nullptr;

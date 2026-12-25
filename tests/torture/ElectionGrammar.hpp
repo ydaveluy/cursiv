@@ -11,8 +11,13 @@
 namespace telect {
 
 namespace ast {
+struct Label : cursiv::Extends<cursiv::AstNode> {
+  string_view name, value;
+  reference<Label> link;
+};
 struct Tag : cursiv::Extends<cursiv::AstNode> {
   string_view name, close;
+  Label* label = nullptr;
   vector<Tag*> children;
 };
 struct Case : cursiv::Extends<cursiv::AstNode> {
@@ -126,6 +131,16 @@ struct Election : cursiv::GrammarSpec {
                     lit<"<"> + lit<"/"> + assign<&ast::Tag::close>(ref<ID>) +
                     lit<">">)> {};
 
+  struct Shared : rule<assign<&ast::Label::name>(ref<ID>) + lit<":"> +
+                       assign<&ast::Label::link>(ref<ID>) + lit<";"> +
+                       assign<&ast::Label::value>(ref<ID>)> {};
+  static constexpr auto label = assign<&ast::Tag::label>(ref<Shared>);
+  struct Three : rule<create<ast::Tag>(assign<&ast::Tag::name>(ref<ID>) +
+                                       label + (lit<"!"> | lit<"#">)) |
+                      create<ast::Tag>(assign<&ast::Tag::close>(ref<ID>) +
+                                       label + (lit<"?"> | lit<"#">)) |
+                      create<ast::Tag>(ref<ID> + label + lit<"~">)> {};
+
   struct Entry
       : rule<create<ast::Case>(kw<"rankxy"> +
                                assign<&ast::Case::top>(ref<RankXY>)) |
@@ -147,7 +162,8 @@ struct Election : cursiv::GrammarSpec {
                                assign<&ast::Case::stmt>(ref<DeepIfRev>)) |
              create<ast::Case>(kw<"overlap"> +
                                assign<&ast::Case::list>(ref<Overlap>)) |
-             (kw<"tags"> + ref<Tag>) | ref<tdang::DeepIf::Stmt>> {};
+             (kw<"tags"> + ref<Tag>) | (kw<"three"> + ref<Three>) |
+             ref<tdang::DeepIf::Stmt>> {};
 
   using entry = Entry;
   using ignored = WS;

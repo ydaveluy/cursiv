@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url';
 const examples = new URL('../examples/', import.meta.url);
 const template = new URL('../templates/project/vscode/', import.meta.url);
 const languages = ['arithmetics', 'domainmodel', 'requirements', 'statemachine'];
-const copies = ['src/extension.ts', 'src/mcp.ts', 'esbuild.mjs', 'tsconfig.json'];
-const templateCopies = ['src/mcp.ts', 'esbuild.mjs'];
+const copies = ['src/extension.ts', 'src/extension.web.ts', 'src/wasiServer.ts', 'src/mcp.ts', 'esbuild.mjs', 'tsconfig.json'];
+const templateCopies = ['src/wasiServer.ts', 'src/mcp.ts', 'esbuild.mjs'];
 
 // The copy with its language's names replaced by placeholders: the folder
 // name, as written, capitalized and upper case, and the list of language ids.
@@ -41,6 +41,16 @@ for (const file of copies) {
   });
 }
 
+// `vsce` asks for a missing license file, and refuses a pattern of `files`
+// that matches nothing.
+for (const folder of [template, ...languages.map(language => new URL(`${language}/vscode/`, examples))]) {
+  test(`${folder.pathname.split('/').slice(-4, -1).join('/')} packages with or without a license file`, () => {
+    const manifest = JSON.parse(readFileSync(new URL('package.json', folder), 'utf8'));
+    assert.match(manifest.scripts.package, / --skip-license\b/);
+    assert.equal(manifest.files[0], '{package.json,LICENSE*}');
+  });
+}
+
 // What the extension sources import from the editor, and what they hand it.
 const standIns = {
   vscode: `
@@ -50,15 +60,34 @@ const standIns = {
       dispose() {}
     }
     export class Disposable { constructor(dispose) { this.dispose = dispose; } }
-    export const Uri = { parse: (text) => text };
-    export const workspace = { getConfiguration: () => ({ get: () => undefined }) };
+    export const Uri = { parse: text => new URL(text), file: path => new URL('file://' + path),
+                         joinPath() {} };
+    export const workspace = {
+      fs: { readFile: () => new Uint8Array([0,97,115,109,1,0,0,0,2,8,1,1,109,1,109,2,0,1]) },
+      getConfiguration: () => ({ get: () => undefined }),
+    };
     export const window = { createOutputChannel: () => ({ appendLine() {}, dispose() {} }),
                             showErrorMessage() {} };`,
+  '@vscode/wasm-wasi/v1': `
+    export const host = { stdout: {}, stdin: {} };
+    export const Wasm = { load: async () => ({
+      async createProcess(name, compiled, memory, options) {
+        await compiled;
+        host.mounts = options.mountPoints;
+        return host;
+      }
+    }) };`,
+  'vscode-languageclient': `
+    export class Emitter { event() {} }
+    export class ReadableStreamMessageReader { constructor(stream) { this.stream = stream; } }
+    export class WriteableStreamMessageWriter {}`,
   'vscode-languageclient/node': `
     export const started = [];
     export const TransportKind = { stdio: 0 };
     export class LanguageClient {
-      constructor(id, name, serverOptions) { this.serverOptions = serverOptions; }
+      constructor(id, name, serverOptions, clientOptions) {
+        Object.assign(this, { serverOptions, clientOptions });
+      }
       async start() { started.push(this); }
       async stop() {}
     }`,
@@ -77,6 +106,47 @@ if (runsSources) {
   });
 }
 const skip = !runsSources && 'this Node.js runs no TypeScript';
+
+test('WASI mounts and URI conversions agree for nested and homonymous roots', { skip }, async t => {
+  const { workspaceUris } = await import(new URL('src/wasiServer.ts', template));
+  const { workspace, Uri } = await import('vscode');
+  t.after(() => { delete workspace.workspaceFolders; });
+  workspace.workspaceFolders = ['a', 'a/lib', 'b/lib'].map(path => ({
+    name: path.split('/').pop(), uri: Uri.parse('vscode-vfs://repo/' + path)
+  }));
+  const { uriConverters, mountPoints } = workspaceUris();
+  assert.equal(new Set(mountPoints.map(m => m.mountPoint)).size, 3);
+  for (const { uri, mountPoint, kind } of mountPoints) {
+    assert.equal(kind, 'vscodeFileSystem');
+    const file = Uri.parse(uri + '/file.dmodel');
+    const wire = uriConverters.code2Protocol(file);
+    assert.equal(wire, 'file://' + mountPoint + '/file.dmodel');
+    assert.equal(uriConverters.protocol2Code(wire).toString(), file.toString());
+  }
+  workspace.workspaceFolders = workspace.workspaceFolders.slice(0, 1);
+  assert.equal(workspaceUris().mountPoints[0].mountPoint, '/workspace');
+});
+
+test('each WASI exit closes the reader once, even before subscription', { skip }, async () => {
+  const { startWasiServer } = await import(new URL('src/wasiServer.ts', template));
+  const { host } = await import('@vscode/wasm-wasi/v1');
+  const mounts = [{ kind: 'vscodeFileSystem', mountPoint: '/workspace' }];
+  for (const outcome of [0, 1, new Error('interrupted')]) {
+    const errors = [];
+    host.run = async () => {
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    };
+    const { reader } = await startWasiServer({}, 'x.wasm', { error: e => errors.push(e) }, mounts);
+    assert.deepEqual(host.mounts, mounts);
+    let closed = 0;
+    reader.stream.onClose(() => closed++);
+    reader.stream.onClose(() => closed++).dispose();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, 1);
+    assert.equal(errors.length, outcome === 0 ? 0 : 1);
+  }
+});
 
 test('the MCP bridge answers the requests it holds when it closes', { skip }, async () => {
   const { startMcpBridge } = await import(new URL('domainmodel/vscode/src/mcp.ts', examples));
@@ -158,7 +228,7 @@ test('the MCP bridge validates routing headers and propagates protocol errors', 
 // built: the language server's environment is the editor's own.
 for (const [what, folder] of [['the example extensions', new URL('domainmodel/vscode/', examples)],
                               ['the project template', template]]) {
-  test(`the worker count the editor was given reaches the server of ${what}`, { skip }, async () => {
+  test(`the server of ${what} gets the editor's worker count and its unsaved files`, { skip }, async () => {
     const extension = await import(new URL('src/extension.ts', folder));
     const { started } = await import(standIn('vscode-languageclient/node'));
     const server = /^const SERVER = '(.*)';$/m.exec(readFileSync(new URL('src/extension.ts', folder), 'utf8'))[1];
@@ -173,9 +243,10 @@ for (const [what, folder] of [['the example extensions', new URL('domainmodel/vs
       if (folder === template) context.extensionPath = directory;
       Object.assign(process.env, { CURSIV_SERVER_DIR: directory, CURSIV_WORKERS: '0' });
       await extension.activate(context);
-      const { run } = started.at(-1).serverOptions;
+      const { serverOptions: { run }, clientOptions: { documentSelector } } = started.at(-1);
       assert.match(run.args.join(' '), /wasi-run[.]mjs/);
       assert.equal((run.options?.env ?? process.env).CURSIV_WORKERS, '0');
+      assert.deepEqual(documentSelector.map(({ scheme }) => scheme).sort(), ['file', 'untitled']);
     } finally {
       context.subscriptions.forEach((d) => d.dispose());
       await extension.deactivate();

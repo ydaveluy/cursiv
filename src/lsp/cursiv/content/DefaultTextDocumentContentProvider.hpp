@@ -1,13 +1,12 @@
 #pragma once
 
-#include <lsp/messages.h>
-
 #include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "cursiv/content/TextDocumentContentProvider.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
 
 // Serves a virtual document the store holds, by URI and for the declared
@@ -23,8 +22,8 @@ class DefaultTextDocumentContentProvider : public TextDocumentContentProvider {
   [[nodiscard]] std::span<const std::string> schemes() const noexcept override;
 
   [[nodiscard]] std::optional<lsp::TextDocumentContentResult>
-  provideTextDocumentContent(
-      const lsp::TextDocumentContentParams&) const override;
+  provideTextDocumentContent(const lsp::TextDocumentContentParams&,
+                             const CancellationToken&) const override;
 
  private:
   const SharedCoreServices& _shared;

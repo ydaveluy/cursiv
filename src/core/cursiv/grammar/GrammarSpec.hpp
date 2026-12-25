@@ -5,6 +5,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 
 #include "cursiv/grammar/CommitLowering.hpp"
 #include "cursiv/grammar/Conversion.hpp"
@@ -12,6 +13,7 @@
 #include "cursiv/grammar/RuleTraits.hpp"
 #include "cursiv/grammar/expr.hpp"
 #include "cursiv/syntax-tree/AstField.hpp"
+#include "cursiv/syntax-tree/VariantNodeAlt.hpp"
 #include "cursiv/utils/ctstring.hpp"
 #include "cursiv/utils/typelist.hpp"
 
@@ -45,27 +47,6 @@ struct GrammarSpec;
 
 namespace detail {
 
-template <class G, class X>
-struct InGrammar;
-
-// A grammar is named whole: `section<G>` reads G's entry as G alone reads it.
-template <class R>
-inline constexpr bool is_grammar = std::is_base_of_v<GrammarSpec, R>;
-
-template <class R>
-struct named_rule {
-  using type = R;
-};
-template <class R>
-  requires is_grammar<R>
-struct named_rule<R> {
-  using type = InGrammar<R, typename R::entry>;
-};
-
-// The rule a reference reads.
-template <class R>
-using named_rule_t = typename named_rule<R>::type;
-
 template <class E>
 inline constexpr bool is_as = false;
 template <class C, class E>
@@ -91,9 +72,9 @@ struct as_resolved<As<C, E>, true> {
   using type = Ref<Rule<E{}, C>>;
 };
 
-// One token, lexed: no trivia is skipped inside. The optional slot names what
-// the token's text becomes.
-template <auto Body, class... Opts>
+// One token, lexed: no trivia is skipped inside. `Conv` is the converter of
+// its text, `void` for none.
+template <auto Body, class Conv = void>
 struct TerminalRule {
   static_assert(body_not_a_rule<Body>::ok);
   static_assert(!holds_as<std::remove_cv_t<decltype(Body)>>,
@@ -103,14 +84,14 @@ struct TerminalRule {
                 "a commit is allowed in a rule, not in a terminal: inside a "
                 "terminal, use option, many, some or repeat without commit");
   using kind = terminal_kind;
-  using slot = TypeList<Opts...>;
+  using slot = Conv;
   static constexpr auto body = Body;
 };
 
 // A rule covers both a node and a value, and the body decides which: what it
 // commits (a create, a nest, a directive, a reference to a builder) makes it a
 // node rule, and a slot makes it a value rule outright.
-template <auto Body, class... Opts>
+template <auto Body, class Conv>
 struct Rule {
   static_assert(body_not_a_rule<Body>::ok);
   static_assert(
@@ -118,7 +99,7 @@ struct Rule {
       "commit(prefix, body) must be the direct item of option, many, some "
       "or a repeat<Min, Max> with Min < Max, as in many(commit(a, b))");
   using kind = node_kind;
-  using slot = TypeList<Opts...>;
+  using slot = Conv;
   using expression = std::remove_cv_t<decltype(Body)>;
   static constexpr auto body = commit_free_t<as_resolved_t<expression>>{};
 };
@@ -167,14 +148,6 @@ using readers_t =
 template <class E>
 struct sequence_builds_node;
 
-// A region or a mark adds to what it holds and takes nothing from it.
-template <class E>
-inline constexpr bool is_wrapper = false;
-template <class I, class H, class E>
-inline constexpr bool is_wrapper<Skip<I, H, E>> = true;
-template <class Tag, class E>
-inline constexpr bool is_wrapper<Mark<Tag, E>> = true;
-
 // A sequence of several reading elements is a data rule written in place.
 // With `Complete`, a sequence that builds a node stays as it is.
 template <bool Complete, class E>
@@ -184,7 +157,7 @@ template <bool Complete, class... Es>
            (!Complete || !sequence_builds_node<Seq<Es...>>::value))
 inline constexpr bool unnamed_sequence<Complete, Seq<Es...>> = true;
 template <bool Complete, class E>
-  requires is_wrapper<E>
+  requires(transparent<E> && !is_directive<E>)
 inline constexpr bool unnamed_sequence<Complete, E> =
     unnamed_sequence<Complete, through_t<E>>;
 
@@ -202,6 +175,18 @@ template <bool Complete, class E>
   requires unnamed_sequence<Complete, E>
 struct unnamed_data<Complete, E> {
   using type = Ref<Rule<E{}>>;
+};
+// What stands around the one element that gives the value leaves it there.
+template <bool Complete, class I, class H, class E>
+  requires(!unnamed_sequence<Complete, Skip<I, H, E>>)
+struct unnamed_data<Complete, Skip<I, H, E>> {
+  using type = Skip<I, H, unnamed_data_t<Complete, E>>;
+};
+template <bool Complete, class... Es>
+  requires(tl_size<readers_t<Es...>>::value == 1)
+struct unnamed_data<Complete, Seq<Es...>> {
+  using type = Seq<typename cond_t<is_condition<Es>, std::type_identity<Es>,
+                                   unnamed_data<Complete, Es>>::type...>;
 };
 
 // The operand of every `assign` and `append` in a body, once the rules are
@@ -232,42 +217,14 @@ struct inline_operators<Levels<Ls...>> {
 template <class Lvls>
 using inline_operators_t = typename inline_operators<Lvls>::type;
 
-// Any number of the alternatives, as a list of one item; none where there
-// are none.
-template <class Alts>
-struct any_of_turns {
-  using type = TypeList<Repeat<0, kUnbounded, typename or_of<Alts>::type>>;
-};
-template <>
-struct any_of_turns<TypeList<>> {
-  using type = TypeList<>;
-};
-template <class Ops, class Operand>
-struct joins_of {
-  using type = TypeList<cat_seq_t<typename or_of<Ops>::type, Operand>>;
-};
-template <class Operand>
-struct joins_of<TypeList<>, Operand> {
-  using type = TypeList<>;
-};
-template <class L>
-struct cat_list;
-template <class... Es>
-struct cat_list<TypeList<Es...>> : cat_seq<Es...> {};
-
-// What the chain matches, as an expression: `operand ((ops operand) |
-// postfix)*`, an operand being `prefix* primary`. Every analysis reads this;
-// only an engine parses the climb instead.
+// What a chain names, for the walks that gather the rules a body refers to:
+// its prefix operators, its primary, then the others. An engine parses the
+// levels.
 template <class Primary, class Lvls>
-struct infix_body {
-  using operand = typename cat_list<tl_cat_t<
-      typename any_of_turns<level_ops_t<Lvls, Association::Prefix>>::type,
-      TypeList<Ref<Primary>>>>::type;
-  using turns = typename any_of_turns<tl_cat_t<
-      typename joins_of<level_ops_t<Lvls, Association::Left>, operand>::type,
-      level_ops_t<Lvls, Association::Postfix>>>::type;
-  using type = typename cat_list<tl_cat_t<TypeList<operand>, turns>>::type;
-};
+using infix_body_t = typename or_of<
+    tl_cat_t<level_ops_t<Lvls, Association::Prefix>, TypeList<Ref<Primary>>,
+             level_ops_t<Lvls, Association::Left>,
+             level_ops_t<Lvls, Association::Postfix>>>::type;
 
 // A chain of operators as a rule kind: the primary rule for the operands,
 // the left, operator and right members, and the level table. A binary level
@@ -275,19 +232,18 @@ struct infix_body {
 template <class Primary, auto LeftPtr, auto OpPtr, auto RightPtr, auto Lvls,
           class Node>
 struct InfixRule {
-  static_assert(
-      !holds_commit<typename infix_body<
-          Primary, inline_operators_t<std::remove_cv_t<decltype(Lvls)>>>::type>,
-      "a commit is allowed in a rule, not in an operator of an infix rule");
   using kind = infix_kind;
-  using slot = TypeList<>;
+  using slot = void;
   using primary = Primary;
   using node_type = Node;
   using levels = inline_operators_t<std::remove_cv_t<decltype(Lvls)>>;
   static constexpr auto left_pointer = LeftPtr;
   static constexpr auto op_pointer = OpPtr;
   static constexpr auto right_pointer = RightPtr;
-  static constexpr auto body = typename infix_body<Primary, levels>::type{};
+  static constexpr auto body = infix_body_t<Primary, levels>{};
+  static_assert(
+      !holds_commit<infix_body_t<Primary, levels>>,
+      "a commit is allowed in a rule, not in an operator of an infix rule");
 };
 
 // The rule `infix<>` spells: three member pointers after the levels, or none
@@ -343,26 +299,18 @@ struct inherited_of<R> {
 template <class R>
 using inherited_of_t = typename inherited_of<R>::type;
 
-// The label of an inline rule, which has no identifier: every place that
-// names a rule reads it instead of a template-id.
-template <class R>
-inline constexpr std::string_view anonymous_rule_label{};
-template <auto Body, class... Opts>
-inline constexpr std::string_view
-    anonymous_rule_label<TerminalRule<Body, Opts...>> = "inline terminal";
-template <auto Body, class... Opts>
-inline constexpr std::string_view anonymous_rule_label<Rule<Body, Opts...>> =
-    "inline rule";
-
-template <class R>
-inline constexpr bool is_anonymous_rule = !anonymous_rule_label<R>.empty();
-
 // In a condition, an inline terminal is text the condition reads, never a
 // token of the grammar.
 template <class R>
 inline constexpr bool is_inline_terminal = false;
-template <auto Body, class... Opts>
-inline constexpr bool is_inline_terminal<TerminalRule<Body, Opts...>> = true;
+template <auto Body, class Conv>
+inline constexpr bool is_inline_terminal<TerminalRule<Body, Conv>> = true;
+
+// Whether a rule is written inline: no identifier names it.
+template <class R>
+inline constexpr bool is_anonymous_rule = is_inline_terminal<R>;
+template <auto Body, class Conv>
+inline constexpr bool is_anonymous_rule<Rule<Body, Conv>> = true;
 
 // The deductions below walk a rule's body into the rules whose answer it
 // takes. Rules that reach one another this way answer once, together: each is
@@ -382,30 +330,22 @@ inline constexpr bool is_self_resolving<Choice<Es...>> =
     (is_self_resolving<Es> && ...);
 template <class I, class H, class E>
 inline constexpr bool is_self_resolving<Skip<I, H, E>> = is_self_resolving<E>;
-template <class G, class E>
-inline constexpr bool is_self_resolving<Embed<G, E>> = is_self_resolving<E>;
 template <auto P, class E>
 inline constexpr bool is_self_resolving<Flag<P, E>> = is_self_resolving<E>;
 
 // The references a deduction can follow: through the shapes that gather or
 // wrap their children, never into a directive's payload or a lookahead.
-template <class E>
-inline constexpr bool wraps_calls = false;
-template <class Tag, class E>
-inline constexpr bool wraps_calls<Mark<Tag, E>> = true;
-template <auto P, class E>
-inline constexpr bool wraps_calls<Flag<P, E>> = true;
 template <class E, class Children = typename ExprShape<E>::children>
 struct walked_calls {
   using type = TypeList<>;
 };
 template <class E, class... Ks>
-  requires(grouping<E> || wraps_calls<E>)
+  requires(grouping<E> || (transparent<E> && !writes_value<E>))
 struct walked_calls<E, TypeList<Ks...>>
     : tl_cat<typename walked_calls<Ks>::type...> {};
 template <class R>
 struct walked_calls<Ref<R>, TypeList<>> {
-  using type = TypeList<named_rule_t<R>>;
+  using type = TypeList<R>;
 };
 // Those of a body, but an alternative that resolves its own node takes no
 // other rule's answer, so its references are not followed.
@@ -420,11 +360,10 @@ using body_calls_t =
     typename alt_calls<std::remove_cv_t<decltype(R::body)>>::type;
 
 template <class R>
-inline constexpr bool slot_empty = std::is_same_v<typename R::slot, TypeList<>>;
+inline constexpr bool slot_empty = std::is_void_v<typename R::slot>;
 
 // The rules a deduction enters from R: those its body names, and an infix
 // rule's primary alone; none from a terminal or a slot, typed without a walk.
-// A rule read in a section adds those of the rule in force (`InGrammar.hpp`).
 template <class R, class Kind = typename R::kind, bool Walks = slot_empty<R>>
 struct rule_calls {
   using type = TypeList<>;
@@ -435,8 +374,6 @@ template <class R, bool Walks>
 struct rule_calls<R, infix_kind, Walks> {
   using type = TypeList<typename R::primary>;
 };
-template <class R>
-struct deduction_calls : rule_calls<R> {};
 
 // Every rule reached from R in one step or more, in the order a breadth-first
 // walk reaches them; `Calls<X>::type` names the steps from X.
@@ -461,15 +398,15 @@ struct reached_by
 // The rules of R's component, in the order R reaches them: those it reaches
 // that reach it back, R among them, or none when R is on no cycle. A rule R
 // reaches reaches as many rules as R only when it reaches R back.
-template <class R, class Reach = typename reached_by<deduction_calls, R>::type,
+template <class R, class Reach = typename reached_by<rule_calls, R>::type,
           bool Cyclic = tl_has<R, Reach>::value>
 struct component_of {
   using type = TypeList<>;
 };
 template <class R, class... Xs>
 struct component_of<R, TypeList<Xs...>, true>
-    : tl_cat<cond_t<tl_size<typename reached_by<deduction_calls, Xs>::type>::
-                            value == sizeof...(Xs),
+    : tl_cat<cond_t<tl_size<typename reached_by<rule_calls, Xs>::type>::value ==
+                        sizeof...(Xs),
                     TypeList<Xs>, TypeList<>>...> {};
 template <class R>
 using component_t = typename component_of<R>::type;
@@ -495,7 +432,7 @@ template <auto P, class E>
 inline constexpr bool commits_node<Flag<P, E>> = true;
 template <class R>
 inline constexpr bool commits_node<Ref<R>> =
-    std::is_same_v<typename named_rule_t<R>::kind, infix_kind>;
+    std::is_same_v<typename R::kind, infix_kind>;
 
 // Whether a `rule<>` with no slot commits a node in its own body.
 template <class R, bool Walks = std::is_same_v<typename R::kind, node_kind> &&
@@ -515,7 +452,7 @@ inline constexpr bool any_commits<TypeList<Rs...>> = (body_commits<Rs> || ...);
 template <class R>
 inline constexpr bool kind_is_node =
     std::is_same_v<typename R::kind, infix_kind> || body_commits<R> ||
-    any_commits<typename reached_by<deduction_calls, R>::type>;
+    any_commits<typename reached_by<rule_calls, R>::type>;
 
 // Whether E builds a node: it commits one, or names a rule that builds one.
 template <class E, class Calls = typename walked_calls<E>::type>
@@ -542,7 +479,7 @@ template <class... Es>
 struct sequence_builds_node<Seq<Es...>>
     : std::bool_constant<builds_node<Seq<Es...>>> {};
 
-// A rule's body as declared. An infix rule's is its `infix_body`.
+// A rule's body as declared. An infix rule's is its `infix_body_t`.
 template <class R>
 using declared_body_t = std::remove_cv_t<decltype(R::body)>;
 
@@ -581,11 +518,9 @@ using Parts = std::span<const std::string_view>;
 namespace detail {
 
 // The converters `as<X>` turns a callable or a constant into: one reads the
-// joined text, one the parts, one nothing. Each is a `made_conv`, which a slot
-// holds as it is.
-struct made_conv {};
+// joined text, one the parts, one nothing.
 template <auto F>
-struct text_conv : made_conv {
+struct text_conv {
   // A converter that reads nothing: the match denotes one value whatever it
   // spelled, and no text is joined for it.
   static constexpr decltype(auto) convert()
@@ -600,7 +535,7 @@ struct text_conv : made_conv {
   }
 };
 template <auto F>
-struct parts_conv : made_conv {
+struct parts_conv {
   static constexpr decltype(auto) convert(Parts p)
     requires requires { F(p); }
   {
@@ -610,7 +545,7 @@ struct parts_conv : made_conv {
 // The constant a match denotes: `'is' 'not' | '!='` is one operator, and the
 // member takes it without the text being read.
 template <auto V>
-struct value_conv : made_conv {
+struct value_conv {
   static constexpr auto convert() { return V; }
 };
 
@@ -676,56 +611,15 @@ constexpr auto as_with() {
 }
 
 // A conversion around the whole body belongs to the rule itself.
-template <template <auto, class...> class R, auto Body,
+template <template <auto, class> class R, auto Body,
           class E = std::remove_cv_t<decltype(Body)>>
 struct rule_of {
-  using type = R<Body>;
+  using type = R<Body, void>;
 };
-template <template <auto, class...> class R, auto Body, class C, class E>
+template <template <auto, class> class R, auto Body, class C, class E>
 struct rule_of<R, Body, As<C, E>> {
   using type = R<E{}, C>;
 };
-
-}  // namespace detail
-
-namespace detail {
-
-// One converter per rule: the slot holds at most one option.
-template <class L>
-struct slot_of {
-  using type = void;
-};
-template <class O>
-struct slot_of<TypeList<O>> {
-  using type = O;
-};
-template <class O0, class O1, class... Os>
-struct slot_of<TypeList<O0, O1, Os...>> {
-  static_assert(dependent_false<O0>,
-                "a rule takes at most one converter, and this one is given "
-                "two");
-  using type = O0;
-};
-template <class R>
-using slot_t = typename slot_of<typename R::slot>::type;
-
-// The converter a slot entry is: one `as<X>` made is itself, a bare target
-// type is the default converter for it, an empty slot is none.
-template <class O>
-struct slot_conv {
-  using type = default_converter<O>;
-};
-template <>
-struct slot_conv<void> {
-  using type = void;
-};
-template <class O>
-  requires std::is_base_of_v<made_conv, O>
-struct slot_conv<O> {
-  using type = O;
-};
-template <class R>
-using conv_t = typename slot_conv<slot_t<R>>::type;
 
 // Found by invocability, never by name: with several `convert` overloads (the
 // text and parts forms), `R::convert` alone is not a valid expression.
@@ -951,6 +845,22 @@ template <class In, class Held>
 inline constexpr bool buries_ok = true;
 template <class In, class G>
 inline constexpr bool buries_ok<In, G*> = all_derive<In, G>;
+// A variant asks the node its class, which may derive from the one given.
+template <class T, class Alts>
+inline constexpr bool some_alternative = false;
+template <class T, class... Gs>
+inline constexpr bool some_alternative<T, TypeList<Gs*...>> =
+    ((std::is_base_of_v<Gs, T> || std::is_base_of_v<T, Gs>) || ...);
+template <class... Ts, class... As>
+  requires(tl_size<typename node_alts<As...>::type>::value != 0)
+inline constexpr bool buries_ok<TypeList<Ts...>, std::variant<As...>> =
+    (some_alternative<Ts, typename node_alts<As...>::type> && ...);
+// Judged on the nodes an operand gives: none is a text, which a member that
+// points at a class cannot hold.
+template <class In, class Held>
+inline constexpr bool stores_ok = buries_ok<In, Held>;
+template <class G>
+inline constexpr bool stores_ok<TypeList<>, G*> = false;
 
 template <class In, class E, bool Check = true>
 struct in_hand {
@@ -1013,8 +923,6 @@ struct in_hand<In, Repeat<Mn, Mx, E>, Check> {
 };
 template <class In, class I, class H, class E, bool Check>
 struct in_hand<In, Skip<I, H, E>, Check> : in_hand<In, E, Check> {};
-template <class In, class G, class E, bool Check>
-struct in_hand<In, Embed<G, E>, Check> : in_hand<In, E, Check> {};
 template <class In, class T, class E, bool Check>
 struct in_hand<In, Create<T, E>, Check> : in_hand<TypeList<T>, E, Check> {};
 template <class In, class T, auto P, class E, bool Check>
@@ -1038,10 +946,17 @@ struct writes_ok {
                 "node declares");
   using type = In;
 };
-// An operand that creates its node is a region on a head of its own.
+// An operand builds its node on a head of its own.
 template <class In, auto Sp, class E, bool Check>
 struct writes_over : writes_ok<In, Sp, Check> {
-  using operand = typename in_hand<In, E, Check>::type;
+  using operand = typename in_hand<TypeList<>, E, Check>::type;
+  static_assert(
+      !Check || stores_ok<operand, typename field_tag<spec_ptr<Sp>>::held>,
+      "this directive stores a value in a member that cannot hold it: the "
+      "member points at a node class, and what the directive reads gives a "
+      "text or can give a node of another class. Read a rule that builds the "
+      "member's class, or give the member a type that every node it receives "
+      "derives from");
 };
 template <class In, auto Sp, class E, bool Check>
 struct in_hand<In, Assign<Sp, E>, Check> : writes_over<In, Sp, E, Check> {};
@@ -1073,8 +988,7 @@ struct hand_or_writes<TypeList<>, L, Ad> {
 template <class E>
 inline constexpr bool must_adopt = false;
 template <class R>
-inline constexpr bool must_adopt<Ref<R>> =
-    is_node_rule<named_rule_t<R>> || is_infix_rule<named_rule_t<R>>;
+inline constexpr bool must_adopt<Ref<R>> = is_node_rule<R> || is_infix_rule<R>;
 template <class... Es>
 inline constexpr bool must_adopt<Seq<Es...>> = (must_adopt<Es> || ...);
 template <class... Es>
@@ -1087,8 +1001,6 @@ template <class I, class H, class E>
 inline constexpr bool must_adopt<Skip<I, H, E>> = must_adopt<E>;
 template <auto P, class E>
 inline constexpr bool must_adopt<Flag<P, E>> = must_adopt<E>;
-template <class G, class E>
-inline constexpr bool must_adopt<Embed<G, E>> = must_adopt<E>;
 
 // The classes declaring the members written ahead of any wrapper: the head a
 // path that adopts and creates nothing implies.
@@ -1192,8 +1104,6 @@ struct path_body<Choice<As...>> {
 };
 template <class I, class H, class E>
 struct path_body<Skip<I, H, E>> : path_body<E> {};
-template <class G, class E>
-struct path_body<Embed<G, E>> : path_body<E> {};
 template <class R>
 struct path_type<R, true> : path_body<std::remove_cv_t<decltype(R::body)>> {};
 // An infix rule on the path answers its chain's class: the climb reaches its
@@ -1261,8 +1171,7 @@ struct adopted_type<R, Seen, false>
     : adopt_answer<R, TypeList<R>, component_t<R>> {};
 template <class R, class Seen>
 struct branch_type<Ref<R>, Seen>
-    : adopted_type<named_rule_t<R>, Seen,
-                   tl_has<named_rule_t<R>, Seen>::value> {};
+    : adopted_type<R, Seen, tl_has<R, Seen>::value> {};
 
 // The nodes an alternative adopts: a reference to a node rule, alone among
 // trivia. A reference held by `assign` or `append` is not adopted.
@@ -1277,9 +1186,8 @@ struct adopt_cands<E, Seen, TypeList<Ks...>>
     : tl_cat<typename adopt_cands<Ks, Seen>::type...> {
   static constexpr bool cycles = (adopt_cands<Ks, Seen>::cycles || ...);
 };
-template <class R0, class Seen>
-struct adopt_cands<Ref<R0>, Seen> {
-  using R = named_rule_t<R0>;
+template <class R, class Seen>
+struct adopt_cands<Ref<R>, Seen> {
   static constexpr bool onPath = tl_has<R, Seen>::value;
   using T = typename cond_t<is_node_rule<R> || is_infix_rule<R>,
                             adopted_type<R, Seen, onPath>,
@@ -1294,10 +1202,18 @@ struct adopt_cands<Ref<R0>, Seen> {
 };
 template <auto P, class E, class Seen>
 struct adopt_cands<Flag<P, E>, Seen, TypeList<E>> : adopt_cands<E, Seen> {};
+// The classes of node a call hands back: an infix rule's chain, or its primary
+// where no operator matched.
+template <class R, bool Infix = is_infix_rule<R>>
+struct handed_back : adopt_cands<Ref<R>, TypeList<>> {};
+template <class R>
+struct handed_back<R, true>
+    : dedupe<tl_cat_t<TypeList<infix_answer_t<R>>,
+                      typename handed_back<typename R::primary>::type>> {};
 // Checking an alternative, a call made while the current node is still empty
 // puts the node it adopts in hand, on that path.
 template <class R>
-struct in_hand<TypeList<>, Ref<R>, true> : adopt_cands<Ref<R>, TypeList<>> {};
+struct in_hand<TypeList<>, Ref<R>, true> : handed_back<R> {};
 
 // An alternative that commits nothing adopts. `'(' Expression ')'` writes no
 // member and creates nothing, so what it produces is the node it wraps.
@@ -1400,10 +1316,9 @@ struct called_value<R, Seen, false, TypeList<C0, Cs...>>
           typename rule_type<C0, typename C0::kind, component_t<C0>>::type,
           typename rule_type<Cs, typename Cs::kind,
                              component_t<Cs>>::type...>>::type> {};
-template <class R0, class Seen>
-struct value_flow<Ref<R0>, Seen>
-    : called_value<named_rule_t<R0>, Seen,
-                   tl_has<named_rule_t<R0>, Seen>::value> {};
+template <class R, class Seen>
+struct value_flow<Ref<R>, Seen>
+    : called_value<R, Seen, tl_has<R, Seen>::value> {};
 
 template <class... Bs, class Seen>
 struct value_flow<Choice<Bs...>, Seen>
@@ -1421,7 +1336,7 @@ struct body_value {
 // rule it overrides, else, for a data rule, the value its body passes.
 template <class R, class Kind, class Seen>
 struct rule_type {
-  using Cv = conv_t<R>;
+  using Cv = typename R::slot;
   static consteval auto pick() {
     if constexpr (std::is_same_v<typename R::kind, node_kind> && !slot_empty<R>)
       static_assert(
@@ -1434,8 +1349,7 @@ struct rule_type {
           unwrap_result_t<decltype(Cv::convert(std::declval<Parts>()))>;
       return std::type_identity<Conv>{};
     } else if constexpr (ConvertsText<Cv>) {
-      // A `ConversionResult<T>` is a T that may also carry a positioned
-      // failure, so the rule's type is T.
+      // A `ConversionResult<T>` holds a T or an error, so the rule's type is T.
       using Conv = unwrap_result_t<decltype(Cv::convert(std::string_view{}))>;
       return std::type_identity<Conv>{};
     } else if constexpr (ConvertsNothing<Cv>) {
@@ -1544,7 +1458,7 @@ struct GrammarSpec {
   // X, with the callable X or to the value X.
   template <class T, detail::Expr E>
   static constexpr auto as(E) {
-    return detail::as_with<T, std::remove_cvref_t<E>>();
+    return detail::as_with<default_converter<T>, std::remove_cvref_t<E>>();
   }
   template <auto X, detail::Expr E>
   static constexpr auto as(E) {
@@ -1579,11 +1493,6 @@ struct GrammarSpec {
   template <detail::Expr P, detail::Expr B>
   static constexpr auto commit(P, B) {
     return detail::Commit<std::remove_cvref_t<P>, std::remove_cvref_t<B>>{};
-  }
-  template <class G, detail::Expr A, detail::Expr B>
-  static constexpr auto section(A, B) {
-    return detail::Embed<G, detail::Seq<std::remove_cvref_t<A>, detail::Ref<G>,
-                                        std::remove_cvref_t<B>>>{};
   }
   // `implied(tok, cond)` reads `tok`, or stands for it where `cond` holds and
   // the current token is refused.
@@ -1716,7 +1625,8 @@ struct GrammarSpec {
   static constexpr bool case_insensitive = false;
   // Between an `indent_open` opener and its closer, indentation says nothing
   // and line ends are blanks, to `indent_newline` and `gap::line` alike;
-  // inside an `indent_block` opener they count again. Literals or terminals:
+  // inside an `indent_block` opener line ends count again. Literals or
+  // terminals:
   // `static constexpr auto indent_open = lit<"("> | ref<LBRACK>;`.
   static constexpr detail::Epsilon indent_open{};
   static constexpr detail::Epsilon indent_block{};

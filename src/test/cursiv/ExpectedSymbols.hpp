@@ -2,17 +2,16 @@
 // against a list of names or handed whole to the caller's own assertion.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <functional>
+#include <source_location>
 #include <span>
 #include <string>
-#include <string_view>
 #include <variant>
 #include <vector>
 
-#include "cursiv/Disposable.hpp"
 #include "cursiv/ParseHelperOptions.hpp"
+#include "cursiv/ReplacedIndices.hpp"
+#include "cursiv/protocol/Types.hpp"
 
 namespace cursiv {
 struct LspServices;
@@ -26,26 +25,21 @@ struct ExpectedSymbolsList {
   // Empty prints a symbol's `name`.
   std::function<std::string(const lsp::DocumentSymbol&)> symbolToString{};
   ParseHelperOptions parseOptions{};
-  std::string_view indexMarker = "<|>";
-  std::string_view rangeStartMarker = "<|";
-  std::string_view rangeEndMarker = "|>";
-  bool disposeAfterCheck = false;
+  MarkerSyntax markers{};
 };
 
 struct ExpectedSymbolsCallback {
   std::string text{};
   std::function<void(std::span<const lsp::DocumentSymbol>)> assertion{};
   ParseHelperOptions parseOptions{};
-  std::string_view indexMarker = "<|>";
-  std::string_view rangeStartMarker = "<|";
-  std::string_view rangeEndMarker = "|>";
-  bool disposeAfterCheck = false;
+  MarkerSyntax markers{};
 };
 
 using ExpectedSymbols =
     std::variant<ExpectedSymbolsList, ExpectedSymbolsCallback>;
 
-[[nodiscard]] Disposable expectSymbols(const LspServices& services,
-                                       const ExpectedSymbols& input);
+void expectSymbols(
+    const LspServices& services, const ExpectedSymbols& input,
+    const std::source_location& at = std::source_location::current());
 
 }  // namespace cursiv::test

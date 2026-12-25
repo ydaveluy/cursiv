@@ -119,14 +119,6 @@ void write_accessors(TextBuilder& out, const Feature& feature) {
 
 [[nodiscard]] std::string generate_entity_file_content(
     const Entity& entity, std::string_view packagePath) {
-  std::vector<const Feature*> features;
-  features.reserve(entity.features.size());
-  for (const auto& feature : entity.features) {
-    if (feature) {
-      features.push_back(feature);
-    }
-  }
-
   TextBuilder out;
   out.line("package ", packagePath, ";");
   out.line();
@@ -135,17 +127,17 @@ void write_accessors(TextBuilder& out, const Feature& feature) {
     out.write(" extends ", superType);
   }
   out.open(" {");
-  for (const auto* feature : features) {
+  for (const auto* feature : entity.features) {
     out.line("private ", java_type(*feature), " ", feature->name, ";");
   }
-  if (!features.empty()) {
+  if (!entity.features.empty()) {
     out.line();
   }
-  for (std::size_t index = 0; index < features.size(); ++index) {
+  for (std::size_t index = 0; index < entity.features.size(); ++index) {
     if (index != 0) {
       out.line();
     }
-    write_accessors(out, *features[index]);
+    write_accessors(out, *entity.features[index]);
   }
   out.close("}");
   return out.take();

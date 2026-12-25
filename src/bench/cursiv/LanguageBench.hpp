@@ -53,10 +53,11 @@ namespace cursiv::bench {
 
 namespace detail {
 
-// The stages of one cold build, each read at a phase drain: `parse+index` up
-// to `IndexedContent`, `scopes`, `link` up to `IndexedReferences`, `validate`.
-// The four tile `build`, and all five come from the fastest build.
+// The stages of one cold build: `parse` until the last document is parsed,
+// `index` until it is indexed, `scopes`, `link` up to `IndexedReferences`,
+// `validate`. They tile `build`, and all come from the fastest build.
 enum Stage : std::size_t {
+  kParse,
   kIndex,
   kScopes,
   kLink,
@@ -123,10 +124,12 @@ struct Row : DocumentCounts {
   std::string source;  // "generated" | "disk:<path>"
   std::size_t bytes = 0;
   int iterations = 0;
+  std::size_t singleWorkers = 0;
   bool recovery = false;
   // A pause before each timed build makes the stage times medians, not bests.
   std::chrono::milliseconds pause{};
-  double ms[kStageCount] = {kAbsent, kAbsent, kAbsent, kAbsent, kAbsent};
+  double ms[kStageCount] = {kAbsent, kAbsent, kAbsent,
+                            kAbsent, kAbsent, kAbsent};
   // What the stage cost in hardware, all of it read off one build -- see
   // `ws_stages`. Hardware columns are hidden when counters are unavailable.
   PerfSample perf[kStageCount] = {};
@@ -205,8 +208,7 @@ struct Options {
   bool stages = true;
   std::size_t multiBytes = 0;  // 0 -> kDefaultMultiBytes / kFullMultiBytes
   std::vector<std::size_t> workers;
-  // The pool a document built alone runs on: the machine's, as in a server,
-  // unless `--single-workers` says otherwise.
+  // Workers for single-document builds and LSP requests.
   std::size_t singleWorkers = 0;
   // One language, one cold build, read for resident bytes alone: a warm
   // allocator would hide what the build needs.
@@ -293,10 +295,8 @@ struct Language {
   const char* languageId;
   const char* extension;
   std::string (*corpus)(std::size_t bytes);
-  // A parse-only target reports the size of the tree here.
-  void (*parse)(const std::string& src, detail::DocumentCounts* counts);
-  // Workspace callbacks are null on threadless cross builds. The first source
-  // is the measured document, built with the ones after it.
+  void (*parse)(const std::string& src);
+  // The first source is the measured document, built with the ones after it.
   void (*workspace)(int iterations, bool resident,
                     std::chrono::milliseconds pause, std::size_t workers,
                     std::span<const detail::Source> sources, detail::Row&);
@@ -309,7 +309,7 @@ struct Language {
                 std::span<const detail::Source> files,
                 const std::vector<std::size_t>& workers, detail::MultiRow&);
   Refs multiRefs;
-  void (*lsp)(int iterations, const std::string& src, detail::Row&) = nullptr;
+  void (*lsp)(int iterations, const std::string& src, detail::Row&);
   // A document built beside each generated one under its own extension, such
   // as the tests that cover a requirements file. Null when there is none.
   std::string (*companion)(std::string_view text) = nullptr;
@@ -324,26 +324,35 @@ namespace detail {
 
 // Check that the input parses without recovery before the timed build. The
 // instruction-count mode repeats the parser API without timing workspace work.
-void parse_probe(const char* name, const Parser& parser, const std::string& src,
-                 DocumentCounts* counts);
+void parse_probe(const char* name, const Parser& parser,
+                 const std::string& src);
 
 // Sample only the phases that end a measured stage. Intermediate reads
 // would charge the cost of the probe to that stage.
-class PhaseClock final : public cursiv::BuildPhaseListener {
+class PhaseClock final {
  public:
   using Clock = std::chrono::steady_clock;
 
-  void onBuildPhase(cursiv::DocumentState reached,
-                    std::span<cursiv::Document* const>,
-                    const cursiv::CancellationToken&) override {
+  // Samples the builds of `builder` for as long as the clock lives. A document
+  // is parsed, indexed and scoped in one phase: only its own states, asked for
+  // with `documents`, tell the three apart.
+  void listen(cursiv::DocumentBuilder& builder, bool documents) {
     using enum cursiv::DocumentState;
-    if (reached != IndexedContent && reached != ComputedScopes &&
-        reached != IndexedReferences && reached != Validated)
-      return;
-    const auto phase = static_cast<std::size_t>(reached);
-    _at[phase] = Clock::now();
-    if (_perf != nullptr) _sample[phase] = _perf->read();
-    if (_resident) _rss[phase] = rss_now();
+    for (const cursiv::DocumentState state :
+         {IndexedContent, ComputedScopes, IndexedReferences, Validated})
+      _subscriptions.push_back(builder.onBuildPhase(
+          state, [this, state](std::span<cursiv::Document* const>,
+                               const cursiv::CancellationToken&) {
+            if (state != IndexedContent || !reached(state)) sample(state);
+          }));
+    if (!documents) return;
+    for (const cursiv::DocumentState state : {Parsed, IndexedContent})
+      _subscriptions.push_back(builder.onDocumentPhase(
+          state, [this, state](const cursiv::Document&,
+                               const cursiv::CancellationToken&) {
+            const std::scoped_lock lock(_mutex);
+            sample(state);
+          }));
   }
 
   void start(const PerfCounters* perf = nullptr,
@@ -391,11 +400,18 @@ class PhaseClock final : public cursiv::BuildPhaseListener {
   }
 
  private:
+  void sample(cursiv::DocumentState reached) {
+    const auto phase = static_cast<std::size_t>(reached);
+    _at[phase] = Clock::now();
+    if (_perf != nullptr) _sample[phase] = _perf->read();
+    if (_resident) _rss[phase] = rss_now();
+  }
   [[nodiscard]] static double ms_between(Clock::time_point a,
                                          Clock::time_point b) {
     return std::chrono::duration<double, std::milli>(b - a).count();
   }
 
+  std::mutex _mutex;
   Clock::time_point _start{};
   std::array<Clock::time_point, cursiv::kDocumentStateCount> _at{};
   const PerfCounters* _perf = nullptr;
@@ -404,11 +420,12 @@ class PhaseClock final : public cursiv::BuildPhaseListener {
   std::array<PerfSample, cursiv::kDocumentStateCount> _sample{};
   RssSample _startRss{};
   std::array<RssSample, cursiv::kDocumentStateCount> _rss{};
+  std::vector<cursiv::Subscription> _subscriptions;
 };
 
 // Prepare bytes and routing outside the clock, leaving parsing to the measured
 // build. The factory's fromString already parses and returns `Parsed`, so using
-// it here would exclude parsing from both `parse+index` and `build`.
+// it here would exclude parsing from both `parse` and `build`.
 inline std::shared_ptr<cursiv::Document> unparsed_input(
     const cursiv::CoreServices& core, std::string uri,
     const std::string& text) {
@@ -432,17 +449,19 @@ inline void dump_document(std::FILE* out, const cursiv::Document& d) {
     if (g.code && g.code->isString()) code = g.code->string();
     if (g.code && g.code->isInteger()) code = std::to_string(g.code->integer());
     const auto& payload = g.details.read().data;
-    const std::string data =
-        payload ? payload->toJsonString({.pretty = false}) : "-";
+    const std::string data = payload ? payload->toJsonString() : "-";
     std::fprintf(out, "diag %u %u %d %s %.*s | %s | %s\n", g.range.begin,
                  g.range.end, static_cast<int>(g.severity), code.c_str(),
                  static_cast<int>(g.source.size()), g.source.data(),
                  g.message.c_str(), data.c_str());
+    for (const cursiv::detail::QuickFix& fix : g.details.read().quickFixes)
+      std::fprintf(out, "fix %u %u %s | %s\n", fix.range.begin, fix.range.end,
+                   fix.title.c_str(), fix.newText.c_str());
   }
   const DocumentReferences* const references = d.parseResult.references.get();
   if (references == nullptr) return;
   references->visitResolved(
-      references->handles,
+      references->handles, cursiv::kNoCancel,
       [&](TextOffset begin, TextOffset end, const AstNode& target, bool multi) {
         const Document* const targetDocument = target.getDocument();
         const CstNode* const at =
@@ -456,12 +475,13 @@ inline void dump_document(std::FILE* out, const cursiv::Document& d) {
             target.type->name.data(), at != nullptr ? at->begin : 0,
             at != nullptr ? at->end : 0);
       });
-  references->visitUnresolved([&](LinkingErrorKind why, TextOffset begin,
-                                  TextOffset end, const ReferenceInfo& site) {
-    std::fprintf(out, "unresolved %d %u %u %.*s\n", static_cast<int>(why),
-                 begin, end, static_cast<int>(site.referenceText.size()),
-                 site.referenceText.data());
-  });
+  references->visitUnresolved(
+      cursiv::kNoCancel, [&](LinkingErrorKind why, TextOffset begin,
+                             TextOffset end, const ReferenceInfo& site) {
+        std::fprintf(out, "unresolved %d %u %u %.*s\n", static_cast<int>(why),
+                     begin, end, static_cast<int>(site.referenceText.size()),
+                     site.referenceText.data());
+      });
 }
 
 inline void dump_build(const std::string& name,
@@ -556,9 +576,12 @@ void ws_stages(
     }
     const Document& d = *held.front();
     const CoreServices& core = *d.language;
+    // The main document is built last: on one thread, its states end the
+    // stages.
+    std::ranges::reverse(all);
 
     PhaseClock clock;
-    shared.documentBuilder->addBuildPhaseListener(clock);
+    clock.listen(*shared.documentBuilder, true);
     if (probe == Probe::Counters) {
       perf.reset();
       perf.enable();
@@ -570,7 +593,6 @@ void ws_stages(
                 probe == Probe::Resident);
     builder.build(all, cursiv::kNoCancel);
     if (probe == Probe::Counters) perf.disable();
-    shared.documentBuilder->removeBuildPhaseListener(clock);
     for (const Document* document : all)
       if (document->state.load() != DocumentState::Validated)
         refused(languageId, "left below Validated by the builder");
@@ -586,18 +608,22 @@ void ws_stages(
 
     switch (probe) {
       case Probe::Counters:
-        row.record_perf(clock.span(DocumentState::Validated),
-                        {clock.counts(DocumentState::IndexedContent),
-                         clock.counts(DocumentState::IndexedContent,
-                                      DocumentState::ComputedScopes),
-                         clock.counts(DocumentState::ComputedScopes,
-                                      DocumentState::IndexedReferences),
-                         clock.counts(DocumentState::IndexedReferences,
-                                      DocumentState::Validated),
-                         clock.counts(DocumentState::Validated)});
+        row.record_perf(
+            clock.span(DocumentState::Validated),
+            {clock.counts(DocumentState::Parsed),
+             clock.counts(DocumentState::Parsed, DocumentState::IndexedContent),
+             clock.counts(DocumentState::IndexedContent,
+                          DocumentState::ComputedScopes),
+             clock.counts(DocumentState::ComputedScopes,
+                          DocumentState::IndexedReferences),
+             clock.counts(DocumentState::IndexedReferences,
+                          DocumentState::Validated),
+             clock.counts(DocumentState::Validated)});
         break;
       case Probe::Resident:
-        row.rss[kIndex] = clock.held(DocumentState::IndexedContent);
+        row.rss[kParse] = clock.held(DocumentState::Parsed);
+        row.rss[kIndex] =
+            clock.held(DocumentState::Parsed, DocumentState::IndexedContent);
         row.rss[kScopes] = clock.held(DocumentState::IndexedContent,
                                       DocumentState::ComputedScopes);
         row.rss[kLink] = clock.held(DocumentState::ComputedScopes,
@@ -612,7 +638,9 @@ void ws_stages(
         timings.push_back({});
         auto& stages = timings.back();
         stages[kBuild] = clock.span(DocumentState::Validated);
-        stages[kIndex] = clock.span(DocumentState::IndexedContent);
+        stages[kParse] = clock.span(DocumentState::Parsed);
+        stages[kIndex] =
+            clock.span(DocumentState::Parsed, DocumentState::IndexedContent);
         stages[kScopes] = clock.span(DocumentState::IndexedContent,
                                      DocumentState::ComputedScopes);
         stages[kLink] = clock.span(DocumentState::ComputedScopes,
@@ -650,6 +678,7 @@ void ws_stages(
                     [](const auto& stages) { return stages[kBuild]; });
   const auto& kept =
       pause.count() > 0 ? timings[timings.size() / 2] : timings.front();
+  row.ms[kParse] = kept[kParse];
   row.ms[kIndex] = kept[kIndex];
   row.ms[kScopes] = kept[kScopes];
   // Zero references make the stage an empty loop whose throughput would read
@@ -697,11 +726,10 @@ void multi_stages(
 
       {
         PhaseClock clock;
-        shared.documentBuilder->addBuildPhaseListener(clock);
+        clock.listen(*shared.documentBuilder, false);
         std::this_thread::sleep_for(pause);
         clock.start();
         builder.build(all, cursiv::kNoCancel);
-        shared.documentBuilder->removeBuildPhaseListener(clock);
         for (const Document* d : all) {
           if (d->state.load() != DocumentState::Validated)
             refused(languageId, "left below Validated by the builder");
@@ -737,10 +765,9 @@ void lsp_stages(int iterations, SharedLspServices& shared,
                 Row& row);
 
 template <class Shared, auto register_>
-std::unique_ptr<Shared> language_host() {
+std::unique_ptr<Shared> language_host(std::size_t workers = 0) {
   auto shared = std::make_unique<Shared>();
-  // Each measured build brings its own pool: the host starts no thread.
-  shared->taskScheduler = std::make_unique<TaskScheduler>(0);
+  shared->taskScheduler = std::make_unique<TaskScheduler>(workers);
   installDefaultSharedLspServices(*shared);
   register_(*shared);
   if (shared->serviceRegistry->all().empty())
@@ -750,7 +777,8 @@ std::unique_ptr<Shared> language_host() {
 
 template <class Shared, auto register_>
 void measure_lsp(int iterations, const std::string& src, Row& row) {
-  auto shared = language_host<Shared, register_>();
+  auto shared = language_host<Shared, register_>(row.singleWorkers);
+  warm_pool(*shared->taskScheduler, row.singleWorkers);
   const CoreServices& core = *shared->serviceRegistry->all().front();
   const auto* services = dynamic_cast<const LspServices*>(&core);
   if (services == nullptr)
@@ -766,10 +794,9 @@ void measure_lsp(int iterations, const std::string& src, Row& row) {
   if (document->state.load() != DocumentState::Validated ||
       document->parseRecovered())
     refused(meta.languageId.c_str(), "not validated before the LSP probes");
-  if (!shared->workspaceLock->read(
-          [&] { lsp_stages(iterations, *shared, *services, *document, row); },
-          cursiv::kNoCancel))
-    refused(meta.languageId.c_str(), "cancelled during the LSP probes");
+  shared->workspaceLock->read(
+      [&] { lsp_stages(iterations, *shared, *services, *document, row); },
+      cursiv::kNoCancel);
 }
 
 }  // namespace detail
@@ -790,29 +817,28 @@ Language makeLanguage(const char* name, const char* languageId,
       languageId,
       extension,
       corpus,
-      +[](const std::string& src, detail::DocumentCounts* counts) {
+      +[](const std::string& src) {
         auto shared = detail::language_host<Shared, register_>();
         const CoreServices& core = *shared->serviceRegistry->all().front();
         detail::parse_probe(core.languageMetaData.languageId.c_str(),
-                            *core.parser, src, counts);
+                            *core.parser, src);
       },
-      nullptr,
+      +[](int iterations, bool resident, std::chrono::milliseconds pause,
+          std::size_t workers, std::span<const detail::Source> sources,
+          detail::Row& row) {
+        auto shared = detail::language_host<Shared, register_>();
+        const auto& meta =
+            shared->serviceRegistry->all().front()->languageMetaData;
+        detail::ws_stages<Shared>(iterations, resident, pause, workers,
+                                  meta.languageId.c_str(), sources, row,
+                                  register_);
+      },
       multiFile,
       nullptr,
       multiRefs,
-      nullptr,
+      &detail::measure_lsp<Shared, register_>,
       companion,
       companionExtension};
-#ifndef CURSIV_BENCH_PARSE_ONLY
-  language.workspace = +[](int iterations, bool resident,
-                           std::chrono::milliseconds pause, std::size_t workers,
-                           std::span<const detail::Source> sources,
-                           detail::Row& row) {
-    auto shared = detail::language_host<Shared, register_>();
-    const auto& meta = shared->serviceRegistry->all().front()->languageMetaData;
-    detail::ws_stages<Shared>(iterations, resident, pause, workers,
-                              meta.languageId.c_str(), sources, row, register_);
-  };
   if (multiFile != nullptr)
     language.multi = +[](int iterations, std::chrono::milliseconds pause,
                          std::span<const detail::Source> files,
@@ -824,8 +850,6 @@ Language makeLanguage(const char* name, const char* languageId,
       detail::multi_stages<Shared>(iterations, pause, meta.languageId.c_str(),
                                    files, workers, row, register_);
     };
-  language.lsp = &detail::measure_lsp<Shared, register_>;
-#endif
   return language;
 }
 

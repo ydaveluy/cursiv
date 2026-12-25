@@ -30,11 +30,11 @@ foreach(_name IN ITEMS Class Foo__Bar _Hidden)
 endforeach()
 
 # A name whose namespace or targets the project already has beside it.
-foreach(_name IN ITEMS Main MAIN Std Std17 Posix Cursiv)
+foreach(_name IN ITEMS Main MAIN Std Std17 Posix Cursiv Time Link)
   execute_process(COMMAND ${CMAKE_COMMAND} -DNAME=${_name}
       -DDIR=${WORK}/taken-${_name} -P ${SCAFFOLD}
       RESULT_VARIABLE _rc OUTPUT_VARIABLE _log ERROR_VARIABLE _log)
-  if(_rc EQUAL 0 OR NOT _log MATCHES "nor[ \n]+main,[ \n]+std,[ \n]+posix[ \n]+or[ \n]+cursiv"
+  if(_rc EQUAL 0 OR NOT _log MATCHES "nor[ \n]+main,[ \n]+std,[ \n]+posix,[ \n]+cursiv[ \n]+or"
      OR EXISTS ${WORK}/taken-${_name})
     message(FATAL_ERROR "the scaffold accepted name ${_name}: ${_log}")
   endif()
@@ -78,16 +78,32 @@ file(WRITE ${_syntax} "${_json}")
 # One configure and one build over a tree without generated sources, as the
 # scaffolded README prints them. `fetchcontent_test` builds its consumer in
 # this tree: Cursiv is compiled here, strict and under the consumer's flags.
+# The local Cursiv is named from where the caller stands.
+file(RELATIVE_PATH _cursiv ${WORK} ${CURSIV})
 _step("the configure" ${CMAKE_COMMAND} -S ${_project} -B ${_project}/build
-      -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${CXX}
-      "-DCMAKE_CXX_FLAGS=${FLAGS}" -DCURSIV_WARNINGS_AS_ERRORS=ON
-      -DCURSIV_SOURCE_DIR=${CURSIV})
-string(TIMESTAMP _t0 "%s")
+      -G Ninja -DCMAKE_CXX_COMPILER=${CXX}
+      "-DCMAKE_CXX_FLAGS=${FLAGS}" ${OPTIONS} -DCURSIV_WARNINGS_AS_ERRORS=ON
+      -DFETCHCONTENT_SOURCE_DIR_CURSIV=${_cursiv})
+file(STRINGS ${_project}/build/CMakeCache.txt _type REGEX "^CMAKE_BUILD_TYPE:")
+if(NOT _type MATCHES "=Release$")
+  message(FATAL_ERROR "the documented configure is not a Release build: ${_type}")
+endif()
+# The flags name the standard, even one the compiler defaults to.
+execute_process(COMMAND ${CMAKE_COMMAND} --build ${_project}/build -- -t commands noCore
+    OUTPUT_VARIABLE _plan COMMAND_ERROR_IS_FATAL ANY)
+if(NOT _plan MATCHES "-std=c[+][+]20 [^\n]*core/no/CoreModule[.]cpp")
+  message(FATAL_ERROR "the project's own sources are compiled without -std=c++20")
+endif()
+# No generated source has an `import`, and Clang's module scan needs a tool that
+# some distributions package apart.
+if(_plan MATCHES "p1689")
+  message(FATAL_ERROR "the project's own sources are scanned for C++ modules")
+endif()
+file(READ ${_project}/build/compile_commands.json _commands)
+if(NOT _commands MATCHES "core/no/CoreModule[.]cpp")
+  message(FATAL_ERROR "compile_commands.json lacks the project's own sources")
+endif()
 _step("the build" ${CMAKE_COMMAND} --build ${_project}/build)
-string(TIMESTAMP _t1 "%s")
-# The consumer's own unit is judged against the time of this build.
-math(EXPR _built "${_t1} - ${_t0}")
-file(WRITE ${_project}/build/seconds ${_built})
 file(READ ${_syntax} _json)
 string(JSON _match GET "${_json}" repository keywords match)
 if(NOT _match STREQUAL [=[(?<![0-9A-Z_a-z])(person|Hello)(?![0-9A-Z_a-z])]=])
@@ -105,13 +121,18 @@ _step("the benchmark" ${_bench}
 file(READ ${WORK}/benchmark.json _bench)
 string(JSON _completion TYPE "${_bench}" rows 0 lsp completion ms)
 string(JSON _stages LENGTH "${_bench}" rows 0 stages)
-if(NOT _completion STREQUAL "NUMBER" OR NOT _stages EQUAL 5)
+if(NOT _completion STREQUAL "NUMBER" OR NOT _stages EQUAL 6)
   message(FATAL_ERROR "the scaffold's benchmark does not measure LSP completion")
 endif()
 
 # The same project against this build once installed. Disconnected, a package
 # that is not found is an error, never a download.
 _step("the install" ${CMAKE_COMMAND} --install ${BUILD} --prefix ${WORK}/prefix)
+foreach(_name IN ITEMS cursiv lsp-specification unicode)
+  if(NOT EXISTS ${WORK}/prefix/share/cursiv/licenses/${_name}.LICENSE)
+    message(FATAL_ERROR "the package lacks the license notice of ${_name}")
+  endif()
+endforeach()
 _step("the configure against the package" ${CMAKE_COMMAND} -S ${_project}
       -B ${_project}/build-package -G Ninja -DCMAKE_BUILD_TYPE=${BUILD_TYPE}
       -DCMAKE_CXX_COMPILER=${CXX} "-DCMAKE_CXX_FLAGS=${BUILD_FLAGS}"
@@ -158,6 +179,24 @@ execute_process(COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${_project}/build
 string(JSON _count LENGTH "${_tests}" tests)
 if(NOT _count EQUAL 1)
   message(FATAL_ERROR "the core-only scaffold registers ${_count} tests instead of one")
+endif()
+
+# Under Make, a grammar change that leaves the generated sources as they were
+# runs the generator once, and the next build runs nothing.
+find_program(_make NAMES make gmake)
+if(_make AND NOT CMAKE_HOST_WIN32)
+  set(_make_build ${CMAKE_COMMAND} --build ${_project}/build-make --target no_generate)
+  _step("the configure for Make" ${CMAKE_COMMAND} -S ${_project}
+        -B ${_project}/build-make -G "Unix Makefiles" -DCMAKE_CXX_COMPILER=${CXX}
+        "-DCMAKE_CXX_FLAGS=${BUILD_FLAGS}" "-DCMAKE_EXE_LINKER_FLAGS=${BUILD_LINK_FLAGS}"
+        -DCMAKE_PREFIX_PATH=${WORK}/prefix -DFETCHCONTENT_FULLY_DISCONNECTED=ON)
+  _step("the generation under Make" ${_make_build})
+  file(APPEND ${_project}/src/core/no/NoGrammar.hpp "// A comment.\n")
+  _step("the second generation under Make" ${_make_build})
+  execute_process(COMMAND ${_make_build} OUTPUT_VARIABLE _log COMMAND_ERROR_IS_FATAL ANY)
+  if(_log MATCHES "no: writing")
+    message(FATAL_ERROR "Make runs the generator again with nothing changed\n${_log}")
+  endif()
 endif()
 
 message(STATUS "scaffold: a new language configures, generates, builds and parses")

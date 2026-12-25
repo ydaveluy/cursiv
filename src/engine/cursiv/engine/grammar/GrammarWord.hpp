@@ -7,18 +7,6 @@
 
 namespace cursiv::engine {
 
-struct FoldedWord {
-  // Empty in a set of this word alone, whose guard reads the whole token.
-  std::string_view text;
-  // A plain spelling, the root word boundary, a pending guard, or a matcher
-  // entry.
-  std::uint32_t guard;
-  static constexpr std::uint32_t kPlain = ~std::uint32_t{0};
-  static constexpr std::uint32_t kWord = kPlain - 1;
-  static constexpr std::uint32_t kNever = kPlain - 2;
-  static constexpr std::uint32_t kMatcher = 1u << 31;
-};
-
 struct GrammarWord {
   std::string_view text;
   bool folded = false;

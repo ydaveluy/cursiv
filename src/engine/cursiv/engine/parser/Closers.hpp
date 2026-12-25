@@ -1,24 +1,20 @@
-// What a state still needs before a construct it is in is whole: the
-// terminals a repair may have to insert there.
+// What the constructs a state is in still need to be whole: the tables the
+// fewest tokens that complete a stack are read from.
 #pragma once
 
 #include <cstdint>
 #include <vector>
 
 #include "cursiv/engine/grammar/Cfg.hpp"
-#include "cursiv/engine/parser/Bits.hpp"
 #include "cursiv/engine/parser/Lr1.hpp"
 #include "cursiv/engine/parser/Tables.hpp"
 
 namespace cursiv::engine::gen {
 
 struct Closers {
-  // Per state of the automaton, the first terminals of the shortest
-  // completions of its kernel's items, a list's continuation aside.
-  std::vector<Bits> rows;
-  // What the fewest tokens that complete a stack are read from: per state its
-  // kernel; per nonterminal what its productions begin with, each with the
-  // tokens past it, and the fewest tokens it reads (see `Tables::kernels`).
+  // Per state its kernel; per nonterminal what its productions begin with, each
+  // with the tokens past it, and the fewest tokens it reads (see
+  // `Tables::kernels`).
   std::vector<std::vector<std::uint64_t>> kernels;
   std::vector<std::vector<std::pair<std::uint32_t, std::uint64_t>>> begins;
   std::vector<std::uint16_t> yields;

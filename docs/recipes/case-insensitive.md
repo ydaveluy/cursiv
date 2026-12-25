@@ -1,8 +1,6 @@
 # Case-insensitive languages
 
-You set keyword matching and name matching separately. Both ignore letter
-case in the same way, for the letters of every script (see
-[What matches](#what-matches)).
+You set keyword matching and name matching separately.
 
 ## Keywords in any case
 
@@ -17,12 +15,12 @@ struct Sql : cursiv::GrammarSpec {
 ```
 
 Every `kw<>` and `lit<>` of the grammar then ignores letter case: `select`,
-`SELECT` and `SeLeCt` all match, and the document keeps its own spelling.
-Letters beyond ASCII fold too: `kw<"été">` also matches `ÉTÉ`. Spellings
-with no letter, such as `lit<"{">`, are unchanged. Character classes keep
-their own letters: write `cr<"a-zA-Z">` for both cases. A derived grammar
-inherits the setting and may declare its own; a grammar embedded with
-`section<>` keeps its own.
+`SELECT` and `SeLeCt` all match, and the document keeps its own spelling. This
+covers accented and non-Latin letters: `kw<"été">` also matches `ÉTÉ`. One
+letter always matches one letter, so `ß` does not match `SS`.
+
+Character classes keep their own letters: write `cr<"a-zA-Z">` for both cases.
+A derived grammar inherits the setting and may declare its own.
 
 In a case-sensitive grammar, `ikw<>` makes one keyword case-insensitive:
 
@@ -34,8 +32,12 @@ static constexpr auto keywords = ikw<"SELECT"> | ikw<"FROM">;
 
 To let `StrinG` resolve to a declared `String`, override the scope provider:
 
-```cpp
+```cpp title="src/core/mylang/MyScopeProvider.hpp"
+#pragma once
+
 #include "cursiv/references/DefaultScopeProvider.hpp"
+
+namespace mylang {
 
 class MyScopeProvider final : public cursiv::DefaultScopeProvider {
  public:
@@ -47,42 +49,16 @@ class MyScopeProvider final : public cursiv::DefaultScopeProvider {
     return false;
   }
 };
+
+}  // namespace mylang
 ```
 
-Install it after the generated module:
+Install it in `install_core_module`, after the generated module:
 
-```cpp
+```cpp title="src/core/mylang/CoreModule.cpp"
 services.scopeProvider = std::make_unique<MyScopeProvider>(services);
 ```
 
 Only the match ignores case: rename and go-to-definition still show the name
 as written. `isCaseSensitive` receives the reference, so a provider can, for
 example, ignore case for type names only.
-
-## What matches
-
-Each letter matches its other cases, one letter for one letter:
-
-- `É` matches `é`, and `Σ` matches `σ` and `ς`.
-- A letter never matches two: `ß` does not match `SS`.
-- `İ` and `ı` match only themselves, so `I` matches `i` alone.
-- Case variants must have the same UTF-8 length. For example, the Kelvin
-  sign `K` (U+212A) is distinct from both ASCII `K` and `k`.
-- Text is not normalized: `é` written as `e` and a combining accent does not
-  match `é`.
-
-## Advanced: identifier boundaries
-
-`kw<>` and `ikw<>` do not match the start of a longer name. The
-`word_boundary` setting defines the characters that continue a name; it
-defaults to `w` (ASCII letters, digits and underscore). For names that allow
-hyphens:
-
-```cpp
-static constexpr auto word_boundary = cr<"a-zA-Z0-9_-">;
-```
-
-Then `if` no longer matches the start of `if-x`. Keywords that end in a
-letter beyond ASCII need such letters in the class too, for example
-`uc::XID_Continue`. See
-[Literals and keywords](../reference/grammar.md#literals-and-keywords).

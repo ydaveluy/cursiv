@@ -8,8 +8,6 @@
 
 namespace cursiv {
 
-// Some states add a barrier the build alone would not need: they stay because
-// `waitUntil` waits on them.
 enum class DocumentState : std::uint8_t {
   // The text changed and needs parsing again; whatever was derived from the
   // previous text is stale.

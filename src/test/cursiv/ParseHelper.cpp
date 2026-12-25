@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <source_location>
 #include <span>
 #include <string>
 #include <string_view>
@@ -11,9 +12,9 @@
 
 #include "cursiv/CstInvariants.hpp"
 #include "cursiv/Disposable.hpp"
-#include "cursiv/DocumentDisposable.hpp"
 #include "cursiv/ExpectFunction.hpp"
 #include "cursiv/ExpectationError.hpp"
+#include "cursiv/parser/DefaultParserErrorMessageProvider.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/LanguageMetaData.hpp"
@@ -56,6 +57,13 @@ std::shared_ptr<Document> parseHelper(const CoreServices& services,
   return document;
 }
 
+Disposable detail::documentDisposable(const CoreServices& services,
+                                      std::shared_ptr<Document> document) {
+  return Disposable([&shared = services.shared(), held = std::move(document)] {
+    clearDocuments(shared, std::span(&held, 1));
+  });
+}
+
 void detail::build_documents(
     const SharedCoreServices& shared,
     std::span<const std::shared_ptr<Document>> documents,
@@ -63,14 +71,16 @@ void detail::build_documents(
   if (documents.empty()) return;
   std::vector<Document*> batch;
   batch.reserve(documents.size());
-  auto rollback =
-      Disposable::create([&] { clearDocuments(shared, documents); });
-  const DisposeOnThrow cleanup(rollback);
+  bool built = false;
+  const Disposable rollback([&] {
+    if (!built) clearDocuments(shared, documents);
+  });
   for (const auto& document : documents) {
     shared.documents->addDocument(document);
     batch.push_back(document.get());
   }
   shared.documentBuilder->build(batch, cancel, options);
+  built = true;
 }
 
 std::shared_ptr<Document> parseDocument(const CoreServices& services,
@@ -79,47 +89,72 @@ std::shared_ptr<Document> parseDocument(const CoreServices& services,
   std::shared_ptr<Document> document =
       parseHelper(services, std::move(text), options);
   if (!document->hasAst()) {
-    detail::documentDisposable(services, document).dispose();
+    clearDocuments(services, std::span(&document, 1));
     throw ExpectationError("cursiv: could not parse document");
   }
   return document;
 }
 
-void expectValidTree(const Parser& parser, std::string_view text,
-                     std::string_view message) {
-  const ParseResult result = parser.parse(text, cursiv::kNoCancel);
+std::string detail::tree_fault(const ParseResult& result,
+                               std::string_view text) {
+  if (!result.cst().hasEntry()) return "no tree";
   const auto tree = fuzzer::detail::CstInvariants{}.run(result.cst(), text);
-  constexpr std::string_view valid = "a tree over the text";
-  std::string found(valid);
-  if (!result.cst().hasEntry())
-    found = "no tree";
-  else if (!tree.ok)
-    found = tree.why + " at record " + std::to_string(tree.at);
-  else if (std::ranges::any_of(result.diagnostics, [&](const auto& d) {
-             return d.begin > d.end || d.end > text.size();
-           }))
-    found = "a diagnostic outside the text";
-  expectedFunction(found, valid, message);
+  if (!tree.ok) return tree.why + " at record " + std::to_string(tree.at);
+  if (result.accepted && result.value == nullptr)
+    return "an accepted text without an AST";
+  if (std::ranges::any_of(result.diagnostics, [&](const auto& d) {
+        return d.begin > d.end || d.end > text.size();
+      }))
+    return "a diagnostic outside the text";
+  return {};
 }
 
-void clearDocuments(const SharedCoreServices& shared,
-                    std::span<const std::shared_ptr<Document>> documents) {
+ParseResult expectCleanParse(const Parser& parser, std::string_view text,
+                             std::string_view message,
+                             const std::source_location& at) {
+  ParseResult result = parser.parse(text, cursiv::kNoCancel);
+  constexpr std::string_view clean = "a clean parse";
+  std::string found;
+  const DefaultParserErrorMessageProvider words;
+  for (const ParseDiagnostic& d : result.diagnostics)
+    found += (found.empty() ? "offset " : "\noffset ") +
+             std::to_string(d.begin) + ".." + std::to_string(d.end) + ": " +
+             words.buildMessage(parser.getGrammar(), d, text);
+  if (found.empty()) found = result ? clean : "a text without an AST";
+  expectedFunction(found, clean, message, at);
+  return result;
+}
+
+ParseResult expectValidTree(const Parser& parser, std::string_view text,
+                            std::string_view message,
+                            const std::source_location& at) {
+  ParseResult result = parser.parse(text, cursiv::kNoCancel);
+  constexpr std::string_view valid = "a tree over the text";
+  const std::string fault = detail::tree_fault(result, text);
+  expectedFunction(fault.empty() ? valid : fault, valid, message, at);
+  return result;
+}
+
+void clearDocuments(
+    const SharedCoreServices& shared,
+    std::optional<std::span<const std::shared_ptr<Document>>> documents) {
   std::vector<std::shared_ptr<Document>> all;
-  if (documents.empty()) {
+  if (!documents) {
     all = shared.documents->all();
     documents = all;
   }
   std::vector<std::string_view> deleted;
-  deleted.reserve(documents.size());
-  for (const auto& document : documents)
+  deleted.reserve(documents->size());
+  for (const auto& document : *documents)
     if (document && shared.documents->getDocument(document->id) == document)
       deleted.emplace_back(document->uri);
   if (!deleted.empty())
     shared.documentBuilder->update({}, deleted, cursiv::kNoCancel);
 }
 
-void clearDocuments(const CoreServices& services,
-                    std::span<const std::shared_ptr<Document>> documents) {
+void clearDocuments(
+    const CoreServices& services,
+    std::optional<std::span<const std::shared_ptr<Document>>> documents) {
   clearDocuments(services.shared(), documents);
 }
 

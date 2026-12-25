@@ -20,7 +20,7 @@ template <class E>
 std::string dump_expr() {
   using namespace cursiv::engine::gen;
   GrammarImage image;
-  image.bound = image.plain = class_of_bound<
+  image.bound = class_of_bound<
       std::remove_cvref_t<decltype(cursiv::GrammarSpec::w)>>::value;
   return GrammarPrinter(image).spell(
       image.node(kNode<void, std::remove_cvref_t<E>>));
@@ -31,7 +31,7 @@ template <class G>
 cursiv::engine::gen::GrammarDump dump_indexed() {
   using namespace cursiv::engine::gen;
   GrammarImage image = grammar_image<View<G>>();
-  return GrammarPrinter(image).render();
+  return GrammarPrinter(image).dump();
 }
 
 template <class G>
@@ -45,8 +45,9 @@ template <class G, class R>
 std::string dump_closure() {
   using namespace cursiv::engine::gen;
   GrammarImage image = grammar_image<View<G>>();
-  return GrammarPrinter(image).closure(
-      image.rule(kRule<View<G>, cursiv::detail::declared_of_t<R>>));
+  return GrammarPrinter(image)
+      .dump(image.rule(kRule<View<G>, cursiv::detail::declared_of_t<R>>))
+      .text;
 }
 
 // The engine reads one form of a grammar: its overrides are resolved.

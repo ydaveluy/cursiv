@@ -12,7 +12,7 @@ import { importedMemoryLimits as pageMemoryLimits } from '../docs/demo/server.js
 const runner = process.env.CURSIV_TEST_WASI_RUNNER ?? fileURLToPath(new URL('./wasi-run.mjs', import.meta.url));
 const argument = process.argv.indexOf('--sdk');
 const sdk = argument >= 0 ? process.argv[argument + 1]
-  : [process.env.WASI_SDK, join(homedir(), 'wasi-sdk-35.0'), '/opt/wasi-sdk']
+  : [process.env.WASI_SDK, join(homedir(), 'wasi-sdk'), '/opt/wasi-sdk']
       .find(path => path && existsSync(join(path, 'bin/clang')));
 test('each Windows drive is a directory of the module\'s one root', () => {
   const exists = (path) => path === 'c:\\' || path === 'D:\\' || path === 'd:\\';
@@ -202,90 +202,68 @@ test('runner starts nonshared imported memory and permits memory.grow without ma
   }
 });
 
-// Beside its destination, the SDK download works in a folder of its own. A
-// proxy nobody answers keeps every download here from leaving the machine.
-test('the SDK download keeps a folder it did not make, and takes back its own', () => {
+test('the SDK download keeps a folder it did not make', () => {
   const directory = mkdtempSync(join(tmpdir(), 'cursiv-wasi-fetch-'));
   try {
     const fetcher = fileURLToPath(new URL('./fetch-wasi-sdk.cmake', import.meta.url));
-    const dest = join(directory, 'sdk'), work = `${dest}.fetching`;
-    const env = { ...process.env, https_proxy: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9' };
-    const fetch = () => spawnSync('cmake', [`-DDEST=${dest.replaceAll('\\', '/')}`, '-P', fetcher],
-      { encoding: 'utf8', timeout: 60000, env });
-    mkdirSync(work);
-    writeFileSync(join(work, 'notes.txt'), 'kept');
-    const refused = fetch();
+    writeFileSync(join(directory, 'notes.txt'), 'kept');
+    const refused = spawnSync('cmake', [`-DDEST=${directory.replaceAll('\\', '/')}`, '-P', fetcher],
+      { encoding: 'utf8', timeout: 60000 });
     assert.notEqual(refused.status, 0);
-    assert.match(refused.stderr, /was not made by\s+this\s+script/);
-    assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'kept');
-
-    // What an interrupted run leaves: its lock, and part of a download.
-    rmSync(work, { recursive: true });
-    mkdirSync(join(work, 'download'), { recursive: true });
-    writeFileSync(join(work, 'cmake.lock'), '');
-    writeFileSync(join(work, 'download', 'partial.tar.gz'), '');
-    const resumed = fetch();
-    assert.notEqual(resumed.status, 0);
-    assert.match(resumed.stderr, /cannot\s+fetch\s+wasi-sdk/);
-    assert.ok(!existsSync(join(work, 'download')), 'the failed download is cleared');
-    assert.ok(!existsSync(dest));
+    assert.match(refused.stderr, /is\s+not\s+wasi-sdk/);
+    assert.equal(readFileSync(join(directory, 'notes.txt'), 'utf8'), 'kept');
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test('repository toolchain runs its C++ exception/pthread contract with threads ON and OFF',
+test('the WASI preset and settings run a C++ exception/pthread contract',
   { skip: !sdk && 'wasi-sdk is not installed' }, () => {
     const directory = mkdtempSync(join(tmpdir(), 'cursiv-wasi-toolchain-'));
-    const toolchain = fileURLToPath(new URL('../cmake/wasi.cmake', import.meta.url));
+    const settings = fileURLToPath(new URL('../cmake/CursivWasi.cmake', import.meta.url)).replaceAll('\\', '/');
     try {
       writeFileSync(join(directory, 'CMakeLists.txt'), `cmake_minimum_required(VERSION 3.24)
 project(WasiRunnerContract LANGUAGES CXX)
+include("${settings}")
 add_executable(runtime main.cpp)
-if(CURSIV_WASI_THREADS)
-  target_compile_definitions(runtime PRIVATE EXPECTED_THREADS)
-endif()
+target_link_libraries(runtime PRIVATE cursivWasi)
+add_executable(runtime-lto main.cpp)
+target_link_libraries(runtime-lto PRIVATE cursivWasi)
+set_target_properties(runtime-lto PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
 `);
       writeFileSync(join(directory, 'main.cpp'), `#include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef EXPECTED_THREADS
 #include <pthread.h>
 static void* worker(void*) { std::fputs("toolchain-thread\\n", stderr); return nullptr; }
-#endif
 int main() {
   bool caught = false;
   try { throw 42; } catch (int value) { caught = value == 42; }
   if (!caught) return 40;
-#ifdef EXPECTED_THREADS
   if (std::strcmp(std::getenv("CURSIV_WORKERS"), "2")) return 41;
   pthread_t thread;
   if (pthread_create(&thread, nullptr, worker, nullptr)) return 42;
   if (pthread_join(thread, nullptr)) return 43;
-#else
-  if (std::strcmp(std::getenv("CURSIV_WORKERS"), "0")) return 44;
-#endif
   std::puts("toolchain-contract");
 }
 `);
-      for (const mode of ['ON', 'OFF']) {
-        const build = join(directory, `build-${mode}`);
-        const configured = spawnSync('cmake', ['-S', directory, '-B', build, '-G', 'Ninja',
-          `-DCMAKE_TOOLCHAIN_FILE=${toolchain}`, `-DWASI_SDK=${sdk}`,
-          `-DCURSIV_WASI_THREADS=${mode}`, '-DCURSIV_WASI_MAX_MEMORY=67108864',
-          '-DCURSIV_WASI_STACK=131072', '-DCMAKE_BUILD_TYPE=Release'],
+      copyFileSync(fileURLToPath(new URL('../templates/project/CMakePresets.json', import.meta.url)),
+        join(directory, 'CMakePresets.json'));
+      const build = join(directory, 'build-wasi');
+      const configured = spawnSync('cmake', ['--preset', 'wasi-release',
+        '-DCURSIV_WASI_MAX_MEMORY=67108864', '-DCURSIV_WASI_STACK=131072'],
+      { cwd: directory, encoding: 'utf8', timeout: 30000, env: { ...process.env, WASI_SDK: sdk } });
+      assert.equal(configured.status, 0, configured.stderr || String(configured.error));
+      const compiled = spawnSync('cmake', ['--build', build, '--parallel', '2'],
         { encoding: 'utf8', timeout: 30000 });
-        assert.equal(configured.status, 0, configured.stderr || String(configured.error));
-        const compiled = spawnSync('cmake', ['--build', build, '--parallel', '2'],
-          { encoding: 'utf8', timeout: 30000 });
-        assert.equal(compiled.status, 0, compiled.stderr || compiled.stdout || String(compiled.error));
-        const modulePath = join(build, 'runtime');
-        const result = spawnSync(process.execPath, [runner, modulePath], {
+      assert.equal(compiled.status, 0, compiled.stderr || compiled.stdout || String(compiled.error));
+      for (const program of ['runtime', 'runtime-lto']) {
+        const result = spawnSync(process.execPath, [runner, join(build, program)], {
           encoding: 'utf8', timeout: 15000, env: { ...process.env, CURSIV_WORKERS: '2' },
         });
-        assert.equal(result.status, 0, `${mode}: ${result.stderr || result.error}`);
-        assert.equal(result.stdout, 'toolchain-contract\n', mode);
-        if (mode === 'ON') assert.match(result.stderr, /toolchain-thread/);
+        assert.equal(result.status, 0, `${program}: ${result.stderr || String(result.error)}`);
+        assert.equal(result.stdout, 'toolchain-contract\n');
+        assert.match(result.stderr, /toolchain-thread/);
       }
       const fetcher = fileURLToPath(new URL('./fetch-wasi-sdk.cmake', import.meta.url));
       const existing = spawnSync('cmake', [`-DDEST=${sdk}`, '-P', fetcher],

@@ -108,7 +108,7 @@ Checks: |
 #     that touch no member `static` unregisters them.
 #   include-cleaner -- IT REMOVES WHAT INSTANTIATION NEEDS. A grammar header is
 #     required without being spelled (`compiled<arith::Arith>` names `arith`
-#     through a template argument) and a `ServiceSlot`'s `unique_ptr` destructor
+#     through a template argument) and a service's `unique_ptr` destructor
 #     names no provider. It found 42 real ones under lsp/ -- run it BY HAND and
 #     read every removal, never as part of a sweep.
 #   use-internal-linkage -- the lanes are ONE TU PER LANGUAGE behind a `main.cpp`

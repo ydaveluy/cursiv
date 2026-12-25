@@ -54,7 +54,7 @@ jobs:
         if: matrix.build-mode == 'manual'
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_CXX_COMPILER=g++ -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_CXX_COMPILER=g++ \
             -DCURSIV_BUILD_TESTS=OFF
           cmake --build build --target all cursivGen cursivEngine cursivTest
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

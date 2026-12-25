@@ -22,6 +22,7 @@
 #include "cursiv/text/scalar_at.hpp"
 #include "cursiv/text/unicode/UnicodeRange.hpp"
 #include "cursiv/text/unicode/UnicodeRanges.hpp"
+#include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/CaseFold.hpp"
 #include "cursiv/utils/JsonValue.hpp"
 #include "cursiv/utils/Utf8.hpp"
@@ -187,7 +188,7 @@ std::optional<std::string> with_keyword_match(std::string_view json,
                                               std::string_view match) {
   constexpr std::array<std::string_view, 3> kPath = {"repository", "keywords",
                                                      "match"};
-  if (!detail::utf8_well_formed(json)) return std::nullopt;
+  if (!detail::utf8_well_formed(json, kNoCancel)) return std::nullopt;
   std::size_t at = 0;
   // The end of the string that begins at `at`, past its closing quote.
   const auto string_end = [&]() -> std::optional<std::size_t> {

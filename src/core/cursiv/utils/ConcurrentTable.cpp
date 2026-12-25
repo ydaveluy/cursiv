@@ -1,9 +1,7 @@
 #include "cursiv/utils/ConcurrentTable.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cassert>
-#include <cstddef>
 #include <mutex>
 #include <new>
 
@@ -16,10 +14,6 @@
 namespace cursiv::detail {
 
 namespace {
-
-// Enough for every thread a process runs at once; past it a thread reads
-// without one, and holds back every collection while it does.
-constexpr std::size_t kSlots = 1024;
 
 // Every running thread of the process passes a full fence: what a reader
 // published with a plain store is then visible, and what it loads next sees
@@ -47,20 +41,10 @@ const bool fenced = register_fence();
 }  // namespace
 
 struct TableEpochs::State {
-  struct alignas(64) Slot {
-    std::atomic<std::uint64_t> epoch{kIdle};
-    std::atomic<bool> taken{false};
-  };
-
-  std::array<Slot, kSlots> slots;
-  // Past the last slot ever taken: a scan stops there.
-  std::atomic<std::size_t> used{0};
-  // Slots taken now: a thread that would find none looks no further.
-  std::atomic<std::size_t> held{0};
-  // Readers without a slot, reading now: a collection frees nothing while
-  // there is one.
-  std::atomic<std::size_t> unslotted{0};
   std::mutex mutex;
+  // Under the lock: a reader that joins after a scan sees what was out of
+  // reach before it.
+  Reader* readers = nullptr;
   // Oldest first: each is released under the lock with a later epoch, so
   // what may be freed is always a prefix, and a reader that stays long
   // costs a collection a look at the front, not a pass over the whole list.
@@ -70,21 +54,12 @@ struct TableEpochs::State {
   // later scan judges it without another.
   std::uint64_t fencedBelow = 0;
 
-  static Slot& slot_of(std::atomic<std::uint64_t>* epoch) noexcept {
-    return *reinterpret_cast<Slot*>(reinterpret_cast<char*>(epoch) -
-                                    offsetof(Slot, epoch));
-  }
-
-  // The oldest epoch a reader publishes; none while a reader without a slot
-  // reads.
+  // The oldest epoch a reader publishes.
   [[nodiscard]] std::uint64_t floor() const noexcept {
     std::uint64_t floor = kIdle;
-    const std::size_t end = used.load(std::memory_order_seq_cst);
-    for (std::size_t at = 0; at < end; ++at)
-      floor = std::min(floor, slots[at].epoch.load(std::memory_order_seq_cst));
-    // A reader without a slot is counted here, or loads a table after this
-    // load, in that order, and so finds none of what is released.
-    return unslotted.load(std::memory_order_seq_cst) != 0 ? 0 : floor;
+    for (const Reader* r = readers; r != nullptr; r = r->next)
+      floor = std::min(floor, r->epoch.load(std::memory_order_seq_cst));
+    return floor;
   }
 
   // Under the lock: takes off the list what was released before the oldest
@@ -126,8 +101,7 @@ struct TableEpochs::State {
 };
 
 // Built in place and never destroyed: the first reader asks for no memory,
-// and a thread that ends after static destruction still gives its slot back
-// to live memory.
+// and a thread that ends after static destruction still finds the list.
 TableEpochs::State& TableEpochs::state() noexcept {
   alignas(State) static unsigned char storage[sizeof(State)];
   static auto* const s = new (storage) State;
@@ -137,71 +111,51 @@ TableEpochs::State& TableEpochs::state() noexcept {
 const bool TableEpochs::asymmetric = fenced;
 constinit thread_local TableEpochs::Reader TableEpochs::reader{};
 
-// Gives the thread's slot back as the thread ends, and marks it as ending: a
-// guard taken later, from another thread-local destructor, holds a slot for
-// its stay alone.
+// Takes the thread's reader off the list as the thread ends, and marks it as
+// ending: a guard taken later, from another thread-local destructor, joins the
+// list for its stay alone.
 struct TableEpochs::Release {
-  bool held = false;
+  bool armed = false;
   ~Release() {
     Reader& s = reader;
     // A guard lasts one call of a table, and thread-local destructors do not
     // nest: none is alive here.
     assert(s.depth == 0);
-    s.onLeave |= kGiveBack;
-    if (held && s.slot != nullptr) giveBack(s);
+    s.onLeave |= kUnlist;
+    if (s.listed) unlist(s);
   }
 };
 thread_local TableEpochs::Release TableEpochs::release;
 
-std::atomic<std::uint64_t>* TableEpochs::takeSlot() noexcept {
-  State& s = state();
-  if (s.held.load(std::memory_order_relaxed) >= kSlots) return nullptr;
-  for (std::size_t at = 0; at < kSlots; ++at) {
-    if (bool taken = false; !s.slots[at].taken.compare_exchange_strong(
-            taken, true, std::memory_order_acq_rel))
-      continue;
-    s.held.fetch_add(1, std::memory_order_relaxed);
-    // Sequentially consistent, as the scan's read of it: a scan that
-    // misses this slot precedes, in that order, the epoch store it would have
-    // read, and so the loads that follow it.
-    std::size_t used = s.used.load(std::memory_order_seq_cst);
-    while (used < at + 1 && !s.used.compare_exchange_weak(
-                                used, at + 1, std::memory_order_seq_cst)) {
-    }
-    // Past its thread-local destructors `release` is gone and would not
-    // give a slot back: the guard does, as it leaves.
-    if ((reader.onLeave & kGiveBack) == 0) release.held = true;
-    return &s.slots[at].epoch;
-  }
-  return nullptr;
+void TableEpochs::list(Reader& s) noexcept {
+  // Past its thread-local destructors `release` is gone: the guard takes the
+  // reader off the list, as it leaves.
+  if ((s.onLeave & kUnlist) == 0) release.armed = true;
+  State& all = state();
+  const std::scoped_lock lock(all.mutex);
+  s.previous = nullptr;
+  s.next = all.readers;
+  if (s.next != nullptr) s.next->previous = &s;
+  all.readers = &s;
+  s.listed = true;
 }
 
-void TableEpochs::giveBack(Reader& s) noexcept {
-  State::slot_of(s.slot).taken.store(false, std::memory_order_release);
-  state().held.fetch_sub(1, std::memory_order_relaxed);
-  s.slot = nullptr;
+void TableEpochs::unlist(Reader& s) noexcept {
+  State& all = state();
+  const std::scoped_lock lock(all.mutex);
+  (s.previous != nullptr ? s.previous->next : all.readers) = s.next;
+  if (s.next != nullptr) s.next->previous = s.previous;
+  s.listed = false;
 }
 
 // The collection is taken off first: a value it frees may read and release
 // in turn.
 void TableEpochs::leave(Reader& s) noexcept {
-  if ((s.onLeave & kGiveBack) != 0 && s.slot != nullptr) giveBack(s);
+  if ((s.onLeave & kUnlist) != 0) unlist(s);
   if ((s.onLeave & kCollect) != 0) {
     s.onLeave &= static_cast<std::uint8_t>(~kCollect);
     collect();
   }
-}
-
-// Counted before the reader loads a table, sequentially consistent as
-// those loads are. The count falls with release, so the reader's loads happen
-// before any free that counts no reader.
-void TableEpochs::enterWithoutSlot() noexcept {
-  state().unslotted.fetch_add(1, std::memory_order_seq_cst);
-}
-
-void TableEpochs::leaveWithoutSlot() noexcept {
-  state().unslotted.fetch_sub(1, std::memory_order_release);
-  if (Reader& s = reader; s.onLeave != 0) leave(s);
 }
 
 void TableEpochs::freeLater(PendingFree& record, void* object,

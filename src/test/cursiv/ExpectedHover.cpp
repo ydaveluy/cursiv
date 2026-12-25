@@ -1,66 +1,63 @@
 #include "cursiv/ExpectedHover.hpp"
 
-#include <lsp/types.h>
-
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <string>
 #include <variant>
 
-#include "cursiv/Disposable.hpp"
-#include "cursiv/DocumentDisposable.hpp"
 #include "cursiv/ExpectFunction.hpp"
+#include "cursiv/ExpectationError.hpp"
 #include "cursiv/ExpectedBase.hpp"
 #include "cursiv/ParseHelper.hpp"
 #include "cursiv/ReplacedIndices.hpp"
 #include "cursiv/hover/HoverProvider.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/services/LspServices.hpp"
-#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
 
 namespace cursiv::test {
 
-Disposable expectHover(const LspServices& services,
-                       const ExpectedHover& expectedHover) {
-  const ReplacedIndices marked = replaceIndices(detail::baseOf(expectedHover));
-  const std::shared_ptr<Document> document =
-      parseDocument(services, marked.output, expectedHover.parseOptions);
-  Disposable disposable = detail::documentDisposable(services, document);
-  const detail::DisposeOnThrow cleanup(disposable);
+void expectHover(const LspServices& services, const ExpectedHover& input,
+                 const std::source_location& at) {
+  detail::run_check(at, [&] {
+    const ReplacedIndices marked = replaceIndices(detail::baseOf(input), at);
+    const std::shared_ptr<Document> document =
+        parseDocument(services, marked.output, input.parseOptions);
+    const Disposable cleanup = detail::documentDisposable(services, document);
 
-  std::optional<lsp::Hover> hover;
-  if (const auto* const caret =
-          detail::markerAt(marked.indices, expectedHover.index);
-      caret != nullptr && services.hoverProvider != nullptr)
-    hover = services.hoverProvider->getHoverContent(
-        *document, toLsp(document->textDocument().positionAt(*caret)),
-        kNoCancel);
+    const auto* const caret = detail::markerAt(marked.indices, input.index, at);
+    if (!caret) return;
+    const std::optional<lsp::Hover> hover =
+        detail::required(services.hoverProvider, "hover")
+            .getHoverContent(
+                *document,
+                document->textDocument().positionAt(*caret, kNoCancel),
+                kNoCancel);
 
-  // Only markup is prose: the deprecated `MarkedString` arms answer nothing.
-  std::optional<std::string> content;
-  if (hover.has_value())
-    if (const auto* const markup =
-            std::get_if<lsp::MarkupContent>(&hover->contents))
-      content = markup->value;
+    // Only markup is prose: the deprecated `MarkedString` arms answer
+    // nothing.
+    std::optional<std::string> content;
+    if (hover.has_value())
+      if (const auto* const markup =
+              std::get_if<lsp::MarkupContent>(&hover->contents))
+        content = markup->value;
 
-  if (expectedHover.hoverMatches) {
-    const std::string value = content.value_or(std::string{});
-    expectedFunction(expectedHover.hoverMatches(value) ? "true" : "false",
-                     "true", "hover '" + value + "' does not match");
-  } else if (content.has_value() != expectedHover.hover.has_value()) {
     // Presence first: no hover text can then pass for no hover.
+    const bool wanted = input.hover.has_value() || input.hoverMatches;
     expectedFunction(
         content.has_value() ? "a hover" : "no hover",
-        expectedHover.hover.has_value() ? "a hover" : "no hover",
-        content.has_value() ? "the hover reads '" + *content + "'" : "");
-  } else if (content.has_value()) {
-    expectedFunction(*content, *expectedHover.hover);
-  }
-
-  if (expectedHover.disposeAfterCheck) disposable.dispose();
-  return disposable;
+        wanted ? "a hover" : "no hover",
+        content.has_value() ? "the hover reads '" + *content + "'" : "", at);
+    if (!content.has_value()) return;
+    if (input.hover.has_value())
+      expectedFunction(*content, *input.hover, "hover", at);
+    if (input.hoverMatches)
+      expectedFunction(input.hoverMatches(*content) ? "true" : "false", "true",
+                       "hover '" + *content + "' does not match", at);
+  });
 }
 
 }  // namespace cursiv::test

@@ -10,13 +10,14 @@
 #include "cursiv/grammar/ElementId.hpp"
 #include "cursiv/grammar/Grammar.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
+#include "cursiv/text/scalar_at.hpp"
 #include "cursiv/utils/CaseFold.hpp"
 
 namespace cursiv {
 
 namespace {
 
-// What to call the element where its text cannot be guessed.
+// What to call the terminal where its text cannot be guessed.
 std::string_view named_below(const Grammar& grammar, ElementId element) {
   if (element == kNoElement) return {};
   return grammar.terminalName(element);
@@ -74,7 +75,7 @@ std::string spell_expected(std::span<const std::string_view> spellings) {
   std::string out = spellings.size() > 2 ? "one of " : "";
   for (std::size_t at = 0; at < spellings.size(); ++at) {
     if (at != 0) out += spellings.size() == 2 ? " or " : ", ";
-    out.append("'").append(spellings[at]).append("'");
+    out += quote(spellings[at]);
   }
   return out;
 }
@@ -128,8 +129,8 @@ Wording wording(const Grammar& grammar, const ParseDiagnostic& d,
   const bool echoes =
       !w.found.empty() && !named.empty() &&
       (spells_found(d.element) || std::ranges::any_of(d.also, spells_found));
-  // A position with no spelling is named by its terminal or rule:
-  // "Expecting STRING." says more than "Syntax error".
+  // A terminal with no spelling is called by its name: "Expecting STRING."
+  // says more than "Syntax error".
   if (named.empty())
     w.expected = named_below(grammar, d.element);
   else if (!echoes)

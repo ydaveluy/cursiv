@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <source_location>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,6 +17,13 @@ namespace cursiv::test {
 
 struct ExpectedBase;
 
+// How a text spells its markers. An empty spelling marks nothing, so a text
+// that needs `<|` or `|>` for itself can turn the ranges off.
+struct MarkerSyntax {
+  std::string_view rangeStart = "<|", rangeEnd = "|>";
+  std::string_view indexStart = "<|", indexEnd = ">", delimiter = ":";
+};
+
 struct ReplacedIndices {
   std::string output;
   std::vector<TextOffset> indices;
@@ -26,7 +34,9 @@ struct ReplacedIndices {
   [[nodiscard]] TextOffset singleCaret() const;
 };
 
-[[nodiscard]] ReplacedIndices replaceIndices(const ExpectedBase& base);
+[[nodiscard]] ReplacedIndices replaceIndices(
+    const ExpectedBase& base,
+    const std::source_location& at = std::source_location::current());
 
 struct NamedMarker {
   std::string label;
@@ -34,28 +44,25 @@ struct NamedMarker {
   bool caret = false;
 };
 
-struct MarkerSyntax {
-  std::string_view rangeStart = "<|", rangeEnd = "|>";
-  std::string_view indexStart{}, indexEnd = ">", delimiter = ":";
-};
-
-[[nodiscard]] std::string extractMarkers(std::string_view text,
-                                         std::vector<NamedMarker>& markers,
-                                         const MarkerSyntax& syntax = {});
+// Reads named markers too: a caret is `<|name>`, a range `<|name:`...`|>`. A
+// name is a word of letters, digits and `_`. A range without a name is labelled
+// by the text it covers. The markers come in the order they close.
+[[nodiscard]] std::string extractMarkers(
+    std::string_view text, std::vector<NamedMarker>& markers,
+    const MarkerSyntax& syntax = {},
+    const std::source_location& at = std::source_location::current());
 
 namespace detail {
-
-// Ranges follow their closing markers, innermost first in a nested chain.
-[[nodiscard]] ReplacedIndices scan_indices(const ExpectedBase& base);
 
 // Marker `index` of a text, counted from 0. A text with fewer markers fails
 // the expectation, saying which marker was asked for and how many there are,
 // and answers null.
 [[nodiscard]] const TextOffset* markerAt(const std::vector<TextOffset>& indices,
-                                         std::size_t index);
+                                         std::size_t index,
+                                         const std::source_location& at);
 [[nodiscard]] const std::pair<TextOffset, TextOffset>* markerAt(
     const std::vector<std::pair<TextOffset, TextOffset>>& ranges,
-    std::size_t index);
+    std::size_t index, const std::source_location& at);
 
 }  // namespace detail
 

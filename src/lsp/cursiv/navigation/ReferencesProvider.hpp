@@ -2,10 +2,10 @@
 // the caret.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
+#include "cursiv/text/Position.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 
@@ -18,7 +18,7 @@ class ReferencesProvider {
   // Called under the workspace read lock. `includeDeclaration` is honoured; no
   // match answers empty.
   [[nodiscard]] virtual std::vector<lsp::Location> findReferences(
-      const Document& document, lsp::Position position, bool includeDeclaration,
+      const Document& document, Position position, bool includeDeclaration,
       const CancellationToken&) const = 0;
 };
 

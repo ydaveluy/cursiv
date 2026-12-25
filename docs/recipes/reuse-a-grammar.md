@@ -1,29 +1,47 @@
 # Reuse a grammar
 
-You can reuse an existing grammar in two ways: derive a grammar that
-replaces some of its rules or parses only a fragment, or embed it inside the
-documents of another language.
+You can derive a grammar that replaces some rules of another one, share rules
+between languages, or parse only a fragment.
 
 ## Derive a dialect
 
 A derived grammar inherits the base grammar's rules and replaces only the
 ones you choose. Here `json::JSON` is the base grammar, with a whitespace
-terminal `WS`. Include its header, then declare the derived grammar:
+terminal `WS` and a rule `Key` for the keys of its objects. Include its header,
+then declare the derived grammar:
 
 ```cpp title="src/core/json5/Json5Grammar.hpp"
 namespace json5 {
 
 struct JSON5 : cursiv::extends<json::JSON> {
-  static constexpr auto extra_space = lit<"\xc2\xa0"> | lit<"\xef\xbb\xbf">;
-  using overrides = list<replace<JSON::WS, terminal<some(cr<R"( \t\n\r\v\f)"> | extra_space)>>>;
+  using overrides = list<
+      replace<JSON::WS, terminal<some(cr<R"( \t\n\r\v\f)">)>>>;
 };
 
 }  // namespace json5
 ```
 
-Each `replace` pairs a target rule with its new definition. This `WS` also accepts
-non-breaking spaces and a byte-order mark, and every use of `JSON::WS` in the
-derived grammar gets it.
+Each `replace` pairs a rule with its new definition, and every use of
+`JSON::WS` in the derived grammar gets it.
+
+### Extend a rule's body
+
+`super` stands for the replaced rule's body. Use it to add an alternative, here
+a key without quotes:
+
+```cpp
+  struct ID : terminal<cr<"a-zA-Z_$"> + many(cr<"a-zA-Z0-9_$">)> {};
+
+  using overrides = list<
+      replace<JSON::WS, terminal<some(cr<R"( \t\n\r\v\f)">)>>,
+      replace<JSON::Key, rule<super | ref<ID>>>>;
+```
+
+An override keeps the kind of its rule: a terminal stays a terminal, and a rule
+that builds an AST node builds the same class or one derived from it. It also
+keeps the converter of the base rule, unless it supplies its own, as in
+`terminal<as<X>(Body)>` or `rule<as<X>(Body)>`. See
+[Conversion](../reference/grammar.md#conversion).
 
 ### Add it to the build
 
@@ -35,30 +53,17 @@ cursiv_generate_language(ID         json5
     GRAMMAR    json5/Json5Grammar.hpp
     NAMESPACE  json5::JSON5
     EXTENSIONS .json5
-    BASE       json
-    OUT        json5/generated)
+    BASE       json)
 ```
 
 To also serve base documents, give the base its own `EXTENSIONS` and
 register its services.
 
-### Extend a rule's body
+## Share rules without a base language
 
-`super` stands for the replaced rule's body. In place of the override above,
-this one adds non-breaking spaces to the base's whitespace:
-
-```cpp
-  using overrides = list<replace<JSON::WS, terminal<lit<"\xc2\xa0"> | super>>>;
-```
-
-An override keeps the base rule's converter unless it supplies one with
-`terminal<as<X>(Body)>`. See [Conversion](../reference/grammar.md#conversion).
-
-### Share rules without a base language
-
-A base does not have to be a language. Leave out `entry`, and its rules are
-only there to be shared. Each derived grammar then names its own `entry`. Do not
-generate the base, and leave out `BASE` when you generate a derived grammar:
+To share rules between languages, put them in a grammar without `entry`. Each
+derived grammar then names its own `entry`. Do not generate the base, and leave
+out `BASE` when you generate a derived grammar:
 
 ```cpp
 struct Common : cursiv::GrammarSpec {
@@ -76,7 +81,7 @@ struct Config : cursiv::extends<Common> {
 };
 ```
 
-### Parse a fragment
+## Parse a fragment
 
 A parser reads its grammar's `entry`, which is fixed when the parser is
 generated. To parse a smaller piece, such as one expression typed in a REPL,
@@ -103,8 +108,7 @@ no files, and link `arithexprGenerated` where you call it:
 cursiv_generate_language(ID         arithexpr
     GRAMMAR    arithmetics/ExpressionGrammar.hpp
     NAMESPACE  arith::ArithExpression
-    BASE       arithmetics
-    OUT        arithmetics/generated)
+    BASE       arithmetics)
 ```
 
 ```cpp
@@ -118,33 +122,3 @@ const auto* expression = result.valueAs<arith::ast::Expression>();
 
 The fragment's parser holds only the rules its entry reaches. Generate one
 grammar for each entry you need.
-
-### Rule constraints
-
-An override keeps the rule's kind, and whether it builds an AST node or
-returns a data value. A node rule can return the same class or a derived one,
-not an unrelated class. For unrelated AST shapes, use separate grammars that
-share AST types.
-
-## Embed a grammar
-
-`section<G>(open, close)` reads grammar `G` between two delimiters. Here a
-document holds JSON blocks between `'''` marks:
-
-```cpp
-struct Doc : cursiv::GrammarSpec {
-  struct Block
-      : rule<create<ast::Block>(
-            kw<"json"> + assign<&ast::Block::json>(
-                             section<json::JSON>(lit<"'''">, lit<"'''">)))> {};
-  // ...
-};
-```
-
-The enclosing rule reads the delimiters, and `json::JSON` reads the content
-with its own trivia and keywords. Only `Doc` is generated: include the JSON
-grammar's header in its header. The AST mixes nodes from both grammars. This
-combines parsers only: the enclosing language must provide any validation or
-scoping for the JSON nodes. See
-[Embedded grammars](../reference/grammar.md#embedded-grammars) for the
-delimiter restrictions.

@@ -1,8 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <condition_variable>
-#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -24,10 +22,7 @@ namespace cursiv {
 class DefaultWorkspaceManager : public WorkspaceManager,
                                 protected DefaultSharedCoreService {
  public:
-  enum class ReadErrors { Report, Throw };
-  explicit DefaultWorkspaceManager(const SharedCoreServices& services,
-                                   ReadErrors readErrors = ReadErrors::Report)
-      : DefaultSharedCoreService(services), _readErrors(readErrors) {}
+  using DefaultSharedCoreService::DefaultSharedCoreService;
   ~DefaultWorkspaceManager() noexcept override;
 
   void initializeWorkspace(std::span<const WorkspaceFolder> folders,
@@ -40,8 +35,6 @@ class DefaultWorkspaceManager : public WorkspaceManager,
   [[nodiscard]] bool isReady() const noexcept override {
     return _ready.load(std::memory_order_acquire);
   }
-  [[nodiscard]] bool waitUntilReady(
-      const CancellationToken& cancelToken) const override;
 
   // The default policy: hidden entries and the usual build directories out, a
   // file in when the registry claims it. The registry is also the build's
@@ -53,8 +46,7 @@ class DefaultWorkspaceManager : public WorkspaceManager,
   // `shouldIncludeEntry` of every folder met, as the scan would going down.
   [[nodiscard]] bool isIncluded(const FileSystemNode& entry) const override;
 
-  // Walks iteratively. ReadErrors controls whether an unreadable entry
-  // is reported and skipped or fails the scan.
+  // Walks iteratively. `shared.readErrors` says what an unreadable root does.
   [[nodiscard]] std::vector<std::string> searchFolder(
       std::string_view folderUri,
       const CancellationToken& cancelToken) const override;
@@ -68,9 +60,9 @@ class DefaultWorkspaceManager : public WorkspaceManager,
   }
 
  protected:
-  // Says the documents are in the store. The first scan calls it once,
-  // whatever it met, so that no one waits forever; later calls do nothing.
-  void markReady() noexcept;
+  // Says the documents are in the store, once the first scan ends, whatever it
+  // met.
+  void markReady() noexcept { _ready.store(true, std::memory_order_release); }
 
   // Documents not on disk, such as a builtin library. Runs
   // before any folder, so it wins over a file with the same URI, and runs even
@@ -85,13 +77,9 @@ class DefaultWorkspaceManager : public WorkspaceManager,
       const WorkspaceFolder& folder) const;
 
  private:
-  ReadErrors _readErrors;
   BuildOptions _initialBuildOptions = detail::typing_build_options();
   std::vector<WorkspaceFolder> _folders;
-  // Set once, by `markReady`; the lock is taken to wait and to wake.
   std::atomic<bool> _ready{false};
-  mutable std::mutex _readyMutex;
-  mutable std::condition_variable_any _readyCv;
 };
 
 }  // namespace cursiv

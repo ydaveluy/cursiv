@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "cursiv/utils/TransparentStringHash.hpp"
-#include "cursiv/utils/UriTrie.hpp"
 #include "cursiv/workspace/DocumentId.hpp"
 #include "cursiv/workspace/Documents.hpp"
 
@@ -23,9 +22,8 @@ struct SharedCoreServices;
 
 class DefaultDocuments : public Documents {
  public:
-  // Holds the container, not the services in it: the factory and the builder
-  // are looked up at the moment of use, so replacing either between two builds
-  // is honoured by the next.
+  // Hold the container so the factory and builder can be installed after
+  // the document store during workspace initialization.
   explicit DefaultDocuments(SharedCoreServices& shared) noexcept
       : _shared(shared) {}
 
@@ -35,7 +33,6 @@ class DefaultDocuments : public Documents {
       const CancellationToken& cancelToken) override;
   std::shared_ptr<Document> getOrCreateDocument(
       std::string_view uri, const CancellationToken& cancelToken) override;
-  std::shared_ptr<Document> invalidateDocument(std::string_view uri) override;
 
   [[nodiscard]] bool hasDocument(std::string_view uri) const override;
   [[nodiscard]] std::shared_ptr<Document> getDocument(
@@ -52,12 +49,10 @@ class DefaultDocuments : public Documents {
   [[nodiscard]] std::shared_ptr<Document> deleteDocument(
       DocumentId id) override;
 
-  [[nodiscard]] std::size_t size() const override { return _size; }
+  [[nodiscard]] std::size_t size() const override { return _byFolder.size(); }
   void visit(Visitor visitor) const override;
   [[nodiscard]] std::vector<std::shared_ptr<Document>> getDocuments(
       std::string_view folderUri) const override;
-  [[nodiscard]] std::vector<std::shared_ptr<Document>> deleteDocuments(
-      std::string_view folderUri) override;
 
  private:
   // One row per id ever created. `document` is null for a URI that has an id
@@ -74,12 +69,8 @@ class DefaultDocuments : public Documents {
   std::unordered_map<std::string, DocumentId, detail::TransparentStringHash,
                      std::equal_to<>>
       _byUri;
-  // Two more indexes over `_rows`, never a second truth, holding only the ids
-  // with a document: by folder for the folder queries, and one bit per id for
-  // `visit`, which reads them in id order.
-  UriTrie<DocumentId> _byFolder;
-  std::vector<std::uint64_t> _held;
-  std::size_t _size = 0;
+  // The ids with a document, in URI order for the folder queries.
+  std::map<std::string, DocumentId, std::less<>> _byFolder;
 };
 
 }  // namespace cursiv

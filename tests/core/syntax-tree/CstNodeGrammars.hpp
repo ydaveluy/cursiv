@@ -39,6 +39,7 @@ struct Expr : cursiv::AstNode {
   string_view op;
   Expr* right = nullptr;
   string_view value;
+  vector<Expr*> items;
 };
 }  // namespace ast
 
@@ -69,9 +70,15 @@ struct InfixG : cursiv::GrammarSpec {
       : rule<create<ast::Expr>(assign<&ast::Expr::left>(
             lit<"["> + create<ast::Expr>(assign<&ast::Expr::value>(lit<"b">)) +
             lit<"]">))> {};
-  struct Root
-      : rule<ref<Expr> | (lit<"~"> + ref<RightExpr>) | ref<Wrapped> |
-             ref<Adopted> | ref<Chained> | ref<Repeated> | ref<Bracketed>> {};
+  struct Listed
+      : rule<create<ast::Expr>(assign<&ast::Expr::value>(lit<"a">)) +
+             nest<&ast::Expr::items>(
+                 lit<"!"> + append<&ast::Expr::items>(create<ast::Expr>(
+                                assign<&ast::Expr::value>(lit<"c">))))> {};
+  struct Held : rule<lit<"<"> + ref<Listed> + lit<">">> {};
+  struct Root : rule<ref<Expr> | (lit<"~"> + ref<RightExpr>) | ref<Wrapped> |
+                     ref<Adopted> | ref<Chained> | ref<Repeated> |
+                     ref<Bracketed> | ref<Held>> {};
   using entry = Root;
   using ignored = WS;
 };

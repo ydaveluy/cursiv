@@ -9,7 +9,6 @@
 #include "cursiv/services/ServiceRegistry.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
-#include "cursiv/workspace/EmptyFileSystemProvider.hpp"
 #include "cursiv/workspace/FileSystemProvider.hpp"
 
 // How a language is built and registered for the language server: as in
@@ -17,17 +16,19 @@
 
 namespace cursiv {
 
-// The container of one language: the core defaults and module, then the LSP
-// defaults and module.
+// Registers the language in an existing workspace, whose shared services must
+// be a `TShared`: the core defaults and module, then the LSP ones.
 template <class TServices, class TShared, auto installCore, auto installLsp>
-[[nodiscard]] std::unique_ptr<TServices> createLspServices(
-    TShared& sharedServices) {
-  auto services = std::make_unique<TServices>(sharedServices);
+TServices& registerLspLanguage(SharedCoreServices& sharedServices) {
+  auto services =
+      std::make_unique<TServices>(dynamic_cast<TShared&>(sharedServices));
   installDefaultCoreServices(*services);
   installCore(*services);
   installDefaultLspServices(*services);
   installLsp(*services);
-  return services;
+  TServices& language = *services;
+  sharedServices.serviceRegistry->registerServices(std::move(services));
+  return language;
 }
 
 // A new workspace with this one language; without `files` it gets the empty
@@ -36,24 +37,11 @@ template <class TServices, class TShared, auto installCore, auto installLsp>
 [[nodiscard]] CoreLanguage<TServices, TShared> createLspLanguage(
     std::unique_ptr<FileSystemProvider> files = nullptr) {
   auto shared = std::make_unique<TShared>();
-  shared->fileSystemProvider =
-      files != nullptr ? std::move(files)
-                       : std::make_unique<EmptyFileSystemProvider>();
+  shared->fileSystemProvider = std::move(files);
   installDefaultSharedLspServices(*shared);
-  auto services =
-      createLspServices<TServices, TShared, installCore, installLsp>(*shared);
-  TServices& language = *services;
-  shared->serviceRegistry->registerServices(std::move(services));
+  TServices& language =
+      registerLspLanguage<TServices, TShared, installCore, installLsp>(*shared);
   return {std::move(shared), language};
-}
-
-// Registers the language in an existing workspace, whose shared services must
-// be a `TShared`.
-template <class TServices, class TShared, auto installCore, auto installLsp>
-void registerLspLanguage(SharedCoreServices& sharedServices) {
-  sharedServices.serviceRegistry->registerServices(
-      createLspServices<TServices, TShared, installCore, installLsp>(
-          dynamic_cast<TShared&>(sharedServices)));
 }
 
 }  // namespace cursiv

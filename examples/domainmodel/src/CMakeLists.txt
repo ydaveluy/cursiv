@@ -4,7 +4,6 @@ cursiv_generate_language(ID         domain-model
     GRAMMAR    domainmodel/DomainModelGrammar.hpp
     NAMESPACE  dm::DomainModel
     EXTENSIONS .dmodel
-    OUT        domainmodel/generated
     TEXTMATE   ../vscode/syntaxes/domain-model.tmLanguage.json)
 
 file(GLOB_RECURSE _core CONFIGURE_DEPENDS

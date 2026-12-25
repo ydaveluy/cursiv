@@ -25,9 +25,8 @@ template <class T>
 void wait_while_equal(const std::atomic<T>& word, T old,
                       std::memory_order order) noexcept {
 #if defined(__wasm__) && defined(__wasm_atomics__)
-  static_assert(
-      sizeof(std::atomic<T>) == sizeof(T) && (sizeof(T) == 4 || sizeof(T) == 8),
-      "a wasm futex waits on a 32- or 64-bit word");
+  static_assert(sizeof(std::atomic<T>) == sizeof(T) && sizeof(T) == 4,
+                "a wasm futex waits on a 32-bit word");
   // A futex wake takes tens of microseconds under a wasm engine, longer than
   // many waits last. So the first microseconds are polled, yielding between
   // reads, as libc++ polls before it sleeps.
@@ -41,14 +40,9 @@ void wait_while_equal(const std::atomic<T>& word, T old,
       continue;
     }
     // An infinite timeout: the loop, not a clock, decides when to stop.
-    if constexpr (sizeof(T) == 4)
-      __builtin_wasm_memory_atomic_wait32(
-          reinterpret_cast<std::int32_t*>(address),
-          std::bit_cast<std::int32_t>(old), -1);
-    else
-      __builtin_wasm_memory_atomic_wait64(
-          reinterpret_cast<std::int64_t*>(address),
-          std::bit_cast<std::int64_t>(old), -1);
+    __builtin_wasm_memory_atomic_wait32(
+        reinterpret_cast<std::int32_t*>(address),
+        std::bit_cast<std::int32_t>(old), -1);
   }
 #else
   // The word is read again here, where a thread sanitizer sees the order.

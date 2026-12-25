@@ -15,14 +15,12 @@ cursiv_generate_language(ID         requirements-lang
     GRAMMAR    requirements/RequirementsGrammar.hpp
     NAMESPACE  req::Requirements
     EXTENSIONS .req
-    OUT        requirements/generated
     TEXTMATE   ../vscode/syntaxes/requirements.tmLanguage.json)
 
 cursiv_generate_language(ID         tests-lang
     GRAMMAR    requirements/RequirementsGrammar.hpp
     NAMESPACE  req::Tests
     EXTENSIONS .tst
-    OUT        requirements/generated
     TEXTMATE   ../vscode/syntaxes/tests.tmLanguage.json)
 
 file(GLOB_RECURSE _core CONFIGURE_DEPENDS
@@ -39,7 +37,7 @@ which can share AST types. Each generated language has its own parser.
 
 Define one installer per language and register both in the shared services:
 
-```cpp title="core/CoreModule.cpp"
+```cpp title="src/core/requirements/CoreModule.cpp"
 #include "cursiv/services/CoreLanguage.hpp"
 #include "requirements/CoreModule.hpp"
 #include "requirements/generated/Requirements/Module.hpp"
@@ -55,22 +53,30 @@ void install_tests_core_module(RequirementsCoreServices& services) {
   req::generated::Tests::installGeneratedModule(services);
 }
 
+RequirementsCoreServices& register_requirements(
+    cursiv::SharedCoreServices& shared) {
+  return cursiv::registerLanguage<RequirementsCoreServices,
+                                  RequirementsSharedCoreServices,
+                                  install_requirements_core_module>(shared);
+}
+
+RequirementsCoreServices& register_tests(cursiv::SharedCoreServices& shared) {
+  return cursiv::registerLanguage<RequirementsCoreServices,
+                                  RequirementsSharedCoreServices,
+                                  install_tests_core_module>(shared);
+}
+
 void register_core_services(cursiv::SharedCoreServices& shared) {
-  cursiv::registerLanguage<RequirementsCoreServices,
-                            RequirementsSharedCoreServices,
-                            install_requirements_core_module>(shared);
-  cursiv::registerLanguage<RequirementsCoreServices,
-                            RequirementsSharedCoreServices,
-                            install_tests_core_module>(shared);
+  register_requirements(shared);
+  register_tests(shared);
 }
 
 }  // namespace req
 ```
 
 Each call creates its own services. Register each language's checks in its
-installer. For a file on disk, an exact `FILE_NAMES` match takes priority over
-`EXTENSIONS`. Here `a.req` selects Requirements and `a.tst` selects Tests.
-The CLI's `--help` lists both:
+installer. The file extension selects the language: `a.req` selects Requirements
+and `a.tst` selects Tests. The CLI's `--help` lists both:
 
 ```
 $ requirements_cli --help
@@ -98,5 +104,22 @@ int main(int argc, char** argv) {
 }
 ```
 
-The language server works the same way with `register_lsp_services`: one
-process serves both languages.
+In `LspModule.cpp`, `register_lsp_services` calls `registerLspLanguage` once per
+language, the same way. One server process then serves both.
+
+## Declare both languages to VS Code
+
+In `vscode/package.json`, add the second language next to the first under
+`activationEvents`, `languages` and `grammars`. Then list both ids in the
+`documentSelector` of `vscode/src/extension.ts`, so that the editor sends the
+files of both languages to the server. Do the same in `extension.web.ts`,
+without `scheme`:
+
+```ts
+documentSelector: [
+    { scheme: 'file', language: 'requirements-lang' },
+    { scheme: 'untitled', language: 'requirements-lang' },
+    { scheme: 'file', language: 'tests-lang' },
+    { scheme: 'untitled', language: 'tests-lang' }
+],
+```

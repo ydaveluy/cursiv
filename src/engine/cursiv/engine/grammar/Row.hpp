@@ -3,8 +3,9 @@
 // a grammar publishes.
 #pragma once
 
+#include <array>
+#include <bit>
 #include <cstddef>
-#include <cstring>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -12,11 +13,13 @@
 
 #include "cursiv/engine/grammar/LowerDesc.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
+#include "cursiv/grammar/GrammarUtils.hpp"
 #include "cursiv/grammar/PayloadOf.hpp"
 #include "cursiv/grammar/expr.hpp"
 #include "cursiv/syntax-tree/AstField.hpp"
 #include "cursiv/syntax-tree/AstMemberAccess.hpp"
 #include "cursiv/syntax-tree/MemberTraits.hpp"
+#include "cursiv/syntax-tree/VariantNodeAlt.hpp"
 #include "cursiv/utils/TypeName.hpp"
 #include "cursiv/utils/typelist.hpp"
 
@@ -37,8 +40,10 @@ struct Row {
       return false;
     else
       return M::content == detail::FieldContent::node ||
-             (M::content == detail::FieldContent::variant &&
-              std::is_void_v<Src>);
+             (std::is_void_v<Src> &&
+              !std::is_same_v<
+                  typename detail::variant_node_alt<typename M::held>::type,
+                  TypeList<>>);
   }();
 };
 
@@ -61,18 +66,36 @@ template <class St>
 struct src_rule<St, void> {
   using type = detail::text_payload<void>;
 };
-template <class St, class L>
-struct text_src {
-  using type = void;
+// The source of a write that some text leaves without a value.
+struct no_value {};
+template <class St, class R>
+inline constexpr bool converts_text =
+    !std::is_void_v<detail::converter_rule_t<typename St::template rule<R>>>;
+template <class St>
+inline constexpr bool converts_text<St, void> = false;
+// The source of operand `E`: a text, `void` for a node it gives on every path,
+// or `Other`.
+template <class St, class E, class Other, class Texts>
+struct payload_src {
+  using type = detail::cond_t<detail::mat::look<E>::heads, void, Other>;
 };
-template <class St, class R, class... Rest>
-struct text_src<St, TypeList<detail::text_payload<R>, Rest...>>
+template <class St, class E, class Other, class R>
+struct payload_src<St, E, Other, TypeList<detail::text_payload<R>>>
     : src_rule<St, R> {};
-template <class St, class S0, class... Rest>
-struct text_src<St, TypeList<S0, Rest...>> : text_src<St, TypeList<Rest...>> {};
-template <class St, class E>
+// Only an operator keeps several sources: no record tells which one was read.
+template <class St, class E, class Other, class... Rs>
+  requires(sizeof...(Rs) > 1)
+struct payload_src<St, E, Other, TypeList<detail::text_payload<Rs>...>> {
+  using type = detail::cond_t<(converts_text<St, Rs> || ...), no_value,
+                              detail::text_payload<void>>;
+};
+template <class St, class E, class Other = no_value>
 using payload_src_t =
-    typename text_src<St, typename detail::payload_of<E>::type>::type;
+    typename payload_src<St, E, Other,
+                         typename detail::payload_of<E>::type>::type;
+// An operator has a text of its own, even an empty one.
+template <class St, class Op>
+using infix_src_t = payload_src_t<St, Op, detail::text_payload<void>>;
 
 template <class St, auto S, WriteKind K, class E>
 using spec_row_t =
@@ -104,38 +127,27 @@ struct directive_row<St, detail::Flag<P, E>> {
                    detail::field_tag<P>>;
 };
 
-template <class L>
-struct TagsOf;
-template <class... Ts>
-struct TagsOf<TypeList<Ts...>> {
-  // One more than the classes: no array holds nothing.
-  static constexpr const AstTypeTag* all[sizeof...(Ts) + 1] = {
-      &kAstTypeTag<Ts>...};
-  static constexpr std::size_t count = sizeof...(Ts);
-};
+template <class Targets>
+inline constexpr auto kTargets = []<class... Ts>(TypeList<Ts...>) {
+  return std::array<const AstTypeTag*, sizeof...(Ts)>{&kAstTypeTag<Ts>...};
+}(Targets{});
 
 // A data member pointer holds the member's offset in its class.
 template <auto P>
 std::ptrdiff_t member_offset() {
-  constexpr auto member = P;
-  static_assert(sizeof member == sizeof(std::ptrdiff_t),
+  static_assert(sizeof P == sizeof(std::ptrdiff_t),
                 "this ABI's data member pointer is not an offset");
-  std::ptrdiff_t offset = 0;
-  std::memcpy(&offset, &member, sizeof offset);
-  return offset;
+  return std::bit_cast<std::ptrdiff_t>(P);
 }
 
 template <auto P>
-inline constexpr MemberDesc kMember{
-    detail::field_tag<P>::name,
-    detail::field_tag<P>::content,
-    detail::field_tag<P>::storage,
-    &kAstTypeTag<typename detail::field_tag<P>::owner>,
-    {TagsOf<typename detail::held_targets<
-         typename detail::field_tag<P>::held>::type>::all,
-     TagsOf<typename detail::held_targets<
-         typename detail::field_tag<P>::held>::type>::count},
-    &member_offset<P>};
+inline constexpr MemberDesc kMember = [] {
+  using F = detail::field_tag<P>;
+  using Targets = typename detail::held_targets<typename F::held>::type;
+  return MemberDesc{{F::name, F::content, F::storage,
+                     &kAstTypeTag<typename F::owner>, kTargets<Targets>},
+                    &member_offset<P>};
+}();
 
 // What the converter of `Rule` gives: nothing where the rule has none, text,
 // a value of another type, or the value of what the rule reads.
@@ -168,19 +180,6 @@ consteval bool names_enumerator() {
     return false;
 }
 
-// Whether a member holding `X` takes an enumerator's name: an enum by its
-// default conversion, or a variant with such an alternative.
-template <class X>
-inline constexpr bool takes_enumerator = [] {
-  if constexpr (std::is_enum_v<X>)
-    return names_enumerator<default_converter<X>>();
-  else
-    return false;
-}();
-template <class... As>
-inline constexpr bool takes_enumerator<std::variant<As...>> =
-    (takes_enumerator<As> || ...);
-
 // A row as data: what the generator reads of it.
 template <class R>
 consteval RowDesc make_row() {
@@ -197,19 +196,14 @@ consteval RowDesc make_row() {
     d.terminal = cursiv::kIsTerminalRule<typename R::type>;
     d.dataRule = detail::is_data_rule<typename R::type>;
     d.converts = converts<typename R::source>();
-    d.namesEnumerator =
-        names_enumerator<detail::converter_rule_t<typename R::source>>();
   }
   using F = typename R::field;
   if constexpr (!std::is_void_v<F>) {
     d.member = &kMember<F::ptr>;
     d.node = R::node;
-    // The member converts the text where the rule read gives no value of its
-    // own.
-    if constexpr (!std::is_void_v<typename R::source>)
-      d.namesEnumerator =
-          takes_enumerator<typename F::held> &&
-          converts<typename R::source::rule>() == Converts::nothing;
+    d.noValue = R::kind != WriteKind::flag &&
+                (R::node != std::is_void_v<typename R::source> ||
+                 std::is_same_v<typename R::source, no_value>);
   }
   return d;
 }

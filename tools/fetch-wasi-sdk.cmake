@@ -1,7 +1,7 @@
-# Fetches and verifies the pinned wasi-sdk, one checksum per host, where
-# cmake/wasi.cmake finds it.
-#   cmake -P tools/fetch-wasi-sdk.cmake                 # to ~/wasi-sdk-35.0
-#   cmake -DDEST=<dir> -P tools/fetch-wasi-sdk.cmake
+# Fetches and verifies the pinned wasi-sdk, one checksum per host, where the
+# WASI presets find it. The documentation site publishes this script.
+#   cmake -P fetch-wasi-sdk.cmake                 # to ~/wasi-sdk
+#   cmake -DDEST=<dir> -P fetch-wasi-sdk.cmake
 cmake_minimum_required(VERSION 3.30)
 
 set(_version 35.0)
@@ -13,59 +13,26 @@ set(_sha256_arm64_macos 257b6c4cf1fa06006418c59e7c53a5ccf7d7020a8f18698ddef5550c
 set(_sha256_x86_64_windows 1b7b1a913800d15a033e70ec0d2ea5809023e683e08d0d57fd88c752545935ab)
 set(_sha256_arm64_windows 954213d3a1dd008ae82d0b028a1721f51dc1dd4c41b1ec12595b8c7ebff4e7c5)
 
-if(CMAKE_HOST_WIN32)
-  set(_exe .exe)
-  file(TO_CMAKE_PATH "$ENV{USERPROFILE}" _home)
-else()
-  set(_exe "")
-  set(_home "$ENV{HOME}")
-endif()
 if(NOT DEFINED DEST)
-  set(DEST "${_home}/wasi-sdk-${_version}")
+  if(CMAKE_HOST_WIN32)
+    file(TO_CMAKE_PATH "$ENV{USERPROFILE}" _home)
+  else()
+    set(_home "$ENV{HOME}")
+  endif()
+  set(DEST "${_home}/wasi-sdk")
 endif()
 
-# Whether `dir` holds this version, whole.
-function(_sdk_complete dir out)
-  set(${out} FALSE PARENT_SCOPE)
-  if(NOT EXISTS "${dir}/VERSION")
-    return()
-  endif()
-  # The first line is the version, with build metadata after a `+`.
-  file(STRINGS "${dir}/VERSION" _lines LIMIT_COUNT 1)
-  string(REGEX REPLACE "\\+.*$" "" _lines "${_lines}")
-  if(NOT _lines STREQUAL _version)
-    return()
-  endif()
-  foreach(_tool clang clang++ llvm-ar llvm-ranlib wasm-ld)
-    if(NOT EXISTS "${dir}/bin/${_tool}${_exe}")
-      return()
-    endif()
-  endforeach()
-  # The targets share their headers and each has its own libraries.
-  set(_files include/stdio.h include/c++/v1/format)
-  foreach(_target wasm32-wasip1 wasm32-wasip1-threads)
-    list(APPEND _files lib/${_target}/libc.a lib/${_target}/eh/libc++.a)
-  endforeach()
-  foreach(_file IN LISTS _files)
-    set(_path "${dir}/share/wasi-sysroot/${_file}")
-    if(NOT EXISTS "${_path}")
-      return()
-    endif()
-    file(SIZE "${_path}" _size)
-    if(_size EQUAL 0)
-      return()
-    endif()
-  endforeach()
-  set(${out} TRUE PARENT_SCOPE)
-endfunction()
-
-_sdk_complete("${DEST}" _done)
-if(_done)
-  message(STATUS "already installed: ${DEST} (${_version})")
-  return()
-endif()
 # Nothing here overwrites what it did not write.
 if(EXISTS "${DEST}")
+  set(_installed "")
+  if(EXISTS "${DEST}/VERSION")
+    file(STRINGS "${DEST}/VERSION" _installed LIMIT_COUNT 1)
+  endif()
+  # Build metadata may follow the version after a `+`.
+  if(_installed MATCHES "^${_version}([+]|$)")
+    message(STATUS "already installed: ${DEST} (${_version})")
+    return()
+  endif()
   message(FATAL_ERROR "${DEST} exists and is not wasi-sdk ${_version}: "
                       "remove it, or choose another with -DDEST=<dir>")
 endif()
@@ -86,68 +53,16 @@ if(NOT _sha256)
   message(FATAL_ERROR "wasi-sdk ${_version} has no release for ${_arch} ${_os}")
 endif()
 
-# Unpacked in `<DEST>.fetching`, then moved in one step, so an interrupted run
-# leaves no half SDK. Its lock file marks the folder and keeps two runs apart.
-set(_name wasi-sdk-${_version}-${_arch}-${_os})
-set(_work "${DEST}.fetching")
-if(EXISTS "${_work}" AND NOT EXISTS "${_work}/cmake.lock")
-  message(FATAL_ERROR "${_work} exists and was not made by this script: "
-                      "remove it, or choose another with -DDEST=<dir>")
-endif()
-file(LOCK "${_work}" DIRECTORY GUARD PROCESS RESULT_VARIABLE _locked)
-if(NOT _locked EQUAL 0)
-  message(FATAL_ERROR "cannot lock ${_work}: ${_locked}")
-endif()
-# Another run may have installed it meanwhile. Each run removes the folder as
-# it releases it, and one still waiting removes it in turn.
-function(_release_work)
-  file(LOCK "${_work}" DIRECTORY RELEASE)
-  execute_process(COMMAND ${CMAKE_COMMAND} -E rm -rf "${_work}")
-endfunction()
-_sdk_complete("${DEST}" _done)
-if(_done)
-  _release_work()
-  message(STATUS "already installed: ${DEST} (${_version})")
-  return()
-endif()
-set(_download "${_work}/download")
-file(REMOVE_RECURSE "${_download}")
-set(_tarball "${_download}/${_name}.tar.gz")
-set(_fetched FALSE)
-foreach(_attempt 1 2 3)
-  message(STATUS "fetching ${_release}/${_name}.tar.gz")
-  # The hash is checked after the download, so a bad attempt is retried.
-  file(DOWNLOAD "${_release}/${_name}.tar.gz" "${_tarball}" TLS_VERIFY ON STATUS _status)
-  list(GET _status 0 _code)
-  list(GET _status 1 _why)
-  if(_code EQUAL 0)
-    file(SHA256 "${_tarball}" _got)
-    if(_got STREQUAL _sha256)
-      set(_fetched TRUE)
-      break()
-    endif()
-    set(_why "SHA-256 ${_got} instead of ${_sha256}")
-  endif()
-  message(WARNING "download failed: ${_why}")
-endforeach()
-if(NOT _fetched)
-  file(REMOVE_RECURSE "${_download}")
-  message(FATAL_ERROR "cannot fetch wasi-sdk ${_version}")
-endif()
-file(ARCHIVE_EXTRACT INPUT "${_tarball}" DESTINATION "${_download}")
-# NO_REPLACE cannot move a folder on every host, so the check comes first.
-if(EXISTS "${DEST}")
-  message(FATAL_ERROR "${DEST} appeared during the download: remove it, "
-                      "or choose another with -DDEST=<dir>")
-endif()
-file(RENAME "${_download}/${_name}" "${DEST}" RESULT _moved)
-if(NOT _moved EQUAL 0)
-  message(FATAL_ERROR "cannot move wasi-sdk to ${DEST}: ${_moved}")
-endif()
-_release_work()
-
-_sdk_complete("${DEST}" _done)
-if(NOT _done)
-  message(FATAL_ERROR "incomplete wasi-sdk installation: ${DEST}")
-endif()
+# Unpacked beside DEST, then moved in one step: an interrupted run leaves no
+# half SDK there.
+set(FETCHCONTENT_BASE_DIR "${DEST}.fetching")
+message(STATUS "fetching wasi-sdk ${_version} to ${DEST}")
+include(FetchContent)
+FetchContent_Populate(wasi_sdk
+    URL        ${_release}/wasi-sdk-${_version}-${_arch}-${_os}.tar.gz
+    URL_HASH   SHA256=${_sha256}
+    SOURCE_DIR "${FETCHCONTENT_BASE_DIR}/sdk"
+    BINARY_DIR "${FETCHCONTENT_BASE_DIR}/build")
+file(RENAME "${FETCHCONTENT_BASE_DIR}/sdk" "${DEST}")
+file(REMOVE_RECURSE "${FETCHCONTENT_BASE_DIR}")
 message(STATUS "installed: ${DEST} (${_version})")

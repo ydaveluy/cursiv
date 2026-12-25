@@ -1,9 +1,8 @@
 #pragma once
 
-#include <lsp/messages.h>
-
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 

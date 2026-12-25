@@ -27,7 +27,7 @@ class ParserErrorMessageProvider {
                                          const ParseDiagnostic& diagnostic,
                                          std::string_view text) const;
 
-  // The repairs; `grammar` is the one the diagnostic's elements belong to.
+  // The repairs; `grammar` is the one that numbers the diagnostic's terminals.
   //
   // A missing construct was assumed: nothing was read.
   [[nodiscard]] virtual std::string buildInsertedMessage(

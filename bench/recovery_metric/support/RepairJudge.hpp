@@ -38,7 +38,7 @@ struct RepairJudge {
     RepairVerdict v;
     const Cst& cst = got.cst();
     std::vector<ParseDiagnostic> said;
-    for (const ParseDiagnostic& d : cst.diagnostics())
+    for (const ParseDiagnostic& d : got.diagnostics)
       if (d.isSyntax()) said.push_back(d);
     const std::vector<FaultWindow> windows =
         FaultWindow::of(twin.tokens, twin.hidden, c);

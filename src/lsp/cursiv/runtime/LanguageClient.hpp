@@ -1,54 +1,82 @@
-// The server's outbound half: everything it sends to the client goes
-// through this interface. `ServerEndpointLanguageClient` puts it on the
-// wire; a test implements it directly and keeps what it was handed.
 #pragma once
-
-#include <lsp/messages.h>
 
 #include <functional>
 #include <string_view>
-#include <vector>
+#include <utility>
+
+#include "cursiv/protocol/Message.hpp"
+#include "cursiv/protocol/Serialization.hpp"
+#include "cursiv/utils/FunctionRef.hpp"
+#include "cursiv/utils/JsonValue.hpp"
+#include "cursiv/utils/JsonWriter.hpp"
 
 namespace cursiv {
 
+// The client of the session, to which any thread may send any message. Outside
+// the session, which goes from the answer to `initialize` until `shutdown`, a
+// message is dropped.
+//
+// A message of the protocol is sent by its type, from
+// `cursiv/protocol/Messages.hpp`, and any other by its name. The answer to a
+// request is given to `then` where the workspace is written, so `then` never
+// waits for a build. An error goes to the observability sink instead.
 class LanguageClient {
  public:
   virtual ~LanguageClient() noexcept = default;
 
-  // Publishes one document's diagnostics. No version means the document is
-  // gone: an empty snapshot then clears the URI's diagnostics.
-  virtual void publishDiagnostics(lsp::PublishDiagnosticsParams) = 0;
-
-  // `window/showMessage`: for a failure with no diagnostic to carry it, such as
-  // a workspace scan that fails.
-  virtual void showMessage(lsp::ShowMessageParams) {
-    // a client without a window drops the message
+  template <lsp::ServerNotification M>
+  void sendNotification(const typename M::Params& params) {
+    send(M::kMethod, ParamsOf{params}, {});
   }
 
-  // `client/registerCapability`. The reply is always null.
-  virtual void registerCapability(lsp::RegistrationParams) {
-    // a client that registers nothing ignores the request
+  template <lsp::ServerRequest M>
+    requires lsp::HasParams<M>
+  void sendRequest(const typename M::Params& params,
+                   std::function<void(typename M::Result)> then = {}) {
+    send(M::kMethod, ParamsOf{params}, reply<M>(std::move(then)));
+  }
+  template <lsp::ServerRequest M>
+    requires(!lsp::HasParams<M>)
+  void sendRequest(std::function<void(typename M::Result)> then = {}) {
+    send(M::kMethod, [](detail::JsonWriter&) {}, reply<M>(std::move(then)));
   }
 
-  // `workspace/configuration`. `then` runs later, where the workspace is
-  // written, with one value per item asked; never if the client errors or never
-  // replies.
-  virtual void configuration(lsp::ConfigurationParams,
-                             std::function<void(std::vector<lsp::LSPAny>)>) {
-    // a client with no configuration never calls `then`
-  }
+  // Null sends no parameters. A value that is no object goes in an array of
+  // one, as JSON-RPC asks for an object or an array.
+  void sendNotification(std::string_view method,
+                        const JsonValue& params = nullptr);
+  void sendRequest(std::string_view method, const JsonValue& params,
+                   std::function<void(JsonValue)> then);
 
-  // A method the protocol does not define. Null sends no parameters, and a
-  // value that is no object goes as an array of one. `then` runs as
-  // `configuration`'s.
-  virtual void sendNotification(std::string_view /*method*/,
-                                const lsp::LSPAny& /*params*/ = nullptr) {
-    // a client that receives nothing drops the message
-  }
-  virtual void sendRequest(std::string_view /*method*/,
-                           const lsp::LSPAny& /*params*/,
-                           std::function<void(lsp::LSPAny)> /*then*/) {
-    // a client that receives nothing never calls `then`
+ protected:
+  using WriteParams = cursiv::FunctionRef<void(detail::JsonWriter&)>;
+  using Reply = std::function<void(JsonValue&&)>;
+
+  // Sends a request when there is a `then`, else a notification. `params`
+  // writes the `params` member of the message, or nothing.
+  virtual void send(std::string_view method, WriteParams params,
+                    Reply then) = 0;
+
+ private:
+  template <class Params>
+  struct ParamsOf {
+    const Params& params;
+    void operator()(detail::JsonWriter& message) const {
+      message.plainKey("params");
+      lsp::writeJson(params, message);
+    }
+  };
+  template <class Params>
+  ParamsOf(const Params&) -> ParamsOf<Params>;
+
+  template <class M>
+  static Reply reply(std::function<void(typename M::Result)> then) {
+    return [then = std::move(then)](JsonValue&& json) {
+      if (!then) return;
+      typename M::Result result{};
+      lsp::readJson(std::move(json), result);
+      then(std::move(result));
+    };
   }
 };
 

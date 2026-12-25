@@ -66,9 +66,8 @@ template <class T, class C>
 struct ExprShape<Implied<T, C>> : ExprAtom<Implied<T, C>> {};
 template <std::uint64_t M, bool N, str S>
 struct ExprShape<CpSet<M, N, S>> : ExprAtom<CpSet<M, N, S>> {};
-template <str S, bool CI, class Gd, bool Keyword>
-struct ExprShape<Lit<S, CI, Gd, Keyword>> : ExprAtom<Lit<S, CI, Gd, Keyword>> {
-};
+template <str S, bool CI, class Gd>
+struct ExprShape<Lit<S, CI, Gd>> : ExprAtom<Lit<S, CI, Gd>> {};
 // One child and nothing else: the doc text is not a shape, so a splice rebuilds
 // the body and carries the text across unchanged.
 template <class E, str T>
@@ -92,8 +91,6 @@ template <class... Es>
 struct ExprShape<Unordered<Es...>> : ExprBranch<Unordered, Es...> {};
 template <class O, class Cl>
 struct ExprShape<Through<O, Cl>> : ExprBranch<Through, O, Cl> {};
-template <class G, class E>
-struct ExprShape<Embed<G, E>> : ExprOperand<Embed, G, E> {};
 template <class Tag, class E>
 struct ExprShape<Mark<Tag, E>> : ExprOperand<Mark, Tag, E> {};
 template <class Tag>
@@ -155,8 +152,6 @@ template <class Tag, class E>
 inline constexpr bool transparent<Mark<Tag, E>> = true;
 template <class I, class H, class E>
 inline constexpr bool transparent<Skip<I, H, E>> = true;
-template <class G, class E>
-inline constexpr bool transparent<Embed<G, E>> = true;
 template <auto Sp, class E>
 inline constexpr bool transparent<Assign<Sp, E>> = true;
 template <auto Sp, class E>
@@ -182,8 +177,6 @@ template <std::size_t Mn, std::size_t Mx, class E>
 inline constexpr bool grouping<Repeat<Mn, Mx, E>> = true;
 template <class I, class H, class E>
 inline constexpr bool grouping<Skip<I, H, E>> = true;
-template <class G, class E>
-inline constexpr bool grouping<Embed<G, E>> = true;
 
 template <class E>
 inline constexpr bool writes_value = false;
@@ -231,41 +224,5 @@ struct operand_rule<E, true> {
 };
 template <class E>
 struct operand_of : operand_rule<E, apart<E>> {};
-
-// The section values a directive can reach without crossing a construction
-// context. Ordinary operands keep their original shape.
-template <class E>
-inline constexpr bool section_operand = false;
-template <class G, class E>
-inline constexpr bool section_operand<Embed<G, E>> = true;
-template <class... Es>
-inline constexpr bool section_operand<Choice<Es...>> =
-    (section_operand<Es> || ...);
-template <class I, class H, class E>
-inline constexpr bool section_operand<Skip<I, H, E>> = section_operand<E>;
-
-// Choices and trivia scopes keep their operand's value, and a section its
-// entry's. Every other shape denotes its own text.
-template <template <auto, class> class Directive, auto S, class E>
-struct directive_operand {
-  using type = Directive<S, typename operand_of<E>::type>;
-};
-template <template <auto, class> class Directive, auto S, class... Es>
-  requires section_operand<Choice<Es...>>
-struct directive_operand<Directive, S, Choice<Es...>> {
-  using type = Choice<typename directive_operand<Directive, S, Es>::type...>;
-};
-template <template <auto, class> class Directive, auto S, class I, class H,
-          class E>
-  requires section_operand<E>
-struct directive_operand<Directive, S, Skip<I, H, E>> {
-  using type = Skip<I, H, typename directive_operand<Directive, S, E>::type>;
-};
-template <template <auto, class> class Directive, auto S, class G, class O,
-          class M, class C>
-struct directive_operand<Directive, S, Embed<G, Seq<O, M, C>>> {
-  using type =
-      Embed<G, Seq<O, typename directive_operand<Directive, S, M>::type, C>>;
-};
 
 }  // namespace cursiv::detail

@@ -5,13 +5,14 @@ Start with the sample, then edit the grammar and AST to define your language.
 
 ## Build and run
 
-You need CMake 3.30 or later, Git and a C++20 compiler with `std::format` and
-`musttail` support. Use GCC 16 or Clang 22 on Linux, Apple Clang from Xcode
-26.4 or later on macOS, or Clang from MSYS2 CLANG64 on Windows.
+You need Git, Ninja, CMake 3.30 or later and a C++20 compiler with
+`std::format` and `musttail` support. Use GCC 16 or Clang 22 on Linux, Apple
+Clang from Xcode 26.4 or later on macOS, or Clang from MSYS2 CLANG64 on
+Windows.
 
 ```bash
-cmake -B build
-cmake --build build --parallel
+cmake --preset gcc-release
+cmake --build build
 ctest --test-dir build --output-on-failure
 ./build/src/@CURSIV_NEW_ID@_cli example/hello@CURSIV_NEW_EXT@
 ```
@@ -69,8 +70,9 @@ CMake build and press **F5**. The launch task builds the server and client,
 then opens `example/` in a development window.
 
 Native GCC/Clang presets run the native server. WASI presets run a WebAssembly
-server through Node; `cmake -P tools/fetch-wasi-sdk.cmake` installs the SDK they
-need. See
+server through Node; they need the
+[wasi-sdk](https://ydaveluy.github.io/cursiv/recipes/wasm/#install-the-tools).
+See
 [Editor integration](https://ydaveluy.github.io/cursiv/learn/editor-integration/)
 for customization, packaging and VS Code for the Web.
 
@@ -89,5 +91,7 @@ all options. Its entry point is `src/bench.cpp`.
 
 The CLI, server, benchmark and VS Code extension are included by default.
 Remove what you do not need: `src/cli.cpp`, `src/lsp.cpp` and `src/lsp/`,
-`src/bench.cpp` or `vscode/`. CMake omits their targets and tests. Removing
-`src/lsp/` also disables the benchmark, which uses LSP services.
+`src/bench.cpp` or `vscode/`. Then run `cmake --preset gcc-release` again: CMake
+omits their targets and tests. Removing `src/lsp/` also disables the benchmark,
+which uses LSP services. The tests still build Cursiv's server library, which
+`cursiv::test` uses.

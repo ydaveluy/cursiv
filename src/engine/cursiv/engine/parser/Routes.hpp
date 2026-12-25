@@ -19,16 +19,11 @@ struct Routes {
   std::vector<std::uint32_t> forks;
   std::uint32_t head = kNoStack, tail = kNoStack;
   // As the reduction under way began: the node its reading stood on and the
-  // split action it had still to derive; and whether a guard looked below.
+  // split action it had still to derive.
   std::uint32_t top = kNoStack;
   std::uint32_t arm = kNoStack;
-  bool inspected = false;
-  // The machine's own election also groups the last fork a walk reaches
-  // along its own ways.
-  bool share = false;
-  // Whether this step may follow a new parent and whether it did.
-  enum class Propagation { off, allowed, followed };
-  Propagation propagation = Propagation::off;
+  // Whether a step may follow a new parent.
+  bool propagates = false;
   // A step to take again along the way `pin` ends; with no step, the way a
   // reading goes down as it reads on again.
   struct Again {
@@ -42,7 +37,6 @@ struct Routes {
     std::uint32_t arm;
     TextOffset invented;
     Again again;
-    std::uint32_t path = kNoStack;
     // A split shares one reading across the arms in [reading.resume, armEnd).
     std::uint32_t armEnd = 0;
   };
@@ -78,7 +72,6 @@ struct Routes {
 
   // Restore the path ending at this pin, cutting off any old continuation.
   CURSIV_ALWAYS_INLINE void follow(std::uint32_t at) {
-    inspected = false;
     tail = at;
     head = kNoStack;
     for (; at != kNoStack; at = pins[at].parent) {

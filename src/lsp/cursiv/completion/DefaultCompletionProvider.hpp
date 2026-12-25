@@ -1,7 +1,5 @@
 #pragma once
 
-#include <lsp/types.h>
-
 #include <memory>
 #include <optional>
 #include <string>
@@ -11,8 +9,10 @@
 
 #include "cursiv/completion/CompletionContext.hpp"
 #include "cursiv/completion/CompletionProvider.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/services/LspServices.hpp"
 #include "cursiv/syntax-tree/ReferenceInfo.hpp"
+#include "cursiv/text/TextEdit.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
@@ -107,7 +107,8 @@ class DefaultCompletionProvider : public CompletionProvider {
       const CompletionContext& context) const;
 
   [[nodiscard]] virtual std::optional<lsp::MarkupContent>
-  getReferenceDocumentation(const AstNodeDescription& candidate) const;
+  getReferenceDocumentation(const AstNodeDescription& candidate,
+                            const CancellationToken& token) const;
 
   // `next` says which token the keyword is.
   virtual void completionForKeyword(const CompletionContext& context,
@@ -129,7 +130,7 @@ class DefaultCompletionProvider : public CompletionProvider {
 
   // Both ranges where the client chooses between inserting and replacing, the
   // insert range alone otherwise.
-  [[nodiscard]] virtual lsp::OneOf<lsp::TextEdit, lsp::InsertReplaceEdit>
+  [[nodiscard]] virtual std::variant<TextEdit, lsp::InsertReplaceEdit>
   buildCompletionTextEdit(const CompletionContext& context,
                           std::string newText) const;
 

@@ -5,40 +5,31 @@ the Recipe language from the [tutorial](../learn/walkthrough.md).
 
 ## Write it
 
-Declare the check in your validator class, here the tutorial's
-`RecipeValidator`:
+The tutorial's `RecipeValidator` reports an ingredient used twice. This version
+also gives the error a code and points to the first use. It needs
+`#include <unordered_map>`:
 
-```cpp title="src/core/recipe/validation/RecipeValidator.hpp"
-void checkNoDuplicateUse(const ast::Recipe& recipe,
-                         cursiv::ValidationAcceptor& accept) const;
+```cpp title="src/core/recipe/validation/RecipeValidator.cpp"
+void RecipeValidator::checkNoDuplicateUse(
+    const ast::Recipe& recipe, cursiv::ValidationAcceptor& accept) const {
+  std::unordered_map<const ast::Ingredient*, const ast::Use*> first;
+  for (const ast::Use* const use : recipe.uses) {
+    const ast::Ingredient* const target = use->ingredient.get();
+    if (target == nullptr) continue;
+    const auto [at, added] = first.try_emplace(target, use);
+    if (!added)
+      accept.error(*use, "This ingredient is already used in this recipe.")
+          .property<&ast::Use::ingredient>()
+          .code("duplicate-use")
+          .relatedInformation(*at->second, "First used here.");
+  }
+}
 ```
 
 The type of the first parameter selects the nodes: this check runs on every
-`Recipe` node. You do not walk the tree yourself. A large document is checked
-on several threads at once, so a check keeps what it computes in local
-variables, not in the validator.
-
-```cpp title="src/core/recipe/validation/RecipeValidator.cpp"
-#include "recipe/validation/RecipeValidator.hpp"
-
-#include <unordered_set>
-
-namespace recipe {
-
-void RecipeValidator::checkNoDuplicateUse(
-    const ast::Recipe& recipe, cursiv::ValidationAcceptor& accept) const {
-  std::unordered_set<const ast::Ingredient*> seen;
-  for (const ast::Use* const use : recipe.uses) {
-    if (use == nullptr) continue;
-    const ast::Ingredient* const target = use->ingredient.get();
-    if (target != nullptr && !seen.insert(target).second)
-      accept.error(*use, "This ingredient is already used in this recipe.")
-          .property<&ast::Use::ingredient>();
-  }
-}
-
-}  // namespace recipe
-```
+`Recipe` node. Several nodes may be checked at once: keep what a check computes
+in local variables, or in a [cache](../reference/services.md#document-lifecycle)
+to reuse it for other nodes.
 
 ## Choose the diagnostic range
 
@@ -51,24 +42,32 @@ void RecipeValidator::checkNoDuplicateUse(
   ^^^^^^^^^^^^^  without
 ```
 
-When the source does not write that member, the range stays as it was.
+On a `Recipe` node, `.keyword("recipe")` underlines the keyword and
+`.property<&ast::Recipe::uses>(1)` the second item of the list. If the source
+does not write that keyword or member, the whole node stays underlined.
 
 Use `accept.error`, `accept.warning`, `accept.information` or `accept.hint`
 for a fixed severity. If the check chooses the severity at runtime, use
-`accept.diagnostic(node, severity, message)`. All five forms also accept
-a `TextRange` in place of the node.
+`accept.diagnostic(node, severity, message)`. All of them also accept a
+`TextRange` in place of the node.
 
-## Read and edit diagnostic details
+The builder can also add a code, tags, related locations or JSON data.
 
-Keep using the builder to add a code, tags, related locations or JSON data.
-For a published `Diagnostic`, use `diagnostic.details.read()` to inspect
-`codeDescription`, `tags`, `relatedInformation` and `data`. Reading a plain
-diagnostic needs no allocation. A code action can look up a JSON field
-with `diagnostic.dataField("name")`, which returns a null pointer if the
-key is absent or the payload is not an object.
+## Check the text as written
 
-Use `diagnostic.details.edit()` to change those fields. Each copy owns
-its details, so editing a copy leaves the original intact.
+A member that a converter filled no longer holds what the user wrote: a string
+has lost its quotes and escapes. `findNodeForProperty`, from
+`cursiv/syntax-tree/CstUtils.hpp`, gives the source text and its place:
+
+```cpp
+const auto written =
+    cursiv::findNodeForProperty(node, "value", 0, &accept.document());
+if (written && written.text().find('\t') != std::string_view::npos)
+  accept.error(cursiv::TextRange{written.begin(), written.end()},
+               "Write a tab as \\t.");
+```
+
+`findNodesForProperty` gives every item of a list.
 
 ## Register it
 
@@ -77,57 +76,44 @@ held by the language services. Each method takes a node, an acceptor
 and optionally a `const cursiv::CancellationToken&`.
 
 ```cpp title="src/core/recipe/validation/RecipeValidator.cpp"
-services.validationRegistry->registerChecks<&V::checkNoDuplicateUse>(
-    *services.validator);
-```
-
-Pass multiple methods in order, as in
-`registry.registerChecks<&V::checkName, &V::checkBody>(validator)`.
-`registerChecks` includes subclasses of the parameter type.
-Use `registerExactChecks` for the exact type only. Keep the validator alive
-for as long as its checks can run.
-
-Checks registered this way belong to `cursiv::kFast`. For an expensive check,
-pass `&cursiv::kSlow` as the second argument of `registerChecks`. By default,
-editor updates run built-in diagnostics and fast checks. An explicit
-`documentBuilder->build(documents, token)` runs all categories.
-
-An extension can prepare a check with
-`cursiv::ValidationCheckRegistration::bind<&V::checkName>(validator)` or
-provide its own callback and target type. Both forms go through the
-registry's virtual `registerCheck` method. A null target matches every node.
-
-## Check a fact that depends on other files
-
-When only diagnostics depend on other files, let the language’s workspace
-service implement `DocumentUpdateListener`. Register it with the document
-builder and remove it when the service is destroyed. In `onUpdate`, identify
-the affected documents and call
-`resetToState(document, DocumentState::IndexedReferences)` on those already
-validated. The builder keeps their links and includes them in the current
-build. The [Requirements example](https://github.com/ydaveluy/cursiv/blob/main/examples/requirements/src/core/requirements/TestCoverage.cpp)
-uses this for test coverage.
-
-For changes that affect linking, extend
-[`IndexManager::affectedDocuments`](../reference/services.md#document-lifecycle).
-
-## Skip a node or its children
-
-Override `nodeFilter` in a `DefaultDocumentValidator` subclass to select
-nodes for a validation pass. For example, this filter checks a recipe and
-skips the checks on its contents.
-
-```cpp
-NodeFilter nodeFilter(const cursiv::ValidationOptions&) const override {
-  return [](const cursiv::AstNode& node) -> cursiv::ValidateSingleNodeOptions {
-    return {.validateChildren = !cursiv::ast_cast<ast::Recipe>(&node)};
-  };
+void register_validation_checks(RecipeCoreServices& services) {
+  using V = RecipeValidator;
+  services.validator = std::make_unique<const V>(services);
+  services.validationRegistry->registerChecks<&V::checkNoDuplicateUse>(
+      *services.validator);
 }
 ```
 
-Set `validateNode` to `false` to skip the node's own checks. An empty
-`NodeFilter` selects the whole tree without a filtering pass. The scheduler
-may call the filter concurrently and finishes filtering before checks start.
+To register several checks, list them:
+`registerChecks<&V::checkName, &V::checkBody>(...)`. A check also runs on the
+subclasses of its node type. Use `registerExactChecks` to exclude them.
+
+Checks run while the user types. For an expensive check, pass
+`&cursiv::kSlow` as the second argument of `registerChecks`: it then runs on
+the command line and in the [MCP server](../reference/mcp.md) over stdio, and in
+the editor only if the user's settings ask for it:
+
+```json
+"recipe.validation.categories": ["built-in", "fast", "slow"]
+```
+
+## Offer a quick fix
+
+Give the diagnostic a code, as `.code("duplicate-use")` does above. In the LSP
+package, derive from `cursiv::DefaultCodeActionProvider`, override
+`appendCodeActions` to answer that code with a text edit, and install the class
+as `services.codeActionProvider`. If the fix needs a value that the check
+computed, attach it with `.data(...)` and read it with
+`diagnostic.dataField("name")`. The Arithmetics example has a
+[complete provider](https://github.com/ydaveluy/cursiv/blob/main/examples/arithmetics/src/lsp/arithmetics/ArithmeticsCodeActionProvider.cpp).
+
+## Check a fact that depends on other files
+
+Editing one file rechecks the files that refer to it. If a check depends on
+other files without a reference to them, such as test coverage, ask for the
+recheck yourself: the
+[Requirements example](https://github.com/ydaveluy/cursiv/blob/main/examples/requirements/src/core/requirements/TestCoverage.cpp)
+shows a complete service that does it.
 
 ## What belongs here, and what does not
 
@@ -162,10 +148,12 @@ service: derive from its default, override the method, and assign it in
 | Error | Service | Override |
 |---|---|---|
 | Syntax error | `parserErrorMessageProvider` (`cursiv::DefaultParserErrorMessageProvider`) | One `build...Message` per kind of error |
-| Unresolved reference | `linker` (`cursiv::DefaultLinker`) | `createLinkingError` |
+| Unresolved reference | `linker` (`cursiv::DefaultLinker`) | `buildErrorMessage` |
 | A check that throws | `validationRegistry` (`cursiv::DefaultValidationRegistry`) | `handleException` |
 
 ```cpp
+#include "cursiv/parser/DefaultParserErrorMessageProvider.hpp"
+
 struct RecipeSyntaxMessages final
     : cursiv::DefaultParserErrorMessageProvider {
   std::string buildInsertedMessage(const cursiv::Grammar& grammar,
@@ -183,16 +171,11 @@ services.parserErrorMessageProvider = std::make_unique<RecipeSyntaxMessages>();
 Replace `validationRegistry` before you register checks: they are stored in
 the registry.
 
+To drop the error of one unresolved reference, or to change more than its
+words, derive from `cursiv::DefaultDocumentValidator`, override
+`linkingDiagnostic`, and assign it to `services.documentValidator`.
+
 ## Test it
 
-```cpp
-auto result = ct::validationHelper(language.language,
-    "unit gram\ningredient Flour in gram\n"
-    "recipe Twice {\n  use Flour 100\n  use Flour 200\n}\n");
-
-ct::expectError(result, "This ingredient is already used in this recipe.");
-result.dispose();
-```
-
-Also check that a valid document passes, with `ct::expectNoIssues(result)`.
-See [Test your language](../learn/testing.md) for the setup.
+[Test your language](../learn/testing.md#check-your-validation) tests this
+check with a document that breaks the rule and one that follows it.

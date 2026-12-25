@@ -5,9 +5,9 @@
 #include "arithmetics/ast.hpp"
 #include "cursiv/validation/ValidationAcceptor.hpp"
 
-// The six checks of this language. The last one folds constants and carries the
-// folded value as diagnostic data, which is what the code action reads to offer
-// the rewrite.
+// The five checks of this language. The last one folds constants and carries
+// the folded value as diagnostic data, which is what the code action reads to
+// offer the rewrite.
 
 namespace arith {
 
@@ -25,10 +25,8 @@ class ArithmeticsValidator final {
 
   void checkDivByZero(const ast::BinaryExpression& binary,
                       cursiv::ValidationAcceptor& accept) const;
-  void checkUniqueParameters(const ast::Definition& definition,
-                             cursiv::ValidationAcceptor& accept) const;
-  void checkUniqueDefinitions(const ast::Module& module,
-                              cursiv::ValidationAcceptor& accept) const;
+  void checkUniqueName(const ast::AbstractDefinition& holder,
+                       cursiv::ValidationAcceptor& accept) const;
   void checkMatchingParameters(const ast::FunctionCall& call,
                                cursiv::ValidationAcceptor& accept) const;
   void checkFunctionRecursion(const ast::Module& module,

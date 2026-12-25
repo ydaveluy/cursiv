@@ -1,1 +1,1 @@
-cursiv_example_tests(domainmodel)
+cursiv_example_tests(domainmodel robustness)

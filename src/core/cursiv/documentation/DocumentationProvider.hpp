@@ -4,6 +4,7 @@
 #include <string>
 
 #include "cursiv/syntax-tree/AstNode.hpp"
+#include "cursiv/utils/Cancellation.hpp"
 
 // The comment written above a node, rendered for a reader. No documentation is
 // a valid answer, not a failure.
@@ -18,7 +19,8 @@ class DocumentationProvider {
   // The documentation comment above a node, as markdown, or nullopt. A null
   // `document` means the node's own document.
   [[nodiscard]] virtual std::optional<std::string> getDocumentation(
-      const AstNode& node, const Document* document = nullptr) const = 0;
+      const AstNode& node, const Document* document = nullptr,
+      const CancellationToken& token = kNoCancel) const = 0;
 };
 
 }  // namespace cursiv

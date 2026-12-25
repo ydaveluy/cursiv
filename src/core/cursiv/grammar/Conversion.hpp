@@ -13,8 +13,8 @@
 #include <type_traits>
 #include <utility>
 
-#include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/utils/TypeName.hpp"
+#include "cursiv/utils/macros.hpp"
 
 // What a matched text becomes. A reader that only converts includes this
 // file, which knows nothing of rules or the DSL.
@@ -53,18 +53,17 @@ struct BuiltInConverter {};
 template <class T>
 struct default_converter;
 
+// A value, or why the text gives none: the message of a diagnostic that spans
+// the whole text, so a parts converter names the part that failed.
 template <class T>
 struct ConversionResult {
   std::optional<T> value;
-  ParseDiagnostic error;
+  std::string error;
   constexpr explicit operator bool() const { return value.has_value(); }
   static constexpr ConversionResult ok(T v) { return {std::move(v), {}}; }
-  // The words only: the diagnostic spans the whole record, so a parts
-  // converter names the part that failed in its message.
-  static constexpr ConversionResult err(std::string msg) {
-    return {
-        std::nullopt,
-        {.kind = DiagnosticKind::ConversionError, .message = std::move(msg)}};
+  CURSIV_NOINLINE CURSIV_COLD static constexpr ConversionResult err(
+      std::string msg) {
+    return {std::nullopt, std::move(msg)};
   }
 };
 
@@ -78,8 +77,8 @@ inline constexpr double kPow10[23] = {
 // Clinger's exact fast path: a significand up to 2^53 times or over a power
 // of ten up to 1e22 is one correctly rounded operation. Anything else, and
 // every `float`, takes the library call.
-[[gnu::always_inline]] constexpr bool fast_decimal(std::string_view t,
-                                                   double& out) {
+CURSIV_ALWAYS_INLINE constexpr bool fast_decimal(std::string_view t,
+                                                 double& out) {
   const char* p = t.data();
   const char* const e = p + t.size();
   bool neg = false;
@@ -161,7 +160,8 @@ using std::from_chars;
 // The conversion of the closed set `has_default_convert` names, reached
 // through `default_converter<T>`.
 template <class M>
-constexpr ConversionResult<M> default_convert(std::string_view text) {
+CURSIV_ALWAYS_INLINE constexpr ConversionResult<M> default_convert(
+    std::string_view text) {
   if constexpr (std::is_same_v<M, std::string_view>)
     return ConversionResult<M>::ok(text);
   else if constexpr (std::is_same_v<M, std::string>)
@@ -202,8 +202,7 @@ constexpr ConversionResult<M> default_convert(std::string_view text) {
   // An enum reads its enumerator names: `visibility=priv` writes `Vis::priv`
   // with no converter.
   else if constexpr (std::is_enum_v<M>) {
-    if (M found{};
-        detail::find_enumerator<M>(text, found, detail::enum_probes{}))
+    if (M found{}; detail::find_enumerator(text, found))
       return ConversionResult<M>::ok(found);
     return ConversionResult<M>::err("not an enumerator of " +
                                     std::string(detail::type_name<M>()));

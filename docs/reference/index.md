@@ -10,7 +10,7 @@ Look up syntax and API contracts here. For a first project, follow the
 | Build documents or customize a service | [Services](services.md) |
 | Generate and link a language in CMake | [CMake API](cmake.md) |
 | Run a language tool from the command line | [Command line](cli.md) |
-| Assert parsing, validation and editor results | [Test module](test.md) |
+| Assert parsing, validation and editor results | [Test helpers](test.md) |
 | Expose language tools through MCP | [MCP server](mcp.md) |
 | Fix a compiler or generator error | [Grammar errors and fixes](refusals.md) |
 | Understand a term | [Glossary](glossary.md) |

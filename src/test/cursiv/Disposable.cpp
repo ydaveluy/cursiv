@@ -8,15 +8,21 @@ namespace cursiv::test {
 Disposable::Disposable(std::function<void()> action)
     : _action(std::move(action)) {}
 
-Disposable Disposable::create(std::function<void()> action) {
-  return Disposable(std::move(action));
+Disposable& Disposable::operator=(Disposable&& other) noexcept {
+  Disposable taken(std::move(other));
+  std::swap(_action, taken._action);
+  return *this;
+}
+
+Disposable::~Disposable() {
+  try {
+    dispose();
+  } catch (...) {  // NOLINT(bugprone-empty-catch): a destructor cannot throw
+  }
 }
 
 void Disposable::dispose() {
-  if (!_action) return;
-  const std::function<void()> action = std::move(_action);
-  _action = nullptr;
-  action();
+  if (const auto action = std::exchange(_action, nullptr)) action();
 }
 
 }  // namespace cursiv::test

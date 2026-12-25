@@ -173,13 +173,15 @@ export function startSession(serverPath, args = [], { lines = false } = {}) {
     });
 
   // Sends a request under a fresh id, which replaces any id in `message`, and
-  // returns its response, failing on an error response.
+  // returns its response. An error response is thrown, as the error's cause.
   let lastId = 0;
   const request = async (message, what, options) => {
     const id = ++lastId;
     send({ ...message, id });
     const answer = await waitFor((m) => m.id === id && !('method' in m), what, options);
-    if (answer.error) throw new Error(`${what}: ${answer.error.code}: ${answer.error.message}`);
+    if (answer.error) {
+      throw new Error(`${what}: ${answer.error.code}: ${answer.error.message}`, { cause: answer.error });
+    }
     return answer;
   };
 

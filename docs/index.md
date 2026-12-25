@@ -24,9 +24,6 @@ struct Person : rule<kw<"person"> + assign<&ast::Person::name>(ref<ID>)> {};
 
 The [tutorial](learn/walkthrough.md) builds a complete language this way.
 
-To measure parsing, validation and editor requests on your own documents,
-run the [language benchmark](benchmarks/README.md) included in each project.
-
 ## Start here
 
 <div class="grid cards" markdown>
@@ -67,15 +64,15 @@ run the [language benchmark](benchmarks/README.md) included in each project.
 
 ## Create your first project
 
-With the [required tools](learn/index.md#before-you-start) installed, run:
+With the [required tools](learn/scaffold.md#before-you-start) installed, run:
 
 ```bash
 curl -fsSLO https://ydaveluy.github.io/cursiv/cursiv-new.cmake
-cmake -DNAME=MyLang -P cursiv-new.cmake
-cd mylang
-cmake -B build
-cmake --build build --parallel
-./build/src/mylang_cli example/hello.mylang
+cmake -DNAME=Recipe -P cursiv-new.cmake
+cd recipe
+cmake --preset gcc-release
+cmake --build build
+./build/src/recipe_cli example/hello.recipe
 ```
 
 You get a working grammar, AST, CLI, language server and VS Code extension.

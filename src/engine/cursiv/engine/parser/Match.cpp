@@ -2,9 +2,12 @@
 // of only, every way the text allows.
 #include "cursiv/engine/parser/Match.hpp"
 
+#include <algorithm>
+#include <cstring>
 #include <deque>
 #include <iterator>
 #include <limits>
+#include <utility>
 
 namespace cursiv::engine {
 
@@ -50,13 +53,16 @@ Machine::MatchCache& Machine::matches() {
 }
 
 // A failure answers any search. Only a longest match can reuse a single end.
-const Machine::Stretch* Machine::matched(std::uint64_t key, bool longest) {
+// What the known answer's reading saw past itself is seen again.
+const Machine::Answer* Machine::matched(std::uint64_t key, bool longest) {
   if (!matchings) return nullptr;
   const auto& answers = matchings->answers;
   const auto known = answers.find(key);
   if (known == answers.end() || (!longest && known->second.end != kNoMark))
     return nullptr;
-  return &recall(known->second);
+  observe_end(known->second.atCut);
+  scanReach = std::max(scanReach, known->second.reach);
+  return &known->second;
 }
 
 namespace {
@@ -134,8 +140,13 @@ bool Matching::echoes(Machine& m, MatchMark mark, TextOffset at) {
 
 namespace {
 
-bool in_set(const std::uint64_t* set, unsigned byte) {
-  return ((set[byte >> 6] >> (byte & 63)) & 1) != 0;
+// Set zero imposes no condition on the next byte.
+bool allows_byte(Machine& m, std::uint16_t set, const char* at) {
+  if (!set) return true;
+  if (m.observe_end(at == m.end)) return false;
+  const unsigned byte = byte_at(at);
+  const auto* words = m.t.match->sets + 4 * (set - 1u);
+  return ((words[byte >> 6] >> (byte & 63)) & 1) != 0;
 }
 
 }  // namespace
@@ -144,21 +155,20 @@ CURSIV_ALWAYS_INLINE inline std::size_t Matching::scanned(Machine& m,
                                                           const MatchTables& a,
                                                           const MatchExit& e,
                                                           const char* at) {
-  const char* const limit = m.outer ? m.section_end(at) : m.end;
-  m.observe_end(limit == m.end);
+  m.observe_end(true);
   auto* const matchings = m.matchings.get();
   std::size_t matched = 0;
   if (matchings && matchings->scan.begin == at &&
-      matchings->scan.end == limit && matchings->scan.index == e.arg) {
+      matchings->scan.end == m.end && matchings->scan.index == e.arg) {
     matched = matchings->scan.length;
   } else {
-    const std::string_view input(at, limit);
+    const std::string_view input(at, m.end);
     const std::size_t length = a.scans[e.arg](input);
     matched = length <= input.size() ? length : 0;
-    if (matchings) matchings->scan = {at, limit, e.arg, matched};
+    if (matchings) matchings->scan = {at, m.end, e.arg, matched};
   }
   const auto reach =
-      static_cast<TextOffset>((matched ? at + matched : limit) - m.src);
+      static_cast<TextOffset>((matched ? at + matched : m.end) - m.src);
   m.scanReach = std::max(m.scanReach, reach);
   return matched;
 }
@@ -174,23 +184,13 @@ CURSIV_ALWAYS_INLINE inline void Matching::leave(Machine& m,
     next.at = place;
     return next;
   };
-  // A thread its next byte would end at once is not made.
-  if (e.first != 0 &&
-      (m.observe_end(m.src + at == m.end) ||
-       !in_set(a.sets + 4 * (e.first - 1u), byte_at(m.src + at))))
-    return;
   switch (e.action) {
     case MatchAction::end:
-      end(th.call, at);
+      end(th.call, at, at);
       return;
-    case MatchAction::jump: {
-      MatchThread next;
-      next.entry = e.arg;
-      next.at = at;
-      next.call = th.call;
-      go(next);
+    case MatchAction::jump:
+      go({.entry = e.arg, .at = at, .call = th.call});
       return;
-    }
     case MatchAction::open: {
       MatchThread next = to(e.to, at);
       next.marks[e.arg] = {at, kNoMark};
@@ -209,10 +209,14 @@ CURSIV_ALWAYS_INLINE inline void Matching::leave(Machine& m,
       const std::size_t length = scanned(m, a, e, m.src + at);
       if (length == 0) return;
       const auto past = at + static_cast<TextOffset>(length);
-      if (e.ends)
-        end(th.call, past, true);
-      else
+      if (e.ends) {
+        // A scanner can end beyond a DFA checkpoint that cannot reach that end
+        // itself.
+        _jumped = true;
+        end(th.call, past, past);
+      } else {
         go(to(e.to, past));
+      }
       return;
     }
     case MatchAction::echo:
@@ -220,8 +224,7 @@ CURSIV_ALWAYS_INLINE inline void Matching::leave(Machine& m,
         go(to(e.to, at + (mark.end - mark.begin)));
       return;
     case MatchAction::call:
-      call(m, e.arg, to(e.to, at),
-           e.suffix != 0 ? a.sets + 4 * (e.suffix - 1u) : nullptr);
+      call(m, e.arg, to(e.to, at), e.suffix);
       return;
     case MatchAction::ahead:
     case MatchAction::unless:
@@ -251,23 +254,22 @@ void Matching::step(Machine& m, const MatchThread& th, const Alone* stopped) {
     if (here.run != 0) {
       const char* const first = p;
       const std::uint32_t run = here.run - 1u;
-      const char* const bound =
-          here.first == here.last && _made < kUnchecked ? m.mark : limit;
-      if (p < bound)
-        p = m.t.runScanners[run](m.t.runSets + run * 256u, p, bound);
-      if (p >= bound) p = m.run_on(run, p);
+      if (p < limit)
+        p = m.t.runScanners[run](m.t.runSets + run * 256u, p, limit);
+      if (p >= limit) p = m.run_on(run, p);
       // Every position in an accepting run is an end, including its start.
       if (here.first != here.last)
-        ended(th.call, static_cast<TextOffset>(first - src),
-              static_cast<TextOffset>(p - src));
+        this->end(th.call, static_cast<TextOffset>(first - src),
+                  static_cast<TextOffset>(p - src));
     } else {
       for (auto k = here.first; k != here.last; ++k) {
         const MatchEnd& x = a.ends[k];
-        if (!m.allows(x.guard, x.back, x.waits, p)) continue;
-        leave(m, a, th, a.exits[x.exit],
-              static_cast<TextOffset>(p - src - x.back));
+        if (!m.allows(x.guard, x.back, 0, p)) continue;
+        const MatchExit& e = a.exits[x.exit];
+        if (allows_byte(m, e.first, p - x.back))
+          leave(m, a, th, e, static_cast<TextOffset>(p - src - x.back));
       }
-      if (here.row == kNoRow) break;
+      if (!here.leads) break;
     }
     if (p >= limit) [[unlikely]] {
       m.matchings->reach =
@@ -275,7 +277,7 @@ void Matching::step(Machine& m, const MatchThread& th, const Alone* stopped) {
       if (m.observe_end(p == end) || !passes(m, th, state, p, from, limit))
         break;
     }
-    state = a.next.at(here.row, a.byteClass[byte_at(p++)]);
+    state = a.next.at(state, a.byteClass[byte_at(p++)]);
   }
   m.matchings->reach =
       std::max(m.matchings->reach, static_cast<TextOffset>(p - src));
@@ -288,10 +290,7 @@ CURSIV_ALWAYS_INLINE inline bool Matching::alone(Machine& m,
                                                  Alone& stopped) {
   const MatchTables& a = *m.t.match;
   const char* p = begin;
-  // Align with existing checkpoints only once there is a search to share them
-  // with.
-  const char* const limit =
-      m.matchings ? stride(m, p) : p + std::min(m.mark - p, kQuietSpan);
+  const char* const limit = p + std::min(m.watchedTo - p, kQuietSpan);
   found = nullptr;
   stopped.jumped = false;
   const auto resume = [&](std::uint32_t state) {
@@ -301,29 +300,39 @@ CURSIV_ALWAYS_INLINE inline bool Matching::alone(Machine& m,
   };
   for (std::uint32_t state = a.entries[entry]; state != 0;) {
     const MatchState& here = a.states[state];
-    for (auto k = here.first; k != here.last; ++k) {
-      const MatchEnd& x = a.ends[k];
-      const MatchExit& e = a.exits[x.exit];
-      const bool scans = e.action == MatchAction::scan && e.ends;
-      if (e.action != MatchAction::end && !scans) [[unlikely]]
-        return resume(state);
-      if (!m.allows(x.guard, x.back, x.waits, p)) continue;
-      const char* at = p - x.back;
-      if (scans) [[unlikely]] {
-        const std::size_t length = scanned(m, a, e, at);
-        if (length == 0) continue;
-        at += length;
-        stopped.jumped = true;
+    if (here.first != here.last) {
+      if (here.plain != kTestedEnds && p != m.end) {
+        if (here.plain != kNoPlainEnd &&
+            (found == nullptr || p - here.plain > found))
+          found = p - here.plain;
+      } else {
+        for (auto k = here.first; k != here.last; ++k) {
+          const MatchEnd& x = a.ends[k];
+          const MatchExit& e = a.exits[x.exit];
+          const bool scans = e.action == MatchAction::scan && e.ends;
+          if (e.action != MatchAction::end && !scans) [[unlikely]] {
+            if (!allows_byte(m, e.first, p - x.back)) continue;
+            return resume(state);
+          }
+          if (!m.allows(x.guard, x.back, 0, p)) continue;
+          const char* at = p - x.back;
+          if (scans) [[unlikely]] {
+            const std::size_t length = scanned(m, a, e, at);
+            if (length == 0) continue;
+            at += length;
+            stopped.jumped = true;
+          }
+          if (found == nullptr || at > found) found = at;
+        }
       }
-      if (found == nullptr || at > found) found = at;
     }
-    if (here.row == kNoRow) break;
+    if (!here.leads) break;
     if (p >= limit) [[unlikely]] {
-      if (p < m.mark && a.next.at(here.row, a.byteClass[byte_at(p)]) == 0)
+      if (p < m.watchedTo && a.next.at(state, a.byteClass[byte_at(p)]) == 0)
         break;
       return resume(state);
     }
-    const std::uint32_t next = a.next.at(here.row, a.byteClass[byte_at(p++)]);
+    const std::uint32_t next = a.next.at(state, a.byteClass[byte_at(p++)]);
     // A run that goes on is read by its set of bytes.
     if (next == state && here.run != 0)
       p = scan_run(m.t.runSets + (here.run - 1u) * 256u, p, limit);
@@ -333,7 +342,7 @@ CURSIV_ALWAYS_INLINE inline bool Matching::alone(Machine& m,
 }
 
 void Matching::call(Machine& m, std::uint32_t callee, const MatchThread& then,
-                    const std::uint64_t* suffix) {
+                    std::uint16_t suffix) {
   // A call starts with no mark, from the ends the token's searches found for
   // it; it reads nothing where a whole search found it read nothing, and is not
   // read again where a search read it every way.
@@ -383,10 +392,14 @@ void Matching::add(Ranges& ranges, TextOffset first, TextOffset last,
   }
 }
 
-void Matching::ended(std::uint32_t call, TextOffset first, TextOffset last) {
-  if (call == 0) return end(0, last);
+void Matching::end(std::uint32_t call, TextOffset first, TextOffset last) {
   if (call == kExactRoot) {
-    if (first <= _wanted && _wanted <= last) end(0, _wanted);
+    if (first > _wanted || _wanted > last) return;
+    last = _wanted;
+    call = 0;
+  }
+  if (call == 0) {
+    if (_furthest == kNoMark || last > _furthest) _furthest = last;
     return;
   }
   Call& c = _calls[call];
@@ -421,9 +434,8 @@ void Matching::propagate(Machine& m) {
   for (const auto& [first, last] : pending) {
     watch();
     const char* p = m.src + last;
-    const bool reads =
-        !m.observe_end(p == m.end) && in_set(c.suffix, byte_at(p));
-    ended(c.then.call, first, last + reads);
+    const bool reads = allows_byte(m, c.suffix, p);
+    end(c.then.call, first, last + reads);
   }
 }
 
@@ -463,7 +475,8 @@ void Matching::remember(Machine& m) {
     for (const auto& [first, last] : _calls[k].ends)
       add(known.ends, first, last, [](TextOffset, TextOffset) {});
   }
-  if (!whole) return;
+  const bool lone = _made == 1 && !_jumped && asked.empty();
+  if (!whole && !lone) return;
   for (const auto key : _passed) {
     watch();
     const auto at = static_cast<TextOffset>(key);
@@ -474,7 +487,7 @@ void Matching::remember(Machine& m) {
         std::numeric_limits<decltype(LexResolution::back)>::max();
     if (!found() || (at > _furthest && at - _furthest > rewind))
       answers.try_emplace(key, kNoMark, atCut, m.scanReach);
-    else if (!_any && _made == 1 && !_jumped && _furthest > at)
+    else if (lone && _furthest > at)
       answers.try_emplace(key, _furthest, atCut, m.scanReach);
   }
 }

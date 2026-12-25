@@ -57,12 +57,10 @@ struct guard_refs {
 };
 template <class Gd>
 struct guard_refs<Gd, true> : refs<Gd> {};
-template <str S, bool CI, class Gd, bool Keyword>
-struct refs<cursiv::detail::Lit<S, CI, Gd, Keyword>, TypeList<>>
-    : guard_refs<Gd> {};
+template <str S, bool CI, class Gd>
+struct refs<cursiv::detail::Lit<S, CI, Gd>, TypeList<>> : guard_refs<Gd> {};
 
-// The primary an infix rule climbs over is reached by declaration, not by its
-// synthesised body.
+// The primary an infix rule climbs over is reached by declaration.
 template <bool IsInfix, class S, class R>
 struct primary_of {
   using type = TypeList<>;
@@ -112,9 +110,9 @@ inline constexpr ElementKind shape_kind = [] {
                 "than let it read as a group");
   return ElementKind{};
 }();
-template <str S, bool CI, class Gd, bool Keyword>
-inline constexpr ElementKind
-    shape_kind<cursiv::detail::Lit<S, CI, Gd, Keyword>> = ElementKind::literal;
+template <str S, bool CI, class Gd>
+inline constexpr ElementKind shape_kind<cursiv::detail::Lit<S, CI, Gd>> =
+    ElementKind::literal;
 template <std::uint64_t M, bool N, str S>
 inline constexpr ElementKind shape_kind<cursiv::detail::CpSet<M, N, S>> =
     ElementKind::character_range;
@@ -300,12 +298,12 @@ template <class E>
 struct text_of {
   static constexpr std::string_view value{};
 };
-template <str S, bool CI, class Gd, bool Keyword>
-struct text_of<cursiv::detail::Lit<S, CI, Gd, Keyword>> {
+template <str S, bool CI, class Gd>
+struct text_of<cursiv::detail::Lit<S, CI, Gd>> {
   static constexpr std::string_view value = S.view();
 };
 
-// Under the name an override does not replace, so two stages name one rule.
+// The name the author declared, which an override keeps.
 template <class E>
 consteval std::string_view name_of() {
   using T = std::remove_cvref_t<E>;

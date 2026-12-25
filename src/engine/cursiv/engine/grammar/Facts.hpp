@@ -12,8 +12,7 @@ namespace cursiv::engine {
 // over a view of it.
 template <class G>
 struct Facts {
-  using resolved = detail::ResolveOverride<G>;
-  using stage = detail::MaterializeCreate<resolved>;
+  using stage = detail::Normalize<G>;
   using rules = reached_t<stage>;
   using rows = typename AllRows<stage, rules>::type;
 };

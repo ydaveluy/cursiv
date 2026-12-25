@@ -5,7 +5,6 @@
 
 #include "cursiv/grammar/ExprShape.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
-#include "cursiv/grammar/InGrammar.hpp"
 #include "cursiv/grammar/PayloadOf.hpp"
 #include "cursiv/grammar/RuleTraits.hpp"
 #include "cursiv/grammar/expr.hpp"
@@ -29,23 +28,9 @@ template <class R>
 struct refs<detail::Ref<R>, TypeList<>> {
   using type = TypeList<R>;
 };
-template <class R>
-  requires detail::is_grammar<R>
-struct refs<detail::Ref<R>, TypeList<>> {
-  static_assert(detail::dependent_false<R>,
-                "`ref<G>` names a grammar: read it with `section<G>(open, "
-                "close)`, which puts G's text between two tokens of the "
-                "caller");
-  using type = TypeList<>;
-};
-// A section reaches its grammar's entry and trivia, scoped to it, and the
-// tokens around.
-template <class G, class O, class M, class C>
-struct refs<detail::Embed<G, detail::Seq<O, M, C>>,
-            TypeList<detail::Seq<O, M, C>>>
-    : detail::tl_cat<TypeList<detail::section_entry_t<G>>,
-                     detail::section_ignored_t<G>, detail::section_hidden_t<G>,
-                     refs_t<O>, refs_t<C>> {};
+template <class T, class C>
+struct refs<detail::Implied<T, C>, TypeList<>>
+    : detail::tl_cat<refs_t<T>, refs_t<C>> {};
 // A region's configuration names rules: they are reachable through it.
 template <class I, class H, class E>
 struct refs<detail::Skip<I, H, E>, TypeList<E>>
@@ -58,14 +43,21 @@ struct guard_refs {
 };
 template <class Gd>
 struct guard_refs<Gd, true> : refs<Gd> {};
-template <str S, bool CI, class Gd, bool Keyword>
-struct refs<detail::Lit<S, CI, Gd, Keyword>, TypeList<>> : guard_refs<Gd> {};
-// Conditions traverse their private rules to find lexical dependencies.
+template <str S, bool CI, class Gd>
+struct refs<detail::Lit<S, CI, Gd>, TypeList<>> : guard_refs<Gd> {};
+// Conditions traverse their private rules to find lexical dependencies. A rule
+// that builds a node stays public: its lowering asks for its rows.
 template <class R>
 struct ConditionRule {};
 template <class R>
 struct as_condition {
   using type = ConditionRule<R>;
+};
+template <class R>
+  requires requires { typename R::kind; } &&
+           (!kIsTerminalRule<R> && !detail::is_data_rule<R>)
+struct as_condition<R> {
+  using type = R;
 };
 template <class R>
 struct as_condition<ConditionRule<R>> {
@@ -88,11 +80,6 @@ template <class E, class K, class... Ks>
 struct cond_refs<E, TypeList<K, Ks...>>
     : detail::tl_cat<typename cond_refs<K>::type,
                      typename cond_refs<Ks>::type...> {};
-// A section in a condition is refused by name when the grammar is lowered.
-template <class G, class E>
-struct cond_refs<detail::Embed<G, E>, TypeList<E>> {
-  using type = TypeList<>;
-};
 // A region's trivia are read by the condition, even where nothing else names
 // them.
 template <class I, class H, class E>

@@ -88,13 +88,12 @@ class DefaultValidationRegistry : public ValidationRegistry,
   std::size_t _typeCount = 0;
   // Every tag occupies its initial slot, so a single comparison suffices.
   bool _direct = false;
-  // The checks no type filters -- those whose target is `cursiv::AstNode`.
-  std::vector<std::size_t> _everyNode;
   // The document-level hooks, in registration order.
   std::vector<DocumentCheckEntry> _before;
   std::vector<DocumentCheckEntry> _after;
-  // Each registration is stored once. Rows hold indices in registration order.
+  // Every row ends with the same generic checks, in registration order.
   std::vector<Entry> _checks;
+  std::ptrdiff_t _genericCount = 0;
   std::vector<const ValidationCategory*> _categories;
 };
 

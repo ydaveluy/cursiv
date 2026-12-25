@@ -3,6 +3,7 @@
 // diagnostics. The result is the caller's, and outlives the builder.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -10,7 +11,6 @@
 #include <utility>
 #include <vector>
 
-#include "cursiv/syntax-tree/AstBuildError.hpp"
 #include "cursiv/syntax-tree/AstMetaData.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/BlockArena.hpp"
@@ -18,6 +18,7 @@
 #include "cursiv/syntax-tree/CstBuilder.hpp"
 #include "cursiv/syntax-tree/ParseDiagnostic.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
+#include "cursiv/utils/Append.hpp"
 #include "cursiv/utils/macros.hpp"
 
 namespace cursiv {
@@ -28,39 +29,45 @@ class ParseResultBuilder {
   // language whose AST `meta` describes. Its diagnostics start as the repairs
   // the parse made.
   ParseResultBuilder(ParseResult& out, const detail::AstMetaData& meta);
+  ~ParseResultBuilder() { room(made()); }
   ParseResultBuilder(const ParseResultBuilder&) = delete;
   ParseResultBuilder& operator=(const ParseResultBuilder&) = delete;
 
   [[nodiscard]] const Cst& cst() const noexcept { return _tree.cst; }
 
-  // Room for this many nodes and references.
-  void reserve(std::size_t nodes, std::size_t references);
+  // Room on the list for `nodes` nodes in all.
+  void reserve(std::size_t nodes) { room(std::max(nodes, made())); }
 
   // A new node of `T` for record `id`, on the result's list.
   template <class T>
   T* createNode(NodeId id) {
-    auto& nodes = _tree.nodes;
-    T* const node = _tree.pool()->make<T>();
+    if (_next == _end) [[unlikely]]
+      room(2 * _tree.nodes.size() + 16);
+    T* const node = _tree.pool.make<T>();
     detail::set_type_tag(*node);
     node->AstNode::cstNodeId = id;
-    if (nodes.size() == nodes.capacity()) [[unlikely]]
-      more(node);
-    else
-      CURSIV_INLINE_CALLS nodes.push_back(node);
+    if (id < _last) [[unlikely]]
+      _recheck = true;
+    _last = id;
+    *_next++ = node;
+    holdsNode(id, true);
     return node;
   }
   // `node` spans record `id` from now on, a later one than its own.
   void moveNode(AstNode& node, NodeId id, bool filled = false) {
     if (node.cstNodeId == id) return;
     if (filled) _tree.origins.push_back({node.cstNodeId, &node});
-    if (&node != _tree.nodes.back()) _unsorted = true;
+    // Another node may stand for the record this one leaves.
+    if (node.parent || &node != _next[-1] ||
+        (made() > 1 && _next[-2]->cstNodeId == node.cstNodeId))
+      _recheck = true;
+    holdsNode(node.cstNodeId, false);
+    holdsNode(id, true);
+    _last = std::max(_last, id);
     node.cstNodeId = id;
   }
-  // A member of `parent` took `child`. A taken node no longer moves, so its
-  // record is marked here.
   CURSIV_ALWAYS_INLINE void attach(AstNode& child, AstNode& parent) noexcept {
     child.parent = &parent;
-    holdsNode(child.cstNodeId, true);
     ++_attached;
   }
 
@@ -69,7 +76,7 @@ class ParseResultBuilder {
   using Joined = detail::JoinedText;
   [[nodiscard]] std::string_view keepText(
       std::span<const std::string_view> parts, Joined* last = nullptr) const {
-    return detail::keepJoined(*_tree.pool(), parts, last);
+    return detail::keepJoined(_tree.pool, parts, last);
   }
 
   // The handle identifies the writing site even if a list moves the slot.
@@ -81,7 +88,7 @@ class ParseResultBuilder {
     auto& ref = detail::RefAccess::of(slot);
     ref.resolver = _resolver;
     ref.handle = static_cast<std::uint32_t>(_handles->size());
-    _handles->push_back(site);
+    detail::append(*_handles, site);
   }
 
   void report(ParseDiagnostic diagnostic) {
@@ -90,15 +97,19 @@ class ParseResultBuilder {
 
   // Ends the result, `root` its value: the nodes no member ties to it are
   // destroyed, and the list is in record order.
-  void finish(AstNode* root, AstBuildError error);
+  void finish(AstNode* root);
 
  private:
-  // Grows the list to take `node`, which is destroyed where that throws.
-  CURSIV_NOINLINE void more(AstNode* node);
+  // Makes the list `nodes` long, those past the made ones yet to be written.
+  // With none past them it keeps little spare room.
+  CURSIV_NOINLINE void room(std::size_t nodes);
+  // How many nodes were made.
+  [[nodiscard]] std::size_t made() const noexcept {
+    return static_cast<std::size_t>(_next - _tree.nodes.data());
+  }
   // Marks record `id`; a node made by hand may have no record.
-  void holdsNode(NodeId id, bool value) noexcept {
-    auto& records = CstBuilder(_tree.cst).stream();
-    if (id < records.records()) records.at(id).setHoldsNode(value);
+  CURSIV_ALWAYS_INLINE void holdsNode(NodeId id, bool value) noexcept {
+    if (id < _records.size()) _records[id].setHoldsNode(value);
   }
   void prune(AstNode* root);
 
@@ -108,10 +119,16 @@ class ParseResultBuilder {
   // reference member.
   const detail::RefResolver* _resolver = nullptr;
   std::vector<detail::RefHandle>* _handles = nullptr;
+  const std::span<CstNode> _records;
+  // Where the next node goes on the list, and the list's end.
+  AstNode** _next = _tree.nodes.data();
+  AstNode** _end = _next;
+  // The latest record a node stands for.
+  NodeId _last = 0;
   // Nodes a member took.
   std::size_t _attached = 0;
-  // A node took a later record while others were listed after it.
-  bool _unsorted = false;
+  // Marks or record order may need restoring at the end.
+  bool _recheck = false;
 };
 
 }  // namespace cursiv

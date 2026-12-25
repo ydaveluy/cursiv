@@ -1,33 +1,34 @@
 #pragma once
 
-#include <lsp/json/json.h>
-
 #include <atomic>
 #include <cstddef>
-#include <cstdio>
 #include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 
+#include "cursiv/rpc/ByteStream.hpp"
 #include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/utils/JsonValue.hpp"
 #include "cursiv/utils/TransparentStringHash.hpp"
 
-// The MCP endpoint: tools and resources registered by a service, one JSON-RPC
-// message in, at most one response out. A stdio loop, an LSP tunnel and a
-// test all use the same entry.
+// The MCP endpoint: tools registered by a service, one JSON-RPC
+// message in, at most one response out. A stream, an LSP tunnel and a test all
+// use the same entry.
 
 namespace cursiv {
 
 // `inputSchema` is the JSON Schema of the call's arguments; null means "any
-// object". `readOnlyHint` defaults to true: every default tool, `validate`
-// included, leaves the workspace as it found it.
+// object". The server refuses a call whose arguments break its top level:
+// `required`, `additionalProperties: false`, each `type`, `minimum`, `maximum`.
+// `readOnlyHint` defaults to true: every default tool, `validate` included,
+// leaves the workspace as it found it.
 struct McpTool {
   std::string name;
   std::string title = {};
   std::string description = {};
-  lsp::json::Value inputSchema = {};
+  JsonValue inputSchema = {};
   bool readOnlyHint = true;
 };
 
@@ -38,50 +39,40 @@ struct McpToolResult {
 };
 
 // Omitted arguments reach the tool as an empty object.
-using McpToolFunction = std::function<McpToolResult(
-    const lsp::json::Value& arguments, const CancellationToken&)>;
-
-struct McpResource {
-  std::string uri;
-  std::string name;
-  std::string description = {};
-  std::string mimeType = {};
-};
-
-using McpResourceFunction = std::function<std::string()>;
+using McpToolFunction = std::function<McpToolResult(const JsonValue& arguments,
+                                                    const CancellationToken&)>;
 
 class McpServer {
  public:
   McpServer(std::string name, std::string version);
 
-  // One entry per tool name and resource uri: a second registration throws
+  // One entry per tool name: a second registration throws
   // `std::invalid_argument`. A service replaces a default tool by overriding
   // its register method.
   void registerTool(McpTool tool, McpToolFunction execute);
-  void registerResource(McpResource resource, McpResourceFunction read);
 
   // Appends a paragraph to the instructions returned by server/discover.
   void addInstructions(std::string_view paragraph);
 
-  // Handles a message after registration. A transport sharing this server
-  // between clients can supply the version of this request.
-  [[nodiscard]] std::optional<lsp::json::Value> handle(
-      lsp::json::Value message, const CancellationToken&,
-      std::string_view transportVersion = {}) const;
-  // `handle` over serialized text; a parse failure answers as JSON-RPC
-  // requires.
-  [[nodiscard]] std::optional<std::string> handleText(
-      std::string_view text, const CancellationToken&) const;
+  // Answers one message. A notification and a cancelled request have no answer.
+  // A transport sharing the server between clients gives the request's version.
+  // `beforeTool` runs before each tool, on its thread; an exception it throws
+  // is the tool's.
+  [[nodiscard]] std::optional<JsonValue> handle(
+      const JsonValue& message, const CancellationToken& token,
+      std::string_view transportVersion = {},
+      const std::function<void()>& beforeTool = {}) const;
 
-  // Serves newline-delimited JSON until EOF, draining accepted requests.
-  // Returns false when a response could not be written.
-  [[nodiscard]] bool serveStdio(std::FILE* input, std::FILE* output) const;
+  // Answers the messages of `stream`, one a line, until its end, then waits for
+  // the last answers. False when an answer could not be written; throws when
+  // the input fails.
+  [[nodiscard]] bool serve(ByteStream& stream,
+                           const std::function<void()>& beforeTool = {}) const;
 
  private:
-  template <class Handler>
   struct Entry {
-    lsp::json::Object descriptor;
-    Handler handle;
+    JsonValue::Object descriptor;
+    McpToolFunction handle;
     std::size_t order;
   };
 
@@ -92,16 +83,14 @@ class McpServer {
   // connection.
   alignas(std::atomic_ref<const char*>::required_alignment) mutable const
       char* _negotiated = nullptr;
-  std::unordered_map<std::string, Entry<McpToolFunction>,
-                     detail::TransparentStringHash, std::equal_to<>>
+  std::unordered_map<std::string, Entry, detail::TransparentStringHash,
+                     std::equal_to<>>
       _tools;
-  std::unordered_map<std::string, Entry<McpResourceFunction>,
-                     detail::TransparentStringHash, std::equal_to<>>
-      _resources;
 
-  [[nodiscard]] std::optional<lsp::json::Value> handleMessage(
-      const lsp::json::Value& message, const CancellationToken& token,
-      std::string_view wire, bool rememberVersion) const;
+  [[nodiscard]] std::optional<JsonValue> handleMessage(
+      const JsonValue& message, const CancellationToken& token,
+      std::string_view wire, bool rememberVersion,
+      const std::function<void()>& beforeTool) const;
 };
 
 }  // namespace cursiv

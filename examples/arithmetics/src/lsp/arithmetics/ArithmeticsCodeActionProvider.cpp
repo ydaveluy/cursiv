@@ -8,7 +8,10 @@
 
 #include "arithmetics/Interpreter.hpp"
 #include "arithmetics/validation/ArithmeticsValidator.hpp"
-#include "cursiv/text/LspPosition.hpp"
+#include "cursiv/actions/LspDiagnostic.hpp"
+#include "cursiv/services/CoreServices.hpp"
+#include "cursiv/services/SharedCoreServices.hpp"
+#include "cursiv/text/TextEdit.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/JsonValue.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
@@ -17,18 +20,16 @@
 
 namespace arith {
 
-// The document's own findings, not the request's: what the check attached
-// is a `cursiv::JsonValue`, and it survives here untouched. The request's
-// copies have crossed the wire and carry the protocol's JSON instead.
+// Reads the document's own findings, not the client's copies.
 void ArithmeticsCodeActionProvider::appendCodeActions(
-    const cursiv::Document& document, const lsp::CodeActionParams& params,
-    std::vector<lsp::CodeAction>& actions,
+    const cursiv::Document& document,
+    const cursiv::lsp::CodeActionParams& params,
+    std::vector<cursiv::lsp::CodeAction>& actions,
     const cursiv::CancellationToken& cancelToken) const {
   const cursiv::TextDocument& text = document.textDocument();
   const cursiv::TextOffset from =
-      text.offsetAt(cursiv::fromLsp(params.range.start));
-  const cursiv::TextOffset to =
-      text.offsetAt(cursiv::fromLsp(params.range.end));
+      text.offsetAt(params.range.start, cancelToken);
+  const cursiv::TextOffset to = text.offsetAt(params.range.end, cancelToken);
 
   for (const cursiv::Diagnostic& diagnostic : document.diagnostics) {
     cursiv::throwIfCancelled(cancelToken);
@@ -48,26 +49,22 @@ void ArithmeticsCodeActionProvider::appendCodeActions(
         }))
       continue;
 
-    lsp::TextEdit edit;
-    edit.range = cursiv::toLsp(
-        text.rangeAt(diagnostic.range.begin, diagnostic.range.end));
+    cursiv::TextEdit edit;
+    edit.range =
+        text.rangeAt(diagnostic.range.begin, diagnostic.range.end, cancelToken);
     edit.newText = written;
 
-    lsp::WorkspaceEdit workspaceEdit;
-    lsp::Map<lsp::DocumentUri, lsp::Array<lsp::TextEdit>> changes;
-    changes[lsp::Uri::parse(std::string(document.uri))].push_back(
-        std::move(edit));
+    cursiv::lsp::WorkspaceEdit workspaceEdit;
+    std::unordered_map<std::string, std::vector<cursiv::TextEdit>> changes;
+    changes[document.uri].push_back(std::move(edit));
     workspaceEdit.changes = std::move(changes);
 
-    // The squiggle the fix answers, so the lightbulb sits on it.
-    lsp::Diagnostic about;
-    about.range = edit.range;
-    about.message = diagnostic.message;
-
-    lsp::CodeAction action;
+    cursiv::lsp::CodeAction action;
     action.title = "Replace with constant " + written;
-    action.kind = lsp::CodeActionKind::QuickFix;
-    action.diagnostics = lsp::Array<lsp::Diagnostic>{std::move(about)};
+    action.kind = cursiv::lsp::CodeActionKind::QuickFix;
+    // The squiggle the fix answers, so the lightbulb sits on it.
+    action.diagnostics = {cursiv::toLsp(
+        diagnostic, document, *document.language->shared().documents)};
     action.isPreferred = true;
     action.edit = std::move(workspaceEdit);
     actions.push_back(std::move(action));

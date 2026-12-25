@@ -45,9 +45,7 @@ for ext in examples/*/vscode; do
   cp "$extension/package.json" "$extension/language-configuration.json" "$stage/"
   cp -R "$extension/out" "$extension/syntaxes" "$stage/"
   cp "$module" tools/wasi-run.mjs "$stage/server/"
-  for notice in cursiv.LICENSE lsp-framework.LICENSE mimalloc.LICENSE; do
-    cp "$out/modules/$notice" "$stage/server/"
-  done
+  cp "$out"/modules/*.LICENSE "$stage/server/"
 
   # WASI uses the extension host's Node 22 runtime. Keep native manifests and
   # their lock files unchanged; only these distributed WASI packages need it.

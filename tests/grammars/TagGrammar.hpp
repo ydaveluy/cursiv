@@ -30,7 +30,6 @@ struct Holder : cursiv::Extends<cursiv::AstNode> {
 }  // namespace ast
 
 struct Base : cursiv::GrammarSpec {
-  struct WS : terminal<some(s)> {};
   struct ID : terminal<cr<"a-z"> + many(w)> {};
   struct First : rule<create<ast::Tag<"a<b,c">>(
                      assign<&ast::Tag<"a<b,c">::name>(ref<ID>))> {};
@@ -49,8 +48,6 @@ struct Base : cursiv::GrammarSpec {
                              ref<Number<1, "i">> | ref<Number<1L, "l">> |
                              ref<Number<1U, "u">> | ref<Number<1UL, "z">>)))> {
   };
-  using entry = Root;
-  using ignored = WS;
 };
 
 }  // namespace ttag

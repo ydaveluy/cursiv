@@ -2,10 +2,10 @@
 // makes the server announce notebook sync; each cell is an open text document.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <optional>
 #include <string_view>
+
+#include "cursiv/protocol/Types.hpp"
 
 namespace cursiv {
 

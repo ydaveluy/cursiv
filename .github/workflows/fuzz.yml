@@ -1,0 +1,92 @@
+name: Fuzz
+
+# New random inputs every week; the tests of ci.yml replay fixed ones.
+on:
+  schedule:
+    - cron: '38 4 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: "4"
+  CTEST_PARALLEL_LEVEL: "4"
+
+jobs:
+  # Random grammars, whose parsers are checked against an Earley parse.
+  rgram-long:
+    name: Random grammars
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      COUNT: "400"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: seeds
+        # COUNT stays under 1000, so that two runs share no seed.
+        run: |
+          first=$((GITHUB_RUN_NUMBER * 1000))
+          echo "FIRST=$first" >> "$GITHUB_ENV"
+          echo "Seeds $first to $((first + COUNT - 1))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: configure
+        run: >-
+          cmake --preset clang-release -DCMAKE_CXX_COMPILER=clang++-22
+          -DCURSIV_RGRAM_SEED="$FIRST" -DCURSIV_RGRAM_COUNT="$COUNT"
+      - name: build
+        # A seed that does not build fails its test below.
+        continue-on-error: true
+        run: cmake --build --preset clang-release --target rgram-long -- -k 0
+      - name: test
+        run: |
+          ctest --preset clang-release -L rgram-long --output-on-failure --no-tests=error && exit
+          failed=$(sed -n 's/.*:rgram_long_//p' build-clang/Testing/Temporary/LastTestsFailed.log | paste -sd ' ')
+          tee -a "$GITHUB_STEP_SUMMARY" << EOF
+
+          Failed: $failed. Add these seeds to the fixed list in \`tests/oracle/CMakeLists.txt\`. To replay one:
+
+              cmake --preset clang-release -DCURSIV_RGRAM_SEED=${failed%% *} -DCURSIV_RGRAM_COUNT=1
+              cmake --build --preset clang-release --target rgram-long
+              ctest --preset clang-release -L rgram-long --output-on-failure
+          EOF
+          exit 1
+
+  # The libFuzzer executables over the example languages.
+  clang-fuzz:
+    name: libFuzzer
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: configure
+        run: cmake --preset clang-fuzz -DCMAKE_CXX_COMPILER=clang++-22
+      - name: build
+        run: cmake --build --preset clang-fuzz --target fuzzers
+      - name: fuzz
+        # Three minutes each, from the example documents.
+        run: |
+          mkdir crashes
+          status=0
+          for fuzzer in build-fuzz/tests/fuzz/*_fuzzer; do
+            name=$(basename "$fuzzer")
+            mkdir "corpus-$name"
+            echo "::group::$name"
+            "$fuzzer" -max_total_time=180 -timeout=30 -artifact_prefix="crashes/$name-" \
+              "corpus-$name" examples/*/example || { echo "::error::$name failed"; status=1; }
+            echo "::endgroup::"
+          done
+          exit "$status"
+      - name: upload the inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashes
+          path: crashes/

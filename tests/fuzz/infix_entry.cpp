@@ -1,5 +1,5 @@
-// The fuzzer on grammars of its own: `infix<>` as the entry, and the implied
-// tokens and gap conditions of the asi grammar.
+// The fuzzer on grammars of its own, `infix<>` as the entry, and two repairs
+// among the implied tokens of the asi grammar.
 
 #include <algorithm>
 #include <cmath>
@@ -21,12 +21,14 @@
 #include "cursiv/FuzzLane.hpp"
 #include "cursiv/GrammarCost.hpp"
 #include "cursiv/GrammarGenerator.hpp"
+#include "cursiv/ParseHelper.hpp"
 #include "cursiv/grammar/expr.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstBuilder.hpp"
 #include "fuzz/InfixEntryGrammar.hpp"
 #include "grammars/AsiGrammar.hpp"
 #include "infixentry/generated/InfixEntryG/Module.hpp"
+#include "support/WrongParser.hpp"
 
 // A run the end of the text also closes is spelled with its closers alone.
 template <class E>
@@ -34,12 +36,8 @@ using ClosedBy =
     typename cursiv::fuzzer::detail::closed_by<std::remove_cvref_t<E>>::type;
 template <class E>
 using Plain = std::remove_cvref_t<E>;
-using ScopedKeyword =
-    cursiv::detail::scoped_t<finfix::InfixEntryG,
-                             Plain<decltype(finfix::InfixEntryG::kw<"if">)>>;
-static_assert(cursiv::fuzzer::detail::model::text_of<ScopedKeyword>::value ==
-              "if");
 using FuzzGrammar = finfix::InfixEntryG;
+using Keyword = Plain<decltype(FuzzGrammar::kw<"if">)>;
 using Nested =
     decltype(FuzzGrammar::nest<finfix::ast::Bin, &finfix::ast::Bin::left>(
         FuzzGrammar::lit<"+">));
@@ -51,9 +49,7 @@ static_assert(
 static_assert(cursiv::fuzzer::detail::model::kind_of<
                   FuzzGrammar::terminal<FuzzGrammar::dedent>>() ==
               cursiv::fuzzer::detail::ElementKind::layout);
-static_assert(
-    cursiv::fuzzer::detail::Spell<finfix::InfixEntryG, ScopedKeyword, 0>::min ==
-    2);
+static_assert(cursiv::fuzzer::detail::Spell<FuzzGrammar, Keyword, 0>::min == 2);
 static_assert(std::is_same_v<ClosedBy<decltype(cursiv::GrammarSpec::lit<"*/"> |
                                                cursiv::GrammarSpec::eof)>,
                              Plain<decltype(cursiv::GrammarSpec::lit<"*/">)>>);
@@ -103,29 +99,50 @@ void trees_compare_at_any_depth(const cursiv::Parser& parser,
             .equal);
 }
 
-// Each child's subtree stays inside its parent's: a parent one record too
-// short cuts its first child's subtree in two, though every span agrees.
-void a_subtree_holds_its_children_whole() {
-  const auto judged = [](cursiv::NodeCount last) {
+// One tree of `ab` per rule of a valid one, and the record that breaks it. Only
+// an accepted one is finished, since that asserts the order of the ends.
+void a_broken_tree_is_found() {
+  using cursiv::CstRun;
+  const auto broken = [](cursiv::FunctionRef<void(CstRun&)> write,
+                         cursiv::NodeId root = cursiv::kNoNode,
+                         bool accepted =
+                             false) -> std::optional<cursiv::NodeId> {
     cursiv::Cst cst("ab");
     cursiv::CstBuilder b(cst);
-    b.stream().leaf(0, 1, 0);
-    b.stream().close(0, 1, 2, 0);
-    b.stream().leaf(1, 2, 0);
-    b.stream().close(0, 2, last, 0);
-    return cursiv::fuzzer::detail::CstInvariants{}.run(cst, "ab");
+    write(b.stream());
+    if (accepted) b.finish(root, accepted);
+    const auto judged = cursiv::fuzzer::detail::CstInvariants{}.run(cst, "ab");
+    if (judged.ok) return std::nullopt;
+    return judged.at;
   };
-  CHECK(judged(4).ok);
-  const auto cut = judged(3);
-  CHECK(!cut.ok && cut.at == 1);
-
+  const auto nested = [](cursiv::NodeCount last) {
+    return [last](CstRun& run) {
+      run.leaf(0, 1, 0);
+      run.close(0, 1, 2, 0);
+      run.leaf(1, 2, 0);
+      run.close(0, 2, last, 0);
+    };
+  };
+  CHECK(!broken(nested(4), 3, true));
+  // A parent one record too short cuts its first child's subtree in two.
+  CHECK(broken(nested(3)) == 1);
   // Ends never go back along the run, from one root to the next too.
-  cursiv::Cst roots("ab");
-  cursiv::CstBuilder b(roots);
-  b.stream().leaf(1, 2, 0);
-  b.stream().leaf(0, 1, 0);
-  const auto back = cursiv::fuzzer::detail::CstInvariants{}.run(roots, "ab");
-  CHECK(!back.ok && back.at == 1);
+  CHECK(broken([](CstRun& run) {
+          run.leaf(1, 2, 0);
+          run.leaf(0, 1, 0);
+        }) == 1);
+  CHECK(broken([](CstRun& run) {
+          run.leaf(0, 2, 0);
+          run.leaf(1, 2, 0);
+        }) == 1);
+  // An accepted text has one tree.
+  const auto two = [](CstRun& run) {
+    run.leaf(0, 1, 0);
+    run.leaf(1, 2, 0);
+  };
+  CHECK(!broken(two));
+  CHECK(broken(two, 0, true) == 1);
+  CHECK(broken(two, cursiv::kNoNode, true) == cursiv::kNoNode);
 }
 
 // A repetition costs its child's cost times its minimum, held at unreachable
@@ -624,10 +641,49 @@ void a_wide_float_is_not_read_as_a_double() {
         a != b);
 }
 
+// A lane that never fails proves nothing: each kind of wrong parser is seen,
+// and a document without a tree to compare counts as not judged.
+void a_lane_fails_on_a_wrong_parser(const cursiv::Parser& parser,
+                                    const cursiv::AstReflection& reflection) {
+  constexpr unsigned kDocs = 20;
+  const auto lane = [&](const cursiv::Parser& judged, std::uint64_t unjudged) {
+    return support::failures_of([&] {
+      CHECK(cursiv::fuzzer::lane<finfix::InfixEntryG>(
+                "wrong", judged, reflection, kDocs, 0x1f1f1f) == unjudged);
+    });
+  };
+  CHECK(lane(parser, 0) == 0);
+  const support::WrongParser refuses(
+      parser, [](std::string_view) { return std::nullopt; });
+  CHECK(lane(refuses, kDocs) == 2);
+  const support::WrongParser repairs(parser,
+                                     [](std::string_view) { return "1+"; });
+  CHECK(lane(repairs, kDocs) == 2);
+  const support::WrongParser misreads(parser,
+                                      [](std::string_view) { return "1"; });
+  CHECK(lane(misreads, 0) == 1);
+
+  const auto tree = [](const cursiv::Parser& judged) {
+    return support::failures_of(
+        [&] { cursiv::test::expectValidTree(judged, "1+2"); });
+  };
+  CHECK(tree(parser) == 0);
+  CHECK(tree(refuses) == 1);
+  const support::WrongParser overruns(parser,
+                                      [](std::string_view) { return "1+2+3"; });
+  CHECK(tree(overruns) == 1);
+
+  auto valueless = parser.parse("1+2", cursiv::kNoCancel);
+  CHECK(cursiv::test::detail::tree_fault(valueless, "1+2").empty());
+  valueless.value = nullptr;
+  CHECK(!cursiv::test::detail::tree_fault(valueless, "1+2").empty());
+}
+
 int main() {
+  cursiv::test::countExpectations();
   CHECK(cursiv::fuzzer::detail::shown(std::string_view{"a\0b\n\\x00", 8}) ==
         "a\\x00b\\x0a\\\\x00");
-  a_subtree_holds_its_children_whole();
+  a_broken_tree_is_found();
   CHECK(first_sentence<fveto::Spaced>());
   CHECK(!first_sentence<fveto::Tight>());
   CHECK(!first_sentence<fveto::Glued>());
@@ -666,17 +722,14 @@ int main() {
   const std::unique_ptr<cursiv::AstReflection> reflection =
       g::createAstReflection();
   trees_compare_at_any_depth(*parser, *reflection);
+  a_lane_fails_on_a_wrong_parser(*parser, *reflection);
   // Every write of this grammar is modelled, a converter's whole list included.
   CHECK(cursiv::fuzzer::lane<finfix::InfixEntryG>(
             "infix_entry", *parser, *reflection, 300, 0x1f1f1f) == 0);
-  cursiv::fuzzer::lane<finfix::InfixSequenceG>("infix_sequence", *parser,
-                                               *reflection, 300, 0x2f2f2f);
-  // An implied token is always written out: the walk cannot tell where the
-  // parser would imply it.
+  CHECK(cursiv::fuzzer::lane<finfix::InfixSequenceG>(
+            "infix_sequence", *parser, *reflection, 300, 0x2f2f2f) == 0);
   const std::unique_ptr<cursiv::Parser> asi =
       tasi::generated::G::createParser();
-  cursiv::fuzzer::lane<tasi::G>(
-      "asi", *asi, *tasi::generated::G::createAstReflection(), 300, 0x3f3f3f);
   // Every reading of the first `go` fails at `@`, three real tokens past the
   // bare `go`'s: the repair mends `@` alone.
   const cursiv::ParseResult mended =

@@ -4,9 +4,7 @@ unicodedata: the code point ranges of every general category, their majors,
 the identifier properties `str.isidentifier` answers (XID_Start,
 XID_Continue), White_Space, and Alphabetic, read from the Unicode Character
 Database of the same version, indexed by one enumeration; and
-UnicodeLower.hpp: what `str.lower` maps each scalar to, and the casing
-properties final sigma reads; and UnicodeFold.hpp: what each scalar folds to
-under simple case folding."""
+UnicodeFold.hpp: what each scalar folds to under simple case folding."""
 import os, sys, unicodedata, urllib.request
 
 # The one Unicode version of every table: unicodedata must have it, and the
@@ -23,12 +21,12 @@ def ucd(path):
     assert text.startswith(f'# {name}-{VERSION}.txt'), url
     return text
 
-# The code points a UCD property file gives one of `values`.
-def listed(text, values):
+# The code points a UCD property file gives `value`.
+def listed(text, value):
     out = []
     for line in text.splitlines():
         fields = [f.strip() for f in line.split('#')[0].split(';')]
-        if len(fields) == 2 and fields[1] in values:
+        if len(fields) == 2 and fields[1] == value:
             lo, _, hi = fields[0].partition('..')
             out.extend(range(int(lo, 16), int(hi or lo, 16) + 1))
     return sorted(out)
@@ -66,9 +64,9 @@ props['XID_Continue'] = ranges(cp for cp in range(MAX + 1)
 # str.isspace also holds the separators U+001C-U+001F, which White_Space does not.
 props['White_Space'] = ranges(cp for cp in range(MAX + 1)
                               if chr(cp).isspace() and not 0x1C <= cp <= 0x1F)
-# Alphabetic, Cased and Case_Ignorable, which unicodedata lacks.
-derived = ucd('DerivedCoreProperties.txt')
-props['Alphabetic'] = ranges(listed(derived, {'Alphabetic'}))
+# Alphabetic, which unicodedata lacks.
+props['Alphabetic'] = ranges(listed(ucd('DerivedCoreProperties.txt'),
+                                    'Alphabetic'))
 
 here = os.path.dirname(__file__)
 unicode_dir = os.path.join(here, '..', 'src', 'core', 'cursiv', 'text',
@@ -88,7 +86,7 @@ out = [
 for name in props:
     out.append(f'  {cpp_name(name)},')
 out += ['  Count', '};', '', 'namespace detail {', '',
-        '// For a dump alone: what a property is called.',
+        '// What a property is called, in a dump and in an Oniguruma class.',
         'inline constexpr std::string_view kNames[] = {']
 for name in props:
     out.append(f'    "{name}",')
@@ -115,46 +113,6 @@ out += ['};', '', '}  // namespace cursiv::unicode', '']
 path = os.path.join(unicode_dir, 'UnicodeRanges.hpp')
 open(path, 'w').write('\n'.join(out))
 print(path, sum(len(r) for r in props.values()), 'ranges')
-
-# Lowercase: runs of scalars that lower by one offset, every `stride` apart.
-# U+0130 is the one scalar lowering to two, written by the reader.
-multi = [cp for cp in range(MAX + 1) if len(chr(cp).lower()) > 1]
-assert multi == [0x130], multi
-runs = []
-for cp in range(MAX + 1):
-    if 0xD800 <= cp <= 0xDFFF or cp == 0x130:
-        continue
-    lo = ord(chr(cp).lower())
-    if lo == cp:
-        continue
-    if runs:
-        first, last, delta, stride = runs[-1]
-        if delta == lo - cp and cp - last in (1, 2) and stride in (0, cp - last):
-            runs[-1] = [first, cp, delta, cp - last]
-            continue
-    runs.append([cp, cp, lo - cp, 0])
-cased = ranges(listed(derived, {'Cased'}))
-ignorable = ranges(listed(derived, {'Case_Ignorable'}))
-out = [
-    '// What each scalar lowers to, and the casing properties final sigma reads,',
-    '// written by tools/gen_unicode_ranges.py from Python\'s unicodedata and the',
-    f'// Unicode Character Database, Unicode {VERSION}: never edited.',
-    '#pragma once', '', '#include <cstdint>', '',
-    '#include "cursiv/text/unicode/UnicodeRange.hpp"', '',
-    'namespace cursiv::unicode::detail {', '',
-    '// From `first` to `last`, every `stride`-th scalar lowers by `delta`.',
-    'struct LowerRun {', '  char32_t first;', '  char32_t last;',
-    '  std::int32_t delta;', '  std::uint8_t stride;', '};', '',
-]
-body = ','.join(f'{{{f:#x},{l:#x},{d},{st or 1}}}' for f, l, d, st in runs)
-out.append(f'inline constexpr LowerRun kLower[] = {{{body}}};')
-for name, rs in (('Cased', cased), ('CaseIgnorable', ignorable)):
-    body = ','.join(f'{{{lo:#x},{hi:#x}}}' for lo, hi in rs)
-    out.append(f'inline constexpr Range k{name}[] = {{{body}}};')
-out += ['', '}  // namespace cursiv::unicode::detail', '']
-path = os.path.join(unicode_dir, 'UnicodeLower.hpp')
-open(path, 'w').write('\n'.join(out))
-print(path, len(runs), 'runs')
 
 # Simple case folding (statuses C and S of CaseFolding.txt), kept only where
 # it is as long in UTF-8 as the scalar: `ẞ`, the Kelvin and Ohm signs and a

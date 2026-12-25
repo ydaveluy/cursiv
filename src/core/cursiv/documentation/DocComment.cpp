@@ -35,10 +35,13 @@ std::size_t tag_name_end(std::string_view text, std::size_t at) noexcept {
   for (bool first = true;; first = false) {
     std::size_t length = 0;
     const char32_t c = scalarAt(text.data() + at, text.size() - at, length);
-    if (length == 0 ||
-        !(unicode::within(unicode::kL, std::size(unicode::kL), c) ||
-          (!first && unicode::within(unicode::kN, std::size(unicode::kN), c))))
-      return at;
+    if (length == 0) return at;
+    const bool named =
+        c < 0x80 ? (first ? is_alpha : is_alnum)(static_cast<char>(c))
+                 : unicode::within(unicode::kL, std::size(unicode::kL), c) ||
+                       (!first && unicode::within(unicode::kN,
+                                                  std::size(unicode::kN), c));
+    if (!named) return at;
     at += length;
   }
 }
@@ -384,9 +387,7 @@ std::optional<std::string> render_inline_tag(
   if (display.empty()) {
     display = target;
   }
-  if (name == "linkcode" ||
-      (name == "link" &&
-       options.link == DocCommentRenderOptions::LinkStyle::Code)) {
+  if (name == "linkcode") {
     display = "`" + display + "`";
   }
   if (options.renderLink) {
@@ -395,21 +396,6 @@ std::optional<std::string> render_inline_tag(
     }
   }
   return render_link_default(target, display);
-}
-
-std::string tag_marker(DocCommentRenderOptions::TagStyle style) {
-  using enum DocCommentRenderOptions::TagStyle;
-  switch (style) {
-    case Italic:
-      return "*";
-    case Bold:
-      return "**";
-    case BoldItalic:
-      return "***";
-    case Plain:
-      break;
-  }
-  return "";
 }
 
 [[nodiscard]] auto tags_named(const std::vector<DocCommentNode>& elements,
@@ -469,8 +455,7 @@ std::string DocCommentNode::toMarkdown(
     }
   }
 
-  const auto marker = tag_marker(options.tag);
-  std::string result = marker + "@" + name + marker;
+  std::string result = "*@" + name + "*";
   if (children.size() == 1) {
     result += " — " + content;
   } else if (children.size() > 1) {

@@ -20,9 +20,17 @@ task build:
 run deploy
 ```
 
+Create the project with `cmake -DNAME=Tasks -P cursiv-new.cmake`. As in the
+[tutorial](../learn/walkthrough.md), replace the sample checks in
+`validation/` and in `tests/grammar_test.cpp`, which use the hello-world AST.
+
 ## The AST
 
 ```cpp title="src/core/tasks/ast.hpp"
+#pragma once
+
+#include "cursiv/syntax-tree/AstNode.hpp"
+
 namespace tasks::ast {
 
 struct Statement : cursiv::Extends<cursiv::AstNode> {};
@@ -47,6 +55,11 @@ struct Model : cursiv::Extends<cursiv::AstNode> {
 ## The tokens
 
 ```cpp title="src/core/tasks/TasksGrammar.hpp"
+#pragma once
+
+#include "cursiv/grammar/GrammarSpec.hpp"
+#include "tasks/ast.hpp"
+
 namespace tasks {
 
 struct Tasks : cursiv::GrammarSpec {
@@ -77,9 +90,7 @@ struct Tasks : cursiv::GrammarSpec {
 - `indent_newline` names that terminal. After it, the indentation of the
   next line decides whether `INDENT`, `DEDENT` or nothing comes next.
 - Between `indent_open` and `indent_close`, line endings and indentation are
-  ignored, so an argument list can span lines. A language whose blocks may
-  stand inside parentheses names their opening bracket in `indent_block`:
-  line endings count again inside it.
+  ignored, so an argument list can span lines.
 
 ## The rules
 
@@ -122,5 +133,7 @@ task build:
 ```
 
 Here `run test` matches no enclosing level. When a line uses tabs where the
-lines above use spaces, or the reverse, the message says so. See
-[Indentation](../reference/grammar.md#indentation) for the complete rules.
+lines above use spaces, or the reverse, the message says so.
+
+To see how a file is read, run
+`./build/src/tasks_cli --dump example/hello.tasks`.

@@ -9,12 +9,14 @@ compiler while it builds the generator or the generated module.
 
 | Message excerpt | What to change |
 |---|---|
-| `the entry is a terminal` | Declare an entry rule that reads the terminal. |
+| `the entry is a terminal`, `the entry builds no node` | Declare an entry rule that builds a node, such as `rule<assign<&ast::Model::name>(ref<ID>)>`. |
 | `a cycle of rules reads no input` | Make the cycle consume a token. For an optional list use `many(ref<Item>)` with a nonempty item. |
+| `stands before a call that starts its rule again` | A left-recursive call comes first in its alternative. Put the condition, the `implied` token or the empty node after it, or in a rule that calls this one. |
 | `an unordered group has too many items` | Use at most eleven items. For larger sets, parse a list and check duplicates in validation. |
 | `a counted repetition in an unordered group` | Use `option(x)` or `many(x)` for an optional item. Put a bounded run in a separate rule if the group needs one. |
-| `a rule repeats what it reads too many times to be written out` | Reduce the count or move the repeated phrase to a rule. A single expanded alternative can hold up to 4,096 items. |
-| `a member that holds one value is written once into a node` | The message names the rule and property. Use `append` for multiple values, or put the writes on separate alternatives or separate nodes. |
+| `a rule repeats what it reads too many times to be written out` | Reduce the count or move the repeated phrase to a rule. |
+| `a member that holds one value is written once into a node` | The message names the rule and property. For several values, make the member a `vector<T>` and use `append`. Otherwise, put the writes on separate alternatives or separate nodes. |
+| `writes no value into the member` | The message names the rule and property. For a rule that builds a node, make the member a pointer to its class. For a reference, read the name of its target, such as `ref<ID>`. For an option or a repetition, write the directive inside it: `option(assign<&T::m>(e))`. Where the text can leave the value out, make the whole write optional or give a value on every path. For the text of an unordered group, or an operator choice with `as<…>` behind a condition, read the group with a data rule. |
 | `unsupported grammar expression` | Move the named expression to a context that accepts it. In particular, use captures inside a terminal or a delimited token. |
 
 A warning that a flag `sets` a property `even when its flag operand reads no token`
@@ -27,9 +29,11 @@ keyword, use `option(flag<&Decl::isStatic>(kw<"static">))`.
 |---|---|
 | `reads no text` | Make the token consume input. For example, declare digits with `some(d)` and make the call optional in the rule. |
 | `a character class matches no character` | Give the class at least one character. |
-| `a trivia rule is not a terminal` | Use terminals for whitespace and comments. |
+| `is not a terminal` | Name terminals in `ignored`, `hidden` and `indent_newline`. |
+| `is both ignored and hidden` | List each trivia terminal in `ignored` or in `hidden`. |
 | `which its trivia scope passes` | The rule asks for a token it skips. Remove that call or change its trivia scope. |
 | `could follow either setting` | Make the alternatives, or the first and later turns of a repetition, agree on which trivia to keep or skip before their shared token. |
+| `two levels of an infix rule start with the same indentation token` | Put these operators at one level, or write the indentation outside the `infix` rule. |
 | `is a second indent or dedent terminal` | Declare each indentation terminal only once. |
 | `with its tag is not set on every path` | Set the `mark<>` on every path that reaches the `same<>` of its tag. |
 | `an indentation bracket is not one token` | Name each opening or closing bracket by its token, using a choice for several spellings. |
@@ -37,9 +41,8 @@ keyword, use `option(flag<&Decl::isStatic>(kw<"static">))`.
 | `indent_newline_in names trivia, but indent_newline names no line terminal` | Declare `using indent_newline = NEWLINE;` with it. |
 | `is named by more than one of indent_open, indent_block and indent_close` | Name each bracket in one setting only: an opener, a block opener or a closer. |
 | `an implied token cannot be a bracket named by indent_open` | Spell the opening and closing indentation brackets in the input. |
-| `a gap test's pattern is not regular` | Simplify the pattern that tests the text between tokens. |
+| `a gap test's pattern is not regular` | Simplify the pattern that tests the text between tokens: lower the counts of its repetitions. |
 | `that they cannot test` | In `gap::has` and `gap::is`, use literals, classes, `any`, sequences, alternatives or repetitions. A gap pattern cannot contain `through` or `eof`. |
-| `a token is settled too far past its end` | Shorten the assertion that looks beyond the end of the token. |
 
 A message containing `cannot be read (` includes the terminal name and the reason
 in parentheses. The following excerpts identify the part to simplify.
@@ -48,35 +51,23 @@ in parentheses. The following excerpts identify the part to simplify.
 |---|---|
 | `a call to a rule`, `a construct only a rule reads` | Move that expression into a parser rule. A terminal matches a single token. |
 | `more than four tags of marks in one terminal`, `a mark in a repetition counted past what the lexer unrolls` | Use fewer capture tags or move the capture outside the counted repetition. |
-| `conditions nested too deep`, `a condition that reads too far past the token` | Flatten nested lookaheads or shorten the tested text. |
-| `too many conditions left to read` | Reduce overlapping lookaheads or move the condition to a rule. |
+| `a terminal that only reads itself` | Give the recursive terminal an alternative that does not call it. |
 
-## Sections and conditions
+## Conditions
 
 | Message excerpt | What to change |
 |---|---|
-| `a section closes on more than one token` | Use a single closing token in `section<G>(open, close)`. |
-| `a recursive chain of sections` | Give at least one section in each cycle a closing token that needs no lookahead, such as a plain literal. |
-| `the grammar reaches the same token` | Make alternatives distinguish the section before its contents begin. |
-| `on a token that the embedded grammar` | Pick a delimiter that cannot match or start an embedded token. |
-| `the grammar uses indentation and embeds a grammar`, `cannot use indentation` | Use indentation-free grammars on both sides of a section. |
-| `a section is parsed by rules` | Give the embedded grammar an entry rule. |
-| `is allowed in a rule, not in a condition`, `is allowed in a rule, not in a terminal` | Read the section in a rule. Test its opening token when you need a condition. |
 | `this condition of an implied token`, `asks two things of one text` | Use `eof`, a gap test or a lookahead. A conjunction can combine one gap test with one token test. Use a choice for alternatives. |
-
-A **warning** containing `but the generator could not check that` means it
-could not establish whether an embedded token overlaps the closing delimiter.
-Generation continues. Test the delimiter beside each spelling the embedded
-token accepts.
 
 ## C++ grammar declarations
 
-The compiler usually identifies the rule, member or converter in its template
-arguments. These are excerpts from the checks in the grammar DSL.
+Search the compiler output for `static assertion failed`: the text after it is
+the message. The lines around it name the rule or the member.
 
 | Message excerpt | What to change |
 |---|---|
-| `this grammar names no entry rule`, `a rule is used through`, `names a grammar: read it with` | Declare `using entry = Root;` and call rules with `ref<Rule>`. Embed a grammar with `section<G>(open, close)`. |
+| `this grammar names no entry rule`, `a rule is used through` | Declare `using entry = Root;` and call rules with `ref<Rule>`. |
+| `incomplete type` | Define the rule that the error names. A forward declaration such as `struct Expr;` is not enough. |
 | `this grammar declares` | Use `ignored` and `hidden` for grammar settings, and `ignore<…>` and `hide<…>` inside `skip`. |
 | `a grammar replaces the same target twice` | Put each target in the local `overrides` list once. |
 | `two parent grammars` | Resolve conflicting trivia lists, case settings, word boundaries, overrides or converters in the derived grammar. |
@@ -90,7 +81,7 @@ arguments. These are excerpts from the checks in the grammar DSL.
 | `must be the direct item of option`, `a commit is allowed in a rule` | Put `commit(prefix, body)` directly inside a quantifier that can stop early. |
 | `levels(...) takes only precedence levels`, `an infix rule names zero or three members` | Supply precedence levels in binding order. Give all three binary member pointers when overriding the defaults. Unary member pointers must belong to the level's class or one of its bases. |
 | `this character class`, `two complemented classes`, `this complement matches no character`, `is one raw byte, not a class` | Check the escapes, range endpoints, Unicode scalars and complement. Use `byte` on its own for raw input. See [character classes](grammar.md#character-class-details). |
-| `this is not a grammar expression`, `joined to something that is not one`, `Seq needs at least two elements`, `Choice needs at least two alternatives` | Write literals with `lit<…>` and calls with `ref<…>`. Build sequences with `+` and choices with `\|`. |
+| `this is not a grammar expression`, `joined to something that is not one`, `Seq needs at least two elements`, `Choice needs at least two alternatives` | Write literals with `lit<…>` and calls with `ref<…>`. Build sequences with `+` and choices with `|`. |
 
 ## Nodes, properties and conversions
 
@@ -101,18 +92,22 @@ arguments. These are excerpts from the checks in the grammar DSL.
 | `this alternative returns a node that the text may leave out`, `with nothing before it` | Create or adopt a node on every path before returning or wrapping it. |
 | `current node was written, created or nested` | Adopt the called node before writing to it, or store it as a child. |
 | `this directive writes a member`, `this nest stores the current node` | Put the property on a class available on every path. Give a nest a property that accepts every possible current node. |
+| `this directive stores a value in a member`, `an operand member of this infix rule` | Read a rule that builds the property's class, or give the property a base class of every node it receives. The primary of an infix rule must build a node. |
 | `unrelated classes: add create<T>`, `cannot find the class this alternative builds`, `no common base` | Use an explicit `create<T>` or give the alternatives a common node base. |
 | `an AST node type must derive from cursiv::AstNode`, `kAstTypeTag<T> needs the definition of T` | Include the complete node class and derive it with `cursiv::Extends<Base>`. |
 | `the member must belong to T`, `the operator and operand members must belong` | Choose properties declared by the wrapper or operator class, or by its bases. |
 | `so this directive never runs` | Move the write outside the condition, `through` or capture. |
+| `put assign or append inside the repetition` | Write `many(append<&T::m>(e))`. To store the whole text in one member, read it with a data rule. |
 | `the member must be bool`, `an AST list member holds nodes by pointer` | Use `bool` for a flag and `vector<T*>` for a list of child nodes. |
 | `no alternative of the member takes the value written`, `a value member has a default conversion or is built from a string` | Check the member type and converter result, including the alternatives of a variant. |
 | `a reference has at most 255 candidate types` | Reduce the number of candidate types in the reference declaration. |
-| `a rule takes at most one converter`, `combine the two conversions` | Apply one converter per value. For a chain of conversions, write a single function. |
+| `combine the two conversions` | Apply one converter per value. For a chain of conversions, write a single function. |
 | `f must take the text`, `f accepts more than one kind of input` | Give the converter one signature taking the text, the text parts or no argument. |
 | `converts the whole token` | Use `terminal<as<X>(body)>` for one lexical conversion or `rule<as<A>(a) | as<B>(b)>` for per-branch values. |
 | `the alternatives of this data rule`, `as<X>(e) converts text` | Convert text before building a node or writing a property. Make every alternative return the declared common value type. |
 | `no default converter for this member type`, `no default_converter<T> for this type` | Provide a converter for the type or use `as<f>(e)`. |
+| `a converter returning std::string needs an owning AST property` | Declare the member as `string` instead of `string_view`. |
+| `a converter gives a value the member may not hold` | Convert to the type of the member, such as `as<std::int32_t>` for an `int32` member, so that a number out of range is an error in the document. Otherwise, give the member a wider type. A text member takes no number and no enumerator. |
 | `a temporary that owns its text` | Keep the input alive while reading the tree. Use owned storage for text that a converter builds. |
 
 See [building the tree](grammar.md#building-the-tree) and [AST types](ast.md)
@@ -122,15 +117,11 @@ for examples.
 
 | Message excerpt | What to change |
 |---|---|
-| `more LR states than LR_MAX_STATES allows` | Raise the [state limit](cmake.md#cursiv_generate_language), or set it to zero for no cap. |
-| `the grammar has too many nonterminals`, `a production has too many symbols` | Factor repeated expressions into named rules. After lowering, the grammar can hold up to 65535 nonterminals and a production can hold up to 65535 symbols. |
+| `the grammar has too many nonterminals`, `a production has too many symbols` | Factor repeated expressions into named rules. |
 | `the grammar has too many terminals`, `the grammar has too many sets of terminals`, `the grammar has too many lexer modes` | Reuse terminal definitions and simplify alternatives that expect different sets of tokens. |
-| `the grammar has too many trivia scopes` | Reduce the number of distinct trivia configurations. The grammar can hold up to 65535 trivia scopes. |
-| `the terminals are too large for one lexer`, `the terminals need more than 65534 lexer states`, `the terminals end in too many ways for one lexer`, `the automaton has too many transitions`, `too many places for the matcher to read from`, `too many exits for the matcher` | Simplify overlapping terminal patterns or move choices between tokens into rules. |
+| `the grammar has too many trivia scopes` | Reduce the number of distinct trivia configurations. |
+| `the terminals are too large for one lexer`, `the terminals need more than 65534 lexer states`, `the lexer has too many states`, `the terminals end in too many ways for one lexer`, `the automaton has too many transitions` | Simplify overlapping terminal patterns or move choices between tokens into rules. |
 | `the terminals start in too many ways for one lexer` | Reuse terminal definitions and reduce the literals and keywords that begin with different text. |
 | `the grammar has too many ties of terminals` | Reduce the terminals that can read the same text in one place. |
-| `the grammar has too many kernels`, `the grammar takes too many kinds of steps`, `the grammar takes too many unit reductions`, `a rule is called from too many kinds of places`, `a state has too many actions on one token`, `the grammar predicts its splits in too many ways`, `too many arms in a prediction cell`, `too many prediction shifts`, `too many prediction arms` | The parser tables are full. Lower the [state limit](cmake.md#cursiv_generate_language), or merge rules that differ only in the node they build. |
-| `the grammar has too many records`, `the grammar publishes too many actions`, `the grammar names too many members and rules`, `the grammar names too many AST classes or members` | The grammar holds more rules, properties or directives than the tables can number; a grammar publishes at most 16384 actions. Factor repeated directives into named rules. |
-
-For a limit on rules, properties or actions, factor repeated directives into
-named rules.
+| `the grammar has too many kernels`, `the grammar takes too many kinds of steps`, `the grammar takes too many unit reductions`, `a rule is called from too many kinds of places`, `a state has too many actions on one token`, `the grammar has too many distinct reductions`, `the grammar has too many ambiguities to read ahead`, `too many arms in a prediction cell`, `too many prediction shifts` | The parser tables are full. Add [`LALR`](cmake.md#cursiv_generate_language) to the language, or merge rules that differ only in the node they build. |
+| `the grammar has too many records`, `the grammar publishes too many actions`, `the grammar names too many members and rules`, `the grammar names too many AST classes or members` | Factor repeated directives into named rules. |

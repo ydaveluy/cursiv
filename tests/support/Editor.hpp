@@ -1,18 +1,22 @@
 #pragma once
 
-#include <lsp/types.h>
-
 #include <algorithm>
-#include <functional>
+#include <source_location>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
+#include <vector>
 
 #include "cursiv/ExpectedCompletion.hpp"
+#include "cursiv/protocol/Messages.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/runtime/LanguageServer.hpp"
 #include "cursiv/services/LspServices.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
-#include "lsp/uri.h"
+#include "cursiv/text/Position.hpp"
+
+namespace lsp = cursiv::lsp;
 
 namespace support {
 
@@ -20,7 +24,7 @@ namespace support {
 inline void open(cursiv::LanguageServer& server, std::string_view uri,
                  std::string_view languageId, std::string_view text) {
   lsp::DidOpenTextDocumentParams params;
-  params.textDocument.uri = lsp::Uri::parse(std::string(uri));
+  params.textDocument.uri = std::string(uri);
   params.textDocument.languageId = std::string(languageId);
   params.textDocument.version = 1;
   params.textDocument.text = std::string(text);
@@ -31,29 +35,40 @@ inline void open(cursiv::LanguageServer& server, std::string_view uri,
 inline void change(cursiv::LanguageServer& server, std::string_view uri,
                    int version, std::string_view text) {
   lsp::DidChangeTextDocumentParams params;
-  params.textDocument.uri = lsp::Uri::parse(std::string(uri));
+  params.textDocument.uri = std::string(uri);
   params.textDocument.version = version;
-  lsp::TextDocumentContentChangeWholeDocument whole;
-  whole.text = std::string(text);
-  params.contentChanges.emplace_back(std::move(whole));
+  params.contentChanges.emplace_back(std::nullopt, std::string(text));
   server.didChange(params);
 }
 
-[[nodiscard]] inline bool offers(const lsp::CompletionList& list,
-                                 std::string_view label) {
-  return std::ranges::any_of(list.items, [label](const lsp::CompletionItem& i) {
-    return i.label == label;
-  });
+// The parameters of a request on `uri`, at `position` where it takes one.
+template <class Params>
+[[nodiscard]] Params on(std::string_view uri, cursiv::Position position = {}) {
+  Params params;
+  params.textDocument.uri = uri;
+  if constexpr (requires { params.position; }) params.position = position;
+  return params;
 }
 
-// The list at the `<|>` of `text`, handed to `assertion`.
-inline void offered(const cursiv::LspServices& language, std::string text,
-                    std::function<void(const lsp::CompletionList&)> assertion) {
-  (void)cursiv::test::expectCompletion(language,
-                                       cursiv::test::ExpectedCompletionCallback{
-                                           .text = std::move(text),
-                                           .assertion = std::move(assertion),
-                                           .disposeAfterCheck = true});
+// Where the server leads a client that reads no link.
+[[nodiscard]] inline std::vector<lsp::Location> locations(
+    const lsp::DefinitionRequest::Result& answer) {
+  return std::get<std::vector<lsp::Location>>(
+      std::get<lsp::Definition>(answer.value()));
+}
+
+// The list at the `<|>` of `text`.
+[[nodiscard]] inline lsp::CompletionList offered(
+    const cursiv::LspServices& language, std::string text,
+    const std::source_location& at = std::source_location::current()) {
+  lsp::CompletionList list;
+  cursiv::test::expectCompletion(
+      language,
+      cursiv::test::ExpectedCompletionCallback{
+          .text = std::move(text),
+          .assertion = [&](const lsp::CompletionList& found) { list = found; }},
+      at);
+  return list;
 }
 
 // Declares insert-and-replace support, without which no replace range is sent.

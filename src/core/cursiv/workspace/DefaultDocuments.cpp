@@ -1,9 +1,7 @@
 #include "cursiv/workspace/DefaultDocuments.hpp"
 
-#include <bit>
 #include <cassert>
 #include <cstddef>
-#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -14,10 +12,8 @@
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/UriUtils.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/workspace/DocumentBuilder.hpp"
 #include "cursiv/workspace/DocumentFactory.hpp"
 #include "cursiv/workspace/DocumentId.hpp"
-#include "cursiv/workspace/DocumentState.hpp"
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/IndexManager.hpp"
 #include "cursiv/workspace/WorkspaceLock.hpp"
@@ -26,8 +22,7 @@ namespace cursiv {
 
 namespace {
 
-// A final slash is no second document: the folder index drops it, so both
-// spellings are one node there.
+// A final slash is no second document: both URI indexes are keyed without it.
 std::string_view document_key(std::string_view canonical) noexcept {
   return canonical.ends_with('/') ? canonical.substr(0, canonical.size() - 1)
                                   : canonical;
@@ -77,18 +72,14 @@ std::string DefaultDocuments::getDocumentUri(DocumentId id) const {
 void DefaultDocuments::addDocument(std::shared_ptr<Document> document) {
   if (document == nullptr) return;
   const DocumentId id = getOrCreateDocumentId(document->uri);
-  const auto index = static_cast<std::size_t>(id);
-  Row& target = _rows[index];
+  Row& target = _rows[static_cast<std::size_t>(id)];
   if (target.document != nullptr)
     throw DocumentStoreError("cursiv: a document with the URI '" +
                              document->uri + "' is already present");
   // Indexed before it is held: a refused allocation leaves it in neither.
-  if (index / 64 >= _held.size()) _held.resize(index / 64 + 1);
-  _byFolder.insert(target.uri, id);
-  _held[index / 64] |= std::uint64_t{1} << (index % 64);
+  _byFolder.try_emplace(std::string(document_key(target.uri)), id);
   document->id = id;
   target.document = std::move(document);
-  ++_size;
 }
 
 bool DefaultDocuments::hasDocument(std::string_view uri) const {
@@ -118,7 +109,7 @@ std::shared_ptr<Document> DefaultDocuments::deleteDocument(DocumentId id) {
   const bool unreferenced = _shared.indexManager->visitElements(
       nullptr, self, [&](const AstNodeDescription& symbol) {
         return _shared.indexManager->visitReferences(
-            id, symbol.symbolId,
+            {id, symbol.symbolId}, kNoCancel,
             [](const ReferenceDescription&) { return false; });
       });
   assert(unreferenced &&
@@ -126,11 +117,8 @@ std::shared_ptr<Document> DefaultDocuments::deleteDocument(DocumentId id) {
          "purge indexes and unlink dependents first (DocumentBuilder::"
          "update), or clear the reference before deleting directly");
 #endif
-  // The row stays, so the id still names its URI; the folder index drops this
-  // value alone, never the documents under it.
-  _byFolder.eraseValue(_rows[index].uri);
-  _held[index / 64] &= ~(std::uint64_t{1} << (index % 64));
-  --_size;
+  // The row stays, so the id still names its URI.
+  _byFolder.erase(_byFolder.find(document_key(_rows[index].uri)));
   return std::exchange(_rows[index].document, nullptr);
 }
 
@@ -139,30 +127,30 @@ std::shared_ptr<Document> DefaultDocuments::deleteDocument(
   return deleteDocument(getDocumentId(uri));
 }
 
-// The row stays, as it does for one document: an id must still name its URI
-// after the document behind it is gone. Only the document is dropped.
 std::vector<std::shared_ptr<Document>> DefaultDocuments::getDocuments(
     std::string_view folderUri) const {
   std::vector<std::shared_ptr<Document>> documents;
-  for (const DocumentId id : _byFolder.findAll(folderUri))
+  const auto add = [&](DocumentId id) {
     documents.push_back(_rows[static_cast<std::size_t>(id)].document);
+  };
+  std::string folder(document_key(normalizeUri(folderUri)));
+  if (const auto own = _byFolder.find(folder); own != _byFolder.end())
+    add(own->second);
+  // What is under its path is one run of the map. `mem:/` also starts the URIs
+  // of every `mem://host`, which it does not contain.
+  if (const auto end = folder.find_first_of("?#"); end != std::string::npos)
+    folder = document_key(std::string_view(folder).substr(0, end));
+  folder += '/';
+  for (auto at = _byFolder.lower_bound(folder);
+       at != _byFolder.end() && at->first.starts_with(folder); ++at)
+    if (at->first[folder.size()] != '/' || containsUri(folder, at->first))
+      add(at->second);
   return documents;
 }
 
-std::vector<std::shared_ptr<Document>> DefaultDocuments::deleteDocuments(
-    std::string_view folderUri) {
-  std::vector<std::shared_ptr<Document>> removed;
-  for (const DocumentId id : _byFolder.findAll(folderUri))
-    removed.push_back(deleteDocument(id));
-  return removed;
-}
-
 void DefaultDocuments::visit(Visitor visitor) const {
-  for (std::size_t word = 0; word < _held.size(); ++word)
-    for (std::uint64_t bits = _held[word]; bits != 0; bits &= bits - 1)
-      visitor(
-          _rows[word * 64 + static_cast<std::size_t>(std::countr_zero(bits))]
-              .document);
+  for (const Row& row : _rows)
+    if (row.document != nullptr) visitor(row.document);
 }
 
 std::shared_ptr<Document> DefaultDocuments::createDocument(
@@ -175,24 +163,13 @@ std::shared_ptr<Document> DefaultDocuments::createDocument(
 
 std::shared_ptr<Document> DefaultDocuments::getOrCreateDocument(
     std::string_view uri, const CancellationToken& token) {
-  assert(!_shared.workspaceLock->immediateReadsAllowed() &&
-         "getOrCreateDocument changes the store: a write calls it before it "
-         "allows immediate reads, never in a build phase");
+  assert(!_shared.workspaceLock->readsAllowed() &&
+         "getOrCreateDocument changes the store: a write calls it before its "
+         "build, never in a phase");
   if (std::shared_ptr<Document> held = getDocument(uri)) return held;
   std::shared_ptr<Document> document =
       _shared.documentFactory->fromUri(uri, token);
   addDocument(document);
-  return document;
-}
-
-std::shared_ptr<Document> DefaultDocuments::invalidateDocument(
-    std::string_view uri) {
-  std::shared_ptr<Document> document = getDocument(uri);
-  // Through the builder: it owns what a state means, and dropping the derived
-  // halves without telling it would leave its own bookkeeping claiming they
-  // ran.
-  if (document != nullptr)
-    _shared.documentBuilder->resetToState(*document, DocumentState::Changed);
   return document;
 }
 

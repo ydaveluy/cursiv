@@ -49,25 +49,20 @@ class GrammarPrinter {
  public:
   explicit GrammarPrinter(GrammarImage& image) : _image(image) {}
 
-  GrammarDump render() const { return GrammarPrinter(_image).dump(kNoImage); }
+  // The whole grammar, or `rule` and every rule it reaches, one per line.
+  [[nodiscard]] GrammarDump dump(std::uint32_t rule = kNoImage) &&;
   std::string spell(ImageId node);
-  // A rule and every rule it reaches, one per line.
-  std::string closure(std::uint32_t rule) const {
-    return GrammarPrinter(_image).dump(rule).text;
-  }
 
  private:
   // Enough precedence to decide brackets: `(name=X)*` and `name=X*` print
   // apart.
   enum class Prec { Choice, Sequence, Prefix, Item };
 
-  GrammarDump dump(std::uint32_t root);
   std::size_t index_for(std::uint32_t rule);
   const std::string& reference_name(std::uint32_t rule);
   void name_list(std::string& out, ImageRules rules);
   void trivia(std::string& out, const ImageTrivia& scope);
   void line(std::string& out, std::uint32_t rule);
-  void grammar_line(std::string& out, std::uint32_t rule);
   void infix_line(std::string& out, std::uint32_t rule);
 
   Prec prec(ImageId node) const;

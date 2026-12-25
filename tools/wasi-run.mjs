@@ -148,9 +148,9 @@ function wasiFor(args, environment, hostModule, preopens) {
   });
 }
 
-// An application host exports createHost({ memory, args, runner, hostModule,
-// threadData }), which returns { imports, env, instantiated, threadData }; the
-// runner owns WASI and threads. See docs/recipes/wasm.md.
+// createHost({ memory, args, runner, hostModule, threadData }) returns { imports,
+// env, instantiated, threadData }: instantiated(instance) runs on each thread before
+// its entry point, and a copy of threadData() is a new thread's context.threadData.
 async function applicationHost(hostModule, memory, args, threadData) {
   if (!hostModule) return {};
   const extension = await import(pathToFileURL(hostModule));

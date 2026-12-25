@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <utility>
 
-#include "cursiv/engine/lexer/LexAutomaton.hpp"
+#include "cursiv/engine/grammar/LowerDesc.hpp"
 #include "cursiv/grammar/expr.hpp"
 #include "cursiv/text/ClassRanges.hpp"
 #include "cursiv/text/scalar_at.hpp"
@@ -288,7 +288,6 @@ GrammarPrinter::Prec GrammarPrinter::prec(ImageId id) const {
         return Prec::Prefix;
       case ImageKind::doc:
       case ImageKind::trigger:
-      case ImageKind::embed:
         id = _image.children[n.first];
         break;
       default:
@@ -315,26 +314,24 @@ bool GrammarPrinter::printed_by_next(const ImageNode& n,
 
 detail::Descent<void> GrammarPrinter::emit_lit(std::string& out,
                                                const ImageNode& n) {
-  const bool expression = n.flags & kLitGuardExpr;
-  const bool guarded = expression || word_guarded(_image, n);
+  const bool expression = n.count != 0;
+  const bool guarded = expression || _image.wordGuarded(n);
   out += cursiv::quote(n.text, guarded ? '"' : '\'');
   if (n.flags & kLitFolded) out += '~';
-  if (!guarded) co_return;
+  if (!expression) co_return;
 
-  auto bound = _image.bound;
-  if (expression) {
-    const auto id = _image.children[n.first];
-    const auto& guard = _image.nodes[id];
-    if (guard.kind != ImageKind::notOf ||
-        _image.nodes[_image.children[guard.first]].kind != ImageKind::cpset) {
-      out += "\\b(";
-      co_await emit(out, id);
-      out += ')';
-      co_return;
-    }
-    bound = _image.nodes[_image.children[guard.first]].characterClass();
+  const auto id = _image.children[n.first];
+  const auto& guard = _image.nodes[id];
+  if (guard.kind != ImageKind::notOf ||
+      _image.nodes[_image.children[guard.first]].kind != ImageKind::cpset) {
+    out += "\\b(";
+    co_await emit(out, id);
+    out += ')';
+    co_return;
   }
-  if (bound != _image.plain) {
+  const auto bound =
+      _image.nodes[_image.children[guard.first]].characterClass();
+  if (bound != _image.bound) {
     out += "\\b";
     emit_class(out, bound);
   }
@@ -361,10 +358,9 @@ detail::Descent<void> GrammarPrinter::emit_repeat(std::string& out,
   } else {
     co_await item(out, child, Prec::Item);
   }
-  const auto unbounded = static_cast<std::uint64_t>(detail::kUnbounded);
-  if (n.m == 0 && n.n == unbounded)
+  if (n.m == 0 && n.n == detail::kUnbounded)
     out += '*';
-  else if (n.m == 1 && n.n == unbounded)
+  else if (n.m == 1 && n.n == detail::kUnbounded)
     out += '+';
   else if (n.m == 0 && n.n == 1)
     out += '?';
@@ -373,7 +369,7 @@ detail::Descent<void> GrammarPrinter::emit_repeat(std::string& out,
     out += std::to_string(n.m);
     if (n.m != n.n) {
       out += ',';
-      if (n.n != unbounded) out += std::to_string(n.n);
+      if (n.n != detail::kUnbounded) out += std::to_string(n.n);
     }
     out += '}';
   }
@@ -486,7 +482,6 @@ detail::Descent<void> GrammarPrinter::emit(std::string& out, ImageId id) {
       co_await item(out, child(0), Prec::Prefix);
       co_return;
     case ImageKind::trigger:
-    case ImageKind::embed:
       co_await emit(out, child(0));
       co_return;
     case ImageKind::ref:
@@ -542,37 +537,26 @@ std::string GrammarPrinter::spell(ImageId node) {
   return out;
 }
 
-void GrammarPrinter::grammar_line(std::string& out, std::uint32_t rule) {
-  out += "grammar ";
-  out += _entries[index_for(rule)].name;
-  const auto& section = *_image.rules[rule]->section;
-  trivia(out, section.trivia);
-  out += ": ";
-  out += reference_name(_image.rule(*section.entry));
-  out += ';';
-}
-
 // An infix rule prints its node and the three members it writes: nothing else
 // in the dump says what it builds.
 void GrammarPrinter::infix_line(std::string& out, std::uint32_t rule) {
   const ImageStageDesc& stage = _image.stage(rule);
-  const bool folded = _image.folds(rule);
   out += "infix ";
   out += _entries[index_for(rule)].name;
   out += " returns ";
   out += stage.returns;
   out += '(';
-  out += stage.members[0];
+  out += stage.leftRow->member->name;
   out += ", ";
-  out += stage.members[1];
+  out += stage.op;
   out += ", ";
-  out += stage.members[2];
+  out += stage.rightRow->member->name;
   out += ") on ";
   out += reference_name(_image.rule(*stage.primary));
   out += ": ";
   // A single level prints without `levels(...)`, as it is written.
-  if (stage.levelCount > 1) out += "levels(";
-  for (std::uint32_t i = 0; i < stage.levelCount; ++i) {
+  if (stage.levels.size() > 1) out += "levels(";
+  for (std::uint32_t i = 0; i < stage.levels.size(); ++i) {
     if (i != 0) out += ", ";
     const ImageStageLevelDesc& level = stage.levels[i];
     switch (level.group) {
@@ -586,36 +570,33 @@ void GrammarPrinter::infix_line(std::string& out, std::uint32_t rule) {
       case Association::Postfix: {
         // A postfix level names its operand first, as the text reads.
         const bool prefix = level.group == Association::Prefix;
+        const std::string_view op = level.ops.front().row->member->name;
+        const std::string_view operand = level.operandRow->member->name;
         out += prefix ? "prefix " : "postfix ";
-        out += level.returns;
+        out += level.climbRow->name;
         out += '(';
-        out += level.members[prefix ? 0 : 1];
+        out += prefix ? op : operand;
         out += ", ";
-        out += level.members[prefix ? 1 : 0];
+        out += prefix ? operand : op;
         out += ")(";
         break;
       }
       default:
         out += "left(";
     }
-    for (std::uint32_t op = 0; op < level.count; ++op) {
+    for (std::uint32_t op = 0; op < level.ops.size(); ++op) {
       if (op != 0) out += " | ";
-      const ImageId id = _image.node(*level.ops[op].op, folded);
+      const ImageId id = _image.node(*level.ops[op].op);
       descend(item(out, id, Prec::Sequence));
     }
     out += ')';
   }
-  if (stage.levelCount > 1) out += ')';
+  if (stage.levels.size() > 1) out += ')';
   out += ';';
 }
 
 void GrammarPrinter::line(std::string& out, std::uint32_t rule) {
-  const ImageRuleDesc& desc = *_image.rules[rule];
-  if (desc.section != nullptr) {
-    grammar_line(out, rule);
-    return;
-  }
-  const ImageStageDesc& stage = *desc.stage;
+  const ImageStageDesc& stage = _image.stage(rule);
   if (stage.kind == ImageRuleKind::infix) {
     infix_line(out, rule);
     return;
@@ -630,18 +611,20 @@ void GrammarPrinter::line(std::string& out, std::uint32_t rule) {
     out += stage.returns;
   }
   out += ": ";
-  const ImageId body = _image.node(*stage.body, _image.folds(rule));
+  const ImageId body = _image.node(*stage.body);
   descend(emit(out, body));
   out += ';';
 }
 
-GrammarDump GrammarPrinter::dump(std::uint32_t root) {
+GrammarDump GrammarPrinter::dump(std::uint32_t root) && {
   std::string text;
   index_for(root == kNoImage ? 0 : root);
   if (root == kNoImage) {
     text = "grammar ";
     text += _image.name;
     trivia(text, _image.trivia);
+    text += " word ";
+    emit_class(text, _image.bound);
     text += ";\n";
   }
   for (std::uint32_t i = 0; i < _entries.size(); ++i) {

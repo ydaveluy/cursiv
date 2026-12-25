@@ -21,13 +21,6 @@ struct WorkspaceCoreServices
   std::unique_ptr<const WorkspaceValidator> validator;
 
   using CoreServicesFor::CoreServicesFor;
-
-  void visitServices(cursiv::FunctionRef<void(const cursiv::ServiceSlot&)>
-                         yield) const override {
-    cursiv::CoreServices::visitServices(yield);
-    yield({"qualifiedNameProvider", true, qualifiedNameProvider != nullptr});
-    yield({"validator", true, validator != nullptr});
-  }
 };
 
 void install_core_module(WorkspaceCoreServices& services);

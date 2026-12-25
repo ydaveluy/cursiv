@@ -10,6 +10,8 @@
 
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/MemberTraits.hpp"
+#include "cursiv/utils/Append.hpp"
+#include "cursiv/utils/macros.hpp"
 
 // What an AST member is: the field columns of `AstMetaData`. Read by
 // services; nothing here needs a grammar.
@@ -100,11 +102,11 @@ struct field_tag {
 };
 
 // A list's or an optional's new element, built in place: it needs neither an
-// empty state nor an assignment.
+// empty state nor an assignment. Inline, a text stays in registers.
 template <class M, class... Args>
-void add_held(M& member, Args&&... args) {
+CURSIV_ALWAYS_INLINE inline void add_held(M& member, Args&&... args) {
   if constexpr (strip_storage<M>::storage == FieldStorage::vector)
-    member.emplace_back(std::forward<Args>(args)...);
+    append(member, std::forward<Args>(args)...);
   else
     member.emplace(std::forward<Args>(args)...);
 }
@@ -113,7 +115,7 @@ void add_held(M& member, Args&&... args) {
 // replaces it whole, an optional's value built in place. Anything else makes
 // what the member holds, the alternative `A` of a variant.
 template <class A, class M, class V>
-void place(M& member, V&& value) {
+CURSIV_ALWAYS_INLINE inline void place(M& member, V&& value) {
   using Held = typename strip_storage<M>::type;
   using T = std::remove_cvref_t<V>;
   if constexpr (std::is_same_v<T, M> &&

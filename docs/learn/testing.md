@@ -18,38 +18,36 @@ ctest --test-dir build --output-on-failure
 ## Check the parse result
 
 In `tests/grammar_test.cpp`, keep the setup and update the AST checks when the
-language changes. Check the parse result and its diagnostics before reading
-the tree:
+language changes:
 
 ```cpp title="tests/grammar_test.cpp"
 const auto language = cursiv::createLanguage<
     recipe::RecipeCoreServices, recipe::RecipeSharedCoreServices,
     recipe::install_core_module>();
 
+const std::string text = cursiv::test::readFile(CURSIV_SAMPLE);
+CHECK(!text.empty());
 const cursiv::ParseResult result =
-    language.language.parser->parse(text, cursiv::kNoCancel);
-if (!result || !result.diagnostics.empty())
-  return fail("the sample does not parse cleanly");
+    cursiv::test::expectCleanParse(*language.language.parser, text);
 
-const auto* const root = cursiv::ast_cast<recipe::ast::Model>(result.value);
-if (root == nullptr)
-  return fail("the parse built no model");
-const auto& model = *root;
+const auto* const model = result.valueAs<recipe::ast::Model>();
+REQUIRE(model != nullptr);
+CHECK(model->recipes.size() == 1);
 ```
 
-`createLanguage` sets up the services of your language. `ast_cast<T>`
-returns null when the node is not a `T`. The parser alone does not resolve
-references or run validation: the next section does both.
+`createLanguage` sets up the services of your language. `expectCleanParse`
+fails when the parser refuses or repairs the text, and prints each diagnostic
+with its position. `valueAs<T>` returns null when the root is not a `T`. The
+parser alone does not resolve references or run validation: the next section
+does both.
 
 ## Check your validation
 
-Add a test executable for your checks. It links `cursiv::test` for the test
-helpers and `cursiv::lsp`, which the diagnostic helpers also need:
+Add a test executable for your checks, linked to `cursiv::test`:
 
 ```cmake title="tests/CMakeLists.txt"
 add_executable(recipe_validation_test validation_test.cpp)
-target_link_libraries(recipe_validation_test
-    PRIVATE recipeCore cursiv::test cursiv::lsp)
+target_link_libraries(recipe_validation_test PRIVATE recipeCore cursiv::test)
 add_test(NAME recipe_validation_test COMMAND recipe_validation_test)
 ```
 
@@ -77,7 +75,6 @@ void a_duplicate_use_is_refused() {
       "}\n");
 
   ct::expectError(result, "This ingredient is already used in this recipe.");
-  result.dispose();
 }
 
 void a_clean_document_says_nothing() {
@@ -91,7 +88,6 @@ void a_clean_document_says_nothing() {
       "ingredient Flour in gram\n"
       "recipe Once { use Flour 100 }\n");
   ct::expectNoIssues(result);
-  result.dispose();
 }
 
 int main() {
@@ -105,48 +101,51 @@ int main() {
 `validationHelper` parses, links and validates the text, and returns the
 diagnostics. `expectError` and `expectWarning` take the expected message and
 optional filters, such as an offset, a diagnostic code or an AST property.
-`expectNoIssues` expects no diagnostic at all. `dispose()` removes the document
-from the workspace.
+`expectNoIssues` expects no diagnostic at all. The document leaves the workspace
+when `result` goes out of scope.
+
+An unresolved reference is an error too. With `use Sugar 100` in the text, this
+check passes:
+
+```cpp
+ct::expectError(result,
+                "Could not resolve reference to Ingredient named 'Sugar'.");
+```
 
 Without `countExpectations()`, the first failed `expect*` throws an exception.
-With it, each failure prints a message and the test goes on. `report` prints
-the result and returns the exit code that CTest reads. For your own
-assertions, use `CHECK(condition)` from `cursiv/Check.hpp`.
+With it, each failure prints its file, line and message, and the test goes on.
+`report` prints the result and returns the exit code that CTest reads. For your own
+assertions, use `CHECK(condition)` from `cursiv/Check.hpp`, or
+`REQUIRE(condition)` to leave the function when it fails.
 
 ## Check editor features
 
-The test module also checks editor features. These checks need the language
-server services: link the test to `recipeLsp` and `cursiv::test`, and create
-the services with the scaffold's `register_lsp_services`, as the language
-server does. In the input text, `<|>` marks the cursor and `<|text|>` marks an
-expected range:
+To check editor features, link the test to `recipeLsp` and `cursiv::test`, and
+create the services with `createLspLanguage`. In the input text, `<|>` marks the
+cursor and `<|text|>` marks an expected range:
 
 ```cpp
-#include "cursiv/services/ServiceRegistry.hpp"
 #include "cursiv/ExpectedHover.hpp"
+#include "cursiv/services/LspLanguage.hpp"
 #include "recipe/LspModule.hpp"
 
-recipe::RecipeSharedServices shared;
-cursiv::installDefaultSharedLspServices(shared);
-recipe::register_lsp_services(shared);
-const auto& services = dynamic_cast<const recipe::RecipeServices&>(
-    *shared.serviceRegistry->all().front());
+const auto language = cursiv::createLspLanguage<
+    recipe::RecipeServices, recipe::RecipeSharedServices,
+    recipe::install_core_module, recipe::install_lsp_module>();
+const auto& services = language.language;
 
-(void)ct::expectHover(services,
-                      {.text = "/** The gram unit. */\nunit gram\n"
-                               "ingredient Flour in g<|>ram\n",
-                       .hover = "The gram unit.",
-                       .disposeAfterCheck = true});
+ct::expectHover(services, {.text = "/** The gram unit. */\nunit gram\n"
+                                   "ingredient Flour in g<|>ram\n",
+                           .hover = "The gram unit."});
 ```
 
-`disposeAfterCheck = true` removes the test document after the check;
-otherwise, call `dispose()` on the result. Completion, go-to-definition,
+Each check removes its document from the workspace. Completion, go-to-definition,
 references, highlights, rename, symbols, folding, semantic tokens and
 formatting have similar helpers, listed in
-[Test module](../reference/test.md#check-editor-features).
+[Test helpers](../reference/test.md#check-editor-features).
 
 ## Other tests
 
 The examples also include fuzz tests, which generate documents and check
 their trees, and recovery tests, which compare repairs of broken input. See
-[Test module](../reference/test.md#recovery-and-fuzz).
+[Test helpers](../reference/test.md#recovery-and-fuzz).

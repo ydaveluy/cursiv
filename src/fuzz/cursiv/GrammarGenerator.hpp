@@ -205,8 +205,7 @@ struct GrammarGenerator {
         for (const ElementId c : children) walk(c, assign, current, w);
         return;
       }
-      case ElementKind::ordered_choice:
-      case ElementKind::unordered_choice: {
+      case ElementKind::ordered_choice: {
         if (children.empty()) return;
         walk(children[pick(children, w)], assign, current, w);
         return;

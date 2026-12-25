@@ -57,16 +57,20 @@ class StatemachineFormatter final : public cursiv::AbstractFormatter {
       formatter.properties<&ast::State::actions>().slice(1).prepend(oneSpace);
     }
 
-    // A state with no transition closes on its own line, which is what
-    // `state Idle end` is: nothing was indented, so there is nothing to
-    // close under.
-    if (state->transitions.empty()) {
-      formatter.keyword("end").prepend(oneSpace);
+    // All that stands before `end`, so that a comment after the last transition
+    // is indented too.
+    auto end = formatter.keyword("end");
+    auto body = formatter.interior(state->actions.empty()
+                                       ? formatter.property<&ast::State::name>()
+                                       : formatter.keyword("}"),
+                                   end);
+    // An empty state stays on one line: `state Idle end`.
+    if (body.empty()) {
+      end.prepend(oneSpace);
       return;
     }
-
-    formatter.properties<&ast::State::transitions>().prepend(indent);
-    formatter.keyword("end").prepend(newLine);
+    body.prepend(indent);
+    end.prepend(newLine);
   }
 
   void formatTransition(Builder& builder,

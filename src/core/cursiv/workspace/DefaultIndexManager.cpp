@@ -4,15 +4,18 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -23,10 +26,11 @@
 #include "cursiv/syntax-tree/AstReflection.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/syntax-tree/DocumentReferences.hpp"
-#include "cursiv/utils/AtomicWait.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/CaseFold.hpp"
+#include "cursiv/utils/ConcurrentTable.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
+#include "cursiv/utils/LazyIndex.hpp"
 #include "cursiv/workspace/AstNodeDescription.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentId.hpp"
@@ -35,24 +39,6 @@
 #include "cursiv/workspace/ReferenceDescriptionProvider.hpp"
 
 namespace cursiv {
-
-bool DefaultIndexManager::Names::tryFill(std::size_t at) const {
-  auto expected = kEmpty;
-  if (state.load(std::memory_order_relaxed) != kEmpty ||
-      !state.compare_exchange_strong(expected, kFilling,
-                                     std::memory_order_acquire))
-    return false;
-  try {
-    fill(at);
-  } catch (...) {
-    state.store(kEmpty, std::memory_order_release);
-    detail::wake_all(state);
-    throw;
-  }
-  state.store(kReady, std::memory_order_release);
-  detail::wake_all(state);
-  return true;
-}
 
 void DefaultIndexManager::Names::fill(std::size_t at) const {
   ExportRows used;
@@ -64,15 +50,19 @@ void DefaultIndexManager::Names::fill(std::size_t at) const {
     }
   if (count > std::numeric_limits<std::uint32_t>::max())
     throw std::length_error("cursiv: too many exported names in one shard");
-  // Prepend in reverse order to visit by URI, then by declaration.
+  // Count each bucket, then fill it backwards to keep URI and declaration
+  // order.
+  first.assign(count + 1, 0);
   slots.resize(count);
-  std::uint32_t n = 0;
+  for (const auto& row : used)
+    for (auto k = row->start[at]; k != row->start[at + 1]; ++k)
+      ++first[bucket(static_cast<std::uint32_t>(row->hashes[row->byShard[k]]))];
+  std::partial_sum(first.begin(), first.end(), first.begin());
   for (const auto& row : used | std::views::reverse)
-    for (auto k = row->start[at + 1]; k != row->start[at];) {
-      const auto i = row->byShard[--k];
-      auto& slot = slots[n];
-      slot.entry = &row->elements[i];
-      slot.next = std::exchange(slots[bucket(row->hashes[i])].first, ++n);
+    for (auto k = row->start[at + 1]; k-- != row->start[at];) {
+      const auto i = row->byShard[k];
+      const auto key = static_cast<std::uint32_t>(row->hashes[i]);
+      slots[--first[bucket(key)]] = {&row->elements[i], key};
     }
   rows.swap(used);
   all.reset();
@@ -80,19 +70,17 @@ void DefaultIndexManager::Names::fill(std::size_t at) const {
 
 void DefaultIndexManager::updateContent(const Document& document,
                                         const CancellationToken& cancelToken) {
-  const CoreServices* const language = document.language;
-  if (language == nullptr) return;
   // Computed here, off the lock and with the token: this walk is the phase's
   // whole cost.
   std::vector<AstNodeDescription> exported =
       detail::language_call("Exporting symbols", [&] {
-        return language->scopeComputation->collectExportedSymbols(document,
-                                                                  cancelToken);
+        return document.language->scopeComputation->collectExportedSymbols(
+            document, cancelToken);
       });
 
   if (exported.size() > std::numeric_limits<std::uint32_t>::max())
     throw std::length_error("cursiv: too many exported names in one document");
-  auto fresh = std::make_shared<Exported>();
+  auto fresh = std::make_shared<Exported>(document.id);
   if (!exported.empty()) {
     fresh->uri = document.uri;
     fresh->elements = std::move(exported);
@@ -109,6 +97,8 @@ void DefaultIndexManager::updateContent(const Document& document,
     for (std::uint32_t i = 0; i < hashes.size(); ++i)
       fresh->byShard[next[shardOf(hashes[i])]++] = i;
   }
+  // Opened before the lock: the shards taken out are freed after it.
+  const detail::TableEpochs::Guard shards;
   const std::scoped_lock lock(_mutex);
   if (const auto old = _exported.find(document.id); old != _exported.end())
     invalidate(*old->second);
@@ -119,28 +109,31 @@ void DefaultIndexManager::updateContent(const Document& document,
 void DefaultIndexManager::updateReferences(
     const Document& document, const CancellationToken& cancelToken) {
   throwIfCancelled(cancelToken);
-  // The language's own provider says what the document points at.
-  const CoreServices* const language = document.language;
-  if (language == nullptr) return;
-
   // Collected off the lock, as the exports are.
-  auto row = std::make_shared<Referenced>();
-  row->descriptions = detail::language_call("Collecting references", [&] {
-    return language->referenceDescriptionProvider->createDescriptions(
+  auto descriptions = detail::language_call("Collecting references", [&] {
+    return document.language->referenceDescriptionProvider->createDescriptions(
         document, cancelToken);
   });
-  for (const auto& reference : row->descriptions)
-    if (row->targets.empty() ||
-        row->targets.back() != reference.targetDocumentId)
-      row->targets.push_back(reference.targetDocumentId);
-  std::ranges::sort(row->targets);
-  row->targets.erase(std::ranges::unique(row->targets).begin(),
-                     row->targets.end());
+  std::vector<DocumentId> targets;
+  IncomingView groups;
+  targets.reserve(descriptions.targets().size());
+  groups.reserve(descriptions.targets().size());
+  std::move(descriptions)
+      .consume([&](DocumentId target, ReferenceBatches batches) {
+        throwIfCancelled(cancelToken);
+        auto group = std::make_shared<Incoming>();
+        group->source = document.id;
+        group->batches = std::move(batches);
+        targets.push_back(target);
+        groups.push_back(std::move(group));
+      });
   const auto* references = document.parseResult.references.get();
-  auto names = references == nullptr ? std::vector<std::uint64_t>{}
-                                     : references->importedNames.snapshot();
+  auto names = references == nullptr
+                   ? std::vector<std::uint64_t>{}
+                   : references->importedNames.snapshot(cancelToken);
 
   const bool unresolved = document.hasLinkingErrors();
+  throwIfCancelled(cancelToken);
 
   const std::scoped_lock lock(_mutex);
   markImporters();
@@ -148,13 +141,11 @@ void DefaultIndexManager::updateReferences(
   try {
     if (!names.empty())
       _importedNames.try_emplace(document.id, std::move(names));
-    _references.try_emplace(document.id, row);
+    const auto& ids =
+        _references.try_emplace(document.id, std::move(targets)).first->second;
     if (unresolved) _unresolved.insert(document.id);
-    for (const auto target : row->targets) {
-      auto& block = _incoming[target][blockOf(document.id)];
-      block.sources.try_emplace(document.id, row);
-      block.view.reset();
-    }
+    for (std::size_t i = 0; i < ids.size(); ++i)
+      _incoming[ids[i]].try_emplace(document.id, std::move(groups[i]));
   } catch (...) {
     dropReferences(document.id);
     throw;
@@ -165,6 +156,7 @@ void DefaultIndexManager::updateReferences(
 }
 
 bool DefaultIndexManager::removeContent(DocumentId document) {
+  const detail::TableEpochs::Guard shards;
   const std::scoped_lock lock(_mutex);
   return dropContent(document);
 }
@@ -177,6 +169,7 @@ bool DefaultIndexManager::removeReferences(DocumentId document) {
 // One lock for both halves, dropped through the unlocked forms: `std::mutex`
 // is not recursive.
 bool DefaultIndexManager::remove(DocumentId document) {
+  const detail::TableEpochs::Guard shards;
   const std::scoped_lock lock(_mutex);
   const bool content = dropContent(document);
   const bool references = dropReferences(document);
@@ -196,15 +189,10 @@ bool DefaultIndexManager::dropReferences(DocumentId document) {
   _importedNames.erase(document);
   const auto old = _references.find(document);
   if (old == _references.end()) return false;
-  for (const auto target : old->second->targets) {
+  for (const auto target : old->second) {
     const auto at = _incoming.find(target);
     if (at == _incoming.end()) continue;
-    const auto block = at->second.find(blockOf(document));
-    if (block != at->second.end()) {
-      block->second.view.reset();
-      block->second.sources.erase(document);
-      if (block->second.sources.empty()) at->second.erase(block);
-    }
+    at->second.erase(document);
     if (at->second.empty()) _incoming.erase(at);
   }
   _unresolved.erase(document);
@@ -213,11 +201,11 @@ bool DefaultIndexManager::dropReferences(DocumentId document) {
 }
 
 void DefaultIndexManager::invalidate(const Exported& exports) {
-  _all.reset();
+  if (_all) _moved.push_back(exports.document);
   for (auto bits = _active; bits; bits &= bits - 1) {
     const auto at = std::countr_zero(bits);
     if (exports.start[at] != exports.start[at + 1]) {
-      _shards.clear(at);
+      _shards[at].clear();
       _active &= ~(std::uint64_t{1} << at);
     }
   }
@@ -231,20 +219,17 @@ void DefaultIndexManager::markImporters() const {
   std::ranges::sort(_changedNames);
   _changedNames.erase(std::ranges::unique(_changedNames).begin(),
                       _changedNames.end());
-  const std::span<const std::uint64_t> changed = _changedNames;
   // One bit per changed name, 64 bits per name, rules most names out unsought.
-  std::vector<std::uint64_t> bits(std::bit_ceil(changed.size()));
+  std::vector<std::uint64_t> bits(std::bit_ceil(_changedNames.size()));
   const std::uint64_t mask = bits.size() * 64 - 1;
-  const auto seen = [&](std::uint64_t name) {
-    return (bits[(name & mask) >> 6] >> (name & 63)) & 1;
-  };
-  for (const auto name : changed)
+  for (const auto name : _changedNames)
     bits[(name & mask) >> 6] |= 1ULL << (name & 63);
+  const auto changed = [&](std::uint64_t name) {
+    return ((bits[(name & mask) >> 6] >> (name & 63)) & 1) &&
+           std::ranges::binary_search(_changedNames, name);
+  };
   for (const auto& [document, names] : _importedNames)
-    if (std::ranges::any_of(names, [&](const std::uint64_t name) {
-          return seen(name) && std::ranges::binary_search(changed, name);
-        }))
-      _affected.insert(document);
+    if (std::ranges::any_of(names, changed)) _affected.insert(document);
   _changedNames.clear();
 }
 
@@ -260,9 +245,8 @@ std::unordered_set<DocumentId> DefaultIndexManager::affectedDocuments(
   auto result = _affected;
   for (const auto target : changed)
     if (const auto at = _incoming.find(target); at != _incoming.end())
-      for (const auto& block : at->second | std::views::values)
-        for (const auto id : block.sources | std::views::keys)
-          if (id != target) result.insert(id);
+      for (const auto id : at->second | std::views::keys)
+        if (id != target) result.insert(id);
   return result;
 }
 
@@ -314,32 +298,82 @@ bool DefaultIndexManager::visitByName(
     cursiv::FunctionRef<bool(const AstNodeDescription&)> visitor) const {
   if (query.name.empty()) return true;
   const auto at = shardOf(query.hash);
-  const auto view = namesView(at);
-  if (!view->ready()) fillShard(at, *view);
-  const auto& slots = view->slots;
+  bool all = true;
+  _shards[at].withValue([&] { return emptyShard(at); },
+                        [&](const auto& names) {
+                          detail::ensure_index(names->filled, names->mutex,
+                                               kNoCancel,
+                                               [&] { names->fill(at); });
+                          all = names->visit(query, visitor);
+                        });
+  return all;
+}
+
+bool DefaultIndexManager::Names::visit(
+    const NameQuery& query,
+    FunctionRef<bool(const AstNodeDescription&)> visitor) const {
   if (slots.empty()) return true;
-  for (auto i = slots[view->bucket(query.hash)].first; i;
-       i = slots[i - 1].next) {
-    const auto& entry = *slots[i - 1].entry;
-    if (query.matches(entry.name) && !visitor(entry)) return false;
+  const auto key = static_cast<std::uint32_t>(query.hash);
+  const auto at = bucket(key);
+  for (auto i = first[at]; i != first[at + 1]; ++i) {
+    const auto& slot = slots[i];
+    if (slot.key == key && query.matches(slot.entry->name) &&
+        !visitor(*slot.entry))
+      return false;
   }
   return true;
 }
 
 bool DefaultIndexManager::visitReferences(
-    DocumentId targetDocument, NodeId targetSymbol,
+    const ReferenceQuery& query, const CancellationToken& token,
     cursiv::FunctionRef<bool(const ReferenceDescription&)> visitor) const {
-  if (targetDocument == kNoDocument || targetSymbol == kNoNode) return true;
-  for (const auto& block : incomingView(targetDocument))
-    if (!std::ranges::all_of(block->references(targetDocument, targetSymbol),
-                             visitor))
-      return false;
+  throwIfCancelled(token);
+  if (query.targetDocument == kNoDocument || query.targetSymbol == kNoNode)
+    return true;
+  std::unique_lock lock(_mutex);
+  const auto at = _incoming.find(query.targetDocument);
+  if (at == _incoming.end()) return true;
+  const auto& sources = at->second;
+  // Pin a requested source directly. Workspace queries keep every source
+  // alive in document order. Visitors can update the index in either case.
+  if (query.sourceDocument != kNoDocument) {
+    const auto found = sources.find(query.sourceDocument);
+    if (found == sources.end()) return true;
+    const auto group = found->second;
+    lock.unlock();
+    return group->visit(query, token, visitor);
+  }
+
+  IncomingView groups;
+  groups.reserve(sources.size());
+  for (const auto& [id, group] : sources) {
+    if ((groups.size() & 0x3ff) == 0) throwIfCancelled(token);
+    groups.push_back(group);
+  }
+  lock.unlock();
+  for (const auto& group : groups) {
+    if (!group->visit(query, token, visitor)) return false;
+  }
   return true;
 }
 
 std::shared_ptr<const DefaultIndexManager::ExportRows>
 DefaultIndexManager::allExports() const {
   if (!_all) _all = std::make_shared<ExportRows>(exportRows({}));
+  if (_moved.empty()) return _all;
+  // Only the changed rows are sorted, then merged with the others.
+  std::ranges::sort(_moved);
+  const auto changed = exportRows(_moved);
+  auto rows = std::make_shared<ExportRows>();
+  rows->reserve(_all->size() + changed.size());
+  std::ranges::copy_if(*_all, std::back_inserter(*rows), [&](const auto& row) {
+    return !std::ranges::binary_search(_moved, row->document);
+  });
+  const auto kept = static_cast<std::ptrdiff_t>(rows->size());
+  rows->insert(rows->end(), changed.begin(), changed.end());
+  std::ranges::inplace_merge(*rows, rows->begin() + kept, {}, &Exported::uri);
+  _all = std::move(rows);
+  _moved.clear();
   return _all;
 }
 
@@ -361,71 +395,76 @@ DefaultIndexManager::ExportRows DefaultIndexManager::exportRows(
   return rows;
 }
 
-// Linking needs every shard at once: a lookup whose shard another thread fills
-// fills the empty ones meanwhile, then waits.
-void DefaultIndexManager::fillShard(std::size_t at, const Names& names) const {
-  for (auto next = at; !names.tryFill(at) && !names.ready();) {
-    next = (next + 1) % kShards;
-    if (next != at)
-      (void)namesView(next)->tryFill(next);
-    else
-      detail::wait_while_equal(names.state, Names::kFilling,
-                               std::memory_order_acquire);
-  }
-}
-
-DefaultIndexManager::Shards::Read DefaultIndexManager::namesView(
-    std::size_t at) const {
-  if (auto live = _shards.read(at); live) return live;
-
+std::shared_ptr<const DefaultIndexManager::Names>
+DefaultIndexManager::emptyShard(std::size_t at) const {
+  auto names = std::make_shared<Names>();
   const std::scoped_lock lock(_mutex);
-  if (auto live = _shards.read(at); live) return live;
-  auto fresh = std::make_shared<Names>();
-  fresh->all = allExports();
-  _shards.publish(at, std::move(fresh));
+  names->all = allExports();
   _active |= std::uint64_t{1} << at;
-  return _shards.read(at);
+  return names;
 }
 
-std::span<const ReferenceDescription> DefaultIndexManager::Incoming::references(
-    DocumentId document, NodeId symbol) const {
-  std::call_once(grouped, [&] {
-    Symbols built;
-    for (const auto& source : sources)
-      for (const auto& row : source->descriptions)
-        if (row.targetDocumentId == document)
-          built[row.targetSymbolId].push_back(row);
-    // A source lists its rows in the order of its references, not of its text.
-    const auto site = [](const ReferenceDescription& r) {
-      return std::tuple{r.sourceDocumentId, r.sourceBegin, r.sourceEnd};
+void DefaultIndexManager::Incoming::order(
+    const CancellationToken& token) const {
+  detail::ensure_index(ordered, mutex, token, [&] {
+    unsigned steps = 0;
+    const auto key = [](const ReferenceSite& site) {
+      return std::tie(site.targetSymbolId, site.sourceBegin, site.sourceEnd,
+                      site.multiReference);
     };
-    for (auto& rows : built | std::views::values)
-      if (!std::ranges::is_sorted(rows, {}, site))
-        std::ranges::sort(rows, {}, site);
-    symbols.swap(built);
+    const auto less = [&](const ReferenceSite& a, const ReferenceSite& b) {
+      if ((++steps & 0x3ff) == 0) throwIfCancelled(token);
+      return key(a) < key(b);
+    };
+    std::size_t count = 0;
+    bool inOrder = true;
+    const ReferenceSite* previous = nullptr;
+    for (const auto& batch : batches) {
+      throwIfCancelled(token);
+      count += batch.size();
+      for (const auto& site : batch) {
+        inOrder = inOrder && (!previous || less(*previous, site));
+        previous = &site;
+      }
+    }
+    if (inOrder) return;
+
+    // Sort a copy so cancellation leaves every original batch available.
+    ReferenceBatches merged;
+    auto& sorted = merged.emplace_back();
+    sorted.reserve(count);
+    for (const auto& batch : batches) {
+      throwIfCancelled(token);
+      sorted.insert(sorted.end(), batch.begin(), batch.end());
+    }
+    std::ranges::stable_sort(sorted, less);
+    // The provider may describe a site twice: keep one row.
+    sorted.erase(std::ranges::unique(sorted).begin(), sorted.end());
+    batches = std::move(merged);
   });
-  const auto at = symbols.find(symbol);
-  if (at == symbols.cend()) return {};
-  return at->second;
 }
 
-DefaultIndexManager::IncomingView DefaultIndexManager::incomingView(
-    DocumentId target) const {
-  const std::scoped_lock lock(_mutex);
-  IncomingView blocks;
-  if (const auto at = _incoming.find(target); at != _incoming.end()) {
-    blocks.reserve(at->second.size());
-    for (const auto& block : at->second | std::views::values) {
-      if (!block.view) {
-        auto fresh = std::make_shared<Incoming>();
-        const auto sources = block.sources | std::views::values;
-        fresh->sources.assign(sources.begin(), sources.end());
-        block.view = std::move(fresh);
-      }
-      blocks.push_back(block.view);
+bool DefaultIndexManager::Incoming::visit(
+    const ReferenceQuery& query, const CancellationToken& token,
+    FunctionRef<bool(const ReferenceDescription&)> visitor) const {
+  throwIfCancelled(token);
+  order(token);
+  const auto symbol = query.targetSymbol;
+  const auto first = std::ranges::lower_bound(
+      batches, symbol, {},
+      [](const auto& batch) { return batch.back().targetSymbolId; });
+  unsigned visited = 0;
+  for (const auto& batch : std::ranges::subrange(first, batches.end())) {
+    if (batch.front().targetSymbolId > symbol) break;
+    for (const auto& site : std::ranges::equal_range(
+             batch, symbol, {}, &ReferenceSite::targetSymbolId)) {
+      if (!visitor({source, site.sourceBegin, site.sourceEnd,
+                    query.targetDocument, symbol, site.multiReference}))
+        return false;
+      if ((++visited & 0x3f) == 0) throwIfCancelled(token);
     }
   }
-  return blocks;
+  return true;
 }
 
 }  // namespace cursiv

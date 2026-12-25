@@ -1,7 +1,7 @@
 #pragma once
 
 #include "cursiv/LanguageBench.hpp"
-#include "tiny/generated/Tiny/Module.hpp"
+#include "generated/Tiny/Module.hpp"
 
 namespace tiny {
 

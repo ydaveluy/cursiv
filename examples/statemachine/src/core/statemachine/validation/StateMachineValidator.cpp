@@ -1,8 +1,11 @@
 #include "statemachine/validation/StateMachineValidator.hpp"
 
+#include <algorithm>
+#include <ranges>
+#include <span>
 #include <string>
-#include <string_view>
-#include <unordered_map>
+
+#include "cursiv/workspace/Document.hpp"
 
 namespace sm {
 
@@ -14,41 +17,23 @@ void StateMachineValidator::checkStateNameStartsWithCapital(
                    "State name should start with a capital letter.");
 }
 
-// One table over both families: a state and an event with the same name
-// collide as two states do, and each of the two is reported. A name's
-// first holder is reported when its first duplicate turns up.
+// A state and an event with the same name collide as two states do, and each
+// holder of the name is reported.
 void StateMachineValidator::checkUniqueStatesAndEvents(
-    const ast::Statemachine& model, cursiv::ValidationAcceptor& accept) const {
-  const auto report = [&](const cursiv::AstNode& symbol,
-                          std::string_view name) {
-    const std::string message =
-        "Duplicate identifier name: " + std::string(name);
-    if (symbol.type == &cursiv::kAstTypeTag<ast::State>)
-      accept.error(static_cast<const ast::State&>(symbol), message)
-          .property<&ast::State::name>();
-    else
-      accept.error(static_cast<const ast::Event&>(symbol), message)
-          .property<&ast::Event::name>();
-  };
-  struct First {
-    const cursiv::AstNode* node;
-    bool reported;
-  };
-  std::unordered_map<std::string_view, First> seen;
-  seen.reserve(model.states.size() + model.events.size());
-  const auto visit = [&](const cursiv::AstNode& symbol, std::string_view name) {
-    const auto [at, fresh] = seen.try_emplace(name, First{&symbol, false});
-    if (fresh) return;
-    if (!at->second.reported) {
-      report(*at->second.node, name);
-      at->second.reported = true;
-    }
-    report(symbol, name);
-  };
-  for (const ast::State* const state : model.states)
-    if (state != nullptr) visit(*state, state->name);
-  for (const ast::Event* const event : model.events)
-    if (event != nullptr) visit(*event, event->name);
+    const ast::Statemachine& model, cursiv::ValidationAcceptor& accept,
+    const cursiv::CancellationToken& token) const {
+  accept.document().localSymbols.visitHomonyms(
+      &model, token,
+      [&](std::span<const cursiv::AstNodeDescription* const> same) {
+        const auto collides = [](const cursiv::AstNodeDescription* holder) {
+          return holder->type != &cursiv::kAstTypeTag<ast::Command>;
+        };
+        if (std::ranges::count_if(same, collides) < 2) return;
+        for (const auto* holder : same | std::views::filter(collides))
+          accept.error(
+              accept.spanOfName(holder->name, *holder->node),
+              "Duplicate identifier name: " + std::string(holder->name));
+      });
 }
 
 }  // namespace sm

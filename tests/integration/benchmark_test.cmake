@@ -47,7 +47,7 @@ run_bench("${BENCH}" --recovery "${_broken}" --iterations 1
     --json "${WORK}/recovery.json" --csv "${WORK}/recovery.csv")
 file(READ "${WORK}/recovery.json" _json)
 string(JSON _recovered GET "${_json}" rows 0 recovery)
-string(JSON _time GET "${_json}" rows 0 stages parse+index)
+string(JSON _time GET "${_json}" rows 0 stages parse)
 file(READ "${WORK}/recovery.csv" _csv)
 if(NOT _recovered OR NOT _time GREATER 0 OR NOT _csv MATCHES ",recovery\n.*true\n")
   message(FATAL_ERROR "missing recovery measurement: ${_json}\n${_csv}")
@@ -64,11 +64,11 @@ string(JSON _build GET "${_json}" rows 0 stages build)
 string(JSON _rssType TYPE "${_json}" rows 0 rss)
 if(NOT _count EQUAL 2 OR NOT _source STREQUAL "disk:${_input}" OR
    NOT _bytes EQUAL 10 OR NOT _iterations EQUAL 1 OR
-   NOT _stageCount EQUAL 5 OR _build LESS 0 OR NOT _rssType STREQUAL "NULL")
+   NOT _stageCount EQUAL 6 OR _build LESS 0 OR NOT _rssType STREQUAL "NULL")
   message(FATAL_ERROR "file benchmark did not measure the supplied inputs: ${_json}")
 endif()
 
-run_bench("${SERVICES_BENCH}" "${_input}" --iterations 1
+run_bench("${SERVICES_BENCH}" "${_input}" --iterations 1 --single-workers 0
     --json "${WORK}/lsp.json" --csv "${WORK}/lsp.csv")
 if(BENCH_OUTPUT MATCHES "n/a" OR BENCH_OUTPUT MATCHES "\n +complete +")
   message(FATAL_ERROR "console includes absent services or duplicate completion timings")
@@ -109,9 +109,16 @@ if(NOT _symbols EQUAL 1 OR NOT _edits EQUAL 1 OR NOT _rangeEdits EQUAL 0 OR
    NOT EXISTS "${WORK}/lsp-lsp.csv")
   message(FATAL_ERROR "LSP replies or companion CSV were not exported")
 endif()
-run_bench("${SERVICES_BENCH}" "${_input}" --iterations 2
+run_bench("${SERVICES_BENCH}" "${_input}" --iterations 2 --single-workers 2
     --json "${WORK}/lsp-repeated.json")
 file(READ "${WORK}/lsp-repeated.json" _repeated)
+# The test provider returns one hint per worker in its scheduler.
+string(JSON _inlineHints GET "${_lsp}" rows 0 lsp inlayHint results)
+string(JSON _poolHints GET "${_repeated}" rows 0 lsp inlayHint results)
+string(JSON _workers GET "${_repeated}" rows 0 single_workers)
+if(NOT _inlineHints EQUAL 0 OR NOT _poolHints EQUAL 2 OR NOT _workers EQUAL 2)
+  message(FATAL_ERROR "LSP providers did not use --single-workers")
+endif()
 foreach(_service documentSymbol completion semanticTokens/full semanticTokens/range)
   string(JSON _samples GET "${_repeated}" rows 0 lsp "${_service}" samples)
   string(JSON _probes GET "${_repeated}" rows 0 lsp "${_service}" probes)
@@ -155,7 +162,7 @@ string(JSON _nodes GET "${_rss}" rows 0 nodes)
 file(STRINGS "${WORK}/rss.csv" _rssCsv)
 list(GET _rssCsv 0 _header)
 list(GET _rssCsv 1 _line)
-if(NOT _stages EQUAL 5 OR NOT _peak MATCHES "^(NUMBER|NULL)$" OR
+if(NOT _stages EQUAL 6 OR NOT _peak MATCHES "^(NUMBER|NULL)$" OR
    NOT _reset STREQUAL "BOOLEAN" OR
    NOT _header MATCHES ",build_rss_bytes,rss_peak_bytes,rss_peak_reset,tokens,nodes$" OR
    NOT _line MATCHES ",(true|false),${_tokens},${_nodes}$")

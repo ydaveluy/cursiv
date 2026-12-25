@@ -116,7 +116,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     };
     const serverOptions: ServerOptions = { run: executable, debug: executable };
     const clientOptions: LanguageClientOptions = {
-        documentSelector: [{ scheme: 'file', language: ID }],
+        documentSelector: [
+            { scheme: 'file', language: ID },
+            { scheme: 'untitled', language: ID }
+        ],
         outputChannel
     };
 

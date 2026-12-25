@@ -7,7 +7,6 @@
 #include <string_view>
 #include <utility>
 
-#include "cursiv/syntax-tree/AstBuildError.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstBuilder.hpp"
 
@@ -39,11 +38,9 @@ ParseResult& ParseResult::operator=(ParseResult&& src) noexcept {
   references = std::move(src.references);
   _tree = std::move(src._tree);
   _grammarOwner = std::move(src._grammarOwner);
-  value = src.value;
+  value = std::exchange(src.value, nullptr);
   diagnostics = std::move(src.diagnostics);
-  error = src.error;
-  accepted = src.accepted;
-  src.value = nullptr;
+  accepted = std::exchange(src.accepted, false);
   return *this;
 }
 
@@ -75,8 +72,18 @@ void ParseResult::bindTranslation(
   diagnostics.insert(diagnostics.end(), errors.begin(), errors.end());
 }
 
+std::span<const ParseResult::PropertyOrigin> ParseResult::propertyOrigins()
+    const noexcept {
+  if (!_tree) return {};
+  return _tree->origins;
+}
+
+OwnedNodes ParseResult::nodes() const noexcept {
+  return _tree != nullptr ? OwnedNodes(_tree->nodes) : OwnedNodes();
+}
+
 ParseResult::operator bool() const noexcept {
-  return accepted && value != nullptr && error == AstBuildError::None;
+  return accepted && value != nullptr;
 }
 
 }  // namespace cursiv

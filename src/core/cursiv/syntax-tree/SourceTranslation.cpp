@@ -39,26 +39,17 @@ template <Side From, Side To, class Span, class Lost>
 void move(std::span<const Piece> pieces, std::span<Span> spans, Lost&& lost) {
   const Piece* const first = pieces.data();
   const Piece* const last = first + pieces.size();
-  // The first piece that ends past `at`, sought from `from` in steps that
-  // double, forward or back.
-  const auto seek = [&](const Piece* from, TextOffset at) {
-    const auto before = [at](const Piece& p) { return (p.*From).end <= at; };
-    std::ptrdiff_t step = 1;
-    if (from != last && before(*from)) {
-      while (step < last - from && before(from[step])) step *= 2;
-      return std::partition_point(from + step / 2 + 1,
-                                  from + std::min(step, last - from), before);
-    }
-    while (step <= from - first && !before(from[-step])) step *= 2;
-    return std::partition_point(from - std::min(step, from - first),
-                                from - step / 2, before);
-  };
-  const Piece* next = first;
   // The run before `next`: a span starts at or after `runBegin` and ends
   // before `runEnd` to move by `shift`.
   TextOffset runBegin = 0;
   std::uint64_t runEnd = 0;
   TextOffset shift = 0;
+  const Piece* next = first;
+  // Whether `next` is the first piece that ends past `at`.
+  const auto found = [&](TextOffset at) {
+    return (next == first || (next[-1].*From).end <= at) &&
+           (next == last || at < (next->*From).end);
+  };
   // Whether a bound at `at` cannot come back: inside `p`, or at the start of
   // a `p` whose other side is empty.
   const auto stranded = [&](const Piece* p, TextOffset at) {
@@ -73,8 +64,11 @@ void move(std::span<const Piece> pieces, std::span<Span> spans, Lost&& lost) {
       s.end += shift;
       continue;
     }
-    next = seek(next, s.end);
-    const Piece* const begin = seek(next, s.begin);
+    // Ends mostly come in order: try the last piece found, then its follower.
+    if (next != last && (next->*From).end <= s.end) ++next;
+    if (!found(s.end)) next = after<From>(pieces, s.end);
+    const Piece* const begin =
+        found(s.begin) ? next : after<From>(pieces, s.begin);
     if (stranded(begin, s.begin) || stranded(next, s.end))
       lost(i, TextRange{s.begin, s.end});
     s.begin = across<From, To>(pieces, begin, s.begin, false);
@@ -92,20 +86,6 @@ void move(std::span<const Piece> pieces, std::span<Span> spans, Lost&& lost) {
 
 constexpr Side kSource = &Piece::source;
 constexpr Side kText = &Piece::text;
-
-// The spans moved back to the text, then those a piece widened set again
-// from what was kept of them.
-template <class Kept, class Span>
-void move_back(std::span<const Piece> pieces, std::span<const Kept> kept,
-               std::span<Span> spans) noexcept {
-  move<kSource, kText>(pieces, spans, [](std::size_t, TextRange) {});
-  for (const Kept& k : kept) {
-    assert(k.index < spans.size() && "the spans of the bound tree");
-    if (k.index >= spans.size()) continue;
-    spans[k.index].begin = k.text.begin;
-    spans[k.index].end = k.text.end;
-  }
-}
 
 }  // namespace
 
@@ -130,6 +110,10 @@ void SourceTranslation::error(std::size_t begin, std::size_t end,
                      .begin = static_cast<TextOffset>(begin),
                      .end = static_cast<TextOffset>(end),
                      .message = std::move(message)});
+}
+
+std::span<const ParseDiagnostic> SourceTranslation::errors() const noexcept {
+  return _errors;
 }
 
 void SourceTranslation::finish() {
@@ -158,16 +142,11 @@ void SourceTranslation::toDocument(
     std::span<ParseDiagnostic> diagnostics) const noexcept {
   move<kText, kSource>(_pieces, diagnostics, [](std::size_t, TextRange) {});
 }
-void SourceTranslation::bind(std::span<CstNode> records,
-                             std::span<ParseDiagnostic> repairs) {
-  const auto keep = [](std::vector<Kept>& into) {
-    into.clear();
-    return [&into](std::size_t i, TextRange text) {
-      into.push_back({static_cast<std::uint32_t>(i), text});
-    };
-  };
-  move<kText, kSource>(_pieces, records, keep(_records));
-  move<kText, kSource>(_pieces, repairs, keep(_repairs));
+void SourceTranslation::bind(std::span<CstNode> records) {
+  _records.clear();
+  move<kText, kSource>(_pieces, records, [&](std::size_t i, TextRange text) {
+    _records.push_back({static_cast<std::uint32_t>(i), text});
+  });
 }
 TextRange SourceTranslation::textOf(std::uint32_t index,
                                     TextRange span) const noexcept {
@@ -179,12 +158,16 @@ TextRange SourceTranslation::textOf(std::uint32_t index,
                        [](std::size_t, TextRange) {});
   return span;
 }
+// The spans moved back to the text, then those a piece widened set again from
+// what was kept of them.
 void SourceTranslation::toText(std::span<CstNode> records) const noexcept {
-  move_back(_pieces, std::span<const Kept>(_records), records);
-}
-void SourceTranslation::toText(
-    std::span<ParseDiagnostic> repairs) const noexcept {
-  move_back(_pieces, std::span<const Kept>(_repairs), repairs);
+  move<kSource, kText>(_pieces, records, [](std::size_t, TextRange) {});
+  for (const Kept& k : _records) {
+    assert(k.index < records.size() && "the records of the bound tree");
+    if (k.index >= records.size()) continue;
+    records[k.index].begin = k.text.begin;
+    records[k.index].end = k.text.end;
+  }
 }
 
 }  // namespace cursiv

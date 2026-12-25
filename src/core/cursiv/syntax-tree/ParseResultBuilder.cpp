@@ -2,36 +2,34 @@
 
 #include <algorithm>
 #include <memory>
+#include <numeric>
 
-#include "cursiv/syntax-tree/DefaultDocumentReferences.hpp"
+#include "cursiv/syntax-tree/DocumentReferences.hpp"
 
 namespace cursiv {
 
 ParseResultBuilder::ParseResultBuilder(ParseResult& out,
                                        const detail::AstMetaData& meta)
-    : _out(out), _tree(*out._tree) {
+    : _out(out),
+      _tree(*out._tree),
+      _records(CstBuilder(_tree.cst).stream().all()) {
   if (meta.refs != nullptr) {
-    _out.references = std::make_unique<DefaultDocumentReferences>(meta, cst());
+    _out.references = std::make_unique<DocumentReferences>(meta, cst());
     _resolver = _out.references.get();
     _handles = &_out.references->handles;
   }
   _out.accepted = cst().accepted();
-  const auto repairs = cst().diagnostics();
-  _out.diagnostics.assign(repairs.begin(), repairs.end());
+  _out.diagnostics = CstBuilder(_tree.cst).takeRepairs();
 }
 
-void ParseResultBuilder::reserve(std::size_t nodes, std::size_t references) {
-  _tree.nodes.reserve(nodes);
-  if (_handles != nullptr) _handles->reserve(references);
-}
-
-void ParseResultBuilder::more(AstNode* node) {
-  try {
-    _tree.nodes.push_back(node);
-  } catch (...) {
-    node->~AstNode();
-    throw;
-  }
+void ParseResultBuilder::room(std::size_t nodes) {
+  const std::size_t count = made();
+  auto& list = _tree.nodes;
+  list.resize(nodes);
+  if (nodes == count && list.capacity() - nodes > nodes / 4)
+    list.shrink_to_fit();
+  _next = list.data() + count;
+  _end = list.data() + nodes;
 }
 
 // A node is kept where its parents lead to the root, whatever order the
@@ -75,32 +73,38 @@ void ParseResultBuilder::prune(AstNode* root) {
     } else {
       *kept++ = node;
     }
-  _tree.nodes.resize(static_cast<std::size_t>(kept - nodes.data()));
-  // A kept node may hold a record a discarded one just cleared.
-  for (const AstNode* node : _tree.nodes) holdsNode(node->cstNodeId, true);
+  _next = kept;
+  room(made());
 }
 
-void ParseResultBuilder::finish(AstNode* root, AstBuildError error) {
+void ParseResultBuilder::finish(AstNode* root) {
   _out.value = root;
-  _out.error = error;
-  if (root != nullptr) {
-    root->parent = nullptr;
-    holdsNode(root->cstNodeId, true);
-    // Every node is on the list and at most one member took it: one more
-    // than the members took is the root alone.
-    if (_tree.nodes.size() != _attached + 1) prune(root);
-  } else {
-    // Without a root every node stays, taken or not.
-    for (const AstNode* node : _tree.nodes) holdsNode(node->cstNodeId, true);
-  }
+  auto& nodes = _tree.nodes;
+  room(made());
+  if (root != nullptr) root->parent = nullptr;
+  // Only the root may remain unattached.
+  const bool pruning = root != nullptr && nodes.size() != _attached + 1;
+  if (pruning) prune(root);
+  // A cleared record may be shared.
+  if (pruning || _recheck)
+    for (const AstNode* node : nodes) holdsNode(node->cstNodeId, true);
   if (!std::ranges::is_sorted(_tree.origins, {},
                               &ParseResult::PropertyOrigin::record))
     std::ranges::sort(_tree.origins, {}, &ParseResult::PropertyOrigin::record);
-  if (_unsorted) {
-    const auto record = [](const AstNode* node) { return node->cstNodeId; };
-    if (!std::ranges::is_sorted(_tree.nodes, {}, record))
-      std::ranges::stable_sort(_tree.nodes, {}, record);
+  if (!_recheck) return;
+  const auto record = [](const AstNode* node) { return node->cstNodeId; };
+  if (std::ranges::is_sorted(nodes, {}, record)) return;
+  // Count dense records in creation order so wrappers follow their contents.
+  const auto last = record(*std::ranges::max_element(nodes, {}, record));
+  if (last / 2 >= nodes.size() || !std::in_range<NodeCount>(nodes.size())) {
+    std::ranges::stable_sort(nodes, {}, record);
+    return;
   }
+  std::vector<NodeCount> next(std::size_t{last} + 1);
+  for (const AstNode* node : nodes) ++next[record(node)];
+  std::exclusive_scan(next.begin(), next.end(), next.begin(), NodeCount{0});
+  for (AstNode* node : std::vector<AstNode*>(nodes.begin(), nodes.end()))
+    nodes[next[record(node)]++] = node;
 }
 
 }  // namespace cursiv

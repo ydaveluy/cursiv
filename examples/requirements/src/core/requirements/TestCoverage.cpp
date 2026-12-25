@@ -7,12 +7,9 @@
 namespace req {
 
 TestCoverage::TestCoverage(const cursiv::CoreServices& services)
-    : DefaultCoreService(services) {
-  shared.documentBuilder->addDocumentUpdateListener(*this);
-}
-
-TestCoverage::~TestCoverage() noexcept {
-  shared.documentBuilder->removeDocumentUpdateListener(*this);
+    : DefaultCoreService(services),
+      _updates(shared.documentBuilder->onUpdate(
+          [this](auto changed, auto deleted) { onUpdate(changed, deleted); })) {
 }
 
 // A new test can cover a requirement without changing its outgoing links.
@@ -36,12 +33,10 @@ std::shared_ptr<const TestCoverage::Covered> TestCoverage::compute() const {
       const auto* model =
           cursiv::ast_cast<ast::TestModel>(document->parseResult.value);
       if (!model) return;
-      for (const auto* test : model->tests) {
-        if (test == nullptr) continue;
+      for (const auto* test : model->tests)
         for (const auto& reference : test->requirements)
           if (const ast::Requirement* const target = reference.get())
             referenced->insert(target);
-      }
     });
     return referenced;
   });

@@ -42,10 +42,8 @@ class DefaultDocumentFactory : public DocumentFactory,
   bool updateTextDocument(
       Document& document,
       std::span<const TextDocumentContentChangeEvent> changes,
-      std::int64_t version) const override;
+      std::int32_t version) const override;
 
-  Document& attachVersion(Document& document,
-                          std::int64_t version) const override;
   ~DefaultDocumentFactory() noexcept override = default;
 
  protected:

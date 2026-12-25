@@ -1,30 +1,30 @@
 #include "cursiv/McpServer.hpp"
 
-#include <lsp/json/json.h>
-#include <lsp/jsonrpc/jsonrpc.h>
-#include <lsp/thread_pool.h>
-
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <exception>
-#include <mutex>
+#include <functional>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
-#include <variant>
+
+#include "cursiv/execution/TaskQueue.hpp"
+#include "cursiv/rpc/ActiveRequests.hpp"
+#include "cursiv/rpc/ByteStream.hpp"
+#include "cursiv/rpc/RequestError.hpp"
+#include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/utils/JsonValue.hpp"
 
 namespace cursiv {
 
 namespace {
-
-namespace json = lsp::json;
-namespace rpc = lsp::jsonrpc;
 
 constexpr const char* kVersions[] = {"2026-07-28", "2025-11-25", "2025-06-18",
                                      "2025-03-26", "2024-11-05"};
@@ -35,83 +35,92 @@ constexpr std::string_view kVersionKey =
 constexpr std::string_view kCapabilitiesKey =
     "io.modelcontextprotocol/clientCapabilities";
 
-const json::Value kNullId;
+constexpr std::int32_t kUnsupportedVersion = -32022;
 
-json::Array supported_versions() {
-  return json::Array(std::begin(kVersions), std::end(kVersions));
+const JsonValue kNullId;
+
+JsonValue::Array supported_versions() {
+  return JsonValue::Array(std::begin(kVersions), std::end(kVersions));
 }
 
-const json::Value* field(const json::Value* object, std::string_view key) {
-  return object && object->isObject() ? object->object().find(key) : nullptr;
+const JsonValue* field(const JsonValue* object, std::string_view key) {
+  return object ? object->field(key) : nullptr;
 }
 
-json::Value envelope(const json::Value* id, std::string_view key,
-                     json::Value value) {
-  json::Object message;
-  message["jsonrpc"] = "2.0";
-  if (id) message["id"] = *id;
-  message[key] = std::move(value);
-  return message;
+JsonValue error_response(const JsonValue* id, std::int32_t code,
+                         const std::string& message, JsonValue data = {}) {
+  return detail::error_answer(id, RequestError(message, code, std::move(data)));
 }
 
-json::Value error_response(const json::Value* id, json::Integer code,
-                           std::string message, json::Value data = {}) {
-  json::Object error;
-  error["code"] = code;
-  error["message"] = std::move(message);
-  if (!data.isNull()) error["data"] = std::move(data);
-  return envelope(id, "error", std::move(error));
-}
-
-// Reads up to the next newline, which it drops; false at the end of the input.
-bool read_line(std::FILE* input, std::string& line) {
-  line.clear();
-  int c = std::getc(input);
-  if (c == EOF) return false;
-  for (; c != EOF && c != '\n'; c = std::getc(input))
-    line.push_back(static_cast<char>(c));
-  return true;
-}
-
-bool valid_id(const json::Value& id) {
-  return id.isString() ||
-         (id.isNumber() && std::abs(id.number()) <= 9007199254740991.0 &&
-          std::trunc(id.number()) == id.number());
-}
-
-using RequestId = std::variant<std::int64_t, std::string>;
-
-RequestId request_key(const json::Value& id) {
-  if (id.isString()) return id.string();
-  return static_cast<std::int64_t>(id.number());
-}
-
-std::optional<json::Value> parse_message(std::string_view text,
-                                         json::Value& message) {
-  try {
-    message = json::parse(text);
-    return std::nullopt;
-  } catch (const std::exception& error) {
-    return error_response(nullptr, rpc::Error::ParseError, error.what());
-  }
-}
-
-json::Value text_content(std::string&& text) {
-  json::Object item;
-  item["type"] = "text";
-  item["text"] = std::move(text);
-  json::Array content;
+JsonValue text_content(std::string&& text) {
+  JsonValue::Object item{{"type", "text"}};
+  item.append("text", std::move(text));
+  JsonValue::Array content;
   content.emplace_back(std::move(item));
   return content;
 }
 
-json::Value list_entries(std::string_view key, const auto& entries) {
-  json::Array items(entries.size());
-  for (const auto& [name, entry] : entries)
-    items[entry.order] = entry.descriptor;
-  json::Object result;
-  result[key] = std::move(items);
-  return result;
+bool has_type(const JsonValue& value, std::string_view type) {
+  if (type == "string") return value.isString();
+  if (type == "boolean") return value.isBoolean();
+  if (type == "number") return value.isNumber();
+  // `2.0` is an integer to JSON Schema.
+  if (type == "integer")
+    return value.isNumber() && std::trunc(value.number()) == value.number();
+  if (type == "array") return value.isArray();
+  if (type == "object") return value.isObject();
+  return type != "null" || value.isNull();
+}
+
+// What a call must change to follow the top level of its tool's schema, for
+// the model to read; empty when it follows it.
+std::string argument_error(const JsonValue* schema,
+                           const JsonValue::Object& arguments) {
+  const auto* properties = field(schema, "properties");
+  const auto text = [](const JsonValue* value) {
+    return value && value->isString() ? std::string_view(value->string())
+                                      : std::string_view{};
+  };
+  const auto quoted = [](std::string_view name) {
+    return '\'' + std::string(name) + '\'';
+  };
+  if (const auto* more = field(schema, "additionalProperties");
+      more && *more == JsonValue(false) && !field(schema, "patternProperties"))
+    for (const auto& [name, value] : arguments) {
+      if (field(properties, name)) continue;
+      std::string known;
+      if (properties && properties->isObject())
+        for (const auto& [property, description] : properties->object())
+          known += (known.empty() ? "" : ", ") + quoted(property);
+      return "unknown argument " + quoted(name) + "; the tool takes " +
+             (known.empty() ? "none" : known);
+    }
+  if (const auto* required = field(schema, "required");
+      required && required->isArray())
+    for (const JsonValue& entry : required->array()) {
+      const std::string_view name = text(&entry);
+      if (name.empty() || arguments.contains(name)) continue;
+      const auto* property = field(properties, name);
+      std::string error = "missing argument " + quoted(name);
+      if (const auto type = text(field(property, "type")); !type.empty())
+        error.append(" (").append(type).append(")");
+      if (const auto what = text(field(property, "description")); !what.empty())
+        error.append(": ").append(what);
+      return error;
+    }
+  for (const auto& [name, value] : arguments) {
+    const auto* property = field(properties, name);
+    if (const auto type = text(field(property, "type")); !has_type(value, type))
+      return quoted(name) + " must be of type " + std::string(type);
+    if (!value.isNumber()) continue;
+    if (const auto* least = field(property, "minimum");
+        least && least->isNumber() && value.number() < least->number())
+      return quoted(name) + " must be at least " + least->toJsonString();
+    if (const auto* most = field(property, "maximum");
+        most && most->isNumber() && value.number() > most->number())
+      return quoted(name) + " must be at most " + most->toJsonString();
+  }
+  return {};
 }
 
 }  // namespace
@@ -120,36 +129,19 @@ McpServer::McpServer(std::string name, std::string version)
     : _name(std::move(name)), _version(std::move(version)) {}
 
 void McpServer::registerTool(McpTool tool, McpToolFunction execute) {
-  json::Object item;
-  item["name"] = tool.name;
-  item["annotations"] = json::Object{{"readOnlyHint", tool.readOnlyHint}};
-  item["inputSchema"] = tool.inputSchema.isNull()
-                            ? json::Value(json::Object{{"type", "object"}})
-                            : std::move(tool.inputSchema);
-  if (!tool.title.empty()) item["title"] = std::move(tool.title);
+  JsonValue::Object item{
+      {"name", tool.name},
+      {"annotations", JsonValue::Object{{"readOnlyHint", tool.readOnlyHint}}}};
+  if (tool.inputSchema.isNull())
+    tool.inputSchema = JsonValue::Object{{"type", "object"}};
+  item.append("inputSchema", std::move(tool.inputSchema));
+  if (!tool.title.empty()) item.append("title", std::move(tool.title));
   if (!tool.description.empty())
-    item["description"] = std::move(tool.description);
+    item.append("description", std::move(tool.description));
   const auto [it, added] = _tools.try_emplace(
       std::move(tool.name), std::move(item), std::move(execute), _tools.size());
   if (!added)
     throw std::invalid_argument("cursiv: a tool named '" + it->first +
-                                "' is already registered");
-}
-
-void McpServer::registerResource(McpResource resource,
-                                 McpResourceFunction read) {
-  json::Object item;
-  item["uri"] = resource.uri;
-  item["name"] = std::move(resource.name);
-  if (!resource.description.empty())
-    item["description"] = std::move(resource.description);
-  if (!resource.mimeType.empty())
-    item["mimeType"] = std::move(resource.mimeType);
-  const auto [it, added] =
-      _resources.try_emplace(std::move(resource.uri), std::move(item),
-                             std::move(read), _resources.size());
-  if (!added)
-    throw std::invalid_argument("cursiv: a resource at '" + it->first +
                                 "' is already registered");
 }
 
@@ -158,27 +150,32 @@ void McpServer::addInstructions(std::string_view paragraph) {
   _instructions += paragraph;
 }
 
-std::optional<json::Value> McpServer::handle(
-    json::Value message, const CancellationToken& token,
-    std::string_view transportVersion) const {
+// One message, or the batch of messages one protocol version allows.
+std::optional<JsonValue> McpServer::handle(
+    const JsonValue& message, const CancellationToken& token,
+    std::string_view transportVersion,
+    const std::function<void()>& beforeTool) const {
   const auto session = std::atomic_ref(_negotiated);
   const auto* selected = session.load(std::memory_order_relaxed);
   const std::string_view wire =
       transportVersion.empty() && selected ? selected : transportVersion;
   if (!message.isArray() || wire != "2025-03-26" || message.array().empty())
-    return handleMessage(message, token, wire, transportVersion.empty());
-  json::Array answers;
-  for (const auto& item : message.array()) {
-    if (auto answer = handleMessage(item, token, wire, false))
+    return handleMessage(message, token, wire, transportVersion.empty(),
+                         beforeTool);
+  JsonValue::Array answers;
+  for (const JsonValue& item : message.array()) {
+    if (token.stop_requested()) return std::nullopt;
+    if (auto answer = handleMessage(item, token, wire, false, beforeTool))
       answers.push_back(std::move(*answer));
   }
-  return answers.empty() ? std::nullopt
-                         : std::optional<json::Value>(std::move(answers));
+  if (answers.empty()) return std::nullopt;
+  return answers;
 }
 
-std::optional<json::Value> McpServer::handleMessage(
-    const json::Value& message, const CancellationToken& token,
-    std::string_view wire, bool rememberVersion) const {
+std::optional<JsonValue> McpServer::handleMessage(
+    const JsonValue& message, const CancellationToken& token,
+    std::string_view wire, bool rememberVersion,
+    const std::function<void()>& beforeTool) const {
   const auto* id = field(&message, "id");
   const auto* protocol = field(&message, "jsonrpc");
   const auto* methodName = field(&message, "method");
@@ -194,27 +191,28 @@ std::optional<json::Value> McpServer::handleMessage(
       wire == kProtocol ||
       (wire.empty() && method != "initialize" && method != "ping");
   const auto* unknownId = modern || wire.empty() ? nullptr : &kNullId;
-  if (id && !valid_id(*id))
-    return error_response(unknownId, rpc::Error::InvalidRequest,
+  if (id && !detail::is_request_id(*id))
+    return error_response(unknownId, ErrorCodes::InvalidRequest,
                           "invalid MCP request id");
-  const bool jsonRpc = protocol && *protocol == json::Value("2.0");
+  const bool jsonRpc = protocol && *protocol == JsonValue("2.0");
   if (!modern && jsonRpc && id && !methodName &&
       (field(&message, "result") != nullptr) !=
           (field(&message, "error") != nullptr))
     return std::nullopt;
   if (!jsonRpc || !methodName || !methodName->isString())
-    return error_response(id ? id : unknownId, rpc::Error::InvalidRequest,
+    return error_response(id ? id : unknownId, ErrorCodes::InvalidRequest,
                           "expected a JSON-RPC 2.0 request");
   if (!id) return std::nullopt;
-  const auto unsupported = [&](const json::Value& requested) {
-    return error_response(id, -32022, "unsupported MCP protocol version",
-                          json::Object{{"requested", requested},
-                                       {"supported", supported_versions()}});
+  const auto unsupported = [&](const JsonValue& requested) {
+    return error_response(
+        id, kUnsupportedVersion, "unsupported MCP protocol version",
+        JsonValue::Object{{"requested", requested},
+                          {"supported", supported_versions()}});
   };
   if (modern) {
     if (!version || !version->isString() || !capabilities ||
         !capabilities->isObject())
-      return error_response(id, rpc::Error::InvalidParams,
+      return error_response(id, ErrorCodes::InvalidParams,
                             "request metadata must include protocolVersion and "
                             "clientCapabilities");
     if (version->string() != kProtocol) return unsupported(*version);
@@ -223,27 +221,30 @@ std::optional<json::Value> McpServer::handleMessage(
     return unsupported(wire);
   }
   const auto serverInfo = [&] {
-    return json::Object{{"name", _name}, {"version", _version}};
+    return JsonValue::Object{{"name", _name}, {"version", _version}};
   };
-  const auto complete = [&](json::Value result) {
-    if (!modern) return envelope(id, "result", std::move(result));
-    auto& body = result.object();
-    body["resultType"] = "complete";
-    body["_meta"] =
-        json::Object{{"io.modelcontextprotocol/serverInfo", serverInfo()}};
-    if (method != "tools/call") {
-      body["ttlMs"] = 0;
-      body["cacheScope"] = "private";
+  const auto complete = [&](JsonValue::Object result) -> JsonValue {
+    throwIfCancelled(token);
+    if (modern) {
+      result.append("resultType", "complete");
+      result.append("_meta",
+                    JsonValue::Object{
+                        {"io.modelcontextprotocol/serverInfo", serverInfo()}});
+      if (method != "tools/call") {
+        result.append("ttlMs", 0);
+        result.append("cacheScope", "private");
+      }
     }
-    return envelope(id, "result", std::move(result));
+    JsonValue::Object answer{{"jsonrpc", "2.0"}, {"id", *id}};
+    answer.append("result", std::move(result));
+    return answer;
   };
   try {
     if (method == "server/discover" || (!modern && method == "initialize")) {
-      json::Object result{
-          {"capabilities", json::Object{{"tools", json::Object{}},
-                                        {"resources", json::Object{}}}}};
+      JsonValue::Object result{
+          {"capabilities", JsonValue::Object{{"tools", JsonValue::Object{}}}}};
       if (modern) {
-        result["supportedVersions"] = supported_versions();
+        result.append("supportedVersions", supported_versions());
       } else {
         const auto* requested = field(params, "protocolVersion");
         const auto legacy = std::span(kVersions).subspan(1);
@@ -251,146 +252,134 @@ std::optional<json::Value> McpServer::handleMessage(
                             ? std::ranges::find(legacy, requested->string())
                             : legacy.end();
         const char* chosen = it == legacy.end() ? legacy.front() : *it;
-        result["protocolVersion"] = chosen;
-        result["serverInfo"] = serverInfo();
+        result.append("protocolVersion", chosen);
+        result.append("serverInfo", serverInfo());
         if (rememberVersion)
           std::atomic_ref(_negotiated).store(chosen, std::memory_order_relaxed);
       }
-      if (!_instructions.empty()) result["instructions"] = _instructions;
+      if (!_instructions.empty()) result.append("instructions", _instructions);
       return complete(std::move(result));
     }
-    if (!modern && method == "ping") return complete(json::Object{});
-    if (method == "tools/list" || method == "resources/list" ||
-        method == "resources/templates/list") {
+    if (!modern && method == "ping") return complete({});
+    if (method == "tools/list") {
       if (field(params, "cursor"))
-        return error_response(id, rpc::Error::InvalidParams,
+        return error_response(id, ErrorCodes::InvalidParams,
                               "unknown pagination cursor");
-      if (method == "tools/list")
-        return complete(list_entries("tools", _tools));
-      if (method == "resources/list")
-        return complete(list_entries("resources", _resources));
-      return complete(json::Object{{"resourceTemplates", json::Array{}}});
+      JsonValue::Array tools(_tools.size());
+      for (const auto& [name, entry] : _tools)
+        tools[entry.order] = entry.descriptor;
+      JsonValue::Object result;
+      result.append("tools", std::move(tools));
+      return complete(std::move(result));
     }
     if (method == "tools/call") {
-      const json::Value* const name = field(params, "name");
+      const JsonValue* const name = field(params, "name");
       if (name == nullptr || !name->isString())
-        return error_response(id, rpc::Error::InvalidParams,
+        return error_response(id, ErrorCodes::InvalidParams,
                               "tools/call names its tool");
       const auto entry = _tools.find(name->string());
       if (entry == _tools.end())
-        return error_response(id, rpc::Error::InvalidParams,
+        return error_response(id, ErrorCodes::InvalidParams,
                               "unknown tool: " + name->string());
-      const json::Value* const arguments = field(params, "arguments");
+      const JsonValue* const arguments = field(params, "arguments");
       if (arguments != nullptr && !arguments->isObject())
-        return error_response(id, rpc::Error::InvalidParams,
+        return error_response(id, ErrorCodes::InvalidParams,
                               "tool arguments must be an object");
       McpToolResult outcome;
       try {
-        const json::Value empty(json::Object{});
-        outcome = entry->second.handle(arguments ? *arguments : empty, token);
+        throwIfCancelled(token);
+        const JsonValue empty(JsonValue::Object{});
+        const JsonValue& call = arguments ? *arguments : empty;
+        outcome.text = argument_error(
+            entry->second.descriptor.find("inputSchema"), call.object());
+        outcome.isError = !outcome.text.empty();
+        if (!outcome.isError) {
+          if (beforeTool) beforeTool();
+          outcome = entry->second.handle(call, token);
+        }
       } catch (const std::exception& error) {
+        throwIfCancelled(token);
         outcome = {error.what(), true};
       }
-      json::Object result;
-      result["content"] = text_content(std::move(outcome.text));
-      if (outcome.isError) result["isError"] = json::Value(true);
+      JsonValue::Object result;
+      result.append("content", text_content(std::move(outcome.text)));
+      if (outcome.isError) result.append("isError", true);
       return complete(std::move(result));
     }
-    if (method == "resources/read") {
-      const json::Value* const uri = field(params, "uri");
-      if (uri == nullptr || !uri->isString())
-        return error_response(id, rpc::Error::InvalidParams,
-                              "resources/read names its uri");
-      const auto entry = _resources.find(uri->string());
-      if (entry == _resources.end())
-        return error_response(id, modern ? rpc::Error::InvalidParams : -32002,
-                              "resource not found: " + uri->string());
-      json::Object item;
-      item["uri"] = *uri;
-      if (const auto* mimeType = entry->second.descriptor.find("mimeType"))
-        item["mimeType"] = *mimeType;
-      item["text"] = entry->second.handle();
-      json::Array contents;
-      contents.emplace_back(std::move(item));
-      json::Object result;
-      result["contents"] = std::move(contents);
-      return complete(std::move(result));
-    }
-    return error_response(id, rpc::Error::MethodNotFound,
+    return error_response(id, ErrorCodes::MethodNotFound,
                           "unknown method: " + methodName->string());
-  } catch (const std::exception& error) {
-    return error_response(id, rpc::Error::InternalError, error.what());
+  } catch (const OperationCancelled&) {
+    return std::nullopt;
   } catch (...) {
-    return error_response(id, rpc::Error::InternalError, "MCP request failed");
+    return detail::error_answer(
+        id, detail::request_error(std::current_exception()));
   }
 }
 
-std::optional<std::string> McpServer::handleText(
-    std::string_view text, const CancellationToken& token) const {
-  json::Value message;
-  auto answer = parse_message(text, message);
-  if (!answer)
-    answer = handle(std::move(message), token);
-  else if (std::atomic_ref(_negotiated).load(std::memory_order_relaxed))
-    answer->object()["id"] = nullptr;
-  return answer ? std::optional(json::stringify(*answer)) : std::nullopt;
-}
-
-bool McpServer::serveStdio(std::FILE* input, std::FILE* output) const {
-  std::mutex mutex;
-  std::unordered_map<RequestId, std::stop_source> pending;
-  const auto write = [&](const json::Value& answer) {
-    const std::string text = json::stringify(answer) + '\n';
-    if (std::fwrite(text.data(), 1, text.size(), output) == text.size())
-      std::fflush(output);
+bool McpServer::serve(ByteStream& stream,
+                      const std::function<void()>& beforeTool) const {
+  detail::ActiveRequests active;
+  const auto send = [&stream](const JsonValue& answer) {
+    stream.send(answer.toJsonString() + '\n');
   };
-  lsp::ThreadPool worker(0, 1);
-  for (std::string line; read_line(input, line);) {
-    if (line.empty()) continue;
-    json::Value message;
-    auto error = parse_message(line, message);
-    const auto* id = field(&message, "id");
-    const auto* method = field(&message, "method");
-    const std::scoped_lock lock(mutex);
-    if (std::ferror(output) != 0) break;
-    const auto* protocol = field(&message, "jsonrpc");
-    if (!id && method && *method == json::Value("notifications/cancelled") &&
-        protocol && *protocol == json::Value("2.0")) {
-      const auto* target = field(field(&message, "params"), "requestId");
-      if (target && valid_id(*target)) {
-        if (const auto it = pending.find(request_key(*target));
-            it != pending.end())
-          it->second.request_stop();
+  {
+    // Answers in the order of the messages, and is done at the end of the
+    // block.
+    detail::TaskQueue answers(1);
+    for (std::string line; !stream.sendFailed() && stream.readLine(line);) {
+      if (line.empty()) continue;
+      JsonValue message;
+      std::optional<RequestError> malformed;
+      try {
+        message = JsonValue::parse(line);
+      } catch (const JsonError& error) {
+        malformed.emplace(error.what(), ErrorCodes::ParseError);
       }
-      continue;
-    }
-    RequestId key;
-    std::stop_token token;
-    if (id && valid_id(*id)) {
-      key = request_key(*id);
-      const auto [it, fresh] = pending.try_emplace(key);
-      if (!fresh) {
-        write(error_response(id, rpc::Error::InvalidRequest,
-                             "request id is already in use"));
+      const JsonValue* const id = message.field("id");
+      const JsonValue* const method = message.field("method");
+      const JsonValue* const protocol = message.field("jsonrpc");
+      if (!id && method && *method == JsonValue("notifications/cancelled") &&
+          protocol && *protocol == JsonValue("2.0")) {
+        const auto* target = field(message.field("params"), "requestId");
+        if (target && detail::is_request_id(*target))
+          active.cancel(target->toJsonString());
         continue;
       }
-      token = it->second.get_token();
+      std::string key;
+      CancellationToken token;
+      if (id && detail::is_request_id(*id)) {
+        key = id->toJsonString();
+        std::optional<CancellationToken> added = active.add(key);
+        if (!added) {
+          send(error_response(id, ErrorCodes::InvalidRequest,
+                              "request id is already in use"));
+          continue;
+        }
+        token = std::move(*added);
+      }
+      answers.add([&, key = std::move(key), token = std::move(token),
+                   malformed = std::move(malformed),
+                   message = std::move(message)] {
+        std::optional<JsonValue> answer;
+        if (malformed)
+          answer = detail::error_answer(
+              std::atomic_ref(_negotiated).load(std::memory_order_relaxed)
+                  ? &kNullId
+                  : nullptr,
+              *malformed);
+        else if (!token.stop_requested() && !stream.sendFailed())
+          answer = handle(message, token, {}, beforeTool);
+        // The request can still be cancelled while its answer is written as
+        // text.
+        std::string text;
+        if (answer && !token.stop_requested())
+          text = answer->toJsonString() + '\n';
+        if (!key.empty()) active.remove(key);
+        if (!text.empty() && !token.stop_requested()) stream.send(text);
+      });
     }
-    worker.addTask([&, key = std::move(key), token, answer = std::move(error),
-                    message = std::move(message)]() mutable {
-      if (answer &&
-          std::atomic_ref(_negotiated).load(std::memory_order_relaxed))
-        answer->object()["id"] = nullptr;
-      if (!answer && !token.stop_requested())
-        answer = handle(std::move(message), token);
-      const std::scoped_lock finished(mutex);
-      if (token.stop_possible()) pending.erase(key);
-      if (answer && !token.stop_requested() && std::ferror(output) == 0)
-        write(*answer);
-    });
   }
-  worker.waitUntilFinished();
-  return std::ferror(output) == 0;
+  return !stream.sendFailed();
 }
 
 }  // namespace cursiv

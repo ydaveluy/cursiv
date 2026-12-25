@@ -16,13 +16,18 @@ namespace cursiv::detail {
 struct ClassRanges {
   std::vector<unicode::Range> r;
   bool holdsInvalid = false;
+  // The first fault of the spelling: the ranges are those before it.
+  ClassFault fault = ClassFault::none;
 
   static constexpr ClassRanges of(std::string_view spec) {
     ClassRanges out;
     out.r.reserve(spec.size() / 4 + 1);
     for (std::size_t i = 0; i < spec.size();) {
       const ClassItem it = class_item_at(spec, i);
-      if (it.fault != ClassFault::none) break;
+      if (it.fault != ClassFault::none) {
+        out.fault = it.fault;
+        break;
+      }
       if (it.klass != 0) {
         out.holdsInvalid = out.holdsInvalid || (it.klass & 0x20) == 0;
         class_escape_ranges(it.klass, [&out](char32_t lo, char32_t hi) {
@@ -41,7 +46,8 @@ struct ClassRanges {
   // sort only runs when the joining pass finds one out of order.
   constexpr void merge() {
     if (joined()) return;
-    std::ranges::sort(r, {}, &unicode::Range::lo);
+    std::sort(r.begin(), r.end(),
+              [](const auto& a, const auto& b) { return a.lo < b.lo; });
     joined();
   }
 

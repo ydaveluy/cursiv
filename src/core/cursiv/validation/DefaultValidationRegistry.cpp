@@ -26,6 +26,7 @@
 #include "cursiv/validation/ValidationCategory.hpp"
 #include "cursiv/validation/ValidationRegistry.hpp"
 #include "cursiv/workspace/Document.hpp"
+#include "cursiv/workspace/LanguageServiceError.hpp"
 
 namespace cursiv {
 namespace {
@@ -58,19 +59,12 @@ CURSIV_ALWAYS_INLINE inline void run_one(const ValidationRegistry& registry,
 
 }  // namespace
 
-// What threw is read off `failure`; an exception that is no `std::exception`
-// says so.
 void DefaultValidationRegistry::handleException(std::exception_ptr failure,
                                                 std::string_view context,
                                                 ValidationAcceptor& accept,
                                                 const AstNode* node) const {
-  std::string what = "unknown exception";
-  try {
-    if (failure != nullptr) std::rethrow_exception(failure);
-  } catch (const std::exception& thrown) {
-    what = thrown.what();
-  } catch (...) {  // NOLINT(bugprone-empty-catch): `what` already says it
-  }
+  const std::string what =
+      failure != nullptr ? detail::what_of(failure) : "unknown exception";
   const Document& document = accept.document();
   const TextRange span =
       node != nullptr
@@ -113,7 +107,6 @@ std::size_t DefaultValidationRegistry::slotOf(
 
 std::vector<std::size_t>& DefaultValidationRegistry::entriesOf(
     const AstTypeTag* type) {
-  if (type == nullptr) return _everyNode;
   const auto at = slotOf(type);
   if (at != hashSlotOf(type)) _direct = false;
   auto& row = _byType[at];
@@ -145,15 +138,19 @@ void DefaultValidationRegistry::registerCheck(
     const ValidationCategory* category) {
   if (!registration.check) return;
   const auto* target = registration.target;
-  std::span<const AstTypeTag* const> family(&target, 1);
-  if (target != nullptr) {
-    const auto types = services.astReflection->getAllSubTypes(target);
-    if (types.empty())
+  std::span<const AstTypeTag* const> family;
+  if (target) {
+    family = services.astReflection->getAllSubTypes(target);
+    if (family.empty())
       throw ValidationRegistrationError(
           "the check's target type '" + std::string(target->name) +
           "' is not in the workspace reflection. Install the grammar's "
           "reflection before its checks or fix the target");
-    if (!registration.exactTypeOnly) family = types;
+    if (registration.exactTypeOnly) family = {&target, 1};
+  } else {
+    if (registration.exactTypeOnly)
+      throw ValidationRegistrationError("an exact check needs a target type");
+    family = services.astReflection->getAllTypes();
   }
 
   const auto resize = [&](std::size_t size) {
@@ -168,7 +165,7 @@ void DefaultValidationRegistry::registerCheck(
   // Reserve the entire family before publishing the check.
   room_for_one(_checks);
   const auto count = _typeCount + family.size();
-  if (target && 4 * count > _byType.size()) resize(std::bit_ceil(4 * count));
+  if (4 * count > _byType.size()) resize(std::bit_ceil(4 * count));
   for (const auto* tag : family) room_for_one(entriesOf(tag));
   // Try a wider mask on collision, then fall back to probing.
   while (!_direct && _byType.size() < 16 * _typeCount)
@@ -176,7 +173,11 @@ void DefaultValidationRegistry::registerCheck(
   recordCategory(category);
   const auto index = _checks.size();
   _checks.emplace_back(category, std::move(registration.check));
-  for (const auto* tag : family) entriesOf(tag).push_back(index);
+  for (const auto* tag : family) {
+    auto& row = entriesOf(tag);
+    row.insert(row.end() - (target ? _genericCount : 0), index);
+  }
+  if (!target) ++_genericCount;
 }
 
 std::size_t DefaultValidationRegistry::checkCount(
@@ -191,37 +192,24 @@ std::size_t DefaultValidationRegistry::checkCount(
 void DefaultValidationRegistry::runChecks(
     OwnedNodes nodes, ValidationAcceptor& accept,
     ValidationCategories categories, const CancellationToken& token) const {
-  using Indices = std::span<const std::size_t>;
-  const auto visit = [&](auto lookup, ValidationCategories selected,
-                         Indices every) CURSIV_ALWAYS_INLINE {
+  if (_byType.empty()) return;
+  const auto visit = [&](auto lookup,
+                         ValidationCategories selected) CURSIV_ALWAYS_INLINE {
     for (const AstNode* node : nodes) {
       throwIfCancelled(token);
-      const auto run = [&](Indices indices) CURSIV_ALWAYS_INLINE {
-        for (const auto index : indices) {
-          const auto& entry = _checks[index];
-          if (detail::runs_category(selected, entry.category))
-            run_one(*this, entry.check, *node, accept, token);
-        }
-      };
-      if (const auto* row = lookup(node->type)) run(row->entries);
-      run(every);
+      const auto& row = _byType[lookup(node->type)];
+      if (row.type != node->type) continue;
+      for (const auto index : row.entries) {
+        const auto& entry = _checks[index];
+        if (detail::runs_category(selected, entry.category))
+          run_one(*this, entry.check, *node, accept, token);
+      }
     }
   };
-  if (_direct && categories.empty()) {
-    const auto find = [&](const AstTypeTag* type) {
-      const auto& row = _byType[hashSlotOf(type)];
-      return row.type == type ? &row : nullptr;
-    };
-    if (_everyNode.empty())
-      visit(find, {}, {});
-    else
-      visit(find, {}, _everyNode);
-  } else {
-    const auto find = [&](const AstTypeTag* type) {
-      return _byType.empty() ? nullptr : &_byType[slotOf(type)];
-    };
-    visit(find, categories, _everyNode);
-  }
+  if (_direct && categories.empty())
+    visit([&](const AstTypeTag* type) { return hashSlotOf(type); }, {});
+  else
+    visit([&](const AstTypeTag* type) { return slotOf(type); }, categories);
 }
 
 }  // namespace cursiv

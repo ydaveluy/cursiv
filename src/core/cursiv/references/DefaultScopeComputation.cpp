@@ -1,6 +1,5 @@
 #include "cursiv/references/DefaultScopeComputation.hpp"
 
-#include <algorithm>
 #include <cstddef>
 #include <span>
 #include <vector>
@@ -10,10 +9,10 @@
 #include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/AstReflection.hpp"
+#include "cursiv/syntax-tree/AstWalk.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/macros.hpp"
 #include "cursiv/workspace/AstNodeDescription.hpp"
-#include "cursiv/workspace/AstNodeDescriptionProvider.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/LocalSymbols.hpp"
 
@@ -29,10 +28,7 @@ std::vector<AstNodeDescription> DefaultScopeComputation::collectExportedSymbols(
   return collectExportedSymbolsForNode(
       *root, document,
       [&](FunctionRef<void(AstNode&)> visit) {
-        services.astReflection->visitProperties(
-            *root, [&](std::string_view, std::uint32_t, AstNode& child) {
-              visit(child);
-            });
+        visitContents(*services.astReflection, *root, visit);
       },
       cancelToken);
 }
@@ -54,9 +50,9 @@ DefaultScopeComputation::collectExportedSymbolsForNode(
 void DefaultScopeComputation::addExportedSymbol(
     AstNode& node, std::vector<AstNodeDescription>& exported,
     const Document& document) const {
-  if (auto description = services.astNodeDescriptionProvider->createDescription(
-          node, {}, &document))
-    exported.push_back(*std::move(description));
+  if (const auto name = services.nameProvider->getName(node);
+      name && !name->empty())
+    exported.push_back(describe(node, *name, document.id));
 }
 
 LocalSymbols DefaultScopeComputation::collectLocalSymbols(
@@ -67,13 +63,10 @@ LocalSymbols DefaultScopeComputation::collectLocalSymbols(
   const OwnedNodes nodes = document.parseResult.nodes();
   if (nodes.empty()) return {};
   std::vector<LocalSymbols::Builder> runs(
-      std::max<std::size_t>(1, nodes.size() / kNodeRun));
+      TaskScheduler::runCount(nodes.size(), kNodeRun));
   shared.taskScheduler->parallelFor(
-      cancelToken, nodes, kNodeRun, [&](std::span<AstNode* const> run) {
-        addLocalSymbols(
-            run, document,
-            runs[static_cast<std::size_t>(run.data() - nodes.data()) /
-                 kNodeRun]);
+      cancelToken, nodes, kNodeRun, [&](OwnedNodes run, std::size_t index) {
+        addLocalSymbols(run, document, runs[index]);
       });
   for (auto& run : std::span(runs).subspan(1))
     runs.front().append(std::move(run));
@@ -94,11 +87,9 @@ void DefaultScopeComputation::addLocalSymbol(
   // The root's container is the document itself, which is nobody's scope.
   const AstNode* const container = node.parent;
   if (container == nullptr || container == &document) return;
-  const auto name = services.nameProvider->getName(node);
-  if (!name || name->empty()) return;
-  if (auto description = services.astNodeDescriptionProvider->createDescription(
-          node, *name, &document))
-    symbols.add(container, *std::move(description));
+  if (const auto name = services.nameProvider->getName(node);
+      name && !name->empty())
+    symbols.add(container, describe(node, *name, document.id));
 }
 
 }  // namespace cursiv

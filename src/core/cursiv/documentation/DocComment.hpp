@@ -35,14 +35,6 @@ struct DocCommentParseOptions {
 };
 
 struct DocCommentRenderOptions {
-  /// Emphasis of a `@tag` marker.
-  enum class TagStyle : std::uint8_t { Plain, Italic, Bold, BoldItalic };
-  TagStyle tag = TagStyle::Italic;
-
-  /// Rendering of a `{@link}` target when `renderLink` gives none.
-  enum class LinkStyle : std::uint8_t { Plain, Code };
-  LinkStyle link = LinkStyle::Plain;
-
   /// Custom tag renderer. Receives the tag name, its rendered content and
   /// whether it is inline. Return the Markdown to use, or `std::nullopt` to
   /// fall back to the default rendering.

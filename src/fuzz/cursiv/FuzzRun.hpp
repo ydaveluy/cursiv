@@ -193,22 +193,22 @@ std::uint64_t run(const char* lang, const cursiv::Parser& parser,
   // nothing -- that is a failure of its own.
   if (lane.complete == 0 || lane.judged == 0) {
     std::printf("FAIL %s: the lane decides nothing\n", lang);
-    ++failures;
+    ++test::failures;
   }
-  if (lane.refused != 0 || lane.repaired != 0) ++failures;
-  if (lane.treeGaps != 0 || lane.tapeGaps != 0) ++failures;
-  if (lane.nullTrees != 0) ++failures;
+  if (lane.refused != 0 || lane.repaired != 0) ++test::failures;
+  if (lane.treeGaps != 0 || lane.tapeGaps != 0) ++test::failures;
+  if (lane.nullTrees != 0) ++test::failures;
   // Every tape checked is judged, unmodelled or without a tree: a document
   // counted nowhere fails the run.
   if (lane.judged + lane.unmodelled + lane.nullTrees != lane.tapes) {
     std::printf("FAIL %s: %llu tapes, %llu judged, %llu unmodelled\n", lang,
                 (unsigned long long)lane.tapes, (unsigned long long)lane.judged,
                 (unsigned long long)lane.unmodelled);
-    ++failures;
+    ++test::failures;
   }
-  std::uint64_t notModelled = lane.unmodelled;
-  for (const auto& [name, n] : lane.unwritten) notModelled += n;
-  return notModelled;
+  std::uint64_t unjudged = lane.docs - lane.judged;
+  for (const auto& [name, n] : lane.unwritten) unjudged += n;
+  return unjudged;
 }
 
 }  // namespace cursiv::fuzzer::detail

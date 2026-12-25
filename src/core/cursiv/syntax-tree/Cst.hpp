@@ -13,7 +13,6 @@
 #include <utility>
 #include <vector>
 
-#include "cursiv/syntax-tree/BlockArena.hpp"
 #include "cursiv/syntax-tree/CstLeaf.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/syntax-tree/CstRun.hpp"
@@ -35,27 +34,22 @@ class CstBuilder;
 
 struct Grammar;
 
-// The tree, the text it describes, and the arena both it and the AST come from.
+// The tree, and the text it describes.
 class Cst {
  public:
-  // By pointer so `Cst` stays movable: the arena is neither copyable nor
-  // movable.
-  Cst()
-      : _text(&kEmptyDocumentByte, std::size_t{0}),
-        _pool(std::make_unique<detail::BlockArena>()) {
-    _stream.bind(_pool.get());
-  }
-  explicit Cst(std::string_view text) : Cst() { setText(text); }
+  Cst() = default;
+  explicit Cst(std::string_view text) { setText(text); }
   // Hand-written so a moved-from tree reports itself empty: `= default` copies
   // the scalars, leaving the source claiming a size over storage it gave away.
   Cst(Cst&& other) noexcept { *this = std::move(other); }
   Cst& operator=(Cst&& other) noexcept {
     if (this == &other) return *this;
     _text = other._text;
-    _pool = std::move(other._pool);
     _entryRoot = other._entryRoot;
     _accepted = other._accepted;
-    _diagnostics = std::move(other._diagnostics);
+    _recovered = other._recovered;
+    _repairs = std::move(other._repairs);
+    _stands = std::move(other._stands);
     _stream = std::move(other._stream);
     _grammar = other._grammar;
     _owned = other._owned;
@@ -65,31 +59,22 @@ class Cst {
   }
   ~Cst() = default;
 
-  // Starts another parse and releases the shared resource. Existing AST
-  // nodes must have been destroyed first.
+  // Starts another parse. The AST nodes over this one must have been destroyed
+  // first.
   void reset(std::string_view text) {
-    // A moved-from tree has no resource left to release.
-    if (_pool != nullptr)
-      _pool->release();
-    else
-      _pool = std::make_unique<detail::BlockArena>();
-    _stream.bind(_pool.get());
     clear();
     setText(text);
   }
 
  private:
-  // The nodes and their list live on the pool the records do: `ParseResult`
-  // alone reaches it, so nothing can hold it past a `reset`.
-  friend class ParseResult;
-
-  // Resets every field but the resource. Not `*this = Cst{}`, which would
-  // allocate a pool.
+  // Resets every field, and keeps the records' buffer.
   void clear() noexcept {
     _text = std::string_view(&kEmptyDocumentByte, std::size_t{0});
     _entryRoot = kNoNode;
     _accepted = false;
-    _diagnostics.clear();
+    _recovered = false;
+    _repairs.clear();
+    _stands.clear();
     _stream.clear();
     _grammar = nullptr;
     _owned = {};
@@ -117,22 +102,14 @@ class Cst {
   // completed; a parse may still reject text after it and keep the root.
   bool hasEntry() const { return _entryRoot != kNoNode; }
   bool accepted() const { return _accepted; }
-  // Whether a repair happened, read from the diagnostics: `accepted() &&
-  // !recovered()` is a clean parse, `accepted() && recovered()` a repaired one.
-  bool recovered() const {
-    return std::ranges::any_of(_diagnostics, &ParseDiagnostic::isSyntax);
-  }
-  // What each repair did, in the order the repairs were made -- a repair that
-  // gives up an open construct names the span it abandoned, which can start
-  // before the one reported just before it. Empty on a clean parse.
-  std::span<const ParseDiagnostic> diagnostics() const {
-    return {_diagnostics.data(), _diagnostics.size()};
-  }
+  // Whether a repair happened: `accepted() && !recovered()` is a clean parse,
+  // `accepted() && recovered()` a repaired one. `ParseResult::diagnostics` says
+  // what each repair did.
+  bool recovered() const { return _recovered; }
   NodeId entryRoot() const { return _entryRoot; }
   NodeId entryBegin() const {
     return hasEntry() ? subtreeBegin(_entryRoot) : 0;
   }
-  NodeId entryEnd() const { return hasEntry() ? _entryRoot + 1 : 0; }
 
   const CstNode& operator[](NodeId id) const { return node(id); }
 
@@ -223,10 +200,7 @@ class Cst {
 
   void bindEntry(NodeId root) {
     // What `leafAfter` bisects on, checked once a parse is over.
-    assert(std::ranges::is_sorted(size() != 0
-                                      ? std::span(&_stream.at(0), size())
-                                      : std::span<const CstNode>{},
-                                  {}, &CstNode::end) &&
+    assert(std::ranges::is_sorted(_stream.all(), {}, &CstNode::end) &&
            "record ends never decrease");
     _entryRoot = root;
   }
@@ -246,9 +220,7 @@ class Cst {
     SourceTranslation& bound = *translation;
     _translation = std::move(translation);
     setText(document);
-    bound.bind(
-        size() != 0 ? std::span(&_stream.at(0), size()) : std::span<CstNode>{},
-        std::span(_diagnostics));
+    bound.bind(_stream.all());
   }
 
   const CstNode& node(NodeId id) const { return _stream.at(id); }
@@ -259,11 +231,14 @@ class Cst {
 
   static constexpr char kEmptyDocumentByte = '\0';
 
-  std::string_view _text;
-  std::unique_ptr<detail::BlockArena> _pool;
+  std::string_view _text{&kEmptyDocumentByte, std::size_t{0}};
   NodeId _entryRoot = kNoNode;
   bool _accepted = false;
-  std::vector<ParseDiagnostic> _diagnostics;
+  bool _recovered = false;
+  // Held for the parse's result, which takes them.
+  std::vector<ParseDiagnostic> _repairs;
+  // Where the parse stood past each edit it made, in its engine's words.
+  std::vector<std::uint32_t> _stands;
   // The records the engine appended, or the ones a caller built by hand
   // through `CstBuilder`.
   CstRun _stream;

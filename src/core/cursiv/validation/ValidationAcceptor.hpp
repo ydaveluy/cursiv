@@ -20,8 +20,8 @@
 #include "cursiv/utils/JsonValue.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
 
-// What a check emits and where it goes. The sink and document must outlive
-// one validation pass; indexed anchors are cached only for the current node.
+// What a check emits and where it goes. Indexed anchors are cached only for the
+// current node.
 
 namespace cursiv {
 
@@ -91,9 +91,10 @@ class ValidationDiagnosticBuilder final {
         std::string(uri), std::string(message), span);
     return *this;
   }
+  // Points at the name of `node`, or at the whole node when it has none. `node`
+  // may belong to another document.
   ValidationDiagnosticBuilder& relatedInformation(const AstNode& node,
-                                                  std::string_view message,
-                                                  std::string_view uri = {});
+                                                  std::string_view message);
   ValidationDiagnosticBuilder& relatedInformation(
       std::span<const DiagnosticRelatedInformation> entries) {
     auto& related = _diagnostic.details.edit().relatedInformation;
@@ -140,13 +141,10 @@ class ValidationDiagnosticBuilder final {
 class ValidationAcceptor {
  public:
   using Sink = cursiv::FunctionRef<void(Diagnostic&&)>;
-  using Batches = std::vector<std::vector<Diagnostic>>;
 
-  // The document and destinations must outlive the acceptor. With a batch
-  // destination the sink appends individual findings after the latest batch.
+  // The sink and the document must outlive the acceptor.
   ValidationAcceptor(Sink sink, const Document& document,
-                     std::string_view source,
-                     Batches* batches = nullptr) noexcept;
+                     std::string_view source) noexcept;
 
   // Messages may be borrowed or moved into the diagnostic.
   template <std::derived_from<AstNode> Node, class Message = std::string_view>
@@ -199,9 +197,6 @@ class ValidationAcceptor {
   }
 
   void accept(Diagnostic&& diagnostic) const;
-  // Consumes diagnostics already emitted by worker acceptors, preserving
-  // their source and batch order.
-  void acceptBatches(Batches batches) const;
   [[nodiscard]] std::string_view source() const noexcept { return _source; }
 
   // Rethrows the error that lost a diagnostic, if any. Call it after the
@@ -210,6 +205,11 @@ class ValidationAcceptor {
 
   // The document the diagnostics are about.
   [[nodiscard]] const Document& document() const noexcept { return *_document; }
+
+  // The place of a node's name, or of the whole node when it has none, with
+  // its document's URI when it is another one.
+  [[nodiscard]] DiagnosticRelatedInformation relatedInformation(
+      const AstNode& node, std::string_view message) const;
 
   // The CST span of a node, `{0, 0}` for one no CST node produced.
   [[nodiscard]] TextRange spanOf(const AstNode& node) const noexcept;
@@ -242,29 +242,24 @@ class ValidationAcceptor {
 
   Sink _sink;
   const Document* _document;
-  const Cst* _cst = nullptr;
-  std::string_view _text;
   std::string_view _source;
   // Distinct AST nodes can share a CST record.
   mutable const AstNode* _anchorNode = nullptr;
   mutable std::vector<Anchor> _anchors;
   // The first error that lost a diagnostic.
   mutable std::exception_ptr _lost;
-
-  // The default collector adopts completed runs in emission order.
-  Batches* _runs;
 };
 
 // Builder bodies that need the acceptor's surface.
 
 template <class Node>
 inline ValidationDiagnosticBuilder<Node>&
-ValidationDiagnosticBuilder<Node>::relatedInformation(const AstNode& node,
-                                                      std::string_view message,
-                                                      std::string_view uri) {
-  return relatedInformation(
-      _acceptor == nullptr ? TextRange{} : _acceptor->spanOf(node), message,
-      uri);
+ValidationDiagnosticBuilder<Node>::relatedInformation(
+    const AstNode& node, std::string_view message) {
+  if (_acceptor != nullptr)
+    _diagnostic.details.edit().relatedInformation.push_back(
+        _acceptor->relatedInformation(node, message));
+  return *this;
 }
 
 template <class Node>
@@ -272,10 +267,8 @@ inline ValidationDiagnosticBuilder<Node>&
 ValidationDiagnosticBuilder<Node>::keyword(std::string_view keyword,
                                            std::size_t index) noexcept {
   if (_acceptor != nullptr && _node != nullptr)
-    if (const std::optional<TextRange> found =
-            _acceptor->keywordSpan(*_node, keyword, index);
-        found.has_value())
-      _diagnostic.range = *found;
+    _diagnostic.range = _acceptor->keywordSpan(*_node, keyword, index)
+                            .value_or(_diagnostic.range);
   return *this;
 }
 
@@ -295,10 +288,8 @@ template <class Node>
 inline void ValidationDiagnosticBuilder<Node>::anchorOnProperty(
     std::string_view member, std::size_t index) noexcept {
   if (_acceptor != nullptr && _node != nullptr)
-    if (const std::optional<TextRange> found =
-            _acceptor->propertySpan(*_node, member, index);
-        found.has_value())
-      _diagnostic.range = *found;
+    _diagnostic.range = _acceptor->propertySpan(*_node, member, index)
+                            .value_or(_diagnostic.range);
 }
 
 }  // namespace cursiv

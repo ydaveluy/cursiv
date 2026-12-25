@@ -14,6 +14,7 @@
 #include "cursiv/workspace/Documents.hpp"
 #include "requirements/CoreModule.hpp"
 #include "requirements/Generator.hpp"
+#include "requirements/generated/Tests/Module.hpp"
 
 namespace {
 

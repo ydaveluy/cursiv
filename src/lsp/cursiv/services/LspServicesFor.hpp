@@ -6,7 +6,6 @@
 
 #include "cursiv/services/LspServices.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
-#include "cursiv/utils/FunctionRef.hpp"
 
 namespace cursiv {
 
@@ -21,14 +20,6 @@ struct LspServicesFor : TCore, LspServices {
 
   explicit LspServicesFor(TShared& sharedServices)
       : TCore(sharedServices), LspServices(sharedServices) {}
-
-  // Each set once through the diamond: the language rows through the core
-  // side, then the LSP rows alone.
-  void visitServices(
-      FunctionRef<void(const ServiceSlot&)> yield) const override {
-    TCore::visitServices(yield);
-    LspServices::visitOwnServices(yield);
-  }
 };
 
 }  // namespace cursiv

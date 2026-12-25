@@ -11,7 +11,6 @@
 #include "cursiv/engine/grammar/Distribute.hpp"
 #include "cursiv/engine/grammar/Facts.hpp"
 #include "cursiv/engine/grammar/ImageOf.hpp"
-#include "cursiv/engine/grammar/InfixOp.hpp"
 #include "cursiv/engine/grammar/LowerDesc.hpp"
 #include "cursiv/engine/grammar/Row.hpp"
 
@@ -23,14 +22,10 @@ struct View {
   using stage = typename Facts<G>::stage;
 };
 
-template <class R>
-inline constexpr const void* kRowPtr = &kRow<R>;
-
 template <class V, class Op, class RR>
 inline constexpr ImageOpDesc kOp = {
     &kNode<V, Op>,
-    kRowPtr<owned_row<RR::op_pointer,
-                      infix_src<typename V::stage, Op, RR::op_pointer>>>};
+    &kRow<owned_row<RR::op_pointer, infix_src_t<typename V::stage, Op>>>};
 
 template <class V, class RR, class Ops>
 struct OpsOf;
@@ -46,16 +41,11 @@ consteval ImageStageLevelDesc stage_level() {
   using Alts = typename alts_list<typename L::op_expr>::type;
   ImageStageLevelDesc d;
   d.group = L::kGroup;
-  d.count = static_cast<std::uint32_t>(tl_size<Alts>::value);
+  using Owner = std::conditional_t<detail::is_unary_level<L>, L, RR>;
+  d.ops = OpsOf<V, Owner, Alts>::kAll;
   if constexpr (detail::is_unary_level<L>) {
-    d.ops = OpsOf<V, L, Alts>::kAll;
-    d.climbRow = kRowPtr<Row<WriteKind::climb, typename L::node_type>>;
-    d.operandRow = kRowPtr<owned_row<L::operand_pointer>>;
-    d.returns = dump_type_name<typename L::node_type>();
-    d.members[0] = detail::member_identifier<L::op_pointer>();
-    d.members[1] = detail::member_identifier<L::operand_pointer>();
-  } else {
-    d.ops = OpsOf<V, RR, Alts>::kAll;
+    d.climbRow = &kRow<Row<WriteKind::climb, typename L::node_type>>;
+    d.operandRow = &kRow<owned_row<L::operand_pointer>>;
   }
   return d;
 }
@@ -79,30 +69,23 @@ consteval ImageStageDesc stage_desc() {
     using Lvls = typename RR::levels;
     s.kind = ImageRuleKind::infix;
     s.returns = dump_type_name<typename RR::node_type>();
-    s.members[0] = detail::member_identifier<RR::left_pointer>();
-    s.members[1] = detail::member_identifier<RR::op_pointer>();
-    s.members[2] = detail::member_identifier<RR::right_pointer>();
+    s.op = detail::member_identifier<RR::op_pointer>();
     s.primary = &kRule<V, declared_of_t<typename RR::primary>>;
-    s.climbRow = kRowPtr<Row<WriteKind::climb, typename RR::node_type>>;
-    s.leftRow = kRowPtr<owned_row<RR::left_pointer>>;
-    s.rightRow = kRowPtr<owned_row<RR::right_pointer>>;
+    s.climbRow = &kRow<Row<WriteKind::climb, typename RR::node_type>>;
+    s.leftRow = &kRow<owned_row<RR::left_pointer>>;
+    s.rightRow = &kRow<owned_row<RR::right_pointer>>;
     s.levels =
         StageLevelsOf<V, RR, Lvls, std::make_index_sequence<Lvls::size>>::kAll;
-    s.levelCount = static_cast<std::uint32_t>(Lvls::size);
   } else {
-    if constexpr (kIsTerminalRule<RR>) {
-      s.kind = ImageRuleKind::terminal;
-      s.body = &kNode<
-          V, typename ResolveOverride<typename V::grammar>::template body<D>>;
-    } else {
-      s.kind = is_data_rule<RR> ? ImageRuleKind::data : ImageRuleKind::node;
-      s.body = &kNode<V, normalize_writes_t<typename St::template body<D>>>;
-    }
+    s.kind = kIsTerminalRule<RR> ? ImageRuleKind::terminal
+             : is_data_rule<RR>  ? ImageRuleKind::data
+                                 : ImageRuleKind::node;
+    s.body = &kNode<V, normalize_writes_t<typename St::template body<D>>>;
     if constexpr (is_node_rule<RR> ||
                   !std::is_same_v<rule_type_t<RR>, std::string_view>)
       s.returns = dump_type_name<rule_type_t<RR>>();
-    s.convertRow = kRowPtr<typename ConvertOf<RR>::row>;
-    if constexpr (is_node_rule<RR>) s.closeRow = kRowPtr<close_row_t<RR>>;
+    s.convertRow = &kRow<typename ConvertOf<RR>::row>;
+    if constexpr (is_node_rule<RR>) s.closeRow = &kRow<close_row_t<RR>>;
   }
   return s;
 }
@@ -119,18 +102,16 @@ consteval LowerDesc lower_desc() {
   d.rows = []<class... Rs>(TypeList<Rs...>) {
     return std::span<const RowDesc* const>(kRows<Rs...> + 1, sizeof...(Rs));
   }(typename Facts<G>::rows{});
-  d.entry = &kRule<View<G>, declared_of_t<typename Facts<G>::stage::entry>>;
   return d;
 }
 template <class G>
 inline constexpr LowerDesc kLowerDesc = lower_desc<G>();
 
 template <class G, class D>
-inline constexpr const void* kRowOf<View<G>, D> =
+inline constexpr const RowDesc* kRowOf<View<G>, D> =
     &kRow<typename directive_row<typename View<G>::stage, D>::type>;
 
 template <class G, class D>
-  requires(!is_grammar<D>)
 inline constexpr const ImageStageDesc* kStageOf<View<G>, D> =
     &kStage<View<G>, D>;
 

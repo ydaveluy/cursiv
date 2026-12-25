@@ -60,8 +60,7 @@ struct GrammarCost {
       case ElementKind::not_predicate:
       case ElementKind::empty_gap:
         return {0, true};
-      case ElementKind::ordered_choice:
-      case ElementKind::unordered_choice: {
+      case ElementKind::ordered_choice: {
         Minimum best;
         for (const ElementId c : children) best = std::min(cost[c], best);
         return best;

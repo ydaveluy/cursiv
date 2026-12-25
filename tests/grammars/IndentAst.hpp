@@ -10,4 +10,9 @@ struct Node : cursiv::Extends<cursiv::AstNode> {
 struct Counted : cursiv::Extends<Node> {
   int64 dedents = 0;
 };
+// Which of two readings the text decided on.
+struct Readings : cursiv::Extends<cursiv::AstNode> {
+  boolean first = false;
+  boolean second = false;
+};
 }  // namespace tindent::ast

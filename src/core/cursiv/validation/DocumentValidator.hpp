@@ -42,13 +42,14 @@ struct ValidationOptions {
   bool stopAfterLinkingErrors = false;
 };
 
-// Validation adds to the diagnostics it receives: what was in the vector stays.
 class DocumentValidator {
  public:
   virtual ~DocumentValidator() noexcept = default;
-  virtual void validateDocument(const Document&, std::vector<Diagnostic>&,
-                                const CancellationToken&,
-                                const ValidationOptions& = {}) const = 0;
+  // What one pass finds, sorted by start offset. A cancelled pass throws
+  // `OperationCancelled`.
+  [[nodiscard]] virtual std::vector<Diagnostic> validateDocument(
+      const Document&, const CancellationToken&,
+      const ValidationOptions& = {}) const = 0;
 };
 
 }  // namespace cursiv

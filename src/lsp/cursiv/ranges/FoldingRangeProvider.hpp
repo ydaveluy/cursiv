@@ -3,10 +3,9 @@
 // three lines or more, the closer left visible.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/workspace/Document.hpp"

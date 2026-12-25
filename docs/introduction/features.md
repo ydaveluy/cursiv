@@ -50,17 +50,19 @@ files. It can dump the concrete syntax tree (CST) as text or JSON and load a
 workspace for cross-file references. Its exit code suits scripts and CI. See
 [Command line](../reference/cli.md).
 
-## Tools for models
+## Tools for AI assistants
 
-Model Context Protocol (MCP) tools validate draft text, inspect a workspace
-and navigate references. See [MCP server](../reference/mcp.md).
+Model Context Protocol (MCP) tools let an assistant validate draft text,
+inspect a workspace and navigate references. See
+[MCP server](../reference/mcp.md).
 
 ## Native and WebAssembly deployment
 
-The language server builds natively or as WebAssembly. A VS Code extension
-runs the WebAssembly server through Node.js. See [WebAssembly](../recipes/wasm.md).
+The language server builds natively or as WebAssembly. One WebAssembly server
+works on every platform, including VS Code for the Web. See
+[WebAssembly](../recipes/wasm.md).
 
 ## A working project template
 
 `cursiv-new.cmake` creates a project with a grammar, AST, validators, tests,
-CLI and editor client. See [Create a project](../learn/scaffold.md).
+CLI and VS Code extension. See [Create a project](../learn/scaffold.md).

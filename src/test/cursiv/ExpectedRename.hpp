@@ -4,11 +4,11 @@
 #pragma once
 
 #include <cstddef>
+#include <source_location>
 #include <string>
-#include <string_view>
 
-#include "cursiv/Disposable.hpp"
 #include "cursiv/ParseHelperOptions.hpp"
+#include "cursiv/ReplacedIndices.hpp"
 
 namespace cursiv {
 struct LspServices;
@@ -23,17 +23,15 @@ struct ExpectedRename {
   // Nothing renamable under the caret: no edit box, no edit. The text marks no
   // range then.
   bool nothingUnderCaret = false;
-  // The box opens and the edit is refused, the new name not being a name of
-  // this language.
+  // The box opens and the rename is refused with an error, the new name not
+  // being a name of this language.
   bool nameRefused = false;
   ParseHelperOptions parseOptions{};
-  std::string_view indexMarker = "<|>";
-  std::string_view rangeStartMarker = "<|";
-  std::string_view rangeEndMarker = "|>";
-  bool disposeAfterCheck = false;
+  MarkerSyntax markers{};
 };
 
-[[nodiscard]] Disposable expectRename(const LspServices& services,
-                                      const ExpectedRename& input);
+void expectRename(
+    const LspServices& services, const ExpectedRename& input,
+    const std::source_location& at = std::source_location::current());
 
 }  // namespace cursiv::test

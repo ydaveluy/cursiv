@@ -51,14 +51,16 @@ the GCC, Clang, Windows, macOS and WASI build and test jobs pass.
 treats warnings as errors. Both default to `ON` for repository builds and
 `OFF` when Cursiv is a dependency.
 
-Add a regression test for each bug fix. Parser contracts belong in
-`tests/engines/shared/`. Reuse grammars and executables for related cases;
-keep separate fixtures for distinct global policies or compiler contracts.
-Generate only the rules a variant tests, and keep stress cases just beyond
-the boundary they exercise. Keep input text alive while inspecting its AST/CST.
+Add a regression test for each bug fix. `Foo_test.cpp` tests the source `Foo`
+and has the same path under `tests/`. `Foo_integration_test.cpp` tests several
+sources together. Parser contracts belong in `tests/engine/`. Reuse
+grammars and executables for related cases; keep separate fixtures for
+distinct global policies or compiler contracts. Generate only the rules a
+variant tests, and keep stress cases just beyond the boundary they exercise.
+Keep input text alive while inspecting its AST/CST.
 
-Internal fixtures use `cursiv_test_language`; `SEPARATE_UNITS` preserves
-independent generated translation units when that is the contract under test.
+Internal fixtures use `cursiv_grammar`, which compiles each generated parser
+as one unit.
 
 In VS Code, use the recommended CMake Tools and clangd extensions. Select a
 preset and configure; CMake Tools supplies `compile_commands.json` for clangd.
@@ -68,13 +70,6 @@ For WebAssembly prerequisites, see [WebAssembly](docs/recipes/wasm.md).
 To package the example extensions, build the `wasi-release` preset and run
 `tools/package-vsix.sh build-wasi dist-vsix`. Packaging also requires Node.js
 with npm; it copies the built modules and notices without optimizing again.
-
-Editor packaging keeps scoped npm overrides for `@azure/identity` 4.13.0
-and `uuid` ^11.1.1 to avoid
-[the MSAL advisory](https://github.com/advisories/GHSA-xcx6-jx8p-x3h5) and
-[the UUID advisory](https://github.com/advisories/GHSA-w5hq-g745-h8pq).
-Remove these overrides when the upstream dependency tree passes `npm audit`
-and VSIX packaging without them.
 
 The "Try it online" page of the documentation lives in `docs/demo/`. To try it
 after a `wasi-release` build, add it to a documentation build and open
@@ -92,7 +87,7 @@ python3 -m http.server -b localhost -d site
 | Area | Implementation | Tests |
 |---|---|---|
 | Grammar, AST and workspaces | `src/core/cursiv/` | `tests/core/` |
-| Parser engine | `src/engine/` | `tests/engines/` |
+| Parser engine | `src/engine/` | `tests/engine/` |
 | Editor services | `src/lsp/cursiv/` | `tests/lsp/` |
 | Build integration | `cmake/` | `tests/integration/` |
 | Example languages | `examples/` | Each example's `tests/` directory |
@@ -142,12 +137,22 @@ python3 tools/bench_compare.py build-base/bench build/bench --cpus 2-9
 For two threaded WASI builds, use Node.js 26 and add
 `--wasi-runner tools/wasi-run.mjs` to the comparison command.
 
+## Publish a release
+
+Set the version in `src/core/cursiv/Version.hpp` and in the example extensions
+(`npm version 1.2.3` in each `examples/*/vscode/`). Once CI passes on `main`,
+tag that commit and push the tag:
+
+```sh
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+CI tests the tag and publishes the GitHub release when every job passes. To
+write the release notes yourself, edit the release afterwards.
+
 ## Propose a change
 
 Keep each pull request focused on one problem. Explain the resulting behavior
 and list the checks you ran. Update the user documentation when changing a
 public API or language feature.
-
-For dependency pull requests created by GitHub Actions, select **Approve
-workflows to run** on the pull request when GitHub requests it. This lets the
-usual checks run before merging.

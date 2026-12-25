@@ -3,13 +3,13 @@
 #pragma once
 
 #include <cstddef>
+#include <source_location>
 #include <string>
-#include <string_view>
 #include <variant>
 #include <vector>
 
-#include "cursiv/Disposable.hpp"
 #include "cursiv/ParseHelperOptions.hpp"
+#include "cursiv/ReplacedIndices.hpp"
 
 namespace cursiv {
 struct LspServices;
@@ -25,13 +25,11 @@ struct ExpectedHighlight {
   std::variant<std::monostate, std::size_t, std::vector<std::size_t>>
       rangeIndex{};
   ParseHelperOptions parseOptions{};
-  std::string_view indexMarker = "<|>";
-  std::string_view rangeStartMarker = "<|";
-  std::string_view rangeEndMarker = "|>";
-  bool disposeAfterCheck = false;
+  MarkerSyntax markers{};
 };
 
-[[nodiscard]] Disposable expectHighlight(const LspServices& services,
-                                         const ExpectedHighlight& input);
+void expectHighlight(
+    const LspServices& services, const ExpectedHighlight& input,
+    const std::source_location& at = std::source_location::current());
 
 }  // namespace cursiv::test

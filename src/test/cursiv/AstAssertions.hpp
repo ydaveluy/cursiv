@@ -1,6 +1,8 @@
 #pragma once
 
 #include <optional>
+#include <ranges>
+#include <source_location>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -9,9 +11,9 @@
 #include "cursiv/ExpectFunction.hpp"
 #include "cursiv/ExpectationError.hpp"
 #include "cursiv/engine/grammar/Facts.hpp"
+#include "cursiv/references/NameProvider.hpp"
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/syntax-tree/SourceTranslation.hpp"
-#include "cursiv/workspace/AstNodeLocator.hpp"
 #include "cursiv/workspace/Document.hpp"
 
 namespace cursiv::test {
@@ -78,6 +80,19 @@ struct AstComparison {
   }
 };
 
+// The member that holds a node and its index there; none for a root.
+inline std::optional<std::pair<std::string_view, std::uint32_t>> place_of(
+    const AstReflection& reflection, const AstNode& node) {
+  std::optional<std::pair<std::string_view, std::uint32_t>> place;
+  if (node.parent != nullptr && node.parent->type != &kAstTypeTag<Document>)
+    reflection.visitProperties(
+        *node.parent, [&](std::string_view property, std::uint32_t index,
+                          const AstNode& child) {
+          if (&child == &node) place.emplace(property, index);
+        });
+  return place;
+}
+
 inline bool same_external_target(const AstNode* a, const AstNode* b,
                                  const Document* expectedDoc,
                                  const Document* actualDoc) {
@@ -85,19 +100,44 @@ inline bool same_external_target(const AstNode* a, const AstNode* b,
   if (!a || !b || a->type != b->type) return false;
   const auto* ad = a->getDocument();
   const auto* bd = b->getDocument();
-  return ad && bd && ad->language && bd->language &&
-         ((ad == expectedDoc && bd == actualDoc) || ad->uri == bd->uri) &&
-         ad->language->astNodeLocator->getAstNodePath(*a) ==
-             bd->language->astNodeLocator->getAstNodePath(*b);
+  if (!ad || !bd || !ad->language || !bd->language ||
+      ((ad != expectedDoc || bd != actualDoc) && ad->uri != bd->uri))
+    return false;
+  for (;; a = a->parent, b = b->parent) {
+    const auto place = place_of(*ad->language->astReflection, *a);
+    if (place != place_of(*bd->language->astReflection, *b)) return false;
+    if (!place) return true;
+  }
 }
 
 }  // namespace detail
 
+// The nodes of a type in a document, its subtypes included.
 template <class T>
-[[nodiscard]] const T& requireFound(const T* value,
-                                    std::string_view description) {
-  if (!value) throw ExpectationError("not found: " + std::string(description));
-  return *value;
+[[nodiscard]] auto nodes(const Document& document) {
+  return document.parseResult.nodes() |
+         std::views::transform(
+             [](const AstNode* n) { return ast_cast<T>(n); }) |
+         std::views::filter([](const T* n) { return n != nullptr; });
+}
+
+// The first of them, or null: of this name, and holding this offset.
+template <class T>
+[[nodiscard]] const T* findNode(const Document& document,
+                                std::optional<std::string_view> name = {},
+                                std::optional<TextOffset> offset = {}) {
+  for (const T* node : nodes<T>(document)) {
+    if (name && document.language->nameProvider->getName(*node) != name)
+      continue;
+    if (offset) {
+      const Cst& cst = document.parseResult.cst();
+      const auto id = static_cast<const AstNode&>(*node).cstNodeId;
+      if (id >= cst.size() || *offset < cst[id].begin || *offset >= cst[id].end)
+        continue;
+    }
+    return node;
+  }
+  return nullptr;
 }
 
 // Compare grammar-bound properties and reference targets across separately
@@ -106,7 +146,8 @@ template <class Grammar>
 void expectEqualAst(
     const AstNode& expected, const AstNode& actual,
     FunctionRef<bool(const AstNode&, const AstNode&)> extra =
-        [](const AstNode&, const AstNode&) { return true; }) {
+        [](const AstNode&, const AstNode&) { return true; },
+    const std::source_location& at = std::source_location::current()) {
   detail::AstComparison compare;
   compare.children.emplace_back(&expected, &actual);
   std::unordered_map<const AstNode*, const AstNode*> paired;
@@ -114,21 +155,22 @@ void expectEqualAst(
     const auto [a, b] = compare.children.back();
     compare.children.pop_back();
     if (typeid(*a) != typeid(*b)) {
-      expectedFunction("different type", "same type", "AST node");
+      expectedFunction("different type", "same type", "AST node", at);
       return;
     }
     if (auto [it, added] = paired.emplace(a, b); !added) {
       if (it->second != b)
-        expectedFunction("different child", "same child", "AST containment");
+        expectedFunction("different child", "same child", "AST containment",
+                         at);
       continue;
     }
     if (!extra(*a, *b))
       expectedFunction("different value", "same value",
-                       "application AST properties");
+                       "application AST properties", at);
     detail::grammar_properties<Grammar>(*a, [&]<class F>(const auto& owner) {
       const auto* other = dynamic_cast<const typename F::owner*>(b);
       if (!compare.same(owner.*F::ptr, other->*F::ptr))
-        expectedFunction("different value", "same value", F::name);
+        expectedFunction("different value", "same value", F::name, at);
     });
   }
   const auto* expectedDoc = expected.getDocument();
@@ -138,7 +180,7 @@ void expectEqualAst(
     if (it == paired.end()
             ? !detail::same_external_target(a, b, expectedDoc, actualDoc)
             : it->second != b)
-      expectedFunction("different target", "same target", "AST reference");
+      expectedFunction("different target", "same target", "AST reference", at);
   }
 }
 

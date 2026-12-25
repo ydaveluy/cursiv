@@ -44,9 +44,12 @@ class ServiceRegistry {
   [[nodiscard]] virtual const CoreServices* findServices(
       std::string_view uri, std::string_view languageId = {}) const = 0;
 
-  [[nodiscard]] virtual bool hasServices(std::string_view uri) const = 0;
+  [[nodiscard]] bool hasServices(std::string_view uri) const {
+    return findServices(uri) != nullptr;
+  }
 
-  // Every registered language, in registration order. All elements non-null.
+  // Every registered language, in registration order, valid until the next
+  // registration. All elements non-null.
   [[nodiscard]] virtual std::span<const CoreServices* const> all()
       const noexcept = 0;
 };

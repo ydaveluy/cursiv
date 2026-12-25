@@ -30,11 +30,12 @@ Start with the first two guides, in order. Read the others when you need them.
 
     Check parsing, references, diagnostics and editor features.
 
--   **[Read the AST from a program](consume-the-ast.md)**
+-   **[Read the AST and generate code](consume-the-ast.md)**
 
     ---
 
-    Parse, link and validate a document from your own program.
+    Parse and validate documents from your own program, then write text from
+    the AST.
 
 -   **[Ship an editor extension](editor-integration.md)**
 
@@ -43,13 +44,3 @@ Start with the first two guides, in order. Read the others when you need them.
     Run the VS Code client, customize a provider and package the extension.
 
 </div>
-
-## Before you start
-
-You need Git, CMake 3.30 or newer and a C++20 compiler with `std::format` and
-guaranteed tail calls (`musttail`). CI uses GCC 16 and Clang 22 on Linux,
-Clang from MSYS2 CLANG64 on Windows, and Apple Clang from Xcode 26.4 or later
-on macOS.
-
-The VS Code extension needs [a few more tools](editor-integration.md). For
-WebAssembly, follow the [WASI setup](../recipes/wasm.md).

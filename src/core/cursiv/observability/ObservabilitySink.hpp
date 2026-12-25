@@ -18,8 +18,8 @@ enum class ObservationCode : std::uint8_t {
   WorkspaceBootstrapFailed,
   // Two languages claim one extension; the later registration owns it.
   LanguageMappingCollision,
-  // A lookup failed before its document computed its local symbols: a single
-  // reference is read again, a plural one keeps the failure.
+  // A reference was read before its document computed its scopes. It stays
+  // unresolved and is looked up again at the next read.
   ScopeReadBeforeComputed,
   // A per-node check threw; the failure became a diagnostic on that node and
   // the pass carried on. Reported here too: a throwing check is a bug of the

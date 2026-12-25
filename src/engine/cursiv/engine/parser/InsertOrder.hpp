@@ -1,11 +1,12 @@
-// The order a repair tries the terminals a state acts on: as a top-down,
-// left-to-right reading of the grammar reaches them from the state's items,
-// innermost first. A rule that can end hands over to the states it returns to.
+// The order a repair tries the terminals a state acts on: those that go on with
+// a rule begun, the outermost first, then those that begin one, as the grammar
+// reads them from left to right. Keywords go last of all.
 #pragma once
 
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -22,7 +23,7 @@ class InsertOrder {
   InsertOrder(const Cfg& cfg, const LrAutomaton& automaton,
               const Closers& needs);
 
-  // The terminals of `row` that `state` reaches, in the order it reaches
+  // The terminals of `row` that `state` reaches, in the order a repair tries
   // them: the walk stops once it met all of those that a rule reads.
   void of(std::uint32_t state, const Bits& row,
           std::vector<std::uint16_t>& out);
@@ -61,7 +62,9 @@ class InsertOrder {
   std::deque<Listed> _lists;
   VisitMarks _seen, _met, _walked, _placed, _under;
   std::vector<std::uint32_t> _level, _next;
-  std::vector<Item> _todo;
+  // The items to read, and whether their rule is begun.
+  std::vector<std::tuple<std::uint32_t, std::uint32_t, bool>> _todo;
+  std::vector<std::uint16_t> _ahead;
 };
 
 }  // namespace cursiv::engine::gen

@@ -51,22 +51,28 @@ inline constexpr std::ptrdiff_t kNoOffset =
 // variable per class. Never copy a tag or compare tags by value. A tag lists
 // the transitive closure of its bases, so a subtype test needs no grammar.
 struct AstTypeTag {
-  // First, as a subtype test reads only these two words: every class this one
+  // First, as a subtype test reads only these fields: every class this one
   // derives from, transitively, itself excluded.
   std::uint32_t baseCount = 0;
+  // Whether this class or one of `bases` has several direct bases.
+  bool severalBases = false;
   const AstTypeTag* const* bases = nullptr;
   // For a class reaching `AstNode` through a virtual base: the offset of each
   // of `bases` from a node's `AstNode`, then the class's own, set by the first
   // node created. Null for any other class.
   std::ptrdiff_t* offsets = nullptr;
 
-  // `this` first: a tag is one of its own family, and the exact test is what
-  // most callers ask.
+  // The exact test first: it is what most callers ask. With one direct base at
+  // each level, `other` can stand at one place only, which its own `baseCount`
+  // gives. `other` is never null.
   [[nodiscard]] constexpr bool derivesFrom(
       const AstTypeTag* other) const noexcept {
     if (other == this) return true;
-    for (std::uint32_t at = 0; at < baseCount; ++at)
-      if (bases[at] == other) return true;
+    if (other->baseCount >= baseCount) return false;
+    if (bases[baseCount - 1 - other->baseCount] == other) return true;
+    if (severalBases)
+      for (std::uint32_t at = 0; at < baseCount; ++at)
+        if (bases[at] == other) return true;
     return false;
   }
 
@@ -128,6 +134,7 @@ struct bases_of;
 template <class T>
 inline constexpr AstTypeTag kAstTypeTag{
     static_cast<std::uint32_t>(detail::bases_of<T>::kCount),
+    detail::bases_of<T>::kSeveral,
     detail::bases_of<T>::kTags.data(),
     detail::offsets_of<T>(),
     detail::type_name<T>(),
@@ -166,6 +173,9 @@ struct bases_of {
   static constexpr std::uint32_t directCount =
       tl_size<typename base_closure<T>::direct>::value;
   static constexpr std::size_t kCount = tl_size<types>::value;
+  static constexpr bool kSeveral = []<class... Bs>(TypeList<Bs...>) {
+    return directCount > 1 || (... || (bases_of<Bs>::directCount > 1));
+  }(types{});
   static constexpr auto kTags =
       []<class... Bs>(TypeList<Bs...>) consteval {
         return std::array<const AstTypeTag*,
@@ -326,8 +336,7 @@ constexpr T* ast_cast_unchecked(
            node->type->derivesFrom(&kAstTypeTag<std::remove_cv_t<T>>));
     return static_cast<T*>(node);
   } else {
-    // Through a virtual base: the tag's offsets give the address, as cheaply
-    // as a subtype test.
+    // Through a virtual base: the tag's offsets give the address.
     using Bare = std::remove_cv_t<T>;
     if (node == nullptr) return nullptr;
     const AstTypeTag* const tag = node->type;
@@ -352,7 +361,7 @@ constexpr T* ast_cast_unchecked(
 }  // namespace detail
 
 // Errors are contiguous and last, so `hasError` is one comparison. The message
-// is built on demand by `Linker::createLinkingError`.
+// is built on demand by `Linker::buildErrorMessage`.
 enum class RefState : std::uint8_t {
   Unresolved,
   Resolving,
@@ -379,12 +388,14 @@ namespace detail {
 struct RefResolver {
   virtual ~RefResolver() noexcept = default;
   // Write the target and branch or fill the overload set in declaration
-  // order. The caller publishes the returned state.
+  // order. The caller publishes the returned state. Only a cancellation is
+  // thrown: a provider that throws is the answer `ErrorThrown`.
   [[nodiscard]] virtual RefState resolve(const RefAccess& ref) const = 0;
 };
 
-// Private control value: an observed computation must publish under the wait
-// coordinator's lock. No owner or mutex is stored in the reference itself.
+// Private control value: readers wait for this computation. A publisher that
+// sees it wakes them under the wait coordinator's lock. No owner or mutex is
+// stored in the reference itself.
 inline constexpr RefState kRefObserved = static_cast<RefState>(0x81);
 constexpr bool ref_running(RefState state) noexcept {
   return state == RefState::Resolving || state == kRefObserved;
@@ -620,10 +631,10 @@ static_assert(sizeof(void*) != 8 ||
 // stays where it was made and the indices are frozen when the build ends.
 struct RefHandle {
   // Null for a site pruned from the tree: the entry stays so ranks hold.
-  AstNode* owner = nullptr;
-  std::uint16_t field = 0;   // index into the grammar's field registry
-  std::uint16_t action = 0;  // identifies the writing site within the grammar
-  std::uint32_t index = 0;   // position when the member is a vector of refs
+  AstNode* owner;
+  std::uint16_t field;   // index into the grammar's field registry
+  std::uint16_t action;  // identifies the writing site within the grammar
+  std::uint32_t index;   // position when the member is a vector of refs
 };
 static_assert(sizeof(void*) != 8 || sizeof(RefHandle) == 16);
 

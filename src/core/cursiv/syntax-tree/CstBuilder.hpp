@@ -3,9 +3,9 @@
 // pass.
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -32,42 +32,53 @@ class CstBuilder {
                         const CancellationToken& stop) {
     Cst tree(translation.text());
     translation.toText(tree._stream.copyFrom(source._stream, stop));
-    tree._diagnostics = source._diagnostics;
-    translation.toText(std::span(tree._diagnostics));
+    tree._recovered = source._recovered;
+    tree._stands = source._stands;
     CstBuilder(tree).finish(source.entryRoot(), source.accepted());
     if (source.grammar()) tree.bindModel(*source.grammar(), source.owned());
     return tree;
   }
 
-  // A repair, appended by the attempt that survived. `Cst::recovered()` reads
-  // this list.
+  // A repair, appended by the attempt that survived.
   void noteRepair(DiagnosticKind kind, ElementId element, TextOffset begin,
                   TextOffset end, std::vector<ElementId> also = {},
                   bool mixedIndent = false) {
     // Two identical repairs in a row are one fault: nested constructs closing
     // at one point expect the same closer.
-    if (!_cst._diagnostics.empty()) {
-      const ParseDiagnostic& last = _cst._diagnostics.back();
+    if (!_cst._repairs.empty()) {
+      const ParseDiagnostic& last = _cst._repairs.back();
       if (last.kind == kind && last.element == element && last.begin == begin &&
           last.end == end && last.also == also &&
           last.mixedIndent == mixedIndent)
         return;
     }
-    _cst._diagnostics.push_back(
+    _cst._repairs.push_back(
         {kind, mixedIndent, element, std::move(also), begin, end, {}});
+    _cst._recovered |= _cst._repairs.back().isSyntax();
+  }
+  // The repairs in the order they were made, which the tree gives away.
+  [[nodiscard]] std::vector<ParseDiagnostic> takeRepairs() noexcept {
+    return std::exchange(_cst._repairs, {});
+  }
+
+  // Where the parse stood past each edit, for its engine to stand there again.
+  void keepStands(std::vector<std::uint32_t> stands) noexcept {
+    _cst._stands = std::move(stands);
+  }
+  [[nodiscard]] static std::span<const std::uint32_t> stands(
+      const Cst& cst) noexcept {
+    return cst._stands;
   }
 
   // Where an engine writes its records, and where every reader reads them:
   // one run, indexed by node id.
   CstRun& stream() { return _cst._stream; }
   const CstRun& stream() const { return _cst._stream; }
-  void reserveRecords(std::size_t records, std::size_t later = 0) {
-    _cst._stream.reserveRecords(records, later);
-  }
 
   // Ends a pass: `root` is the record of the entry, none where the text gave
   // no tree, and `accepted` whether the whole text was read.
   void finish(NodeId root, bool accepted) noexcept {
+    _cst._stream.settle();
     if (root != kNoNode && root < _cst.size())
       _cst.bindEntry(root);
     else

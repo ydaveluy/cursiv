@@ -75,14 +75,13 @@ nav:
       - introduction/index.md
       - Mental model: introduction/mental-model.md
       - Features: introduction/features.md
-      - Why cursiv: introduction/why-cursiv.md
   - Learn:
       - learn/index.md
       - Create a project: learn/scaffold.md
       - Build a language end to end: learn/walkthrough.md
       - Write a grammar: learn/write-a-grammar.md
       - Test your language: learn/testing.md
-      - Read the AST from a program: learn/consume-the-ast.md
+      - Read the AST and generate code: learn/consume-the-ast.md
       - Ship an editor extension: learn/editor-integration.md
   - Recipes:
       - recipes/index.md
@@ -93,7 +92,7 @@ nav:
       - Indentation-sensitive languages: recipes/indentation.md
       - Several languages in one project: recipes/multiple-languages.md
       - Reuse a grammar: recipes/reuse-a-grammar.md
-      - Cross-compiling to wasm: recipes/wasm.md
+      - Cross-compiling to WebAssembly: recipes/wasm.md
   - Reference:
       - reference/index.md
       - Grammar reference: reference/grammar.md
@@ -101,12 +100,14 @@ nav:
       - Services: reference/services.md
       - CMake API: reference/cmake.md
       - Command line: reference/cli.md
-      - Test module: reference/test.md
+      - Test helpers: reference/test.md
       - MCP server: reference/mcp.md
-      - Grammar errors: reference/refusals.md
+      - Grammar errors and fixes: reference/refusals.md
       - Glossary: reference/glossary.md
   - Examples: examples/index.md
   # The deployment adds the editor and the servers with tools/build-demo.sh.
   - Try it online: demo/index.md
-  - Benchmarks: benchmarks/README.md
+  - Benchmarks:
+      - benchmarks/README.md
+      - Detailed results: benchmarks/results.md
   - FAQ: faq.md

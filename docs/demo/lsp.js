@@ -74,16 +74,17 @@ const locations = (monaco, result) => {
 
 export function registerLanguageFeatures(monaco, languageId, session, diagnosticsOf) {
   const L = monaco.languages;
-  // Calls the active server; any failure means "no answer", as in an editor.
+  // Monaco keeps the previous semantic tokens on cancellation and clears them on null.
   const call = async (method, params, token) => {
     const s = session();
     if (!s?.server?.running) return null;
     try {
       const result = await s.server.request(method, params, token);
-      return token?.isCancellationRequested ? null : result;
-    } catch {
-      return null;
+      if (!token?.isCancellationRequested) return result;
+    } catch (error) {
+      if (error?.code !== -32800 && !token?.isCancellationRequested) return null;
     }
+    throw Object.assign(new Error('Canceled'), { name: 'Canceled' });
   };
   const caps = () => session()?.capabilities ?? {};
 
@@ -216,9 +217,16 @@ export function registerLanguageFeatures(monaco, languageId, session, diagnostic
   L.registerDocumentSemanticTokensProvider(languageId, {
     onDidChange: tokensChanged.event,
     getLegend: () => caps().semanticTokensProvider?.legend ?? { tokenTypes: [], tokenModifiers: [] },
-    async provideDocumentSemanticTokens(model, _lastResultId, token) {
-      const result = await call('textDocument/semanticTokens/full', doc(model), token);
-      return result ? { data: new Uint32Array(result.data), resultId: result.resultId } : null;
+    async provideDocumentSemanticTokens(model, previousResultId, token) {
+      const full = 'textDocument/semanticTokens/full';
+      const result = previousResultId != null && caps().semanticTokensProvider?.full?.delta
+        ? await call(full + '/delta', { ...doc(model), previousResultId }, token)
+        : await call(full, doc(model), token);
+      if (!result) return null;
+      const { resultId, edits, data } = result;
+      if (edits) return { resultId, edits: edits.map((edit) =>
+        edit.data ? { ...edit, data: new Uint32Array(edit.data) } : edit) };
+      return { resultId, data: new Uint32Array(data) };
     },
     releaseDocumentSemanticTokens() {},
   });

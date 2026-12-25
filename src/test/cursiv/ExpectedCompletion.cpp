@@ -1,54 +1,56 @@
 #include "cursiv/ExpectedCompletion.hpp"
 
-#include <lsp/types.h>
-
 #include <algorithm>
 #include <cstddef>
 #include <memory>
+#include <source_location>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
-#include "cursiv/Disposable.hpp"
-#include "cursiv/DocumentDisposable.hpp"
 #include "cursiv/ExpectFunction.hpp"
+#include "cursiv/ExpectationError.hpp"
 #include "cursiv/ExpectedBase.hpp"
 #include "cursiv/ParseHelper.hpp"
 #include "cursiv/ReplacedIndices.hpp"
 #include "cursiv/completion/CompletionProvider.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/services/LspServices.hpp"
-#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/workspace/TextDocument.hpp"
 
 namespace cursiv::test {
 
-Disposable expectCompletion(const LspServices& services,
-                            const ExpectedCompletion& expectedCompletion) {
-  const ExpectedBase base = detail::baseOf(expectedCompletion);
-  const ReplacedIndices marked = replaceIndices(base);
-  const std::shared_ptr<Document> document =
-      parseDocument(services, marked.output, base.parseOptions);
-  Disposable disposable = detail::documentDisposable(services, document);
-  const detail::DisposeOnThrow cleanup(disposable);
+void expectCompletion(const LspServices& services,
+                      const ExpectedCompletion& expectedCompletion,
+                      const std::source_location& at) {
+  detail::run_check(at, [&] {
+    const auto* const callback =
+        std::get_if<ExpectedCompletionCallback>(&expectedCompletion);
+    if (callback && !callback->assertion)
+      throw ExpectationError("a callback check needs an assertion");
+    const ExpectedBase base = detail::baseOf(expectedCompletion);
+    const ReplacedIndices marked = replaceIndices(base, at);
+    const std::shared_ptr<Document> document =
+        parseDocument(services, marked.output, base.parseOptions);
+    const Disposable cleanup = detail::documentDisposable(services, document);
 
-  const auto index =
-      std::visit([](const auto& arm) { return arm.index; }, expectedCompletion);
-  lsp::CompletionList completions;
-  if (const auto* const caret = detail::markerAt(marked.indices, index);
-      caret != nullptr && services.completionProvider != nullptr) {
+    const auto index = std::visit([](const auto& arm) { return arm.index; },
+                                  expectedCompletion);
+    const auto* const caret = detail::markerAt(marked.indices, index, at);
+    if (!caret) return;
     lsp::CompletionParams params;
-    params.textDocument.uri = lsp::Uri::parse(document->uri);
-    params.position = toLsp(document->textDocument().positionAt(*caret));
-    completions = services.completionProvider->getCompletion(*document, params,
-                                                             kNoCancel);
-  }
+    params.textDocument.uri = document->uri;
+    params.position = document->textDocument().positionAt(*caret, kNoCancel);
+    lsp::CompletionList completions =
+        detail::required(services.completionProvider, "completion")
+            .getCompletion(*document, params, kNoCancel);
+    if (callback) {
+      callback->assertion(completions);
+      return;
+    }
 
-  if (const auto* const callback =
-          std::get_if<ExpectedCompletionCallback>(&expectedCompletion)) {
-    if (callback->assertion) callback->assertion(completions);
-  } else {
     const auto& expected =
         std::get<ExpectedCompletionItems>(expectedCompletion);
     std::ranges::stable_sort(
@@ -67,11 +69,15 @@ Disposable expectCompletion(const LspServices& services,
                           "expected " +
                               std::to_string(expected.expectedItems.size()) +
                               " but received " + std::to_string(actual.size()) +
-                              " completion items");
-  }
+                              " completion items",
+                          at);
+  });
+}
 
-  if (base.disposeAfterCheck) disposable.dispose();
-  return disposable;
+bool offers(const lsp::CompletionList& completions, std::string_view label) {
+  return std::ranges::any_of(completions.items, [label](const auto& item) {
+    return item.label == label;
+  });
 }
 
 }  // namespace cursiv::test

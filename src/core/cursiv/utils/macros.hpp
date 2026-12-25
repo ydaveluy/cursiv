@@ -48,18 +48,13 @@
 #define CURSIV_ALWAYS_INLINE
 #endif
 
-// Inlines the calls of the statement it marks, on Clang only: for a library
-// call that Clang's inliner leaves out of line on a per-node path.
-#if defined(__clang__) && defined(__OPTIMIZE__)
-#define CURSIV_INLINE_CALLS [[clang::always_inline]]
-#else
-#define CURSIV_INLINE_CALLS
-#endif
-
 // A callee that saves no register for its caller: a call into it costs the
-// caller its own live registers, not the callee's whole set.
+// caller its own live registers, not the callee's whole set. Under its thread
+// sanitizer, GCC refuses the tail calls of a callee it inlined.
 #if defined(__x86_64__) && defined(__has_attribute)
-#if __has_attribute(preserve_none)
+#if __has_attribute(preserve_none) && defined(__SANITIZE_THREAD__)
+#define CURSIV_PRESERVE_NONE __attribute__((preserve_none, noinline))
+#elif __has_attribute(preserve_none)
 #define CURSIV_PRESERVE_NONE __attribute__((preserve_none))
 #endif
 #endif

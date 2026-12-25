@@ -12,6 +12,14 @@
 
 namespace cursiv::engine::gen {
 
+struct WordsHash {
+  std::size_t operator()(const auto& words) const noexcept {
+    std::uint64_t h = 14695981039346656037ull;
+    for (const auto w : words) h = (h ^ w) * 1099511628211ull;
+    return static_cast<std::size_t>(h);
+  }
+};
+
 // Dense indices visited once per traversal.
 class VisitMarks {
  public:

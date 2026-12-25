@@ -38,6 +38,15 @@ jobs:
           shellcheck --version | sed -n 2p
           # This release predates the ubuntu-26.04 runners.
           "$RUNNER_TEMP/actionlint" -color -ignore 'label "ubuntu-26\.04" is unknown'
+      - name: check the tag against the versions
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          versions="$(sed -n 's/^#define CURSIV_VERSION_[A-Z]* //p' src/core/cursiv/Version.hpp | paste -sd.
+            jq -r .version examples/*/vscode/package.json)"
+          if [ "$(sort -u <<< "$versions")" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, Version.hpp and the example extensions say ${versions//$'\n'/, }"
+            exit 1
+          fi
 
   gcc:
     name: Linux (GCC, ${{ matrix.config }})
@@ -407,7 +416,6 @@ jobs:
       actions: read
     # CMake's native generator sub-builds use the supported host compiler.
     env:
-      CC: clang-22
       CXX: clang++-22
       CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
       CCACHE_MAXSIZE: 1G
@@ -441,16 +449,11 @@ jobs:
         id: sdk
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/wasi-sdk-35.0
+          path: ~/wasi-sdk
           key: wasi-sdk-35.0-x86_64-linux
       - name: fetch wasi-sdk (pinned, checksummed)
         if: steps.sdk.outputs.cache-hit != 'true'
         run: cmake -P tools/fetch-wasi-sdk.cmake
-      - name: Install Binaryen
-        if: matrix.preset == 'wasi-release'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y binaryen
       - name: configure
         run: cmake --preset ${{ matrix.preset }} -DCURSIV_WARNINGS_AS_ERRORS=ON
       - name: build
@@ -489,9 +492,7 @@ jobs:
           retention-days: 1
       - name: package extensions
         if: matrix.preset == 'wasi-release'
-        run: |
-          wasm-opt --version
-          tools/package-vsix.sh build-wasi dist-vsix
+        run: tools/package-vsix.sh build-wasi dist-vsix
       - name: upload extensions
         if: matrix.preset == 'wasi-release' && startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -511,6 +512,32 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 7
+
+  # A version tag that passes every job is published, with the packaged example
+  # extensions. A release already written by hand keeps its notes.
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [workflows, gcc, clang, sanitizers, windows, macos, wasi, wasi-hosts]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vsix-extensions
+          path: vsix
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" vsix/*.vsix --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" vsix/*.vsix --verify-tag \
+              --title "Cursiv ${GITHUB_REF_NAME#v}" --generate-notes
+          fi
 
   # The documentation site deployed from main, with the "Try it online" page
   # running the language servers built above. docs.yml checks the
@@ -537,6 +564,7 @@ jobs:
       - run: python -m pip install -r requirements-docs.txt
       - run: mkdocs build --strict
       - run: cmake -DOUT=site/cursiv-new.cmake -P cmake/GenerateScaffold.cmake
+      - run: cp tools/fetch-wasi-sdk.cmake site/
       - run: tools/build-demo.sh language-servers site/demo
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

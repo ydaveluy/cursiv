@@ -3,18 +3,14 @@
 #pragma once
 
 #include <functional>
+#include <string>
 #include <string_view>
+#include <utility>
 
 #include "support/WorkspaceModule.hpp"
 #include "support/World.hpp"
 
 namespace support {
-
-#if defined(__wasi__) && !defined(_REENTRANT)
-inline constexpr bool kHasThreads = false;
-#else
-inline constexpr bool kHasThreads = true;
-#endif
 
 template <class Services, class Shared>
 Services& add_workspace(Shared& shared,
@@ -37,6 +33,16 @@ using CoreWorkspace =
     WorkspaceWorld<cursiv::SharedCoreServices, cursiv::CoreServices>;
 using LspWorkspace =
     WorkspaceWorld<cursiv::SharedLspServices, cursiv::LspServices>;
+
+// A new URI for each document, so tests never share one.
+struct UniqueUriWorld : LspWorkspace {
+  mutable unsigned nextUri = 0;
+
+  cursiv::Document* built(std::string text) const {
+    return WorkspaceWorld::built(
+        "file:///w/a" + std::to_string(nextUri++) + ".ws", std::move(text));
+  }
+};
 
 // A package holding a three-line comment and an entity, for outline and
 // folding tests.

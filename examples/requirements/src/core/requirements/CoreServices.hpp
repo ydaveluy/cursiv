@@ -24,14 +24,6 @@ struct RequirementsCoreServices
   std::unique_ptr<const TestsValidator> testsValidator;
 
   using CoreServicesFor::CoreServicesFor;
-
-  void visitServices(cursiv::FunctionRef<void(const cursiv::ServiceSlot&)>
-                         yield) const override {
-    cursiv::CoreServices::visitServices(yield);
-    yield({"coverage", requirementsValidator != nullptr, coverage != nullptr});
-    yield({"requirementsValidator", false, requirementsValidator != nullptr});
-    yield({"testsValidator", false, testsValidator != nullptr});
-  }
 };
 
 }  // namespace req

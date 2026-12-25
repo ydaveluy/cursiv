@@ -11,7 +11,8 @@
 
 namespace cursiv::fuzzer {
 
-// Answers the documents and the writes the walk could not model.
+// How many documents the lane did not judge and member values it could not
+// model: 0 for a complete lane. A member no comparison reads is only printed.
 template <class G>
 std::uint64_t lane(const char* lang, const cursiv::Parser& parser,
                    const cursiv::AstReflection& reflection, unsigned docs,

@@ -1,6 +1,7 @@
 // Checks what any postorder CST over a text must hold, whatever produced it:
 // spans inside the text with ends that never go back, subtrees inside the
-// tape, children inside their parent and in order.
+// tape, children inside their parent and in order, leaves apart. The entry
+// root of an accepted text holds every record but trivia and skipped text.
 #pragma once
 
 #include <string>
@@ -22,6 +23,7 @@ struct CstInvariants {
   [[nodiscard]] Result run(const cursiv::Cst& c, std::string_view text) const {
     const cursiv::NodeCount n = c.size();
     cursiv::TextOffset lastEnd = 0;
+    cursiv::TextOffset taken = 0;
     for (cursiv::NodeId id = 0; id < n; ++id) {
       const cursiv::CstNode& x = c[id];
       if (x.begin > x.end || x.end > text.size())
@@ -29,6 +31,10 @@ struct CstInvariants {
       if (x.end < lastEnd)
         return fail(id, "a record ends before the one behind it");
       lastEnd = x.end;
+      if (x.subtreeSize == 1 && x.begin != x.end) {
+        if (x.begin < taken) return fail(id, "two leaves hold the same text");
+        taken = x.end;
+      }
       // Postorder is the invariant: a subtree is the run ending at its
       // root, so its extent cannot reach past the tape's own start.
       if (x.subtreeSize == 0 || x.subtreeSize > id + 1)
@@ -54,6 +60,15 @@ struct CstInvariants {
       }
       if (first != x.begin)
         return fail(id, "a record reaches in front of its first child");
+    }
+    if (!c.accepted()) return Result{};
+    const cursiv::NodeId root = c.entryRoot();
+    if (root >= n) return fail(root, "an accepted text has no entry root");
+    for (cursiv::NodeId id = 0; id < n; ++id) {
+      const bool inside = c.entryBegin() <= id && id <= root;
+      const bool skipped = c[id].isRecovered() && c[id].subtreeSize == 1;
+      if (!inside && !c[id].isHidden() && !skipped)
+        return fail(id, "a record stands outside the entry root");
     }
     return Result{};
   }

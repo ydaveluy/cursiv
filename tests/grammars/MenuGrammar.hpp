@@ -14,7 +14,6 @@ struct Unit : cursiv::Extends<cursiv::AstNode> {};
 }  // namespace ast
 
 struct Base : cursiv::GrammarSpec {
-  struct WS : terminal<some(s)> {};
   struct LAST : terminal<lit<"z99">> {};
 
   struct CommandRule
@@ -33,9 +32,6 @@ struct Base : cursiv::GrammarSpec {
               ref<LAST>)+lit<";">> {};
 
   struct UnitRule : rule<create<ast::Unit>(some(ref<CommandRule>))> {};
-
-  using entry = UnitRule;
-  using ignored = WS;
 };
 
 }  // namespace tmenu

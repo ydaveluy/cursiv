@@ -1,15 +1,16 @@
 // `workspace/symbol`: the query the index answers, across every language of
-// the workspace. It builds no document, so it disposes of nothing.
+// the workspace.
 #pragma once
-
-#include <lsp/types.h>
 
 #include <functional>
 #include <map>
+#include <source_location>
 #include <span>
 #include <string>
 #include <variant>
 #include <vector>
+
+#include "cursiv/protocol/Types.hpp"
 
 namespace cursiv {
 struct SharedLspServices;
@@ -25,6 +26,7 @@ struct ExpectedWorkspaceSymbolsList {
   // Empty prints a symbol's `name`.
   std::function<std::string(const lsp::WorkspaceSymbol&)> symbolToString{};
   SymbolMatch match = SymbolMatch::Ordered;
+  // Each name needs one symbol of that kind.
   std::map<std::string, lsp::SymbolKind, std::less<>> kinds{};
 };
 
@@ -36,7 +38,8 @@ struct ExpectedWorkspaceSymbolsCallback {
 using ExpectedWorkspaceSymbols = std::variant<ExpectedWorkspaceSymbolsList,
                                               ExpectedWorkspaceSymbolsCallback>;
 
-void expectWorkspaceSymbols(const SharedLspServices& shared,
-                            const ExpectedWorkspaceSymbols& input);
+void expectWorkspaceSymbols(
+    const SharedLspServices& shared, const ExpectedWorkspaceSymbols& input,
+    const std::source_location& at = std::source_location::current());
 
 }  // namespace cursiv::test

@@ -4,7 +4,6 @@ cursiv_generate_language(ID         arithmetics
     GRAMMAR    arithmetics/ArithmeticsGrammar.hpp
     NAMESPACE  arith::Arith
     EXTENSIONS .calc
-    OUT        arithmetics/generated
     TEXTMATE   ../vscode/syntaxes/arithmetics.tmLanguage.json)
 
 file(GLOB_RECURSE _core CONFIGURE_DEPENDS

@@ -16,6 +16,7 @@ namespace cursiv {
 void Parser::nextFeaturesAt(const Cst& cst, TextOffset at, TextOffset resume,
                             std::vector<NextFeature>& out,
                             const CancellationToken& cancelToken) const {
+  out.clear();
   const SourceTranslation* const translation = cst.translation();
   if (translation == nullptr) {
     nextFeaturesInText(cst, at, resume, out, cancelToken);

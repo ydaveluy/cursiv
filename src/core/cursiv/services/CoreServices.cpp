@@ -13,14 +13,10 @@
 #include "cursiv/references/DefaultReferences.hpp"
 #include "cursiv/references/DefaultScopeComputation.hpp"
 #include "cursiv/references/DefaultScopeProvider.hpp"
-#include "cursiv/services/ServiceSlot.hpp"
 #include "cursiv/syntax-tree/AstReflection.hpp"
 #include "cursiv/syntax-tree/SourceTranslation.hpp"  // NOLINT(misc-include-cleaner)
-#include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/validation/DefaultDocumentValidator.hpp"
 #include "cursiv/validation/DefaultValidationRegistry.hpp"
-#include "cursiv/workspace/DefaultAstNodeDescriptionProvider.hpp"
-#include "cursiv/workspace/DefaultAstNodeLocator.hpp"
 #include "cursiv/workspace/DefaultReferenceDescriptionProvider.hpp"
 
 namespace cursiv {
@@ -32,44 +28,30 @@ CoreServices::CoreServices() noexcept = default;
 
 CoreServices::~CoreServices() noexcept = default;
 
-void CoreServices::visitServices(
-    cursiv::FunctionRef<void(const ServiceSlot&)> yield) const {
-  yield({"languageMetaData", true, !languageMetaData.languageId.empty()});
-  yield({"parser", true, parser != nullptr});
-  yield({"sourceTranslator", false, sourceTranslator != nullptr});
-  yield({"grammarSource", false, grammarSource != nullptr});
-  yield({"astReflection", true, astReflection != nullptr});
-  yield({"nameProvider", true, nameProvider != nullptr});
-  yield({"astNodeLocator", true, astNodeLocator != nullptr});
-  yield({"astNodeDescriptionProvider", true,
-         astNodeDescriptionProvider != nullptr});
-  yield({"referenceDescriptionProvider", true,
-         referenceDescriptionProvider != nullptr});
-  yield({"scopeComputation", true, scopeComputation != nullptr});
-  yield({"scopeProvider", true, scopeProvider != nullptr});
-  yield({"linker", true, linker != nullptr});
-  yield({"references", true, references != nullptr});
-  yield({"documentationProvider", true, documentationProvider != nullptr});
-  yield({"commentProvider", true, commentProvider != nullptr});
-  yield({"parserErrorMessageProvider", true,
-         parserErrorMessageProvider != nullptr});
-  yield({"validationRegistry", true, validationRegistry != nullptr});
-  yield({"documentValidator", true, documentValidator != nullptr});
-}
-
 std::string_view CoreServices::firstMissingService() const {
-  return detail::first_missing_service(*this);
+  if (languageMetaData.languageId.empty()) return "languageMetaData";
+  if (parser == nullptr) return "parser";
+  if (astReflection == nullptr) return "astReflection";
+  if (nameProvider == nullptr) return "nameProvider";
+  if (referenceDescriptionProvider == nullptr)
+    return "referenceDescriptionProvider";
+  if (scopeComputation == nullptr) return "scopeComputation";
+  if (scopeProvider == nullptr) return "scopeProvider";
+  if (linker == nullptr) return "linker";
+  if (references == nullptr) return "references";
+  if (documentationProvider == nullptr) return "documentationProvider";
+  if (commentProvider == nullptr) return "commentProvider";
+  if (parserErrorMessageProvider == nullptr)
+    return "parserErrorMessageProvider";
+  if (validationRegistry == nullptr) return "validationRegistry";
+  if (documentValidator == nullptr) return "documentValidator";
+  return {};
 }
 
 void installDefaultCoreServices(CoreServices& services) {
   if (services.parserErrorMessageProvider == nullptr)
     services.parserErrorMessageProvider =
         std::make_unique<DefaultParserErrorMessageProvider>();
-  if (services.astNodeLocator == nullptr)
-    services.astNodeLocator = std::make_unique<DefaultAstNodeLocator>(services);
-  if (services.astNodeDescriptionProvider == nullptr)
-    services.astNodeDescriptionProvider =
-        std::make_unique<DefaultAstNodeDescriptionProvider>(services);
   if (services.scopeProvider == nullptr)
     services.scopeProvider = std::make_unique<DefaultScopeProvider>(services);
   if (services.nameProvider == nullptr)

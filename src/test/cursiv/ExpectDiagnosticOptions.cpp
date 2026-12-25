@@ -1,13 +1,11 @@
 #include "cursiv/ExpectDiagnosticOptions.hpp"
 
-#include <lsp/types.h>
-
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <optional>
-#include <ranges>
+#include <source_location>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,7 +19,6 @@
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/CstNodeView.hpp"
 #include "cursiv/syntax-tree/CstUtils.hpp"
-#include "cursiv/text/LspPosition.hpp"
 #include "cursiv/utils/JsonValue.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
 #include "cursiv/workspace/Document.hpp"
@@ -43,17 +40,6 @@ CstNodeView anchorOf(const Document& document,
   return index < sites.size() ? sites[index] : CstNodeView{};
 }
 
-bool sameNumber(const JsonValue& lhs, const JsonValue& rhs) {
-  if (!lhs.isNumber()) return false;
-  if (lhs.isInteger() && rhs.isInteger()) return lhs.integer() == rhs.integer();
-  if (!lhs.isInteger() && !rhs.isInteger()) return lhs.number() == rhs.number();
-  const auto integer = lhs.isInteger() ? lhs.integer() : rhs.integer();
-  const double decimal = lhs.isInteger() ? rhs.number() : lhs.number();
-  return decimal >= -0x1p63 && decimal < 0x1p63 &&
-         std::trunc(decimal) == decimal &&
-         static_cast<std::int64_t>(decimal) == integer;
-}
-
 }  // namespace
 
 bool isDiagnosticDataEqual(const JsonValue& lhs, const JsonValue& rhs) {
@@ -73,14 +59,7 @@ bool isDiagnosticDataEqual(const JsonValue& lhs, const JsonValue& rhs) {
         return false;
       for (std::size_t i = wanted->array().size(); i > 0; --i)
         pending.emplace_back(&held->array()[i - 1], &wanted->array()[i - 1]);
-    } else if (wanted->isString()) {
-      if (!held->isString() || held->string() != wanted->string()) return false;
-    } else if (wanted->isNumber()) {
-      if (!sameNumber(*held, *wanted)) return false;
-    } else if (wanted->isBoolean()) {
-      if (!held->isBoolean() || held->boolean() != wanted->boolean())
-        return false;
-    } else if (!held->isNull()) {
+    } else if (*held != *wanted) {
       return false;
     }
     if (pending.empty()) return true;
@@ -91,15 +70,15 @@ bool isDiagnosticDataEqual(const JsonValue& lhs, const JsonValue& rhs) {
 
 namespace {
 
-auto matchingDiagnostics(const Document& document,
-                         std::span<const Diagnostic> diagnostics,
-                         const ExpectDiagnosticOptions& options) {
+std::vector<Diagnostic> matchingDiagnostics(
+    const Document& document, std::span<const Diagnostic> diagnostics,
+    const ExpectDiagnosticOptions& options) {
   const TextDocument& text = document.textDocument();
   if (options.property && !options.node)
     throw ExpectationError("a property filter requires a node");
   if (options.propertyIndex.has_value() && !options.property.has_value())
     throw ExpectationError("a property index requires a property");
-  if (options.length && !options.offset.has_value())
+  if (options.length.has_value() && !options.offset.has_value())
     throw ExpectationError("a diagnostic length requires an offset");
   CstNodeView anchor;
   if (options.node) {
@@ -113,13 +92,15 @@ auto matchingDiagnostics(const Document& document,
     if (anchor &&
         (d.range.begin != anchor.begin() || d.range.end != anchor.end()))
       return false;
-    if (options.offset.has_value() &&
-        (d.range.begin != *options.offset || d.range.end < d.range.begin ||
-         d.range.end - d.range.begin != options.length))
+    if (options.offset.has_value() && d.range.begin != *options.offset)
+      return false;
+    if (options.length.has_value() &&
+        (d.range.end < d.range.begin ||
+         d.range.end - d.range.begin != *options.length))
       return false;
     if (options.range.has_value() &&
         !isRangeEqual(*options.range,
-                      toLsp(text.rangeAt(d.range.begin, d.range.end))))
+                      text.rangeAt(d.range.begin, d.range.end, kNoCancel)))
       return false;
     if (options.source && d.source != *options.source) return false;
     const auto& details = d.details.read();
@@ -138,7 +119,9 @@ auto matchingDiagnostics(const Document& document,
       return false;
     return true;
   };
-  return diagnostics | std::views::filter(matches);
+  std::vector<Diagnostic> matched;
+  std::ranges::copy_if(diagnostics, std::back_inserter(matched), matches);
+  return matched;
 }
 
 }  // namespace
@@ -146,55 +129,59 @@ auto matchingDiagnostics(const Document& document,
 std::vector<Diagnostic> filterByOptions(
     const ValidationResult& validationResult,
     const ExpectDiagnosticOptions& options) {
-  std::vector<Diagnostic> matched;
-  for (const auto& d : matchingDiagnostics(
-           *validationResult.document, validationResult.diagnostics, options))
-    matched.push_back(d);
-  return matched;
+  return matchingDiagnostics(*validationResult.document,
+                             validationResult.diagnostics, options);
 }
 
 namespace {
+
 void check_issues(const Document& doc, std::span<const Diagnostic> diagnostics,
-                  const ExpectDiagnosticOptions& options, bool wantIssue) {
-  auto matched = matchingDiagnostics(doc, diagnostics, options);
-  if (wantIssue) {
-    expectedFunction(matched.empty() ? "false" : "true", "true",
-                     "found no issues in '" + doc.uri + "'");
-    return;
-  }
-  std::string report;
-  std::size_t count = 0;
-  for (const Diagnostic& d : matched) {
-    ++count;
-    report += '\n' + printDiagnostics({&d, 1});
-  }
-  expectedFunction(std::to_string(count), "0",
-                   "unexpected diagnostics in '" + doc.uri + "'" + report);
+                  const ExpectDiagnosticOptions& options, bool wantIssue,
+                  const std::source_location& at) {
+  detail::run_check(at, [&] {
+    // Without validation there are no diagnostics to check, not no issue.
+    if (doc.state.load() < DocumentState::Validated && !doc.buildFailed)
+      throw ExpectationError("a document that is not validated: " + doc.uri);
+    const auto matched = matchingDiagnostics(doc, diagnostics, options);
+    const std::string wanted =
+        wantIssue ? "a matching diagnostic" : "no matching diagnostic";
+    std::string found = wanted;
+    if (matched.empty() == wantIssue) {
+      found = printDiagnostics(wantIssue ? diagnostics : matched);
+      if (found.empty()) found = "no diagnostic";
+    }
+    expectedFunction(found, wanted, "diagnostics of '" + doc.uri + "'", at);
+  });
 }
+
 }  // namespace
+
 void expectNoIssues(const ValidationResult& result,
-                    const ExpectDiagnosticOptions& options) {
-  check_issues(*result.document, result.diagnostics, options, false);
+                    const ExpectDiagnosticOptions& options,
+                    const std::source_location& at) {
+  check_issues(*result.document, result.diagnostics, options, false, at);
 }
 void expectIssue(const ValidationResult& result,
-                 const ExpectDiagnosticOptions& options) {
-  check_issues(*result.document, result.diagnostics, options, true);
+                 const ExpectDiagnosticOptions& options,
+                 const std::source_location& at) {
+  check_issues(*result.document, result.diagnostics, options, true, at);
 }
-void expectNoIssues(const Document& doc,
-                    const ExpectDiagnosticOptions& options) {
-  check_issues(doc, doc.diagnostics, options, false);
+void expectNoIssues(const Document& doc, const ExpectDiagnosticOptions& options,
+                    const std::source_location& at) {
+  check_issues(doc, doc.diagnostics, options, false, at);
 }
-void expectIssue(const Document& doc, const ExpectDiagnosticOptions& options) {
-  check_issues(doc, doc.diagnostics, options, true);
+void expectIssue(const Document& doc, const ExpectDiagnosticOptions& options,
+                 const std::source_location& at) {
+  check_issues(doc, doc.diagnostics, options, true, at);
 }
 
 namespace {
 
 void expectContent(const ValidationResult& validationResult,
-                   ExpectDiagnosticOptions options,
-                   DiagnosticSeverity severity) {
+                   ExpectDiagnosticOptions options, DiagnosticSeverity severity,
+                   const std::source_location& at) {
   options.severity = severity;
-  expectIssue(validationResult, options);
+  expectIssue(validationResult, options, at);
 }
 
 // Constructed, never assigned: copy-assigning the `JsonValue` payload walks
@@ -218,38 +205,42 @@ ExpectDiagnosticOptions withFilters(
 
 void expectError(const ValidationResult& validationResult,
                  std::string_view message,
-                 const ExpectDiagnosticOptionsWithoutContent& filterOptions) {
+                 const ExpectDiagnosticOptionsWithoutContent& filterOptions,
+                 const std::source_location& at) {
   ExpectDiagnosticOptions options = withFilters(filterOptions);
   options.message = std::string(message);
-  expectContent(validationResult, std::move(options),
-                DiagnosticSeverity::Error);
+  expectContent(validationResult, std::move(options), DiagnosticSeverity::Error,
+                at);
 }
 
 void expectError(const ValidationResult& validationResult,
                  std::function<bool(std::string_view)> messageMatches,
-                 const ExpectDiagnosticOptionsWithoutContent& filterOptions) {
+                 const ExpectDiagnosticOptionsWithoutContent& filterOptions,
+                 const std::source_location& at) {
   ExpectDiagnosticOptions options = withFilters(filterOptions);
   options.messageMatches = std::move(messageMatches);
-  expectContent(validationResult, std::move(options),
-                DiagnosticSeverity::Error);
+  expectContent(validationResult, std::move(options), DiagnosticSeverity::Error,
+                at);
 }
 
 void expectWarning(const ValidationResult& validationResult,
                    std::string_view message,
-                   const ExpectDiagnosticOptionsWithoutContent& filterOptions) {
+                   const ExpectDiagnosticOptionsWithoutContent& filterOptions,
+                   const std::source_location& at) {
   ExpectDiagnosticOptions options = withFilters(filterOptions);
   options.message = std::string(message);
   expectContent(validationResult, std::move(options),
-                DiagnosticSeverity::Warning);
+                DiagnosticSeverity::Warning, at);
 }
 
 void expectWarning(const ValidationResult& validationResult,
                    std::function<bool(std::string_view)> messageMatches,
-                   const ExpectDiagnosticOptionsWithoutContent& filterOptions) {
+                   const ExpectDiagnosticOptionsWithoutContent& filterOptions,
+                   const std::source_location& at) {
   ExpectDiagnosticOptions options = withFilters(filterOptions);
   options.messageMatches = std::move(messageMatches);
   expectContent(validationResult, std::move(options),
-                DiagnosticSeverity::Warning);
+                DiagnosticSeverity::Warning, at);
 }
 
 std::string printDiagnostics(std::span<const Diagnostic> diagnostics) {

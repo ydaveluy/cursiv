@@ -13,11 +13,9 @@
 
 namespace req {
 
-class TestCoverage final : public cursiv::DefaultCoreService,
-                           private cursiv::DocumentUpdateListener {
+class TestCoverage final : public cursiv::DefaultCoreService {
  public:
   explicit TestCoverage(const cursiv::CoreServices& services);
-  ~TestCoverage() noexcept override;
 
   [[nodiscard]] bool covers(const ast::Requirement& requirement) const {
     bool covered = false;
@@ -30,13 +28,14 @@ class TestCoverage final : public cursiv::DefaultCoreService,
 
  private:
   void onUpdate(std::span<const std::string_view> changed,
-                std::span<const std::string_view> deleted) override;
+                std::span<const std::string_view> deleted);
 
   using Covered = std::unordered_set<const ast::Requirement*>;
   [[nodiscard]] std::shared_ptr<const Covered> compute() const;
 
   cursiv::WorkspaceCache<std::shared_ptr<const Covered>> _covered{shared};
   mutable std::mutex _mutex;
+  cursiv::Subscription _updates;
 };
 
 }  // namespace req

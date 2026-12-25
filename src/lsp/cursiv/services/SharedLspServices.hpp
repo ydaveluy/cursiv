@@ -4,10 +4,10 @@
 #pragma once
 
 #include <memory>
+#include <string_view>
 
-#include "cursiv/services/ServiceSlot.hpp"
+#include "cursiv/runtime/RequestStates.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
-#include "cursiv/utils/FunctionRef.hpp"
 
 namespace cursiv {
 
@@ -47,16 +47,16 @@ struct SharedLspServices : virtual SharedCoreServices {
   ~SharedLspServices() noexcept override;
 
   std::unique_ptr<LanguageServer> languageServer;
+  RequestStates requestStates;
   // Null outside a session.
-  std::unique_ptr<LanguageClient> languageClient;
+  LanguageClient* languageClient = nullptr;
   // Null unless a workspace serves virtual documents; the capability follows.
   std::unique_ptr<TextDocumentContentProvider> textDocumentContentProvider;
   // Always installed: a client that announces nothing gets a provider that
   // answers nothing.
   std::unique_ptr<ConfigurationProvider> configurationProvider;
 
-  void visitServices(
-      cursiv::FunctionRef<void(const ServiceSlot&)> yield) const override;
+  [[nodiscard]] std::string_view firstMissingService() const override;
 };
 
 // Installs the shared core defaults, then the LSP ones.

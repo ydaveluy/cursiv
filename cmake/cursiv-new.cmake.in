@@ -30,9 +30,10 @@ set(_cursiv_keywords
     switch template this thread_local throw true try typedef typeid typename
     union unsigned using virtual void volatile wchar_t while xor xor_eq)
 if(CURSIV_NEW_ID IN_LIST _cursiv_keywords
-   OR CURSIV_NEW_ID MATCHES "^_|__|^(main|std[0-9]*|posix|cursiv)$")
+   OR CURSIV_NEW_ID MATCHES "^_|__|^(main|std[0-9]*|posix|cursiv|abs|access|alarm|clock|clone|close|daemon|div|exit|free|index|link|pause|pipe|random|read|remove|rename|select|sleep|sync|system|time|write)$")
   message(FATAL_ERROR "NAME and its lowercase namespace must not be reserved "
-      "C++ identifiers, nor main, std, posix or cursiv (got '${NAME}')")
+      "C++ identifiers, nor main, std, posix, cursiv or a function of the "
+      "C library (got '${NAME}')")
 endif()
 # NAME is the grammar class: a word the project's C++ already uses would mean
 # that class where the code means something else.
@@ -75,8 +76,8 @@ endfunction()
 function(_cursiv_new_finish)
   message(STATUS "Created ${CURSIV_NEW_ID} in ${_target}")
   message(STATUS "Next: cd ${DIR}")
-  message(STATUS "      cmake -B build")
-  message(STATUS "      cmake --build build --parallel")
+  message(STATUS "      cmake --preset gcc-release")
+  message(STATUS "      cmake --build build")
   message(STATUS "      ./build/src/${CURSIV_NEW_ID}_cli example/hello${CURSIV_NEW_EXT}")
 endfunction()
 

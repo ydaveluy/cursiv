@@ -33,9 +33,8 @@ on stderr and the command exits with `1`.
   operator precedence and associativity.
 - [AST](src/core/arithmetics/ast.hpp): definitions, calls and expressions.
 - The [core module](src/core/arithmetics/CoreModule.cpp) registers the division
-  check on binary expressions. The validator and CLI share a replaceable
-  [interpreter](src/core/arithmetics/Interpreter.hpp). Each divisor gets its
-  own step budget. The CLI reuses constants within a module.
+  check, which shares its [interpreter](src/core/arithmetics/Interpreter.hpp)
+  with `eval`.
 
 `example/demo.calc` is valid input. `example/broken.calc` shows a syntax error
 caused by a missing semicolon.

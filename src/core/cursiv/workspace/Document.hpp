@@ -40,7 +40,8 @@ struct Document : AstNode {
   // replaced, the name it is known by may not.
   const std::string uri;
 
-  // Resolved once, by the factory, from the URI and the client's languageId.
+  // Every factory sets it, from the URI and the client's languageId: the
+  // services read it without a check.
   const CoreServices* language = nullptr;
 
   // Read while a build advances it, hence the atomic; the transitions

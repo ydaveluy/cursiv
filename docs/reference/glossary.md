@@ -7,16 +7,13 @@ node. See [Adoption and classes](grammar.md#adoption-and-classes).
 **AST (abstract syntax tree)** — your language's parsed objects: C++ structs
 holding names, values, child nodes and references.
 
-**Category** — of a token: keyword, literal or pattern. At equal length,
-keywords and literals beat patterns. See [Tokens](grammar.md#tokens).
-
 **Condition** — `&e` or `!e`: a test that consumes nothing and builds nothing.
 In a rule, it tests the next tokens; in a terminal, the next bytes. See
 [Conditions](grammar.md#conditions).
 
-**Construction context** — where one value is built: each rule call and each
-operand of `assign` or `append` has its own. See
-[Nested assignments](grammar.md#nested-assignments).
+**Container** — the AST node that holds a node. A declaration is visible inside
+its container by default. A [service container](services.md#containers) is the
+struct that holds services.
 
 **CST (concrete syntax tree)** — the parsed tokens with their source
 positions, including `hidden` comments. Editor features use it to find AST
@@ -37,9 +34,6 @@ that builds or fills an AST node.
 symbols.
 
 **Entry** — the rule that reads a whole document, named by `using entry = R;`.
-
-**Formatting region** — syntax nodes selected for a spacing or indentation
-rule.
 
 **Fragment** — a named expression, `static constexpr auto f = e;`, copied
 wherever `f` is used; its directives write the current node of the rule that
@@ -88,11 +82,11 @@ shared by the workspace or owned by one language.
 **Terminal** — a declaration that reads one token, with no trivia inside.
 Declared with `terminal<...>`.
 
-**Trivia** — whitespace and comments, declared with `ignored` or `hidden`.
+**Token** — a piece of text read by a terminal, a keyword or a literal.
 
-**Viable parse** — a parse that has read the text so far without error. Only
-the terminals that a viable parse can accept are tried, plus trivia. See
-[Tokens](grammar.md#tokens).
+**Trivia** — whitespace and comments, declared with `ignored` or `hidden`.
 
 **Word boundary** — the characters that continue a word, set with
 `word_boundary` (`w` by default).
+
+**Workspace** — the documents that can refer to each other.

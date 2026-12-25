@@ -78,9 +78,6 @@ std::string generate_summary_file_html_content(
     const std::size_t source = sources.size();
     sources.push_back(html_escape(document_source_path(*testModel)));
     for (const auto& test : testModel->tests) {
-      if (!test) {
-        continue;
-      }
       for (const auto& reference : test->requirements) {
         const Requirement* const target = reference.get();
         if (target == nullptr) {
@@ -95,10 +92,6 @@ std::string generate_summary_file_html_content(
   }
 
   for (const auto& requirement : model.requirements) {
-    if (!requirement) {
-      continue;
-    }
-
     out.line("<TR><TD>", requirement->name, "</TD><TD>");
     if (const auto found = coveredBy.find(requirement);
         found != coveredBy.end()) {

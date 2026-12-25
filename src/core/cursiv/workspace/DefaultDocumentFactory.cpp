@@ -123,47 +123,38 @@ Document& DefaultDocumentFactory::update(
              .languageId = {}});
     }
   }
-  const CoreServices& services =
-      servicesFor(document.uri, document.textDocument().languageId());
-  document.language = &services;
   parseDocument(document, cancelToken);
-  return document;
-}
-
-Document& DefaultDocumentFactory::attachVersion(Document& document,
-                                                std::int64_t version) const {
-  // The one change with no tree to drop: nothing derived from the text moves.
-  TextDocument::update(textDocumentOf(document), {}, version);
   return document;
 }
 
 Document& DefaultDocumentFactory::attachTextDocument(
     Document& document, TextDocument textDocument) const {
+  // Resolved first, with the client's languageId: a text no language claims
+  // leaves the document as it was.
+  const CoreServices& language =
+      servicesFor(document.uri, textDocument.languageId());
   // The tree goes before the bytes it slices: every view the previous parse
   // handed out points into the text about to be replaced.
   dropTree(document);
   textDocumentOf(document) = std::move(textDocument);
-  // The new text carries the client's languageId, which is half of what the
-  // language is resolved from.
-  document.language =
-      &servicesFor(document.uri, document.textDocument().languageId());
+  document.language = &language;
   return document;
 }
 
 bool DefaultDocumentFactory::updateTextDocument(
     Document& document, std::span<const TextDocumentContentChangeEvent> changes,
-    std::int64_t version) const {
-  if (changes.empty()) return false;
+    std::int32_t version) const {
   const TextDocument& text = document.textDocument();
   // Only a lone change is compared, over its own range.
-  if (const TextDocumentContentChangeEvent& c = changes.front();
-      changes.size() == 1 &&
-      (c.range ? text.getText(*c.range) : text.getText()) == c.text)
-    return false;
+  if (changes.size() == 1)
+    if (const TextDocumentContentChangeEvent& c = changes.front();
+        (c.range ? text.getText(*c.range, kNoCancel) : text.getText()) ==
+        c.text)
+      changes = {};
   // The tree goes before the bytes it slices move.
-  dropTree(document);
+  if (!changes.empty()) dropTree(document);
   TextDocument::update(textDocumentOf(document), changes, version);
-  return true;
+  return !changes.empty();
 }
 
 }  // namespace cursiv

@@ -1,15 +1,16 @@
-// `textDocument/hover`: the prose answered at one marked index, whole or
-// through a predicate. Both absent expects no hover at all.
+// `textDocument/hover`: the prose answered at one marked index, checked whole,
+// through a predicate or both. Both absent expects no hover at all.
 #pragma once
 
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <source_location>
 #include <string>
 #include <string_view>
 
-#include "cursiv/Disposable.hpp"
 #include "cursiv/ParseHelperOptions.hpp"
+#include "cursiv/ReplacedIndices.hpp"
 
 namespace cursiv {
 struct LspServices;
@@ -24,14 +25,11 @@ struct ExpectedHover {
   // The predicate arm: what a regular expression would have decided.
   std::function<bool(std::string_view)> hoverMatches{};
   ParseHelperOptions parseOptions{};
-  std::string_view indexMarker = "<|>";
-  std::string_view rangeStartMarker = "<|";
-  std::string_view rangeEndMarker = "|>";
-  // Whether the document is dropped as soon as the check has run.
-  bool disposeAfterCheck = false;
+  MarkerSyntax markers{};
 };
 
-[[nodiscard]] Disposable expectHover(const LspServices& services,
-                                     const ExpectedHover& expectedHover);
+void expectHover(
+    const LspServices& services, const ExpectedHover& input,
+    const std::source_location& at = std::source_location::current());
 
 }  // namespace cursiv::test

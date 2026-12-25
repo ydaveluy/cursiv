@@ -40,8 +40,8 @@ struct LexVisits {
 };
 
 // The reading at `p` as `mode` reads, none where its walk read no further than
-// its match or its walk or guard exhausts the budget. A terminal the matcher
-// reads that the text ends inside is read up to the end.
+// its match or exhausts the budget. A terminal the matcher reads that the text
+// ends inside is read up to the end.
 Unclosed unclosed(const ModeLexer& mode, TextOffset p, LexWork& work,
                   LexVisits& visits);
 

@@ -34,4 +34,5 @@ mkdir -p "$out/licenses"
 
 cp "$npm/monaco-editor/LICENSE" "$out/licenses/monaco-LICENSE"
 cp "$npm/monaco-editor/ThirdPartyNotices.txt" "$out/licenses/monaco-ThirdPartyNotices.txt"
+cp "$npm/dompurify/LICENSE" "$out/licenses/dompurify.LICENSE"
 cp "$npm/coi-serviceworker/LICENSE" "$out/licenses/coi-serviceworker.LICENSE"

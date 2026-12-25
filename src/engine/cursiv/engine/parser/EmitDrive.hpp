@@ -12,8 +12,7 @@
 namespace cursiv::engine::gen {
 
 // Writes one generated file: its name, and its text as parts in order.
-using WriteSource =
-    FunctionRef<void(const char*, const std::vector<std::string_view>&)>;
+using WriteSource = FunctionRef<void(const char*, std::string_view)>;
 struct LanguageNames;
 void emit_drive(const Cfg& cfg, const Packed& packed,
                 const LanguageNames& names, WriteSource write);

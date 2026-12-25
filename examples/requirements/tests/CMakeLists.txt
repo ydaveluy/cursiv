@@ -1,4 +1,4 @@
-cursiv_example_tests(requirements)
+cursiv_example_tests(requirements robustness)
 
 # A summary is not written over a model with errors: here a test names a
 # requirement that nobody declares.

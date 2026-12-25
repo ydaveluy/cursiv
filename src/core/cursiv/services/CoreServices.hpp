@@ -4,12 +4,9 @@
 #include <string_view>
 
 #include "cursiv/services/LanguageMetaData.hpp"
-#include "cursiv/services/ServiceSlot.hpp"
-#include "cursiv/utils/FunctionRef.hpp"
 
 // The container of one language; non-movable, as defaults point back to it.
-// Slots are abstract interfaces, so one workspace holds several grammars. Each
-// slot is listed in `visitServices`.
+// Slots are abstract interfaces, so one workspace holds several grammars.
 
 namespace cursiv {
 
@@ -19,8 +16,6 @@ class SourceTranslator;
 class ParserErrorMessageProvider;
 struct AstReflection;
 class NameProvider;
-class AstNodeLocator;
-class AstNodeDescriptionProvider;
 class ReferenceDescriptionProvider;
 class ScopeComputation;
 class ScopeProvider;
@@ -32,6 +27,7 @@ class CommentProvider;
 class ValidationRegistry;
 class DocumentValidator;
 
+// A language module can replace defaults only during initialization.
 struct CoreServices {
   explicit CoreServices(SharedCoreServices& sharedServices) noexcept;
   virtual ~CoreServices() noexcept;
@@ -52,8 +48,6 @@ struct CoreServices {
 
   std::unique_ptr<const AstReflection> astReflection;
   std::unique_ptr<const NameProvider> nameProvider;
-  std::unique_ptr<const AstNodeLocator> astNodeLocator;
-  std::unique_ptr<const AstNodeDescriptionProvider> astNodeDescriptionProvider;
   std::unique_ptr<const ReferenceDescriptionProvider>
       referenceDescriptionProvider;
   std::unique_ptr<const ScopeComputation> scopeComputation;
@@ -72,11 +66,8 @@ struct CoreServices {
   // the language's derived container.
   std::unique_ptr<const DocumentValidator> documentValidator;
 
-  // `firstMissingService` checks exactly what this yields; a derived container
-  // adds its own slots.
-  virtual void visitServices(
-      cursiv::FunctionRef<void(const ServiceSlot&)> yield) const;
-
+  // The first service Cursiv requires that is not installed, in declaration
+  // order; empty when none is missing.
   [[nodiscard]] std::string_view firstMissingService() const;
 
  protected:

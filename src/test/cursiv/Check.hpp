@@ -1,26 +1,40 @@
-// What a lane is written with: one assertion, the counter it feeds, the verdict
-// `main` returns, and the whole-file read a corpus needs.
+// What a lane is written with: two assertions, the counter they feed, the
+// verdict `main` returns, and the whole-file read a corpus needs.
 #pragma once
 
 #include <cstdio>
 #include <string>
 
-// `failures` is one inline variable for the whole program, so a lane split
-// over several translation units counts into the same one.
-
 // Variadic, so a condition may spell a template-id: `CHECK(f<A, B>())` hands
 // the macro two arguments, and one parameter would reject it.
-#define CHECK(...)                                                       \
-  do {                                                                   \
-    if (!(__VA_ARGS__)) {                                                \
-      std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #__VA_ARGS__); \
-      ++::cursiv::test::failures;                                        \
-    }                                                                    \
+#define CHECK(...)                                                      \
+  do {                                                                  \
+    if (!(__VA_ARGS__))                                                 \
+      ::cursiv::test::detail::failed(__FILE__, __LINE__, #__VA_ARGS__); \
+  } while (0)
+
+// The same, then returns: what follows needs the condition. For a function
+// that returns `void`.
+#define REQUIRE(...)                                                    \
+  do {                                                                  \
+    if (!(__VA_ARGS__)) {                                               \
+      ::cursiv::test::detail::failed(__FILE__, __LINE__, #__VA_ARGS__); \
+      return;                                                           \
+    }                                                                   \
   } while (0)
 
 namespace cursiv::test {
 
+// The failed checks of the whole program.
 inline int failures = 0;
+
+namespace detail {
+inline void failed(const char* file, int line, const char* condition) {
+  std::printf("FAIL %s:%d: %s\n", file, line, condition);
+  std::fflush(stdout);
+  ++failures;
+}
+}  // namespace detail
 
 // The verdict, and the exit code: `main` ends with `return
 // cursiv::test::report(...)` so the line a runner greps for is the same in
@@ -44,5 +58,3 @@ void countExpectations();
 std::string readFile(const std::string& path);
 
 }  // namespace cursiv::test
-
-using cursiv::test::failures;

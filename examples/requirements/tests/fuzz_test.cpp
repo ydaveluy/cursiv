@@ -2,6 +2,7 @@
 
 #include <memory>
 
+#include "cursiv/Check.hpp"
 #include "cursiv/FuzzLane.hpp"
 #include "requirements/RequirementsGrammar.hpp"
 #include "requirements/generated/Requirements/Module.hpp"
@@ -13,16 +14,18 @@ void fuzz_requirements() {
   const std::unique_ptr<cursiv::Parser> parser = g::createParser();
   const std::unique_ptr<cursiv::AstReflection> reflection =
       g::createAstReflection();
-  cursiv::fuzzer::lane<req::Requirements>("requirements", *parser, *reflection,
-                                          400, 0x5eed0c);
+  CHECK(cursiv::fuzzer::lane<req::Requirements>("requirements", *parser,
+                                                *reflection, 400, 0x5eed0c)
+        == 0);
 }
 void fuzz_reqtests() {
   namespace g = req::generated::Tests;
   const std::unique_ptr<cursiv::Parser> parser = g::createParser();
   const std::unique_ptr<cursiv::AstReflection> reflection =
       g::createAstReflection();
-  cursiv::fuzzer::lane<req::Tests>("reqtests", *parser, *reflection, 400,
-                                   0x5eed0d);
+  CHECK(cursiv::fuzzer::lane<req::Tests>("reqtests", *parser, *reflection, 400,
+                                         0x5eed0d)
+        == 0);
 }
 }  // namespace
 

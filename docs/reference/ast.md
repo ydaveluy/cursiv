@@ -29,35 +29,14 @@ struct Person : cursiv::Extends<cursiv::AstNode> {
 | `reference<A, B>` | A reference to a node of type `A` or `B` |
 | `multi_reference<T>` | One name resolving to several nodes |
 
-A member can hold any type a converter returns, such as a `struct Uuid`, a
-`std::map` or a class of your own. A list or an `optional` builds its value in place,
-so the type needs no default constructor or assignment; a list needs it to move. A
-member held directly already has a value when the node is built, and an assignment
-replaces it: give a type with no default constructor a first value, as in
-`Uuid id{0};`.
+A member can also hold any type a [converter](grammar.md#conversion) returns,
+such as an `enum class`, a `struct Uuid` or a `std::map`. Give a type with no
+default constructor a first value: `Uuid id{0};`.
 
-Use `string_view` for text whenever you can. It holds the matched text, a slice
-of it that a converter returns, or the parts of a data rule. A converter that returns
-a `std::string` needs an owning `string` member so its bytes survive the call. A
-`string_view` points into the source text or the `ParseResult`, so keep both alive
-while you read the AST.
-`Parser::parse` refuses a temporary `std::string` at compile time for that reason: name
-the text first.
-
-A `vector<T>` member grows with `append`. A rule that returns the whole
-`std::vector<T>` fills it with `assign` instead.
-
-One terminal can feed both kinds of member. Its converter returns a slice, and a
-data rule decodes that slice:
-
-```cpp
-struct STRING : terminal<as<between_quotes>(lit<"\""> + text + lit<"\"">)> {};
-struct Decoded : rule<as<decode_escapes>(ref<STRING>)> {};
-```
-
-Choose `ref<STRING>` for the spelling between the quotes, including any
-escapes as written. Use `ref<Decoded>` and an owning `string` when the AST
-should hold decoded characters.
+Use `string_view` for text whenever you can. It points into the source text or
+the `ParseResult`, so keep both alive while you read the AST. A converter that
+builds new text, such as one that decodes escapes, returns a `std::string` and
+needs a `string` member.
 
 Treat a tree as read-only once it is built. Its services rely on it: adding to a
 list does not set a node's parent, and changing a `string` that names a node leaves
@@ -65,19 +44,19 @@ the index pointing at the old text.
 
 ## Child nodes
 
-A child node is a `T*`, and `vector<T>` is `std::vector<T>`. A list of nodes is
+A child node is a `T*`, and a list of child nodes is a `vector<T*>`, such as
 `vector<Person*> persons;`:
 
 ```cpp
 for (const Person* person : model.persons) use(*person);
 ```
 
-The `ParseResult` owns every node of the tree and destroys them with it. A node
-it built lives exactly as long as the `ParseResult`.
+The `ParseResult` owns every node: a node lives as long as it does. A `T*`
+member is null when the text does not write it. A list never holds null.
 
 ## Several bases
 
-`Extends` takes several bases. When two of them derive from a same node class,
+`Extends` takes several bases. When two of them derive from the same node class,
 declare that link with `VirtualExtends`, so the class is one base:
 
 ```cpp
@@ -91,7 +70,8 @@ struct Field : cursiv::Extends<Typed, Documented> {};
 
 ## References
 
-A reference stores the name as written:
+A reference stores the name as written, and resolves to a node whose `name`
+member holds that name:
 
 ```cpp
 struct Greeting : cursiv::Extends<cursiv::AstNode> {
@@ -99,9 +79,8 @@ struct Greeting : cursiv::Extends<cursiv::AstNode> {
 };
 ```
 
-Read targets once the document reaches [`ComputedScopes`](services.md#document-lifecycle).
-Without a linker, both `reference` and `multi_reference` stay unresolved.
-A failed lookup before scopes are ready leaves the next read free to retry.
+The parser alone resolves no reference: read targets from a
+[built document](services.md#document-lifecycle).
 
 | Access | Result |
 |---|---|
@@ -112,10 +91,8 @@ A failed lookup before scopes are ready leaves the next read free to retry.
 | `.target()` | The target as an `AstNode*`, whichever candidate it is, or null |
 | `.refText` | The name as written |
 
-Check `.get()` for null before you use the target. For a `multi_reference<T>`,
-use `.size()` and `.get(index)`. With several candidate types, `.get<T>(index)`
-reads the branch selected in declaration order. A narrowed site keeps the
-branch of the first declared type that accepts the narrowing.
+Check `.get()` for null before you use the target. A `multi_reference<T>` has
+`.size()` and `.get(index)`.
 
 A reference cannot be copied: it is one place in one tree, as a node is. Read
 it where it stands, through `const auto&`.
@@ -130,11 +107,7 @@ const auto* model = cursiv::ast_cast<recipe::ast::Model>(root);
 ```
 
 For an exact class match, compare `node->type == &cursiv::kAstTypeTag<T>`.
-Each entry in `reflection.getTypeMetaData(node->type).properties` points to
-the declaration shared by the classes that inherit it. Read `property->name`,
-`property->owner` and `property->targets` to inspect the declaration.
-`reflection.referenceProperty(node->type, name)` returns the visible reference
-property or null if the name is missing or hidden by another kind of property.
+`reflection.getTypeMetaData(node->type)` lists the properties of a class.
 
 ## Walk a tree
 
@@ -161,21 +134,10 @@ const auto* entity = cursiv::containerOfType<ast::Entity>(&node);
 
 ## Read a node's comment
 
-`commentProvider->getComment(node)` gives a comment's text. To report on a tag of
-the comment, `cursiv/documentation/CommentNode.hpp` gives its place in the
-document:
-
-```cpp
-const std::vector<std::string> rules{"ML_COMMENT"};
-const cursiv::NodeId comment = cursiv::findCommentNode(document, node, rules);
-if (comment != cursiv::kNoNode) {
-  const cursiv::DocComment doc =
-      cursiv::parseDocComment(document, comment);
-  if (const auto* tag = doc.getTag("uuid")) {
-    // tag->range.start.offset and tag->range.end.offset are document offsets.
-  }
-}
-```
+`commentProvider->getComment(node)` gives the text of the comment above a node,
+by default one that a hidden terminal named `ML_COMMENT` reads.
+To locate a tag inside it, use `findCommentNode` and `parseDocComment` from
+`cursiv/documentation/CommentNode.hpp`.
 
 ## Advanced: node metadata
 

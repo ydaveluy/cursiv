@@ -20,13 +20,6 @@ struct ArithmeticsCoreServices
   std::unique_ptr<const ArithmeticsValidator> validator;
 
   using CoreServicesFor::CoreServicesFor;
-
-  void visitServices(cursiv::FunctionRef<void(const cursiv::ServiceSlot&)>
-                         yield) const override {
-    cursiv::CoreServices::visitServices(yield);
-    yield({"interpreter", true, interpreter != nullptr});
-    yield({"validator", true, validator != nullptr});
-  }
 };
 
 void install_core_module(ArithmeticsCoreServices& services);

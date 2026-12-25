@@ -5,10 +5,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <vector>
 
 #ifdef SIGALRM
 #include <unistd.h>
@@ -82,11 +82,21 @@ std::string bare(std::string_view tree) {
   return out;
 }
 
-bool same_parse(const ParseResult& a, const ParseResult& b) {
+// The nodes of a reading's tree, then their spans; nothing without a tree.
+std::string tree_of(const AstReflection& reflection, const ParseResult& r) {
+  std::string out;
+  if (r.value == nullptr) return out;
+  support::ast_of(reflection, *r.value, out);
+  support::spans_of(reflection, r.cst(), *r.value, out);
+  return out;
+}
+
+bool same_parse(const AstReflection& reflection, const ParseResult& a,
+                const ParseResult& b) {
   const Cst& x = a.cst();
   const Cst& y = b.cst();
-  if (a.accepted != b.accepted || a.error != b.error ||
-      x.entryRoot() != y.entryRoot() || x.size() != y.size())
+  if (a.accepted != b.accepted || x.entryRoot() != y.entryRoot() ||
+      x.size() != y.size())
     return false;
   for (NodeId i = 0; i < x.size(); ++i)
     if (x[i].begin != y[i].begin || x[i].end != y[i].end ||
@@ -96,13 +106,29 @@ bool same_parse(const ParseResult& a, const ParseResult& b) {
     return std::tie(d.kind, d.mixedIndent, d.element, d.also, d.begin, d.end,
                     d.message);
   };
-  return std::ranges::equal(a.diagnostics, b.diagnostics, {}, fields, fields);
+  return std::ranges::equal(a.diagnostics, b.diagnostics, {}, fields, fields) &&
+         tree_of(reflection, a) == tree_of(reflection, b);
+}
+
+// A text as its tokens, one byte each, and the blanks around them.
+RgramDocument document(std::string_view text) {
+  RgramDocument d{.text = std::string(text), .gaps = {""}};
+  for (const char c : text) {
+    if (c == ' ' || c == '\n') {
+      d.gaps.back() += c;
+    } else {
+      d.toks.push_back(c);
+      d.gaps.emplace_back();
+    }
+  }
+  return d;
 }
 
 }  // namespace
 
 int rgram_lane(unsigned seed, const Parser& parser,
                const AstReflection& reflection, unsigned documents,
+               std::span<const std::string_view> texts,
                const Parser* election) {
   unsigned bad = 0, inLanguage = 0, trees = 0;
   // The oracle's own contract: inside a region, a blank before the end is no
@@ -113,7 +139,7 @@ int rgram_lane(unsigned seed, const Parser& parser,
        .children = {{.children = {{.kind = RgramKind::tok, .tok = 'a'},
                                   {.kind = RgramKind::cond}}}}});
   for (const std::string gap : {"", " ", "\n"})
-    if (RgramCfg(end).read({"a" + gap, {'a'}, {"", gap}}, false).accepted !=
+    if (RgramCfg(end).read(document("a" + gap), false).accepted !=
         gap.empty()) {
       std::printf("rgram oracle: tight(a + eof) on \"a%s\" answers wrongly\n",
                   shown(gap).c_str());
@@ -130,8 +156,8 @@ int rgram_lane(unsigned seed, const Parser& parser,
                     {.kind = RgramKind::tok, .tok = 'b'}}});
   const RgramCfg outside(boundary);
   for (const std::string gap : {"", " ", "\n"})
-    if (outside.read({"a" + gap + "b", {'a', 'b'}, {"", gap, ""}}, false)
-            .accepted == gap.empty()) {
+    if (outside.read(document("a" + gap + "b"), false).accepted ==
+        gap.empty()) {
       std::printf(
           "rgram oracle: tight(a + !gap::none + &b) + b on \"a%sb\" answers "
           "wrongly\n",
@@ -140,8 +166,8 @@ int rgram_lane(unsigned seed, const Parser& parser,
     }
   const RgramGrammar g = RgramGrammar::draw(seed);
   const RgramCfg cfg(g);
-  const std::vector<RgramDocument> docs =
-      cfg.documents(std::uint64_t{seed} * 7919u + 1u, documents);
+  auto docs = cfg.documents(std::uint64_t{seed} * 7919u + 1u, documents);
+  for (const auto text : texts) docs.push_back(document(text));
 #ifdef SIGALRM
   std::signal(SIGALRM, rgram_hang);
 #endif
@@ -162,7 +188,7 @@ int rgram_lane(unsigned seed, const Parser& parser,
       gPhase = FullElection;
       const ParseResult full = election->parse(d.text, cursiv::kNoCancel);
       gPhase = Comparing;
-      if (!same_parse(r, full)) {
+      if (!same_parse(reflection, r, full)) {
         ++bad;
         std::printf(
             "rgram %u: document %zu \"%s\": prediction and full election "

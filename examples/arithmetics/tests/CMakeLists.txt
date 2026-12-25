@@ -1,1 +1,1 @@
-cursiv_example_tests(arithmetics)
+cursiv_example_tests(arithmetics robustness)

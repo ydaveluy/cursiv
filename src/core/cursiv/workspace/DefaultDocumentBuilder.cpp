@@ -1,20 +1,16 @@
 #include "cursiv/workspace/DefaultDocumentBuilder.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cstddef>
-#include <cstdint>
 #include <exception>
 #include <initializer_list>
+#include <iterator>
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -28,11 +24,13 @@
 #include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/syntax-tree/DocumentReferences.hpp"
 #include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/utils/Subscription.hpp"
 #include "cursiv/utils/UriUtils.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
 #include "cursiv/validation/DocumentValidator.hpp"
 #include "cursiv/validation/ValidationCategory.hpp"
 #include "cursiv/validation/ValidationRegistry.hpp"
+#include "cursiv/workspace/BuildProgress.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentBuilder.hpp"
 #include "cursiv/workspace/DocumentFactory.hpp"
@@ -49,24 +47,6 @@
 namespace cursiv {
 
 namespace {
-
-template <class Call>
-void keep_first_failure(std::exception_ptr& failure, Call&& call) {
-  try {
-    call();
-  } catch (...) {
-    if (!failure) failure = std::current_exception();
-  }
-}
-
-// Finish the whole list before reporting the first failure.
-template <class Listener, class Tell>
-void tell_every(const std::vector<Listener*>& listeners, Tell&& tell) {
-  std::exception_ptr failure;
-  for (Listener* const listener : listeners)
-    keep_first_failure(failure, [&] { tell(*listener); });
-  if (failure) std::rethrow_exception(failure);
-}
 
 // Only documents outside the change set need an intact reference row.
 bool indexed_except(const Documents& store, std::size_t indexed,
@@ -104,31 +84,33 @@ std::vector<Document*> DefaultDocumentBuilder::pending(
   work.reserve(all.size());
   for (Document* d : all)
     if (!d->buildFailed && d->state.load() < phaseEnd &&
-        d->language != nullptr &&
         (phaseEnd != DocumentState::Validated ||
          getBuildOptions(*d).validation))
       work.push_back(d);
   // Keep request order within each group, with open documents first.
-  if (!std::ranges::is_partitioned(work, &Document::isOpen))
-    std::ranges::stable_partition(work, &Document::isOpen);
+  std::ranges::stable_partition(work, &Document::isOpen);
   return work;
 }
 
 void DefaultDocumentBuilder::runPhase(
     std::span<Document* const> all, std::initializer_list<Step> steps,
-    const CancellationToken& token,
+    BuildProgress& progress, const CancellationToken& token,
     std::optional<cursiv::FunctionRef<void()>> beforePublish) {
   const DocumentState phaseEnd = (steps.end() - 1)->state;
   std::vector<Document*> work = pending(all, phaseEnd);
-  // Tested even when there is nothing to do: a workspace whose whole tail is
-  // unclaimed would otherwise never look at the token again.
+  // One held back from an earlier phase waits for the next build.
+  std::erase_if(work, [&](const Document* d) {
+    return static_cast<int>(d->state.load()) + 1 <
+           static_cast<int>(steps.begin()->state);
+  });
+  // Tested even when there is nothing to do: a cancelled build must not end as
+  // a complete one.
   throwIfCancelled(token);
-  // Deferred notifications need the original states after the join.
-  std::vector<DocumentState> entries;
-  if (beforePublish && !_documentPhaseListeners.empty()) {
-    entries.reserve(work.size());
-    for (const Document* d : work) entries.push_back(d->state.load());
-  }
+  const auto publish = [&](Document& d, DocumentState state) {
+    d.state = state;
+    progress.notifyDocument(d);
+    notifyDocumentPhase(d, state, token);
+  };
   const auto run = [&](Document* document) {
     Document& d = *document;
     const DocumentState entry = d.state.load();
@@ -141,96 +123,71 @@ void DefaultDocumentBuilder::runPhase(
         d.reportBuildFailure(error.what());
       }
       if (d.buildFailed) {
-        wakeDocumentWaiters(d);
+        progress.notifyDocument(d);
         break;
       }
-      d.state = step.state;
-      wakeDocumentWaiters(d);
-      if (!beforePublish) notifyDocumentPhase(d, step.state, token);
+      if (step.state != DocumentState::ComputedScopes) publish(d, step.state);
     }
   };
   std::exception_ptr failure;
-  try {
-    // The pool is a required slot: a container without it is refused at
-    // registration, so no null check.
-    _shared.taskScheduler->parallelFor(token, work, run);
-  } catch (...) {
-    if (!beforePublish) throw;
-    failure = std::current_exception();
-  }
-  if (beforePublish) {
-    // Published exports can invalidate old links even when this phase failed.
-    bool published = true;
-    try {
-      (*beforePublish)();
-    } catch (...) {
-      published = false;
-      failure = std::current_exception();
-    }
-    // Each document's states in order, up to the first that fails, as `run`
-    // does.
-    std::mutex failures;
-    const auto tell = [&](std::size_t i) {
-      for (const Step& step : steps) {
-        if (entries[i] >= step.state || work[i]->state.load() < step.state)
-          continue;
-        try {
-          notifyDocumentPhase(*work[i], step.state, token);
-        } catch (...) {
-          const std::scoped_lock lock(failures);
-          if (failure == nullptr) failure = std::current_exception();
-          return;
-        }
-      }
-    };
-    if (!entries.empty()) {
-      const auto indices = std::views::iota(std::size_t{0}, work.size());
-      // Unpublished, the write does not allow immediate reads yet: told on
-      // this thread, whose reads run inline.
-      if (published)
-        _shared.taskScheduler->parallelFor(kNoCancel, indices, tell);
-      else
-        for (const std::size_t i : indices) tell(i);
-    }
-    if (failure != nullptr) std::rethrow_exception(failure);
-  }
+  // The pool is a required slot: a container without it is refused at
+  // registration, so no null check.
+  detail::keep_first_failure(
+      failure, [&] { _shared.taskScheduler->parallelFor(token, work, run); });
+  // Published exports can invalidate old links even when this phase failed.
+  if (beforePublish) (*beforePublish)();
+  if (failure != nullptr) std::rethrow_exception(failure);
   throwIfCancelled(token);
   // Pending documents start at or below the first step. Each successive
   // step keeps only the documents that reached it.
   for (const Step& step : steps) {
+    if (step.state == DocumentState::ComputedScopes) {
+      // The exports are announced before any reference is readable. A listener
+      // or waiter may follow one into any other document: bind all the scopes
+      // before publishing the first one.
+      throwIfCancelled(token);
+      for (Document* d : work)
+        if (!d->buildFailed) bindReferences(*d);
+      const auto ready = [&](Document* d) {
+        if (!d->buildFailed) publish(*d, step.state);
+      };
+      if (_documentPhaseListeners[static_cast<std::size_t>(step.state)].empty())
+        for (Document* d : work) ready(d);
+      else
+        _shared.taskScheduler->parallelFor(kNoCancel, work, ready);
+      throwIfCancelled(token);
+    }
     std::erase_if(
         work, [&](const Document* d) { return d->state.load() < step.state; });
     if (step.state == DocumentState::Validated)
       for (Document* d : all)
         if (d->buildFailed) {
           prepareBuild({&d, 1}, getBuildOptions(*d));
-          tell_every(_documentPhaseListeners,
-                     [&](DocumentPhaseListener& listener) {
-                       listener.onDocumentBuildFailed(*d);
-                     });
+          detail::tell_every(_buildFailedListeners,
+                             [&](const auto& listener) { listener(*d); });
         }
-    publishWorkspaceState(step.state);
-    // After the state is published, on this thread: a listener that waits on
-    // the state it is told about must not deadlock, and a cancelled phase, gone
-    // by exception above, is never reported.
-    notifyBuildPhase(work, step.state, token);
+    // The listeners hear the state on this thread, before any other reads at
+    // it: one may empty a cache. A cancelled phase, gone by exception above, is
+    // never reported.
+    progress.reachState(step.state);
+    detail::keep_first_failure(
+        failure, [&] { notifyBuildPhase(work, step.state, token); });
+    progress.publishState(step.state);
+    if (failure != nullptr) std::rethrow_exception(failure);
   }
 }
 
 void DefaultDocumentBuilder::notifyBuildPhase(
     std::span<Document* const> documents, DocumentState state,
     const CancellationToken& token) {
-  tell_every(_phaseListeners, [&](BuildPhaseListener& listener) {
-    listener.onBuildPhase(state, documents, token);
-  });
+  detail::tell_every(_buildPhaseListeners[static_cast<std::size_t>(state)],
+                     [&](const auto& listener) { listener(documents, token); });
 }
 
 bool DefaultDocumentBuilder::resultsAreIncomplete(
     const Document& document, const BuildOptions& options) const {
-  const CoreServices* const language = document.language;
-  if (language == nullptr) return false;
   return options.validation &&
-         !findMissingValidationCategories(document, *language,
+         !findMissingValidationCategories(document, *document.language,
                                           options.validationCategories)
               .empty();
 }
@@ -282,50 +239,48 @@ std::vector<std::string> DefaultDocumentBuilder::findChangedUris(
 void DefaultDocumentBuilder::emitUpdate(
     std::span<const std::string_view> changed,
     std::span<const std::string_view> deleted) {
-  tell_every(_updateListeners, [&](DocumentUpdateListener& listener) {
-    listener.onUpdate(changed, deleted);
-  });
+  detail::tell_every(_updateListeners,
+                     [&](const auto& listener) { listener(changed, deleted); });
 }
 
 void DefaultDocumentBuilder::notifyDocumentPhase(
     Document& document, DocumentState state, const CancellationToken& token) {
-  tell_every(_documentPhaseListeners, [&](DocumentPhaseListener& listener) {
-    try {
-      listener.onDocumentPhase(document, state, token);
-    } catch (const OperationCancelled&) {
-      // The phase tests the token itself, once every listener has received.
-    }
-  });
+  detail::tell_every(_documentPhaseListeners[static_cast<std::size_t>(state)],
+                     [&](const auto& listener) {
+                       try {
+                         listener(document, token);
+                       } catch (const OperationCancelled&) {
+                         // The phase tests the token itself, once every
+                         // listener has received.
+                       }
+                     });
 }
 
-void DefaultDocumentBuilder::addDocumentPhaseListener(
-    DocumentPhaseListener& listener) {
-  _documentPhaseListeners.push_back(&listener);
+Subscription DefaultDocumentBuilder::onUpdate(DocumentUpdateListener listener) {
+  return detail::subscribe(_updateListeners, std::move(listener));
 }
 
-void DefaultDocumentBuilder::removeDocumentPhaseListener(
-    DocumentPhaseListener& listener) {
-  std::erase(_documentPhaseListeners, &listener);
+Subscription DefaultDocumentBuilder::onReset(DocumentResetListener listener) {
+  return detail::subscribe(_resetListeners, std::move(listener));
 }
 
-void DefaultDocumentBuilder::addBuildPhaseListener(
-    BuildPhaseListener& listener) {
-  _phaseListeners.push_back(&listener);
+Subscription DefaultDocumentBuilder::onBuildPhase(DocumentState state,
+                                                  BuildPhaseListener listener) {
+  return detail::subscribe(
+      _buildPhaseListeners[static_cast<std::size_t>(state)],
+      std::move(listener));
 }
 
-void DefaultDocumentBuilder::removeBuildPhaseListener(
-    BuildPhaseListener& listener) {
-  std::erase(_phaseListeners, &listener);
+Subscription DefaultDocumentBuilder::onDocumentPhase(
+    DocumentState state, DocumentPhaseListener listener) {
+  return detail::subscribe(
+      _documentPhaseListeners[static_cast<std::size_t>(state)],
+      std::move(listener));
 }
 
-void DefaultDocumentBuilder::addDocumentUpdateListener(
-    DocumentUpdateListener& listener) {
-  _updateListeners.push_back(&listener);
-}
-
-void DefaultDocumentBuilder::removeDocumentUpdateListener(
-    DocumentUpdateListener& listener) {
-  std::erase(_updateListeners, &listener);
+Subscription DefaultDocumentBuilder::onDocumentBuildFailed(
+    DocumentBuildFailedListener listener) {
+  return detail::subscribe(_buildFailedListeners, std::move(listener));
 }
 
 BuildOptions DefaultDocumentBuilder::getBuildOptions(
@@ -333,9 +288,7 @@ BuildOptions DefaultDocumentBuilder::getBuildOptions(
   if (const auto at = _records.find(document.id);
       at != _records.end() && at->second.request)
     return *at->second.request;
-  return document.language != nullptr
-             ? updateBuildOptionsFor(*document.language)
-             : _updateBuildOptions;
+  return updateBuildOptionsFor(*document.language);
 }
 
 BuildOptions DefaultDocumentBuilder::updateBuildOptionsFor(
@@ -361,34 +314,32 @@ void DefaultDocumentBuilder::build(std::span<Document* const> documents,
       throw DocumentStoreError("cursiv: '" + d->uri +
                                "' is built once the store holds it: add it "
                                "with Documents::addDocument");
-  runAttempt([&] {
-    // A long series of targeted builds can touch the whole store.
-    if (_changed.size() >= _shared.documents->size()) _reviewed.clear();
-    if (_reviewed.empty()) _changed.clear();
+  const auto body = [&](BuildProgress& progress) {
     std::vector<std::string_view> uris;
     uris.reserve(documents.size());
     for (Document* d : documents) {
       uris.push_back(d->uri);
       if (d->buildFailed) resetDocument(*d, d->state.load());
-      if (!_reviewed.empty() && d->state.load() < DocumentState::Validated)
-        _changed.push_back(d->id);
     }
-
-    // Only the resets made by subscribers join this explicit request.
-    const auto first = _changed.size();
-    emitUpdate(uris, {});
+    // The documents a subscriber resets join this explicit request.
+    std::vector<DocumentId> reset;
+    {
+      const auto resets = onReset(
+          [&](const Document& d, DocumentState) { reset.push_back(d.id); });
+      emitUpdate(uris, {});
+    }
     prepareBuild(documents, options);
     std::vector<Document*> work(documents.begin(), documents.end());
-    auto reset = std::span(_changed).subspan(first);
     std::ranges::sort(reset);
     for (const auto id : reset)
       if (auto d = _shared.documents->getDocument(id)) work.push_back(d.get());
-    buildDocuments(std::move(work), token);
-  });
+    buildDocuments(std::move(work), progress, token);
+  };
+  _shared.workspaceLock->runBuild(options.isolated, body);
 }
 
 void DefaultDocumentBuilder::buildDocuments(
-    std::optional<std::vector<Document*>> requested,
+    std::optional<std::vector<Document*>> requested, BuildProgress& progress,
     const CancellationToken& token) {
   Documents& store = *_shared.documents;
   std::vector<std::shared_ptr<Document>> held;
@@ -396,19 +347,20 @@ void DefaultDocumentBuilder::buildDocuments(
   const DocumentFactory& factory = *_shared.documentFactory;
 
   const auto indexed = index.indexedDocumentCount();
-  auto work = requested ? std::move(*requested) : prepareUpdate(indexed);
+  auto work = requested ? std::move(*requested) : prepareUpdate();
   // Parallel phases schedule each document once, in request order.
   std::unordered_set<Document*> scheduled(work.size());
   std::erase_if(work, [&](Document* d) { return !scheduled.insert(d).second; });
 
   // A missing reference row outside the request may be an interrupted link.
   auto accounted = indexed;
-  bool newContent = false;
+  bool newContent = false, newScopes = false;
   bool hasScopes = indexed != 0;
   for (const Document* d : work) {
     const auto state = d->state.load();
     if (state < DocumentState::IndexedReferences) ++accounted;
     if (state < DocumentState::IndexedContent) newContent = true;
+    if (state < DocumentState::ComputedScopes) newScopes = true;
     if (state >= DocumentState::ComputedScopes) hasScopes = true;
   }
   const bool complete = accounted == store.size();
@@ -417,12 +369,22 @@ void DefaultDocumentBuilder::buildDocuments(
     held = store.all();
     for (const auto& d : held) {
       const auto state = d->state.load();
-      if (state < DocumentState::IndexedContent && !d->buildFailed &&
-          !scheduled.contains(d.get()))
+      if (state >= DocumentState::ComputedScopes) {
+        hasScopes = true;
+        continue;
+      }
+      if (d->buildFailed) continue;
+      // A published export needs its scopes even on a targeted resume.
+      if (state == DocumentState::IndexedContent) {
+        newScopes = true;
+        if (scheduled.insert(d.get()).second) work.push_back(d.get());
+      } else if (!scheduled.contains(d.get())) {
         canRelink = false;
-      if (state >= DocumentState::ComputedScopes) hasScopes = true;
+      }
     }
   }
+
+  if (requested && newScopes && hasScopes) _newExports = true;
 
   const auto reconcile = [&](const std::unordered_set<DocumentId>& affected,
                              const std::unordered_set<DocumentId>& moved) {
@@ -458,53 +420,45 @@ void DefaultDocumentBuilder::buildDocuments(
     if (d->state.load() == DocumentState::Validated &&
         resultsAreIncomplete(*d, getBuildOptions(*d)))
       lower(*d, DocumentState::IndexedReferences);
-  // Drop unindexed resolutions before readers enter. New exports can
+  // Drop unindexed resolutions before readers enter. New exports or scopes can
   // invalidate them even outside the requested documents.
-  const auto unlink = [&](Document* d) {
-    if (d->state.load() >= DocumentState::IndexedReferences) return;
-    if (const CoreServices* language = d->language; language != nullptr) {
-      language->linker->unlink(*d);
-      lower(*d, DocumentState::ComputedScopes);
-    }
-  };
-  if (newContent && !complete) {
-    for (const auto& d : held) unlink(d.get());
+  if (newScopes && !complete) {
+    for (const auto& d : held) dropUnindexedLinks(*d);
   } else {
-    for (Document* d : work) unlink(d);
+    for (Document* d : work) dropUnindexedLinks(*d);
   }
 
-  if (changed.empty()) _shared.workspaceLock->allowImmediateReads();
+  // All that had to go down is down, unless new exports take more with them:
+  // `publishContent` then lets the reads in.
+  if (changed.empty()) progress.allowReads();
 
   const auto publishContent = [&] {
     reconcile(index.affectedDocuments(changed), changed);
-    _shared.workspaceLock->allowImmediateReads();
+    progress.allowReads();
   };
 
-  runPhase(work,
-           {{DocumentState::Parsed,
-             [&](Document& d, const CoreServices&,
-                 const CancellationToken& phase) { factory.update(d, phase); }},
-            {DocumentState::IndexedContent,
-             [&](const Document& d, const CoreServices&,
-                 const CancellationToken& phase) {
-               index.updateContent(d, phase);
-             }}},
-           token,
-           !changed.empty()
-               ? std::optional<cursiv::FunctionRef<void()>>{publishContent}
-               : std::nullopt);
+  runPhase(
+      work,
+      {{DocumentState::Parsed,
+        [&](Document& d, const CoreServices&, const CancellationToken& phase) {
+          factory.update(d, phase);
+        }},
+       {DocumentState::IndexedContent,
+        [&](const Document& d, const CoreServices&,
+            const CancellationToken& phase) { index.updateContent(d, phase); }},
+       {DocumentState::ComputedScopes,
+        [](Document& d, const CoreServices& language,
+           const CancellationToken& phase) {
+          computeLocalScopes(d, language, phase);
+        }}},
+      progress, token,
+      !changed.empty()
+          ? std::optional<cursiv::FunctionRef<void()>>{publishContent}
+          : std::nullopt);
 
   try {
-    // A barrier before linking: every local scope is written before the first
-    // link reads one, so a cross-document lookup never memoizes a false miss.
-    runPhase(work,
-             {{DocumentState::ComputedScopes,
-               [](Document& d, const CoreServices& language,
-                  const CancellationToken& phase) {
-                 computeLocalScopes(d, language, phase);
-               }}},
-             token);
-
+    // A phase of its own: every local scope is written before the first link
+    // reads one, so a cross-document lookup never memoizes a false miss.
     runPhase(work,
              {{DocumentState::Linked,
                [](Document& d, const CoreServices& language,
@@ -517,11 +471,11 @@ void DefaultDocumentBuilder::buildDocuments(
                    const CancellationToken& phase) {
                  index.updateReferences(d, phase);
                }}},
-             token);
+             progress, token);
   } catch (...) {
     // Linked but not indexed is a state the document cannot keep: back to
     // `ComputedScopes`, so the next build relinks it. Its memo is dropped
-    // there, before that build allows immediate reads.
+    // there, before that build lets reads in.
     for (Document* d : work)
       if (d->state.load() == DocumentState::Linked)
         lower(*d, DocumentState::ComputedScopes);
@@ -537,26 +491,22 @@ void DefaultDocumentBuilder::buildDocuments(
                const BuildOptions options = getBuildOptions(d);
                validate(d, language, options.validationCategories, phase);
              }}},
-           token);
+           progress, token);
 
   for (const Document* const d : work)
     if (const auto at = _records.find(d->id);
-        at != _records.end() && at->second.request) {
-      const auto last = at->second.request->validation
-                            ? DocumentState::Validated
-                            : DocumentState::IndexedReferences;
-      at->second.completed = d->buildFailed || d->state.load() >= last;
-      if (!at->second.completed) _reviewed.clear();
-    }
+        at != _records.end() && at->second.request)
+      at->second.completed =
+          d->buildFailed || d->state.load() >= lastState(*at->second.request);
 }
 
 void DefaultDocumentBuilder::update(std::span<const std::string_view> changed,
                                     std::span<const std::string_view> deleted,
                                     const CancellationToken& token) {
-  runAttempt([&] {
+  _shared.workspaceLock->runBuild(false, [&](BuildProgress& progress) {
     applyUpdate(changed, deleted);
     throwIfCancelled(token);
-    buildDocuments(std::nullopt, token);
+    buildDocuments(std::nullopt, progress, token);
   });
 }
 
@@ -576,7 +526,8 @@ void DefaultDocumentBuilder::applyUpdate(
   expanded.erase(std::ranges::unique(expanded).begin(), expanded.end());
   std::vector<std::string_view> changedUris(expanded.begin(), expanded.end());
 
-  // A deleted folder is every document under it, the same way.
+  // A held document is itself, whatever lies under its URI; a folder is every
+  // document under it.
   std::vector<std::string> gone;
   for (const std::string_view uri : deleted) {
     if (const std::shared_ptr<Document> held = store.getDocument(uri)) {
@@ -609,48 +560,62 @@ void DefaultDocumentBuilder::applyUpdate(
   for (const std::string_view uri : changedUris) note(uri, false);
   for (const std::string_view uri : deletedUris) note(uri, true);
 
-  // Broken references first, even with an empty moved set: this is the whole
-  // repair path for a reference broken by a symbol that has since appeared
-  // somewhere else.
-  letGoOf(moved, true);
+  // Told as changed and kept as they are: the documents not indexed yet, which
+  // joined the store by themselves or whose build was cut.
+  std::vector<std::shared_ptr<Document>> unindexed;
+  if (!indexed_except(store, _shared.indexManager->indexedDocumentCount(),
+                      moved))
+    store.visit([&](const std::shared_ptr<Document>& d) {
+      if (d->state.load() < DocumentState::IndexedContent && !d->buildFailed &&
+          !moved.contains(d->id))
+        unindexed.push_back(d);
+    });
 
+  // A listener's failure stops no reset and no deletion: it is rethrown last.
   std::exception_ptr failure;
+  // Broken references first, unless the exports stand since the last retry: a
+  // changed, new or newly built document may declare the symbol they miss.
+  if (_newExports || !changedUris.empty() || !deletedUris.empty() ||
+      _shared.indexManager->indexedDocumentCount() != store.size()) {
+    letGoOf(moved, true, failure);
+    _newExports = false;
+  }
+
+  std::exception_ptr refused;
   for (const auto& d : resets)
-    keep_first_failure(failure, [&] {
+    detail::keep_first_failure(refused, [&] {
       resetDocument(*d, DocumentState::Changed, Reset::Batch);
     });
 
   // A tree that survived a refused reset may still point into the batch.
   // Release those links before notifying anyone or changing the store.
-  const bool incomplete = failure != nullptr;
-  if (incomplete)
+  if (refused)
     for (const auto& d : resets)
       if (d->state.load() >= DocumentState::ComputedScopes)
-        keep_first_failure(failure, [&] {
+        detail::keep_first_failure(refused, [&] {
           resetDocument(*d, DocumentState::ComputedScopes, Reset::Batch);
         });
   for (const auto& d : resets) {
     const auto state = d->state.load();
     if (state == DocumentState::Changed ||
         state == DocumentState::ComputedScopes)
-      keep_first_failure(failure, [&] { notifyReset(*d, state); });
+      detail::keep_first_failure(failure, [&] { notifyReset(*d, state); });
   }
-  if (incomplete) std::rethrow_exception(failure);
+  if (refused) std::rethrow_exception(refused);
   for (const std::string_view uri : deletedUris)
-    keep_first_failure(failure, [&] { cleanUpDeleted(uri); });
+    detail::keep_first_failure(failure, [&] { cleanUpDeleted(uri); });
 
   // Install new documents at `Changed`. As in the initial scan, a custom
   // filter can admit files that no language claims.
   const DocumentFactory& factory = *_shared.documentFactory;
   std::size_t installed = 0;
   for (const std::string_view uri : changedUris)
-    keep_first_failure(failure, [&] {
+    detail::keep_first_failure(failure, [&] {
       if (!store.hasDocument(uri)) {
         try {
           auto d =
               factory.create(TextDocument::create(std::string(uri), {}, 0, {}));
           store.addDocument(d);
-          _changed.push_back(d->id);
         } catch (const ServiceRegistryError&) {
           return;
         }
@@ -658,105 +623,51 @@ void DefaultDocumentBuilder::applyUpdate(
       changedUris[installed++] = uri;
     });
   changedUris.resize(installed);
+  for (const auto& d : unindexed) changedUris.push_back(d->uri);
 
   // Report the changes visible in the store even if a listener failed.
-  keep_first_failure(failure, [&] { emitUpdate(changedUris, deletedUris); });
+  detail::keep_first_failure(failure,
+                             [&] { emitUpdate(changedUris, deletedUris); });
   if (failure) std::rethrow_exception(failure);
 }
 
-bool DefaultDocumentBuilder::validationIsLanguageWide() const noexcept {
-  return typeid(*this) == typeid(DefaultDocumentBuilder);
+DocumentState DefaultDocumentBuilder::lastState(const BuildOptions& options) {
+  return options.validation ? DocumentState::Validated
+                            : DocumentState::IndexedReferences;
 }
 
-std::vector<Document*> DefaultDocumentBuilder::prepareUpdate(
-    std::size_t indexed) {
-  struct Request {
-    BuildOptions options;
-    std::vector<Document*> documents;
-  };
-  std::unordered_map<const CoreServices*, Request> asked;
-  const bool languageWide = validationIsLanguageWide();
-  if (!languageWide) _reviewed.clear();
-  bool complete = !_reviewed.empty();
-  const auto requestFor = [&](const CoreServices* language) -> Request& {
-    auto [at, fresh] = asked.try_emplace(language);
-    if (!fresh) return at->second;
-    auto& options = at->second.options;
-    options = language ? updateBuildOptionsFor(*language) : _updateBuildOptions;
-    if (!languageWide) return at->second;
-
-    auto wanted = options.validationCategories;
-    if (!options.validation)
-      wanted.clear();
-    else if (language && wanted.empty()) {
-      const auto categories = language->validationRegistry->categories();
-      wanted.push_back(&kBuiltIn);
-      wanted.insert(wanted.end(), categories.begin(), categories.end());
-    }
-    auto& previous = _reviewed[language];
-    if (wanted != previous) {
-      previous = std::move(wanted);
-      complete = false;
-    }
-    return at->second;
-  };
-  // Only the current registry can vouch for a language's lifetime.
-  for (const auto* language : _shared.serviceRegistry->all())
-    if (_reviewed.contains(language)) requestFor(language);
-  if (std::erase_if(_reviewed, [&](const auto& item) {
-        return item.first && !asked.contains(item.first);
-      }))
-    complete = false;
-
+std::vector<Document*> DefaultDocumentBuilder::prepareUpdate() {
+  std::unordered_map<const CoreServices*, BuildOptions> asked;
   std::vector<Document*> work;
-  bool interrupted = false;
-  const auto consider = [&](Document& d) {
-    if (const auto at = _records.find(d.id);
+  _shared.documents->visit([&](const std::shared_ptr<Document>& held) {
+    Document* const d = held.get();
+    if (const auto at = _records.find(d->id);
         at != _records.end() && at->second.request) {
-      if (!at->second.completed) {
-        interrupted = true;
-        work.push_back(&d);
-        return;
-      }
-      if (d.buildFailed) return;
+      if (!at->second.completed) return work.push_back(d);
+      if (d->buildFailed) return;
     }
-    auto& request = requestFor(d.language);
-    if (d.state.load() < DocumentState::Validated ||
-        resultsAreIncomplete(d, request.options)) {
-      work.push_back(&d);
-      request.documents.push_back(&d);
-    }
-  };
-
-  if (complete) {
-    std::ranges::sort(_changed);
-    _changed.erase(std::ranges::unique(_changed).begin(), _changed.end());
-    complete = indexed_except(*_shared.documents, indexed, _changed);
-  }
-  if (complete) {
-    for (const auto id : _changed)
-      if (auto d = _shared.documents->getDocument(id)) consider(*d);
-  } else {
-    _shared.documents->visit([&](const auto& d) { consider(*d); });
-  }
-
-  _changed.clear();
-  // The next update checks the categories omitted by a resumed request.
-  if (interrupted) _reviewed.clear();
-  for (const auto& [language, request] : asked)
-    prepareBuild(request.documents, request.options);
+    const auto [at, fresh] = asked.try_emplace(d->language);
+    BuildOptions& options = at->second;
+    if (fresh) options = updateBuildOptionsFor(*d->language);
+    if (d->state.load() >= lastState(options) &&
+        !resultsAreIncomplete(*d, options))
+      return;
+    work.push_back(d);
+    prepareBuild({&d, 1}, options);
+  });
   return work;
 }
 
 void DefaultDocumentBuilder::refuseResetDuringReads() const {
-  if (_shared.workspaceLock->immediateReadsAllowed())
+  if (_shared.workspaceLock->readsAllowed())
     throw std::logic_error(
-        "cursiv: a document is reset before its write allows immediate "
-        "reads: one build per write, and no reset from a listener");
+        "cursiv: a document is reset before the build of its write lets reads "
+        "in, never after");
 }
 
 void DefaultDocumentBuilder::letGoOf(
-    const std::unordered_set<DocumentId>& moved, bool repair) {
+    const std::unordered_set<DocumentId>& moved, bool repair,
+    std::exception_ptr& failure) {
   refuseResetDuringReads();
   using enum DocumentState;
   const IndexManager& index = *_shared.indexManager;
@@ -776,29 +687,46 @@ void DefaultDocumentBuilder::letGoOf(
   visit_sources(store, held, affected, [&](Document* d, bool relink) {
     if (moved.contains(d->id)) return;
     if (relink)
-      resetDocument(*d, ComputedScopes, Reset::Relink);
-    else if (!moved.empty() && d->state.load() < IndexedReferences) {
-      // Unindexed resolutions have no dependency row to protect their targets.
-      if (const CoreServices* language = d->language; language != nullptr) {
-        language->linker->unlink(*d);
-        lower(*d, ComputedScopes);
-      }
-    }
+      resetDocument(*d, ComputedScopes, Reset::Relink, &failure);
+    else if (!moved.empty())
+      dropUnindexedLinks(*d, &failure);
   });
+}
+
+void DefaultDocumentBuilder::dropUnindexedLinks(Document& document,
+                                                std::exception_ptr* failure) {
+  const CoreServices* const language = document.language;
+  if (document.state.load() >= DocumentState::IndexedReferences) return;
+  refuseResetDuringReads();
+  // Unbound references have resolved nothing. Those of a document whose scopes
+  // were not published are unbound: they are computed again beside readers.
+  if (DocumentReferences* const references =
+          document.parseResult.references.get();
+      references != nullptr && references->document.load() != nullptr) {
+    language->linker->unlink(document);
+    if (document.state.load() < DocumentState::ComputedScopes)
+      references->document.store(nullptr, std::memory_order_release);
+  }
+  lower(document, DocumentState::ComputedScopes, failure);
 }
 
 void DefaultDocumentBuilder::resetToState(Document& document,
                                           DocumentState state) {
-  // `Changed` destroys the tree: a resolved reference into it is a pointer, so
-  // every document that read it lets go first.
+  // A deleted instance keeps its id, which may now name another tree.
+  if (document.id != kNoDocument &&
+      _shared.documents->getDocument(document.id).get() != &document)
+    return;
+  std::exception_ptr failure;
   if (state == DocumentState::Changed &&
       document.state.load() != DocumentState::Changed)
-    letGoOf({document.id}, false);
-  resetDocument(document, state);
+    letGoOf({document.id}, false, failure);
+  resetDocument(document, state, Reset::Explicit, &failure);
+  if (failure) std::rethrow_exception(failure);
 }
 
 void DefaultDocumentBuilder::resetDocument(Document& document,
-                                           DocumentState state, Reset reason) {
+                                           DocumentState state, Reset reason,
+                                           std::exception_ptr* failure) {
   refuseResetDuringReads();
   IndexManager& index = *_shared.indexManager;
   const CoreServices* language = document.language;
@@ -809,8 +737,11 @@ void DefaultDocumentBuilder::resetDocument(Document& document,
   std::optional<ParseResult> empty;
   if (state == Changed && document.state.load() != Changed) empty.emplace();
   if (document.buildFailed && state > document.state.load()) return;
-  if (document.state.load() > state || document.buildFailed)
-    _changed.push_back(document.id);
+  // Undoes `Linked` in a tree that stays, for any target below `Linked`: any
+  // read can memoize a resolution. Before the rest: resolutions go before the
+  // descriptions they name, and a linker that throws leaves the document whole.
+  if (state != Changed && state <= ComputedScopes)
+    language->linker->unlink(document);
   switch (state) {
     case Changed:
       [[fallthrough]];
@@ -821,17 +752,10 @@ void DefaultDocumentBuilder::resetDocument(Document& document,
       // Undoes `ComputedScopes`: without its scopes no reference is readable.
       document.localSymbols = {};
       if (DocumentReferences* const references =
-              document.parseResult.references.get()) {
-        references->linker.store(nullptr, std::memory_order_release);
-        references->document.store(nullptr, std::memory_order_relaxed);
-      }
+              document.parseResult.references.get())
+        references->document.store(nullptr, std::memory_order_release);
       [[fallthrough]];
     case ComputedScopes:
-      // Undoes `Linked` in a tree that stays, for any target below `Linked`:
-      // any read can memoize a resolution, and resolutions go before the
-      // descriptions they name.
-      if (language != nullptr && state != Changed)
-        language->linker->unlink(document);
       [[fallthrough]];
     case Linked:
       index.removeReferences(document.id);
@@ -853,20 +777,23 @@ void DefaultDocumentBuilder::resetDocument(Document& document,
   // The tree goes last: dropping it invalidates every pointer above, the local
   // symbols included, and makes the text replaceable.
   if (empty) document.parseResult = std::move(*empty);
-  lower(document, state, reason != Reset::Batch);
+  if (reason == Reset::Batch)
+    document.state = std::min(document.state.load(), state);
+  else
+    lower(document, state, failure);
 }
 
 void DefaultDocumentBuilder::lower(Document& document, DocumentState state,
-                                   bool notify) {
+                                   std::exception_ptr* failure) {
   if (document.state.load() > state) document.state = state;
-  if (notify) notifyReset(document, state);
+  if (failure == nullptr) return notifyReset(document, state);
+  detail::keep_first_failure(*failure, [&] { notifyReset(document, state); });
 }
 
 void DefaultDocumentBuilder::notifyReset(const Document& document,
                                          DocumentState state) const {
-  tell_every(_updateListeners, [&](DocumentUpdateListener& listener) {
-    listener.onReset(document, state);
-  });
+  detail::tell_every(_resetListeners,
+                     [&](const auto& listener) { listener(document, state); });
 }
 
 void DefaultDocumentBuilder::computeLocalScopes(
@@ -875,19 +802,14 @@ void DefaultDocumentBuilder::computeLocalScopes(
   document.localSymbols = detail::language_call("Computing local scopes", [&] {
     return language.scopeComputation->collectLocalSymbols(document, token);
   });
-  bindReferences(document, language);
 }
 
-void DefaultDocumentBuilder::bindReferences(Document& document,
-                                            const CoreServices& language) {
-  // Makes the references readable from `ComputedScopes` on. The linker is
-  // stored last, with release order: a reader that sees it sees the local
-  // symbols.
+void DefaultDocumentBuilder::bindReferences(Document& document) {
+  // Makes the references readable from `ComputedScopes` on. Stored with release
+  // order: a reader that sees the document sees its local symbols.
   if (DocumentReferences* const references =
-          document.parseResult.references.get()) {
-    references->document.store(&document, std::memory_order_relaxed);
-    references->linker.store(language.linker.get(), std::memory_order_release);
-  }
+          document.parseResult.references.get())
+    references->document.store(&document, std::memory_order_release);
 }
 
 // What `requested` still asks of `document`. An empty request means the
@@ -915,8 +837,8 @@ DefaultDocumentBuilder::findMissingValidationCategories(
   return missing;
 }
 
-// Runs only the categories the request still needs and appends their
-// diagnostics to the published ones; the validator sorts the whole list.
+// Runs only the categories the request still needs and merges their diagnostics
+// into the published ones.
 void DefaultDocumentBuilder::validate(
     Document& document, const CoreServices& language,
     std::span<const ValidationCategory* const> categories,
@@ -925,163 +847,22 @@ void DefaultDocumentBuilder::validate(
       findMissingValidationCategories(document, language, categories);
   if (missing.empty()) return markAsCompleted(document, missing);
 
-  // Reuse storage cleared by a reset. Published diagnostics stay visible
-  // until the additional categories have completed.
-  std::vector<Diagnostic> all;
-  if (document.diagnostics.empty())
-    all.swap(document.diagnostics);
-  else
-    all = document.diagnostics;
-  detail::language_call("Validation", [&] {
-    language.documentValidator->validateDocument(document, all, token,
-                                                 {.categories = missing});
+  std::vector<Diagnostic> found = detail::language_call("Validation", [&] {
+    return language.documentValidator->validateDocument(
+        document, token, {.categories = missing});
   });
+  std::vector<Diagnostic>& published = document.diagnostics;
+  published.reserve(published.size() + found.size());
 
   // Recorded before the diagnostics are published, which cannot fail: a
   // record that throws publishes nothing, and the next build runs the same
   // categories once, not twice.
   markAsCompleted(document, missing);
-  document.diagnostics = std::move(all);
-}
-
-// One `build` or `update` call is one attempt. The workspace state drops
-// first. A failure answers waiters with `BuildFailed`; a cancellation does
-// not, as the write that supersedes it answers them.
-void DefaultDocumentBuilder::runAttempt(cursiv::FunctionRef<void()> body) {
-  const std::uint64_t attempt = beginAttempt();
-  try {
-    body();
-  } catch (const OperationCancelled&) {
-    _reviewed.clear();
-    _changed.clear();
-    throw;
-  } catch (...) {
-    _reviewed.clear();
-    _changed.clear();
-    publishFailure(attempt);
-    throw;
-  }
-}
-
-std::uint64_t DefaultDocumentBuilder::beginAttempt() {
-  // Two builds never overlap: `build` runs under the workspace lock's
-  // exclusivity, so `_buildAttempt` is monotone with nothing to arbitrate.
-  const std::scoped_lock lock(_stateMutex);
-  _currentState = DocumentState::Changed;
-  return ++_buildAttempt;
-}
-
-void DefaultDocumentBuilder::wakeDocumentWaiters(
-    const Document& document) const {
-  if (_documentWaiters.load() == 0) return;
-  {
-    // Taken: a waiter between its test and its sleep holds it.
-    const std::scoped_lock lock(_stateMutex);
-    if (std::ranges::find(_awaited, document.id) == _awaited.end()) return;
-  }
-  _stateCv.notify_all();
-}
-
-void DefaultDocumentBuilder::publishWorkspaceState(DocumentState state) {
-  {
-    const std::scoped_lock lock(_stateMutex);
-    _currentState = state;
-    ++_published[static_cast<std::size_t>(state)];
-  }
-  _stateCv.notify_all();
-}
-
-// A build failure is signalled, not carried: the exception is rethrown to
-// `build`'s caller, and a waiter only learns the state will not come. Attempts
-// start at one and `_failedAttempt` at zero, so the rank is the flag.
-void DefaultDocumentBuilder::publishFailure(std::uint64_t attempt) {
-  {
-    const std::scoped_lock lock(_stateMutex);
-    _failedAttempt = attempt;
-  }
-  _stateCv.notify_all();
-}
-
-WaitOutcome DefaultDocumentBuilder::waitUntil(
-    DocumentState state, const CancellationToken& token) const {
-  const auto index = static_cast<std::size_t>(state);
-  std::unique_lock lock(_stateMutex);
-  if (token.stop_requested()) return WaitOutcome::Cancelled;
-  if (_currentState >= state) return WaitOutcome::Reached;
-  const std::uint64_t attempt = _buildAttempt;
-  const std::uint64_t published = _published[index];
-  const bool signalled = _stateCv.wait(lock, token, [&]() {
-    return _currentState >= state || _published[index] != published ||
-           failedSince(attempt);
-  });
-  if (!signalled) return WaitOutcome::Cancelled;
-  if (_currentState >= state || _published[index] != published)
-    return WaitOutcome::Reached;
-  return WaitOutcome::BuildFailed;
-}
-
-// A per-document wait ends with the next build that finishes or fails. It is
-// `Unreachable` when the workspace passes the state while the document of the
-// id lags. A cancelled build ends none.
-WaitOutcome DefaultDocumentBuilder::waitUntil(
-    DocumentState state, DocumentId id, const CancellationToken& token) const {
-  std::shared_ptr<Document> document;
-  for (;;) {
-    // The store is read under the workspace lock, never from the predicate,
-    // and read again before an `Unreachable` answer, for a new document that
-    // took the id; the handle keeps the awaited document alive.
-    std::shared_ptr<Document> holder;
-    if (!_shared.workspaceLock->read(
-            [&] { holder = _shared.documents->getDocument(id); }, token,
-            WorkspaceLock::ReadPriority::Immediate))
-      return WaitOutcome::Cancelled;
-    if (holder == nullptr || holder == document)
-      return WaitOutcome::Unreachable;
-    document = std::move(holder);
-
-    std::unique_lock lock(_stateMutex);
-    // Cancellation comes first: a cancelled caller has no answer to receive,
-    // ready or not.
-    if (token.stop_requested()) return WaitOutcome::Cancelled;
-    // Counted before the first test of the predicate: a worker that reads no
-    // waiter has stored its state before this count, and the test sees it.
-    _awaited.push_back(id);
-    _documentWaiters.fetch_add(1);
-    // Left with the lock held: the wait takes it back before returning.
-    struct Leave {
-      std::vector<DocumentId>& awaited;
-      std::atomic<std::uint32_t>& count;
-      DocumentId id;
-      ~Leave() {
-        *std::ranges::find(awaited, id) = awaited.back();
-        awaited.pop_back();
-        count.fetch_sub(1);
-      }
-    } leave{_awaited, _documentWaiters, id};
-    const std::uint64_t attempt = _buildAttempt;
-    WaitOutcome outcome = WaitOutcome::Cancelled;
-    const auto evaluate = [&]() {
-      if (document->state.load() >= state) {
-        outcome = WaitOutcome::Reached;
-        return true;
-      }
-      if (document->buildFailed || failedSince(attempt)) {
-        outcome = WaitOutcome::BuildFailed;
-        return true;
-      }
-      if (_currentState >= state) {
-        outcome = WaitOutcome::Unreachable;
-        return true;
-      }
-      return false;
-    };
-    if (!_stateCv.wait(lock, token, evaluate)) return WaitOutcome::Cancelled;
-    if (outcome != WaitOutcome::Unreachable) return outcome;
-  }
-}
-
-DocumentState DefaultDocumentBuilder::currentState() const noexcept {
-  return _currentState.load();
+  const auto added =
+      published.insert(published.end(), std::move_iterator(found.begin()),
+                       std::move_iterator(found.end()));
+  std::ranges::inplace_merge(published, added, {},
+                             [](const Diagnostic& d) { return d.range.begin; });
 }
 
 }  // namespace cursiv

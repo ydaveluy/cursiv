@@ -5,15 +5,15 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <map>
 #include <type_traits>
-#include <utility>
 #include <vector>
 
 #include "cursiv/engine/parser/Machine.hpp"
+#include "cursiv/engine/parser/StampedMap.hpp"
 
 namespace cursiv::engine {
 
@@ -124,13 +124,8 @@ class Matching {
     }
     _todo.push_back(next);
   }
-  // A scanner can end beyond a DFA checkpoint that cannot reach that end
-  // itself.
-  void end(std::uint32_t call, TextOffset at, bool jumped = false) {
-    if (jumped) _jumped = true;
-    if (call != 0) return ended(call, at, at);
-    if (_furthest == kNoMark || at > _furthest) _furthest = at;
-  }
+  // `call` ends at each place of `[first, last]`: the root keeps the furthest.
+  void end(std::uint32_t call, TextOffset first, TextOffset last);
   // Whether the text at `at` reads mark `mark` again, as it was written.
   [[nodiscard]] bool echoes(Machine& m, MatchMark mark, TextOffset at);
   void ask(std::uint32_t entry, bool unless, const MatchThread& then) {
@@ -144,7 +139,7 @@ class Matching {
   // `then` calls `callee` where it stands, and goes on past each end, and
   // past one byte of `suffix` after it where given.
   void call(Machine& m, std::uint32_t callee, const MatchThread& then,
-            const std::uint64_t* suffix = nullptr);
+            std::uint16_t suffix);
   void propagate(Machine& m);
   void step(Machine& m, const MatchThread& th, const Alone* stopped = nullptr);
   // The furthest end of `entry` at `begin`, null for none, where one thread
@@ -156,15 +151,15 @@ class Matching {
   // The place past `p` where a thread stops to be watched and weighed: a
   // stride of the text on.
   [[nodiscard]] static const char* stride(const Machine& m, const char* p) {
-    return p +
-           std::min(m.mark - p, kQuietSpan - ((p - m.src) & (kQuietSpan - 1)));
+    return p + std::min(m.watchedTo - p,
+                        kQuietSpan - ((p - m.src) & (kQuietSpan - 1)));
   }
   // At a stride, charges the bytes from `from` to the stride's end and reuses
   // a known suffix for a markless thread. Called rules need every end. The
   // root needs only the furthest one.
   bool passes(Machine& m, const MatchThread& th, std::uint32_t state,
               const char* p, const char*& from, const char*& limit) {
-    if (p >= m.mark) m.watch(p);
+    if (p >= m.watchedTo) m.watch(p);
     if (limit > from) watch(static_cast<std::uint32_t>(limit - from));
     from = p;
     limit = stride(m, p);
@@ -172,7 +167,7 @@ class Matching {
     const auto at = static_cast<TextOffset>(p - m.src);
     const auto key = stretch_place(kMatchState, state, at);
     if (const auto* known = m.matched(key, th.call == 0)) {
-      if (known->end != kNoMark) end(0, known->end);
+      if (known->end != kNoMark) end(0, known->end, known->end);
       return false;
     }
     if (th.call == 0) _passed.push_back(key);
@@ -200,7 +195,7 @@ class Matching {
   };
   struct Caller {
     MatchThread then;
-    const std::uint64_t* suffix;
+    std::uint16_t suffix;
     std::uint32_t next;
     Ranges pending{};
   };
@@ -215,68 +210,21 @@ class Matching {
   // Thread `th` takes exit `e` at `at`.
   void leave(Machine& m, const MatchTables& a, const MatchThread& th,
              const MatchExit& e, TextOffset at);
-  void ended(std::uint32_t call, TextOffset first, TextOffset last);
   void resume(std::uint32_t caller, TextOffset first, TextOffset last);
 
   struct Seen {};
-  // Keys found again by their hash, each with a value: emptied at once, the
-  // table keeps its room for the next search.
-  template <class Key, class Value>
-  class Table {
-   public:
-    void clear() {
-      _size = 0;
-      if (++_stamp != 0) return;
-      for (Slot& slot : _slots) slot.stamp = 0;
-      _stamp = 1;
-    }
-    // The value of `key`, `made` where it had none; and whether it was made.
-    std::pair<Value&, bool> try_emplace(const Key& key, Value made) {
-      if (_slots.empty()) _slots.resize(16);
-      Slot* slot = &place(key);
-      if (slot->stamp == _stamp) return {slot->value, false};
-      if (2 * _size == _slots.size()) {
-        grow();
-        slot = &place(key);
-      }
-      *slot = {key, made, _stamp};
-      ++_size;
-      return {slot->value, true};
-    }
-
-   private:
-    static_assert(std::has_unique_object_representations_v<Key> &&
-                  sizeof(Key) % 4 == 0);
-    struct Slot {
-      Key key{};
-      [[no_unique_address]] Value value{};
-      std::uint32_t stamp = 0;
-    };
-    static std::size_t hash(const Key& key) {
-      std::array<std::uint32_t, sizeof(Key) / 4> words;
-      std::memcpy(words.data(), &key, sizeof(Key));
+  struct ThreadHash {
+    template <class Key>
+    std::uint64_t operator()(const Key& key) const {
+      static_assert(std::has_unique_object_representations_v<Key>);
+      using Words = std::array<std::uint32_t, sizeof(Key) / 4>;
       std::uint64_t h = 0;
-      for (const std::uint32_t word : words) {
+      for (const auto word : std::bit_cast<Words>(key)) {
         h = (h ^ word) * 0xFF51AFD7ED558CCDull;
         h ^= h >> 33;
       }
-      return static_cast<std::size_t>((h * 0xC4CEB9FE1A85EC53ull) >> 32);
+      return h;
     }
-    Slot& place(const Key& key) {
-      for (std::size_t i = hash(key);; ++i) {
-        Slot& slot = _slots[i & (_slots.size() - 1)];
-        if (slot.stamp != _stamp || slot.key == key) return slot;
-      }
-    }
-    void grow() {
-      const auto held =
-          std::exchange(_slots, std::vector<Slot>(2 * _slots.size()));
-      for (const Slot& slot : held)
-        if (slot.stamp == _stamp) place(slot.key) = slot;
-    }
-    std::vector<Slot> _slots;
-    std::uint32_t _stamp = 1;
-    std::size_t _size = 0;
   };
 
   Machine* _machine = nullptr;
@@ -290,9 +238,9 @@ class Matching {
   bool _jumped = false;
   std::uint32_t _steps = 0;
   std::vector<MatchThread> _todo;
-  Table<MatchThread, Seen> _seen;
+  StampedMap<MatchThread, Seen, ThreadHash> _seen;
   std::vector<Call> _calls{1};
-  Table<Place, std::uint32_t> _callOf;
+  StampedMap<Place, std::uint32_t, ThreadHash> _callOf;
   std::vector<Caller> _callers;
   std::vector<std::uint32_t> _pending;
   // Markless root entries and DFA checkpoints visited during this search.

@@ -1,81 +1,77 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
-#include <iterator>
+#include <ranges>
+#include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
-#include "cursiv/workspace/ReferenceDescription.hpp"
+#include "cursiv/syntax-tree/CstNode.hpp"
+#include "cursiv/text/TextOffset.hpp"
+#include "cursiv/utils/Cancellation.hpp"
+#include "cursiv/workspace/DocumentId.hpp"
 
 namespace cursiv {
 
-// The rows of one document, in the order they were appended. Each appended
-// part is kept as it is: nothing joins them.
+// The provider describes one source. The target file is the group key.
+struct ReferenceSite {
+  TextOffset sourceBegin = 0;
+  TextOffset sourceEnd = 0;
+  NodeId targetSymbolId = kNoNode;
+  bool multiReference = false;
+
+  bool operator==(const ReferenceSite&) const = default;
+};
+
+// Consecutive batches for one target file, in traversal order.
+using ReferenceBatches = std::vector<std::vector<ReferenceSite>>;
+
 class ReferenceDescriptions {
  public:
-  class Iterator {
-   public:
-    using iterator_category = std::forward_iterator_tag;
-    using value_type = ReferenceDescription;
-    using difference_type = std::ptrdiff_t;
-    using pointer = const ReferenceDescription*;
-    using reference = const ReferenceDescription&;
-
-    // The end, or the first row of `rows`.
-    Iterator() = default;
-    explicit Iterator(const ReferenceDescriptions& rows) noexcept
-        : _part(rows._parts.data()),
-          _end(rows._parts.data() + rows._parts.size()) {
-      enter();
-    }
-
-    reference operator*() const noexcept { return *_row; }
-    pointer operator->() const noexcept { return _row; }
-    Iterator& operator++() noexcept {
-      if (++_row == _stop) {
-        ++_part;
-        enter();
+  void append(DocumentId target, ReferenceBatches batches,
+              const CancellationToken& token = kNoCancel) {
+    std::erase_if(batches, [&](const auto& batch) {
+      throwIfCancelled(token);
+      return batch.empty();
+    });
+    if (batches.empty()) return;
+    auto [at, inserted] = _byTarget.try_emplace(target, std::move(batches));
+    if (!inserted)
+      for (auto& batch : batches) {
+        throwIfCancelled(token);
+        at->second.push_back(std::move(batch));
       }
-      return *this;
-    }
-    Iterator operator++(int) noexcept {
-      Iterator copy = *this;
-      ++*this;
-      return copy;
-    }
-    // Rows have distinct addresses, and the end has none.
-    bool operator==(const Iterator& other) const noexcept {
-      return _row == other._row;
-    }
-
-   private:
-    void enter() noexcept {
-      _row = _part != _end ? _part->data() : nullptr;
-      _stop = _part != _end ? _row + _part->size() : nullptr;
-    }
-
-    const std::vector<ReferenceDescription>* _part = nullptr;
-    const std::vector<ReferenceDescription>* _end = nullptr;
-    const ReferenceDescription* _row = nullptr;
-    const ReferenceDescription* _stop = nullptr;
-  };
-
-  // Rows that follow every row already held.
-  void append(std::vector<ReferenceDescription> rows) {
-    if (rows.empty()) return;
-    _size += rows.size();
-    _parts.push_back(std::move(rows));
   }
 
-  [[nodiscard]] std::size_t size() const noexcept { return _size; }
-  [[nodiscard]] bool empty() const noexcept { return _size == 0; }
-  [[nodiscard]] Iterator begin() const noexcept { return Iterator(*this); }
-  [[nodiscard]] Iterator end() const noexcept { return {}; }
+  [[nodiscard]] auto targets() const& { return _byTarget | std::views::keys; }
+
+  auto targets() const&& = delete;
+
+  [[nodiscard]] auto forTarget(DocumentId target) const& {
+    std::span<const std::vector<ReferenceSite>> batches;
+    if (auto at = _byTarget.find(target); at != _byTarget.end())
+      batches = at->second;
+    return batches | std::views::join;
+  }
+
+  auto forTarget(DocumentId) const&& = delete;
+
+  // Transfer all batches to the index without copying sites.
+  void consume(auto&& visit) && {
+    for (auto& [target, batches] : _byTarget) visit(target, std::move(batches));
+  }
+
+  [[nodiscard]] std::size_t size() const noexcept {
+    std::size_t count = 0;
+    for (const auto& [id, batches] : _byTarget)
+      for (const auto& sites : batches) count += sites.size();
+    return count;
+  }
 
  private:
-  // Never an empty part: the iterator steps from one part to the next.
-  std::vector<std::vector<ReferenceDescription>> _parts;
-  std::size_t _size = 0;
+  std::unordered_map<DocumentId, ReferenceBatches> _byTarget;
 };
 
 }  // namespace cursiv

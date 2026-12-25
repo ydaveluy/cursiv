@@ -1,7 +1,5 @@
 #include "cursiv/hover/DefaultHoverProvider.hpp"
 
-#include <lsp/types.h>
-
 #include <optional>
 #include <string>
 #include <string_view>
@@ -10,96 +8,68 @@
 #include "cursiv/documentation/DocumentationProvider.hpp"
 #include "cursiv/grammar/Grammar.hpp"
 #include "cursiv/parser/Parser.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/references/References.hpp"
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstLeaf.hpp"
-#include "cursiv/syntax-tree/CstNode.hpp"
-#include "cursiv/text/LspPosition.hpp"
+#include "cursiv/syntax-tree/CstUtils.hpp"
+#include "cursiv/text/Position.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 
 namespace cursiv {
 
-namespace {
-
-// A gap between leaves, or text outside the entry, has no record.
-[[nodiscard]] NodeId leaf_at(const Cst& cst, TextOffset offset) {
-  if (!cst.hasEntry()) return kNoNode;
-  if (const CstNode& entry = cst[cst.entryRoot()];
-      offset < entry.begin || offset >= entry.end)
-    return kNoNode;
-  const NodeId after = cst.leafAfter(offset);
-  if (after == cst.size()) return kNoNode;
-  return cst[after].begin <= offset ? after : kNoNode;
-}
-
-}  // namespace
-
 std::optional<lsp::Hover> DefaultHoverProvider::getHoverContent(
-    const Document& document, lsp::Position position,
+    const Document& document, Position position,
     const CancellationToken& token) const {
   throwIfCancelled(token);
   if (!document.hasAst()) return std::nullopt;
 
-  const TextOffset offset = document.textDocument().offsetAt(fromLsp(position));
-  // Last, not first: a keyword is a legal name, and a name's declaration
-  // answers first. Only a literal leaf answers, never a name spelled like one.
-  const auto keywordHover = [&]() -> std::optional<lsp::Hover> {
-    const Cst& cst = document.parseResult.cst();
-    // A CST span is half-open: a click at a keyword's very end falls one past
-    // it.
-    NodeId leaf = leaf_at(cst, offset);
-    if (leaf == kNoNode && offset > 0) leaf = leaf_at(cst, offset - 1);
-    if (leaf == kNoNode) return std::nullopt;
-    const Grammar& grammar = services.parser->getGrammar();
-    if (!grammar.recordIsLiteral(cst[leaf])) return std::nullopt;
-    std::string_view doc = grammar.recordDoc(cst[leaf]);
-    if (doc.empty()) doc = grammar.spellingDoc(cst.spelling(leaf));
-    if (doc.empty()) return std::nullopt;
-    const CstNode& node = cst[leaf];
+  const TextOffset offset = document.textDocument().offsetAt(position, token);
+  const auto answer = [&](std::string text, TextOffset begin, TextOffset end) {
     lsp::Hover hover;
     lsp::MarkupContent content;
-    content.kind = lsp::MarkupKindEnum(lsp::MarkupKind::Markdown);
-    content.value = std::string(doc);
+    content.kind = lsp::MarkupKind::Markdown;
+    content.value = std::move(text);
     hover.contents = std::move(content);
-    hover.range = toLsp(document.textDocument().rangeAt(node.begin, node.end));
+    hover.range = document.textDocument().rangeAt(begin, end, token);
     return hover;
   };
 
-  // A name under the caret means the declaration it denotes; its prose comes
-  // from the declaring language's `DocumentationProvider`.
+  // A name under the caret means the declarations it denotes. Each gives its
+  // prose through its own language, the pieces joined with a space.
   const Declaration found =
       services.references->findDeclarations(document, offset, token);
-  if (!found) return keywordHover();
-
-  // Every target contributes its prose, the pieces joined with a space.
   std::string joined;
   for (const AstNode* target : found.targets) {
     throwIfCancelled(token);
     const Document* targetDocument = target->getDocument();
     if (targetDocument == nullptr) continue;
-    const CoreServices* language = targetDocument->language;
-    if (language == nullptr) continue;
     if (std::optional<std::string> prose =
-            language->documentationProvider->getDocumentation(*target,
-                                                              targetDocument)) {
+            targetDocument->language->documentationProvider->getDocumentation(
+                *target, targetDocument, token)) {
       if (!joined.empty()) joined += ' ';
       joined += *prose;
     }
   }
-  if (joined.empty()) return keywordHover();
+  if (!joined.empty())
+    return answer(std::move(joined), found.span.begin, found.span.end);
 
-  lsp::Hover hover;
-  lsp::MarkupContent content;
-  content.kind = lsp::MarkupKindEnum(lsp::MarkupKind::Markdown);
-  content.value = std::move(joined);
-  hover.contents = std::move(content);
-  // The range is the name as written here, the word the popup is about.
-  hover.range =
-      toLsp(document.textDocument().rangeAt(found.span.begin, found.span.end));
-  return hover;
+  // Last, not first: a keyword is a legal name, and a name's declaration
+  // answers first. Only a literal leaf answers, never a name spelled like one.
+  const Cst& cst = document.parseResult.cst();
+  const Grammar& grammar = services.parser->getGrammar();
+  // A CST span is half-open: a click at a keyword's very end falls one past it.
+  for (const CstLeaf leaf :
+       {findLeafAtOffset(cst, offset), detail::leaf_at_caret(cst, offset)}) {
+    if (!leaf || !grammar.recordIsLiteral(cst[leaf.id])) continue;
+    std::string_view doc = grammar.recordDoc(cst[leaf.id]);
+    if (doc.empty()) doc = grammar.spellingDoc(cst.spelling(leaf.id));
+    if (!doc.empty()) return answer(std::string(doc), leaf.begin, leaf.end);
+  }
+  return std::nullopt;
 }
 
 }  // namespace cursiv

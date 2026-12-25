@@ -3,17 +3,17 @@
 // what the expectation asserts on.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <source_location>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "cursiv/ValidationResult.hpp"
+#include "cursiv/text/Range.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/JsonValue.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
@@ -29,8 +29,8 @@ namespace cursiv::test {
 // what `expectError` and `expectWarning` take beside the message.
 struct ExpectDiagnosticOptionsWithoutContent {
   std::optional<TextOffset> offset{};
-  TextOffset length = 0;
-  std::optional<lsp::Range> range{};
+  std::optional<TextOffset> length{};
+  std::optional<Range> range{};
   std::optional<DiagnosticCode> code{};
   // Matched as a subset: every key present here must match, others are free.
   std::optional<JsonValue> data{};
@@ -48,8 +48,8 @@ struct ExpectDiagnosticOptions {
   std::function<bool(std::string_view)> messageMatches{};
   std::optional<DiagnosticSeverity> severity{};
   std::optional<TextOffset> offset{};
-  TextOffset length = 0;
-  std::optional<lsp::Range> range{};
+  std::optional<TextOffset> length{};
+  std::optional<Range> range{};
   std::optional<DiagnosticCode> code{};
   std::optional<JsonValue> data{};
   const AstNode* node = nullptr;
@@ -68,30 +68,40 @@ struct ExpectDiagnosticOptions {
     const ValidationResult& validationResult,
     const ExpectDiagnosticOptions& options);
 
-void expectNoIssues(const ValidationResult& validationResult,
-                    const ExpectDiagnosticOptions& filterOptions = {});
-void expectIssue(const ValidationResult& validationResult,
-                 const ExpectDiagnosticOptions& filterOptions = {});
+void expectNoIssues(
+    const ValidationResult& validationResult,
+    const ExpectDiagnosticOptions& filterOptions = {},
+    const std::source_location& at = std::source_location::current());
+void expectIssue(
+    const ValidationResult& validationResult,
+    const ExpectDiagnosticOptions& filterOptions = {},
+    const std::source_location& at = std::source_location::current());
 
-void expectIssue(const Document& document,
-                 const ExpectDiagnosticOptions& options = {});
-void expectNoIssues(const Document& document,
-                    const ExpectDiagnosticOptions& options = {});
+void expectIssue(
+    const Document& document, const ExpectDiagnosticOptions& options = {},
+    const std::source_location& at = std::source_location::current());
+void expectNoIssues(
+    const Document& document, const ExpectDiagnosticOptions& options = {},
+    const std::source_location& at = std::source_location::current());
 
 void expectError(
     const ValidationResult& validationResult, std::string_view message,
-    const ExpectDiagnosticOptionsWithoutContent& filterOptions = {});
+    const ExpectDiagnosticOptionsWithoutContent& filterOptions = {},
+    const std::source_location& at = std::source_location::current());
 void expectError(
     const ValidationResult& validationResult,
     std::function<bool(std::string_view)> messageMatches,
-    const ExpectDiagnosticOptionsWithoutContent& filterOptions = {});
+    const ExpectDiagnosticOptionsWithoutContent& filterOptions = {},
+    const std::source_location& at = std::source_location::current());
 void expectWarning(
     const ValidationResult& validationResult, std::string_view message,
-    const ExpectDiagnosticOptionsWithoutContent& filterOptions = {});
+    const ExpectDiagnosticOptionsWithoutContent& filterOptions = {},
+    const std::source_location& at = std::source_location::current());
 void expectWarning(
     const ValidationResult& validationResult,
     std::function<bool(std::string_view)> messageMatches,
-    const ExpectDiagnosticOptionsWithoutContent& filterOptions = {});
+    const ExpectDiagnosticOptionsWithoutContent& filterOptions = {},
+    const std::source_location& at = std::source_location::current());
 
 // One line per finding, in the unit the core measures: byte offsets.
 [[nodiscard]] std::string printDiagnostics(

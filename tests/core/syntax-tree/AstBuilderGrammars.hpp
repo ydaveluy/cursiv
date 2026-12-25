@@ -188,7 +188,7 @@ struct G : cursiv::GrammarSpec {
     return v;
   };
   struct NUM : terminal<as<num_conv>(some(d))> {};
-  // A positioned result: the rule's value type is `double`, not
+  // A result that may fail: the rule's value type is `double`, not
   // `ConversionResult<double>`.
   static constexpr auto pct_conv = [](std::string_view t) {
     double v = 0;
@@ -521,8 +521,8 @@ struct All : cursiv::GrammarSpec {
 
   struct VocabID : terminal<some(cr<"a-z">)> {};
   struct VocabINT : terminal<some(d)> {};
-  // A user converter with the positioned error channel: a value out of the
-  // rule's own range is a diagnostic, not a build failure.
+  // A user converter that may fail: a value out of the rule's own range is a
+  // diagnostic, not a build failure.
   static constexpr auto vocab_small_conv = [](std::string_view t) {
     std::int32_t v = 0;
     for (char c : t) v = v * 10 + (c - '0');

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace cursiv::engine {
@@ -52,6 +53,50 @@ constexpr void strong_components(std::span<const std::uint32_t> starts,
       stack.resize(first);
     }
   }
+}
+
+// Memoize the flags reachable from each vertex. A cycle also contributes
+// `cyclic`. The cache holds local indices until a component is complete.
+template <class Visit>
+std::uint8_t reached_flags(
+    std::unordered_map<std::uint32_t, std::uint32_t>& cache, std::uint32_t root,
+    std::uint8_t cyclic, Visit visit) {
+  constexpr std::uint32_t kReady = 1u << 31;
+  if (const auto [it, fresh] = cache.try_emplace(root, 0); !fresh)
+    return static_cast<std::uint8_t>(it->second);
+  struct Node {
+    std::uint32_t id;
+    std::uint8_t flags = 0;
+  };
+  std::vector<Node> nodes{{root}};
+  std::vector<std::uint32_t> starts{0}, edges;
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    std::uint8_t flags = 0;
+    const auto child = [&](std::uint32_t id) {
+      const auto [it, fresh] = cache.try_emplace(id, nodes.size());
+      if (fresh) nodes.push_back({id});
+      if (it->second & kReady)
+        flags |= static_cast<std::uint8_t>(it->second);
+      else
+        edges.push_back(it->second);
+    };
+    flags |= visit(nodes[i].id, child);
+    nodes[i].flags = flags;
+    starts.push_back(static_cast<std::uint32_t>(edges.size()));
+  }
+  strong_components(starts, edges, [&](auto group) {
+    std::uint8_t flags = group.size() > 1 ? cyclic : 0;
+    for (const auto v : group) {
+      flags |= nodes[v].flags;
+      for (auto k = starts[v]; k < starts[v + 1]; ++k)
+        flags |= edges[k] == v ? cyclic : nodes[edges[k]].flags;
+    }
+    for (const auto v : group) {
+      nodes[v].flags = flags;
+      cache.at(nodes[v].id) = kReady | flags;
+    }
+  });
+  return nodes.front().flags;
 }
 
 }  // namespace cursiv::engine

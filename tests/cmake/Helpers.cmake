@@ -2,11 +2,7 @@ function(cursiv_test name src)
   add_executable(${name} ${src})
   target_link_libraries(${name} PRIVATE cursiv::test cursiv::engine ${ARGN})
   target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-  # The executable that runs the test: its own, unless a batch takes it.
-  set_target_properties(${name} PROPERTIES CURSIV_TEST_HOST ${name})
-  set_property(GLOBAL APPEND PROPERTY CURSIV_TESTS ${name})
-  add_test(NAME ${name} COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR}
-      $<TARGET_FILE:$<TARGET_PROPERTY:${name},CURSIV_TEST_HOST>>)
+  add_test(NAME ${name} COMMAND ${name})
   # Each pool of a wasm test starts a thread per worker, and one per host CPU
   # would take most of a short test's time.
   if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
@@ -34,11 +30,19 @@ function(cursiv_timeout name seconds)
   set_tests_properties(${name} PROPERTIES TIMEOUT ${seconds})
 endfunction()
 
+# A test language, whose generated sources have its id's path. It is compiled as
+# one unit, its parser and reflection sharing the grammar's templates, and
+# without the cost of optimisation.
 function(cursiv_grammar id header ns)
-  cursiv_test_language(ID ${id} GRAMMAR ${header} NAMESPACE ${ns} ${ARGN})
-  if(CMAKE_CROSSCOMPILING)
-    cursiv_host_manifest("set_property(GLOBAL APPEND PROPERTY CURSIV_TEST_GENERATORS ${id}_gen)")
-  else()
-    set_property(GLOBAL APPEND PROPERTY CURSIV_TEST_GENERATORS ${id}_gen)
-  endif()
+  _cursiv_language("${CMAKE_CURRENT_SOURCE_DIR};${CMAKE_CURRENT_SOURCE_DIR}/languages"
+      ${id} ID ${id} GRAMMAR ${header} NAMESPACE ${ns} ${ARGN})
+  set_target_properties(${id}Generated PROPERTIES
+      UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 0)
+  # A source with options of its own would stay out of the unit.
+  get_target_property(_sources ${id}Generated SOURCES)
+  set_property(SOURCE ${_sources} PROPERTY COMPILE_OPTIONS)
+  # WASI runtimes limit function size and locals, which unoptimised parsers
+  # can exceed.
+  target_compile_options(${id}Generated PRIVATE ${CURSIV_PARSER_OPTIONS}
+      $<$<CONFIG:Release>:-O0> $<$<PLATFORM_ID:WASI>:-O1>)
 endfunction()

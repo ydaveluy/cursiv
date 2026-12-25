@@ -21,8 +21,10 @@ class WorkspaceManager {
   virtual ~WorkspaceManager() noexcept = default;
 
   // Scans `folders`, adds every claimed document to the store and builds the
-  // whole store, even after a failed scan, whose error it then rethrows. It
-  // takes no workspace lock: a caller inside a write passes that write's token.
+  // whole store, even after a failed scan, whose error it then rethrows. A
+  // later scan removes the closed documents it no longer finds in a folder that
+  // is no longer given. It takes no workspace lock: a caller inside a write
+  // passes that write's token, which cuts the build but never the scan.
   virtual void initializeWorkspace(std::span<const WorkspaceFolder> folders,
                                    const CancellationToken& cancelToken) = 0;
 
@@ -57,11 +59,8 @@ class WorkspaceManager {
   [[nodiscard]] virtual bool isIncluded(const FileSystemNode& entry) const = 0;
 
   // Whether the first scan put its documents in the store: they are found,
-  // not yet analysed. Wait for analysis with `DocumentBuilder::waitUntil`.
+  // not yet analysed. `WorkspaceLock::readAt` waits for their analysis.
   [[nodiscard]] virtual bool isReady() const noexcept = 0;
-  // Waits for it. False when `cancelToken` stops the wait first.
-  [[nodiscard]] virtual bool waitUntilReady(
-      const CancellationToken& cancelToken) const = 0;
 };
 
 }  // namespace cursiv

@@ -13,7 +13,8 @@ grammar, AST, services, tests, CLI and VS Code extension.
 ## Build and run
 
 Run from the repository root with GCC and Ninja installed. See the
-[prerequisites](../docs/learn/scaffold.md) for supported compilers.
+[prerequisites](../docs/learn/scaffold.md#before-you-start) for supported
+compilers.
 
 ```sh
 cmake --preset gcc-release
@@ -42,20 +43,8 @@ server, set `cursiv.<example>.serverPath`, such as
 `cursiv.statemachine.serverPath`. Otherwise the client selects a server from the
 active build or packaged files.
 
-## Package an extension
-
-Build the threaded WASI server using the
-[WebAssembly guide](../docs/recipes/wasm.md). CMake copies the module and runner
-into that example's `vscode/server/` directory. Then package the client:
-
-```sh
-cd examples/statemachine/vscode
-npm ci
-npm run package
-```
-
-See [Editor integration](../docs/learn/editor-integration.md) for distribution
-requirements.
+To package an extension, see
+[WebAssembly](../docs/recipes/wasm.md#package-the-extension).
 
 ## Advanced: test an LSP request
 
@@ -65,7 +54,7 @@ To inspect an editor request without launching VS Code:
 cmake --build --preset gcc-release --target statemachine_lsp --parallel
 node tools/lsp-session.mjs \
   build/examples/statemachine/src/statemachine_lsp \
-  examples/statemachine/example/doors.statemachine --hover-at 10:2
+  examples/statemachine/example/doors.statemachine --hover-at 10:4
 ```
 
 The script opens the document, prints diagnostics and requests a hover. It also

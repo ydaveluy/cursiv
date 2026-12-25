@@ -1,7 +1,6 @@
 #include "cursiv/syntax-tree/BlockArena.hpp"
 
 #include <algorithm>
-#include <bit>
 #include <limits>
 #include <new>
 #include <span>
@@ -10,66 +9,37 @@
 
 namespace cursiv::detail {
 
-namespace {
-
-constexpr std::size_t kLargestPower =
-    std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
-
-}  // namespace
-
 void* BlockArena::grow(std::size_t bytes, std::size_t align) {
-  const auto overhead = sizeof(Block) + align;
+  align = std::max(align, kAlignment);
+  // The cursor moves by whole units, so a shared block ends on one.
+  const auto overhead = sizeof(Block) + align + kAlignment;
   if (bytes > std::numeric_limits<std::size_t>::max() - overhead)
     throw std::bad_alloc();
 
-  const auto room = bytes + overhead;
-  const bool dedicated = room > kCap / 2;
-  std::size_t size;
-  if (dedicated) {
-    // Round the payload separately so a power of two only pays for the header.
-    size = std::max(bytes, align) >= kLargestPower
-               ? room
-               : std::bit_ceil(bytes) + overhead;
-  } else {
-    size = std::max(std::bit_floor(_next), std::bit_ceil(room));
-  }
-  const auto blockAlign = std::max(align, alignof(Block));
-  auto* const block =
-      static_cast<Block*>(_upstream->allocate(size, blockAlign));
-  *block = Block{_blocks, size, blockAlign, dedicated};
+  std::size_t size = bytes + overhead;
+  const bool own = size > kCap / 2;
+  if (!own) size = std::max({size, _next, kLeast}) & ~(kAlignment - 1);
+  auto* const block = static_cast<Block*>(_upstream->allocate(size, align));
+  *block = Block{_blocks, size, align};
   _blocks = block;
 
-  // Target half the storage requested so far for the next shared block.
-  _next = std::min(_next + size / 2, kCap);
+  // A quarter more at each block leaves little room at the end.
+  _held += size;
+  _next = std::min(_held / 4, kCap);
   char* const at = block->data();
-  if (!dedicated) {
+  if (!own) {
     _at = at + roundUp(bytes, kAlignment);
     _end = reinterpret_cast<char*>(block) + size;
   }
   return at;
 }
 
-void BlockArena::do_deallocate(void* p, std::size_t bytes,
-                               std::size_t align) noexcept {
-  if (sizeof(Block) + align + bytes <= kCap / 2) return;
-  for (Block** at = &_blocks; *at != nullptr; at = &(*at)->prev) {
-    if ((*at)->dedicated && (*at)->data() == p) {
-      Block* const gone = *at;
-      *at = gone->prev;
-      _upstream->deallocate(gone, gone->size, gone->align);
-      return;
-    }
-  }
-}
-
-void BlockArena::release() noexcept {
+BlockArena::~BlockArena() {
   while (_blocks != nullptr) {
     Block* const prev = _blocks->prev;
     _upstream->deallocate(_blocks, _blocks->size, _blocks->align);
     _blocks = prev;
   }
-  _at = _end = nullptr;
-  _next = 0;
 }
 
 std::string_view keepJoined(BlockArena& arena,

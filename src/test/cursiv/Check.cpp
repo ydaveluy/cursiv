@@ -2,6 +2,7 @@
 
 #include <fstream>
 #include <ios>
+#include <source_location>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -11,16 +12,13 @@
 namespace cursiv::test {
 
 void countExpectations() {
-  cursiv::test::setExpectFunction([](std::string_view actual,
-                                     std::string_view expected,
-                                     std::string_view message) {
+  setExpectFunction([](std::string_view actual, std::string_view expected,
+                       std::string_view message,
+                       const std::source_location& at) {
     if (actual == expected) return;
-    if (!message.empty())
-      std::printf("FAIL %.*s\n", static_cast<int>(message.size()),
-                  message.data());
-    std::printf("FAIL expected '%.*s' but received '%.*s'\n",
-                static_cast<int>(expected.size()), expected.data(),
-                static_cast<int>(actual.size()), actual.data());
+    const std::string line = detail::mismatch(actual, expected, message, at);
+    std::printf("FAIL %s\n", line.c_str());
+    std::fflush(stdout);
     ++failures;
   });
 }

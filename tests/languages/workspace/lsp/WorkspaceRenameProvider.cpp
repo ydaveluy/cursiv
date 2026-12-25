@@ -16,6 +16,7 @@
 #include "workspace/core/CoreServices.hpp"
 #include "workspace/core/ast.hpp"
 #include "workspace/core/references/QualifiedNameProvider.hpp"
+#include "workspace/lsp/LspServices.hpp"
 
 namespace ws {
 
@@ -70,7 +71,7 @@ void collect_subtree(const cursiv::AstNode& node,
 }  // namespace
 
 WorkspaceRenameProvider::WorkspaceRenameProvider(
-    const WorkspaceCoreServices& services) noexcept
+    const WorkspaceServices& services) noexcept
     : cursiv::DefaultRenameProvider(services), _dm(services) {}
 
 // A qualified site takes the new qualified name, in place of the base's bare

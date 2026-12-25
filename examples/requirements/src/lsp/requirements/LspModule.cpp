@@ -4,10 +4,9 @@
 #include <utility>
 
 #include "cursiv/semantic/GrammarSemanticTokenProvider.hpp"
-#include "cursiv/services/ServiceRegistry.hpp"
+#include "cursiv/services/LspLanguage.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
-#include "cursiv/workspace/EmptyFileSystemProvider.hpp"
 #include "cursiv/workspace/FileSystemProvider.hpp"
 #include "requirements/CoreModule.hpp"
 #include "requirements/RequirementsFormatter.hpp"
@@ -16,75 +15,43 @@ namespace req {
 
 namespace {
 
-// The formatter is the one of the language being built, not of the container:
-// one container type serves both grammars, and a `.tst` formatted by the `.req`
-// rules would be formatted wrong.
-using MakeFormatter =
-    std::unique_ptr<const cursiv::Formatter> (*)(const cursiv::CoreServices&);
-
-std::unique_ptr<RequirementsServices> build(
-    RequirementsSharedServices& sharedServices, std::string languageId,
-    void (*installCore)(RequirementsCoreServices&),
-    MakeFormatter makeFormatter) {
-  auto services = std::make_unique<RequirementsServices>(sharedServices);
-  services->languageMetaData.languageId = std::move(languageId);
-  cursiv::installDefaultCoreServices(*services);
-  installCore(*services);
-  install_lsp_module(*services);
-  // Built on the container it will read, and after it: a formatter holds the
-  // services by reference.
-  services->formatter = makeFormatter(*services);
-  return services;
+// Each language has its own formatter: one container type serves both grammars.
+template <class Formatter>
+void install_lsp_module(RequirementsServices& services) {
+  services.semanticTokenProvider =
+      std::make_unique<const cursiv::GrammarSemanticTokenProvider>(services);
+  services.formatter = std::make_unique<const Formatter>(services);
 }
 
-template <class F>
-std::unique_ptr<const cursiv::Formatter> make(
-    const cursiv::CoreServices& services) {
-  return std::make_unique<const F>(services);
+RequirementsServices& register_requirements(
+    cursiv::SharedCoreServices& shared) {
+  return cursiv::registerLspLanguage<RequirementsServices,
+                                     RequirementsSharedServices,
+                                     install_requirements_core_module,
+                                     install_lsp_module<RequirementsFormatter>>(
+      shared);
+}
+RequirementsServices& register_tests(cursiv::SharedCoreServices& shared) {
+  return cursiv::registerLspLanguage<
+      RequirementsServices, RequirementsSharedServices,
+      install_tests_core_module, install_lsp_module<TestsFormatter>>(shared);
 }
 
 }  // namespace
 
-void install_lsp_module(RequirementsServices& services) {
-  cursiv::installDefaultLspServices(services);
-  services.semanticTokenProvider =
-      std::make_unique<const cursiv::GrammarSemanticTokenProvider>(services);
-}
-
-std::unique_ptr<RequirementsServices> create_requirements_lsp_services(
-    RequirementsSharedServices& sharedServices, std::string languageId) {
-  return build(sharedServices, std::move(languageId),
-               &install_requirements_core_module, &make<RequirementsFormatter>);
-}
-
-std::unique_ptr<RequirementsServices> create_tests_lsp_services(
-    RequirementsSharedServices& sharedServices, std::string languageId) {
-  return build(sharedServices, std::move(languageId),
-               &install_tests_core_module, &make<TestsFormatter>);
-}
-
 RequirementsLanguage create_lsp_services(
     std::unique_ptr<cursiv::FileSystemProvider> files) {
   auto shared = std::make_unique<RequirementsSharedServices>();
-  shared->fileSystemProvider =
-      files != nullptr ? std::move(files)
-                       : std::make_unique<cursiv::EmptyFileSystemProvider>();
+  shared->fileSystemProvider = std::move(files);
   cursiv::installDefaultSharedLspServices(*shared);
-  auto requirements = create_requirements_lsp_services(*shared);
-  auto tests = create_tests_lsp_services(*shared);
-  RequirementsServices& one = *requirements;
-  RequirementsServices& other = *tests;
-  shared->serviceRegistry->registerServices(std::move(requirements));
-  shared->serviceRegistry->registerServices(std::move(tests));
-  return {std::move(shared), one, other};
+  auto& requirements = register_requirements(*shared);
+  auto& tests = register_tests(*shared);
+  return {std::move(shared), requirements, tests};
 }
 
 void register_lsp_services(cursiv::SharedCoreServices& sharedServices) {
-  auto& shared = dynamic_cast<RequirementsSharedServices&>(sharedServices);
-  sharedServices.serviceRegistry->registerServices(
-      create_requirements_lsp_services(shared));
-  sharedServices.serviceRegistry->registerServices(
-      create_tests_lsp_services(shared));
+  register_requirements(sharedServices);
+  register_tests(sharedServices);
 }
 
 }  // namespace req

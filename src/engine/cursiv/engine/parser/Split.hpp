@@ -4,7 +4,6 @@
 #pragma once
 
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <set>
 #include <span>
@@ -64,7 +63,8 @@ struct Walk {
   std::set<std::pair<SplitSite, std::uint64_t>> _seen;
 };
 
-// The empty reductions a reading with no forest took.
+// The steps readings with no forest took: the empty reductions, and those down
+// one way of a shared stack.
 struct Explorer::Closure {
   struct Step {
     std::uint32_t node, fresh, production, guards;
@@ -82,128 +82,89 @@ struct Explorer::Closure {
       }
     };
   };
-  const std::uint32_t* guards = nullptr;
+  const std::uint32_t& guards;
   std::unordered_set<Step, Step::Hash> seen{};
   std::uint64_t context = 0;
 };
 
-// Slot n holds one plus the latest offset needing n + 1 more real tokens, or
-// zero.
-using Owed = std::array<TextOffset, kValidateShifts>;
-
 struct ResolveOptions {
-  Owed* owed = nullptr;
-  bool share = false;
-  std::uint64_t limit = ~std::uint64_t{0};
+  // One past the offset where the choices taken unproven start to need
+  // `kValidateShifts` real tokens, zero for none.
+  TextOffset* owed = nullptr;
+  // The steps the readings may take before they give up unelected.
+  std::uint64_t work = ~std::uint64_t{0};
 };
 
 // Appends the elected split actions, stopping at the shared prefix on refusal.
-// A machine can share list prefixes and owe validation shifts. A repair can
-// abandon the election without a plan once it passes its exploration limit.
+// A machine can owe validation shifts. A repair can abandon the election
+// without a plan once its work is spent.
 void resolve(Machine& text, std::span<const Frame> stack,
              std::span<const std::uint32_t> above, const char* at, Token tok,
              Indented indented, std::uint32_t first, std::uint32_t count,
              std::uint32_t rereads, std::vector<std::uint32_t>& plan,
              ResolveOptions options = {});
 
-// A proved repetition reads through its loop to the token that can leave it.
-inline Token read_prefix(Machine& m, const char* at, std::uint32_t mode,
-                         const std::uint8_t* shifts, std::uint32_t exitMode) {
-  const auto read = m.t.modes[mode].read;
-  for (;;) {
-    const Token next = read(m, at, mode);
-    if (next.hasGroup() || next.end <= m.src + next.begin(m)) return next;
-    if (next.end <= at)
-      return token(static_cast<TextOffset>(at - m.src), at, next.terminal());
-    switch (shifts[next.terminal()]) {
-      case 3:
-        throwIfCancelled(m.stop);
-        at = next.end;
-        continue;
-      case 2: {
-        const Token after = m.t.modes[exitMode].read(m, next.end, exitMode);
-        if (!after.hasGroup() && after.terminal() == m.t.terminalCount)
-          return after;
-        break;
-      }
-    }
-    return next;
-  }
-}
+// The only arm eligible for the tokens the readers of `look` and of the steps
+// past it see.
+Prediction predict_prefix(Machine& m, const PrefixTable& table,
+                          std::uint32_t look);
 
-// The only arm eligible for the token its reader sees at the end of the prefix.
-Prediction predict_prefix(Machine& m, std::span<const PrefixArm> arms,
-                          const std::uint8_t* rows, const char* at, bool sole);
-
-// The arm selected by the language's cell and stack context tables.
+// The arm selected by way `way` less one, zero for none, and the stack.
 template <const PrefixTable& table>
-Prediction predict_cell(Machine& m) {
-  const std::size_t cell = m.arms - table.first;
-  if (cell >= table.wayOf.size() || table.wayOf[cell] == 0) return {};
-  const PrefixWay& way = table.ways[table.wayOf[cell] - 1];
-  if (way.depth != 0 && static_cast<std::size_t>(m.top - m.frames) <= way.depth)
-    return {};
-  PrefixPlan plan = way.fallback;
-  if (table.states && way.count) {
-    const std::span states{table.states + way.contexts, way.count};
-    const std::uint32_t state =
-        m.top[-static_cast<std::ptrdiff_t>(way.depth) - 1].state;
-    const auto found = std::ranges::lower_bound(states, state);
-    if (found != states.end() && *found == state)
-      plan = table.plans[way.contexts + (found - states.begin())];
-  }
-  if (plan.code == kNoPlan) return {};
-  if ((plan.code & kPlanArm) != 0) return {m.arms + (plan.code & ~kPlanArm)};
-  const char* at = m.tok.end;
-  if (table.routes && (plan.code & kPlanRoute) != 0) {
-    const PrefixRoute& route = table.routes[plan.code & ~kPlanRoute];
-    if (route.stack.size() > static_cast<std::size_t>(m.top - m.frames) ||
-        !std::equal(
-            route.stack.begin(), route.stack.end(), m.top - route.stack.size(),
-            [](std::uint32_t state, Frame f) { return state == f.state; }))
-      return {};
-    for (const auto& [mode, terminal] : route.tokens) {
-      const Token tok = m.t.modes[mode].read(m, at, mode);
-      if (tok.hasGroup() || tok.terminal() != terminal ||
-          tok.end <= m.src + tok.begin(m))
-        return {};
-      at = tok.end;
+Prediction predict_cell(Machine& m, std::uint32_t way) {
+  if (way == 0) return {};
+  PrefixPlan plan{way - 1, kPlanWay};
+  while (plan.kind == kPlanWay) {
+    const PrefixWay& way = table.ways[plan.code];
+    if (static_cast<std::size_t>(m.top - m.frames) <= way.depth) return {};
+    plan = way.fallback;
+    if (table.states && way.count) {
+      const std::span states{table.states + way.contexts, way.count};
+      const std::uint32_t state =
+          m.top[-static_cast<std::ptrdiff_t>(way.depth) - 1].state;
+      const auto found = std::ranges::lower_bound(states, state);
+      if (found != states.end() && *found == state)
+        plan = table.plans[way.contexts + (found - states.begin())];
     }
-    plan = route.plan;
   }
-  if (plan.readers == 0) {
-    if (!m.tok.hasGroup() &&
-        m.t.modes[plan.code].read(m, at, plan.code).terminal() ==
-            m.t.terminalCount)
-      return {m.arms + 1};
-    return {};
+  switch (plan.kind) {
+    case kPlanArm:
+      // The other arms are refused for the one terminal it names.
+      if (m.tok.hasGroup()) return {};
+      return {m.arms + plan.code};
+    case kPlanLook:
+      return predict_prefix(m, table, plan.code);
+    default:
+      return {};
   }
-  return predict_prefix(m,
-                        {table.arms + (plan.code & ~kPlanReplay), plan.readers},
-                        table.shifts, at, (plan.code & kPlanReplay) == 0);
 }
 
-// Whether an arm takes the held token or, given `terminal`, whether a reading
-// shifts a token of it there, the longest of which `shifted` then holds.
+// Whether an arm takes the held token or, given `terminal`, shifts a token of
+// it there, the longest of which `shifted` then holds. `plan` receives the arm
+// and those after it that are the only way to the held token.
 bool takes(Machine& text, Cactus& stacks, const Reading& from,
            std::uint32_t first, std::uint32_t count,
-           std::uint16_t terminal = kNoToken, Token* shifted = nullptr);
+           std::uint16_t terminal = kNoToken, Token* shifted = nullptr,
+           std::vector<std::uint32_t>* plan = nullptr);
 
 // The actions a split of `from` reads on with, its ordinary ones asked of
 // `takes`.
 inline Followed followed(Machine& text, Cactus& stacks, const Reading& from,
                          std::uint32_t first, std::uint32_t count,
-                         std::uint32_t rereads) {
-  return followed(
-      first, count, rereads,
-      rereads == 0 || takes(text, stacks, from, first, count - rereads));
+                         std::uint32_t rereads,
+                         std::vector<std::uint32_t>* plan = nullptr) {
+  const bool taken =
+      rereads == 0 || takes(text, stacks, from, first, count - rereads,
+                            kNoToken, nullptr, plan);
+  if (!taken) stacks.asked(from.node);
+  return followed(first, count, rereads, taken);
 }
 
 // The action the machine goes on from where a split stopped it: the next of its
 // plan, else the text read ahead; none where the text refuses every reading.
 // `prediction` receives its evidence if given; `owed` is `resolve`'s.
 std::uint32_t arm(Machine& m, Prediction* prediction = nullptr,
-                  Owed* owed = nullptr);
+                  TextOffset* owed = nullptr);
 
 // Where every reading of the machine's last window at its place fell, and the
 // one that read furthest took enough real tokens to hold, the machine takes its

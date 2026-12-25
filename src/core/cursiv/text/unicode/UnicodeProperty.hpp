@@ -54,7 +54,7 @@ enum class Property : unsigned {
 
 namespace detail {
 
-// For a dump alone: what a property is called.
+// What a property is called, in a dump and in an Oniguruma class.
 inline constexpr std::string_view kNames[] = {
     "L",
     "M",

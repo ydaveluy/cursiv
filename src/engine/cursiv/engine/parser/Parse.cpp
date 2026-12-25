@@ -1,11 +1,14 @@
 #include "cursiv/engine/parser/Parse.hpp"
 
 #include <algorithm>
-#include <ranges>
+#include <array>
+#include <bit>
+#include <cstring>
+#include <optional>
 #include <span>
 #include <stdexcept>
 
-#include "cursiv/engine/parser/Machine.hpp"
+#include "cursiv/engine/parser/Repairer.hpp"
 #include "cursiv/engine/parser/Split.hpp"
 #include "cursiv/engine/recovery/Repair.hpp"
 #include "cursiv/syntax-tree/CstBuilder.hpp"
@@ -39,95 +42,13 @@ NodeCount Machine::flush() {
   return after;
 }
 
-void Machine::capture_prefix(NodeCount open) {
-  if (!prefixes) prefixes = std::make_unique<Prefixes>();
-  auto& log = *prefixes;
-  const auto level = static_cast<std::size_t>(top - frames);
-  if (log.levels.size() <= level) log.levels.resize(level + 1);
-  const auto count = tape.records() - open;
-  const auto begin = log.records.size();
-  if (count)
-    log.records.insert(log.records.end(), tape.data() + open,
-                       tape.data() + open + count);
-  log.captures.push_back({level, log.levels[level], begin, open, count});
-  log.levels[level] = log.captures.size() - 1;
-  tape.truncate(open);
-}
-
-void Machine::recall_prefix(NodeCount open, std::uint32_t depth) {
-  auto& log = *prefixes;
-  const auto& cap =
-      log.captures[log.levels[static_cast<std::size_t>(top - frames) - depth -
-                              1]];
-  if (!cap.count) return;
-  const auto from = tape.records();
-  const auto where =
-      from == 0 ? log.records[cap.begin].begin : tape.at(from - 1).end;
-  log.recalls.push_back({open, from, cap.count, cap.begin});
-  for (NodeCount i = 0; i < cap.count; ++i) {
-    const auto& record = log.records[cap.begin + i];
-    tape.close(where, where, record.subtreeSize, record.element());
-    tape.at(from + i).setEngine(record.engine());
-  }
-  if (!tape.room()) tape.makeRoom(std::size_t{tape.records()} + 1);
-}
-
 void Machine::place_records() {
-  const bool recalled = prefixes && !prefixes->recalls.empty();
-  if (!recalled && !disordered) return;
+  if (!disordered) return;
   const auto n = tape.records();
   unsigned work = 0;
   const auto watch = [&] {
     if ((++work & 4095u) == 0) throwIfCancelled(stop);
   };
-  if (recalled) {
-    // Link each newly written block before its operand in constant time.
-    std::vector<NodeCount> first(n), prev(n);
-    NodeCount tail = kNoNode, at = 0;
-    const auto append = [&](NodeCount end) {
-      while (at < end) {
-        watch();
-        first[at] = at;
-        prev[at] = tail;
-        tail = at++;
-      }
-    };
-    for (const auto& moved : prefixes->recalls) {
-      append(moved.from);
-      const auto last = tail;
-      if (moved.open < at) tail = prev[first[moved.open]];
-      for (NodeCount i = 0; i < moved.count; ++i) {
-        auto& node = tape.at(at + i);
-        const auto& original = prefixes->records[moved.source + i];
-        node.begin = original.begin;
-        node.end = original.end;
-      }
-      append(at + moved.count);
-      if (moved.open < moved.from) {
-        prev[first[moved.open]] = tail;
-        first[moved.open] = moved.from;
-        tail = last;
-      }
-    }
-    append(n);
-    for (NodeCount i = n; i-- > 0; tail = prev[tail]) {
-      watch();
-      first[i] = tail;
-    }
-    for (NodeCount i = 0; i < n; ++i) {
-      if (first[i] == i) continue;
-      const auto saved = tape.at(i);
-      auto at = i;
-      while (first[at] != i) {
-        watch();
-        const auto from = std::exchange(first[at], at);
-        tape.at(at) = tape.at(from);
-        at = from;
-      }
-      first[at] = at;
-      tape.at(at) = saved;
-    }
-  }
   // Empty leaves stand between the preceding and following source bytes.
   auto next = static_cast<TextOffset>(end - src);
   for (NodeCount i = n; i-- > 0;) {
@@ -154,7 +75,7 @@ void Machine::place_records() {
 
 void Machine::accept() {
   root = tape.records() - 1;
-  flush();
+  settle();
   place_records();
   const auto skipped = [&](NodeCount id) {
     return tape.at(id).element() == kSkippedElement;
@@ -210,13 +131,6 @@ void Machine::grow() {
   limit = frames + room;
 }
 
-std::size_t Machine::standing(NodeCount records) const {
-  const Frame* from = top;
-  while (from != frames && from[-1].open >= records) --from;
-  if (from != frames) --from;
-  return static_cast<std::size_t>(from - frames);
-}
-
 void Machine::copy_pending(std::vector<Hidden>& into,
                            const std::vector<Hidden>& from) {
   const auto kept =
@@ -226,12 +140,15 @@ void Machine::copy_pending(std::vector<Hidden>& into,
   keptPending = static_cast<NodeCount>(from.size());
 }
 
+std::size_t Machine::kept(NodeCount records) const {
+  // Only frames below the one spanning the first changed record survive.
+  const Frame* stand = top;
+  while (stand != frames && stand[-1].open >= records) --stand;
+  return stand != frames ? stand - frames - 1 : 0;
+}
+
 void Machine::checkpoint(Checkpoint& made) {
-  NodeCount intact = made.records;
-  if (prefixes)
-    for (auto i = made.captures; i < prefixes->captures.size(); ++i)
-      intact = std::min(intact, prefixes->captures[i].open);
-  const std::size_t kept = std::min(standing(intact), made.frames.size());
+  const auto kept = std::min(this->kept(made.records), made.frames.size());
   const NodeCount from =
       kept != made.frames.size() ? made.frames[kept].open : made.records;
   while (!made.words.empty() && made.words.back().first >= from)
@@ -247,13 +164,8 @@ void Machine::checkpoint(Checkpoint& made) {
       made.words.emplace_back(id - 1, tape.at(id - 1).engine());
   }
   copy_pending(made.pending, pending);
-  made.plan = plan;
-  made.planned = planned;
+  made.plan.assign(plan.begin() + planned, plan.end());
   made.records = tape.records();
-  if (prefixes) {
-    made.captures = prefixes->captures.size();
-    made.recalls = prefixes->recalls.size();
-  }
   made.at = static_cast<TextOffset>(at - src);
   made.triviaEnd = triviaEnd;
   made.tok = tok;
@@ -262,34 +174,88 @@ void Machine::checkpoint(Checkpoint& made) {
 }
 
 void Machine::rewind(const Checkpoint& to) {
-  if (prefixes) {
-    auto& log = *prefixes;
-    log.recalls.resize(to.recalls);
-    while (log.captures.size() > to.captures) {
-      const auto saved = log.captures.back();
-      log.levels[saved.level] = saved.previous;
-      if (saved.open < to.records) {
-        const auto count = std::min(saved.count, to.records - saved.open);
-        while (tape.records() < saved.open + count) tape.leaf(0, 0, kNoElement);
-        for (NodeCount i = 0; i < count; ++i)
-          tape.at(saved.open + i) = log.records[saved.begin + i];
-      }
-      log.records.resize(saved.begin);
-      log.captures.pop_back();
-    }
-  }
   std::ranges::copy(to.frames, frames);
   top = frames + to.frames.size();
   tape.truncate(to.records);
   for (const auto& [id, word] : to.words) tape.at(id).setEngine(word);
   copy_pending(pending, to.pending);
   plan = to.plan;
-  planned = to.planned;
+  planned = 0;
   at = src + to.at;
   triviaEnd = to.triviaEnd;
   tok = to.tok;
   resume = to.resume;
   indented = to.indented;
+}
+
+void Machine::stood(std::vector<std::uint32_t>& stands, std::size_t kept,
+                    TextOffset fault) const {
+  for (const Frame* f = frames + kept; f != top; ++f)
+    stands.push_back(f->state);
+  const auto words = std::bit_cast<std::array<std::uint32_t, 6>>(
+      Stood{static_cast<std::uint32_t>(kept),
+            static_cast<std::uint32_t>(top - frames - kept),
+            static_cast<TextOffset>(at - src), fault, indented});
+  stands.insert(stands.end(), words.begin(), words.end());
+}
+
+void Machine::stood_in(std::vector<std::uint32_t>& stands) const {
+  for (const Level& l : levels.opened)
+    stands.insert(stands.end(), {l.begin, l.length, l.outer, l.muted});
+  for (const Levels::Bracket& b : levels.brackets) stands.push_back(b.outer);
+  stands.push_back(static_cast<std::uint32_t>(levels.opened.size()));
+  stands.push_back(static_cast<std::uint32_t>(levels.brackets.size()));
+}
+
+bool Machine::stand(std::span<const std::uint32_t> stands, TextOffset to,
+                    TextOffset forced) {
+  if (stands.empty()) return false;
+  const auto taken = [&](std::size_t words) {
+    const auto last = stands.last(words);
+    stands = stands.first(stands.size() - words);
+    return last;
+  };
+  const auto counts = taken(2);
+  const auto brackets = taken(counts[1]), opened = taken(4 * counts[0]);
+  Stood last;
+  const auto read = [&] {
+    std::array<std::uint32_t, 6> words;
+    std::ranges::copy(taken(words.size()), words.begin());
+    last = std::bit_cast<Stood>(words);
+  };
+  for (read(); last.at > to || last.fault >= forced; read()) {
+    taken(last.size);
+    if (stands.empty()) return false;
+  }
+  at = src + last.at;
+  indented = last.indented;
+  for (std::size_t k = 0; k != opened.size(); k += 4)
+    levels.opened.push_back(
+        {opened[k], opened[k + 1], opened[k + 2], opened[k + 3] != 0});
+  for (const std::uint32_t outer : brackets)
+    levels.brackets.push_back({outer, {}});
+  std::size_t missing = last.kept + last.size;
+  while (static_cast<std::size_t>(limit - frames) <= missing) {
+    top = limit;
+    grow();
+  }
+  // Each frame has a record, which the reductions to come take.
+  top = frames + missing;
+  for (std::size_t i = 0; i != missing; ++i) {
+    frames[i].open = static_cast<NodeCount>(i);
+    tape.leaf(0, 0, kNoElement);
+  }
+  // The frames a stand kept are those of the stand before it.
+  for (;;) {
+    for (std::size_t i = last.kept; i < missing; ++i)
+      frames[i].state = stands[stands.size() - last.size + i - last.kept];
+    missing = std::min<std::size_t>(missing, last.kept);
+    if (missing == 0) break;
+    taken(last.size);
+    read();
+  }
+  resume = 2 * under();
+  return true;
 }
 
 std::size_t Tables::wide_word_width(const char* p, const char* limit) const {
@@ -301,7 +267,7 @@ std::size_t Tables::wide_word_width(const char* p, const char* limit) const {
 }
 
 void Machine::indent(Indented& at, Token tok, bool muted) {
-  TextOffset begin = tok.begin(*this);
+  TextOffset begin = tok.begin();
   TextOffset length = static_cast<TextOffset>(tok.end - src) - begin;
   if (length == 0 && at.level != 0) {
     const auto& outer = levels[at.level];
@@ -370,9 +336,9 @@ std::uint32_t Machine::Levels::opening(std::uint32_t bracket, bool mutes) {
 
 Token Machine::line_in_trivia(const char* p, Token tok, std::uint32_t state,
                               Indented at) {
-  const char* const next = src + tok.begin(*this);
+  const char* const next = src + tok.begin();
   // A line end that is the token in hand is read already.
-  if (next != end && (*next == '\n' || *next == '\r')) return tok;
+  if (next != end && is_line_end(*next)) return tok;
   if (!line_between(p, next, at)) return tok;
   const std::uint16_t mode = t.stateMode[state];
   std::uint32_t tried = 0;
@@ -394,7 +360,7 @@ Token Machine::line_in_trivia(const char* p, Token tok, std::uint32_t state,
         if (line.end == next && line.terminal() < t.terminalCount &&
             t.inSet(t.lines, line.terminal()) &&
             t.inSet(t.followOf[state], line.terminal())) {
-          auto carried = token(tok.begin(*this), next, line.terminal());
+          auto carried = token(tok.begin(), next, line.terminal());
           carried.head |= bytes;
           return carried;
         }
@@ -405,12 +371,23 @@ Token Machine::line_in_trivia(const char* p, Token tok, std::uint32_t state,
   return tok;
 }
 
+Token Machine::next_token(const char* p, std::uint16_t mode, Indented at,
+                          TextOffset to) {
+  Token tok = t.modes[mode].read(*this, p, mode);
+  while (at.muted() && tok.begin() < to && is_line_end(src[tok.begin()]))
+    tok = t.modes[mode].read(*this, std::max(tok.end, src + tok.begin() + 1),
+                             mode);
+  return tok;
+}
+
 Token Machine::indentation(const char* p, Indented& at) {
   if (p != blankLine) {
     const char* run = p;
     const char* q = p;
     while (q != end) {
       const char* const edge = watched(q, end);
+      // Most lines are indented by spaces, four at a time.
+      while (edge - q >= 4 && std::memcmp(q, "    ", 4) == 0) q += 4;
       while (q != edge && indent_blank(*q)) {
         if (*q == '\f') run = q + 1;
         ++q;
@@ -422,7 +399,7 @@ Token Machine::indentation(const char* p, Indented& at) {
   }
   const auto blanks = lineBlanks;
   const char* q = blanks.data() + blanks.size();
-  if (observe_end(q == end) ? ended == kEndOfInput : *q == '\n' || *q == '\r')
+  if (observe_end(q == end) ? ended == kEndOfInput : is_line_end(*q))
     return Token{nullptr, 0};
   const auto spelled = [&](std::uint32_t l) {
     return l == 0 ? std::string_view{}
@@ -440,8 +417,9 @@ Token Machine::indentation(const char* p, Indented& at) {
     const std::string_view top = spelled(at.level);
     if (blanks == top) return Token{nullptr, 0};
     if (blanks.size() > top.size() && blanks.starts_with(top))
-      return t.indentTerminal != 0 ? token(from, q, t.indentTerminal)
-                                   : Token{nullptr, 0};
+      return t.indentTerminal != 0 && blanks.data() < cut
+                 ? token(from, q, t.indentTerminal)
+                 : Token{nullptr, 0};
     if (at.level == 0 || !levels[at.level].muted) break;
     at.level = levels[at.level].outer;
   }
@@ -489,96 +467,35 @@ bool Machine::gap_reads(std::uint32_t monitor, const char* from, const char* to,
   return (m.flags[state] & (whole ? 4 : 2)) != 0;
 }
 
-bool Machine::settles(std::uint32_t list, const char* p, const char* limit,
-                      LexWork* work) {
-  if (!limit) limit = end;
-  for (std::uint32_t at = t.waitAt[list]; at != t.waitAt[list + 1]; at += 3) {
-    const std::uint32_t monitor = t.waitWord[at];
-    const TextMonitor& m = t.monitors[monitor];
-    std::uint32_t state = t.waitWord[at + 2];
-    // The monitor reads on until it matches, cannot any more, or meets a
-    // place where an earlier reading in its state answered.
-    PredicateResult result{};
-    passed.clear();
-    const auto left =
-        work && work->read < work->limit ? work->limit - work->read : 0;
-    const char* bound =
-        work && left < static_cast<std::uint64_t>(limit - p) ? p + left : limit;
-    const char* until = watched(p, limit);
-    const char* q = p;
-    for (;; ++q) {
-      if (q == bound) {
-        if (q != limit) {
-          work->spend(q - p + 1);
-          return false;
-        }
-        result = {(m.flags[state] & 2) != 0, q == end};
-        break;
-      }
-      if (q == until) until = watched(q, limit);
-      if (const auto here = static_cast<TextOffset>(q - src);
-          here % kSettledStride == 0) {
-        const MonitorPlace place{monitor, state, here,
-                                 static_cast<TextOffset>(limit - src)};
-        if (const auto known = settled.find(place); known != settled.end()) {
-          result = known->second;
-          break;
-        }
-        passed.push_back(place);
-      }
-      state = m.next[state * m.classes + m.byteClass[byte_at(q)]];
-      if (state == 0) break;
-      if ((m.flags[state] & 1) != 0) {
-        result.value = true;
-        break;
-      }
-    }
-    observe_end(result.atCut);
-    if (work && !work->spend(q - p + (q != end))) return false;
-    for (const auto& place : passed) settled.emplace(place, result);
-    if (result.value == (t.waitWord[at + 1] != 0)) return false;
-  }
-  return true;
-}
-
 Token Machine::grouped(Token tok, std::vector<std::uint16_t> peers) {
   std::ranges::sort(peers);
   peers.erase(std::unique(peers.begin(), peers.end()), peers.end());
-  if (!matchTies) matchTies = std::make_shared<EqualTokens>();
-  const auto id = matchTies->groups.intern(std::move(peers));
-  if (id < Token::kGroupMask) {
-    tok.head |= (id + 1) << Token::kGroupShift;
-  } else {
-    const auto extended = matchTies->wide.intern({tok.begin(*this), id});
-    if (extended > (~std::uint64_t{0} >> Token::kGroupShift))
-      throw std::length_error("too many lexical ties");
-    tok.head = (extended << Token::kGroupShift) | Token::kWide |
-               static_cast<std::uint32_t>(tok.head);
-  }
+  if (!matchTies)
+    matchTies = std::make_shared<ValueIndex<std::vector<std::uint16_t>>>();
+  const auto id = matchTies->intern(std::move(peers));
+  if (id >= Token::kGroupMask) throw std::length_error("too many lexical ties");
+  tok.head |= (id + 1) << Token::kGroupShift;
   return tok;
 }
 
 bool Machine::reads_tied(Token tok, std::uint16_t terminal) const {
-  if (!tok.hasGroup()) return true;
-  const auto group = tok.head >> Token::kGroupShift;
-  const auto id = tok.head & Token::kWide
-                      ? matchTies->wide.values[group]->second
-                      : (group & Token::kGroupMask) - 1;
-  return std::ranges::binary_search(*matchTies->groups.values[id], terminal);
+  if (!tok.hasGroup() || tok.terminal() == terminal) return true;
+  const auto id = (tok.head >> Token::kGroupShift & Token::kGroupMask) - 1;
+  return std::ranges::binary_search(*matchTies->values[id], terminal);
 }
 
 std::uint32_t Machine::ending(Token tok) const {
   if (const auto bytes = tok.head & (Token::kCR | Token::kLF))
     return t.lexStates[line_state(bytes)].accept;
-  if (endingEnd == tok.end && endingBegin == tok.begin(*this)) return endingSet;
+  if (endingEnd == tok.end && endingBegin == tok.begin()) return endingSet;
   std::uint32_t state = 1;
-  const char* p = src + tok.begin(*this);
+  const char* p = src + tok.begin();
   while (p != tok.end && state != 0) {
     const char* const edge = watched(p, tok.end);
     for (; p != edge && state != 0; ++p)
       state = t.transition(state, t.byteClass[byte_at(p)]);
   }
-  endingBegin = tok.begin(*this);
+  endingBegin = tok.begin();
   endingEnd = tok.end;
   return endingSet = t.lexStates[state].accept;
 }
@@ -589,56 +506,61 @@ bool Machine::tied(Token tok, std::uint32_t tie) const {
   return ((t.lexTies[tie * t.tieWords + set / 64] >> (set % 64)) & 1) != 0;
 }
 
-Token Machine::solo_token(Token tok, std::uint32_t mode, LexSection scope) {
-  const char* const begin = src + tok.begin(*this);
+Token Machine::solo_token(Token tok, std::uint32_t mode) {
+  const char* const begin = src + tok.begin();
   if (const auto bytes = tok.head & (Token::kCR | Token::kLF))
     return line_at(begin, mode, bytes);
-  if (scope.mode != kNoToken && begin < end)
-    return section_token(begin, mode, scope);
   return walk(begin, mode, 1, begin);
 }
 
-bool Machine::reads_as(Token tok, std::uint32_t mode, std::uint16_t terminal,
-                       std::uint32_t state) {
-  const char* const begin = src + tok.begin(*this);
-  const auto same = [&](Token again) {
-    return again.end == tok.end && again.terminal() == terminal &&
-           rank(again) == rank(tok);
-  };
-  if (begin >= tok.end || begin >= mark)
-    return same(solo_token(tok, mode, t.sectionOf(state)));
-  auto at = t.transition(1, t.byteClass[byte_at(begin)]);
-  if (!t.inSet(t.lexStates[at].reach, terminal)) return false;
-  const auto scope = t.sectionOf(state);
-  if (scope.mode != kNoToken || (tok.head & (Token::kCR | Token::kLF)) ||
-      t.lexStates[1].accept || noted())
-    return same(solo_token(tok, mode, scope));
-  const auto& row = t.modes[mode];
-  if (lookahead && row.read) return same(lookahead_token(begin, mode));
-  // The next byte can rule out the terminal only before the first possible end.
-  const char* p = begin + 1;
-  auto word = row.win.at(0, t.lexStates[at].accept);
-  if (word == kWinNone && p < tok.end && p < mark) {
-    at = t.transition(at, t.byteClass[byte_at(p++)]);
+bool Machine::reads_as(Token tok, std::span<const std::uint16_t> terminals) {
+  const char* const begin = src + tok.begin();
+  const bool solo =
+      (tok.head & (Token::kCR | Token::kLF)) || t.lexStates[1].accept;
+  // The first two transitions do not depend on the terminal.
+  const auto first =
+      begin < tok.end ? t.transition(1, t.byteClass[byte_at(begin)]) : 0;
+  std::optional<std::uint32_t> second;
+  const auto reads = [&](std::uint16_t terminal) {
+    const auto mode = t.tied[terminal].solo;
+    const auto same = [&](Token again) {
+      return again.end == tok.end && again.terminal() == terminal &&
+             rank(again) == rank(tok);
+    };
+    if (begin >= tok.end || begin >= watchedTo)
+      return same(solo_token(tok, mode));
+    auto at = first;
     if (!t.inSet(t.lexStates[at].reach, terminal)) return false;
-    word = row.win.at(0, t.lexStates[at].accept);
-  }
-  // A lone matcher decides the span and rank without a competing branch.
-  if (word > kWinNone && !lex_continues(row.onward, at)) {
-    const auto& r = t.resolutions[word & ~kWinResolved];
-    if (r.test == LexTest::match && r.otherwise == kWinNone)
-      return match(r.waits, begin) == tok.end &&
-             rank(terminal, r.literal) == rank(tok);
-  }
-  return same(walk<false>(begin, mode, at, p));
+    if (solo || failed(begin)) return same(solo_token(tok, mode));
+    const auto& row = t.modes[mode];
+    if (row.read) return same(row.read(*this, begin, mode));
+    // The next byte can rule out the terminal only before the first possible
+    // end.
+    const char* p = begin + 1;
+    auto word = row.win.at(0, t.lexStates[at].accept);
+    if (word == kWinNone && p < tok.end && p < watchedTo) {
+      if (!second) second = t.transition(at, t.byteClass[byte_at(p)]);
+      at = *second;
+      ++p;
+      if (!t.inSet(t.lexStates[at].reach, terminal)) return false;
+      word = row.win.at(0, t.lexStates[at].accept);
+    }
+    // A lone matcher decides the span and rank without a competing branch.
+    if (word > kWinNone && !lex_continues(row.onward, at)) {
+      const auto& r = t.resolutions[word & ~kWinResolved];
+      if (r.test == LexTest::match && r.otherwise == kWinNone)
+        return match(r.entry, begin) == tok.end &&
+               rank(terminal, r.literal) == rank(tok);
+    }
+    return same(walk(begin, mode, at, p));
+  };
+  return std::ranges::any_of(terminals, reads);
 }
 
-bool Machine::takes_tied(Token tok, std::uint16_t terminal,
-                         std::uint32_t state) {
+bool Machine::takes_tied(Token tok, std::uint16_t terminal) {
   const TiedTerminal& as = t.tied[terminal];
   if (as.solo != kNoToken)
-    return tok.terminal() == terminal ||
-           reads_as(tok, as.solo, terminal, state);
+    return tok.terminal() == terminal || reads_as(tok, std::span{&terminal, 1});
   if (!as.matched) return true;
   bool reads = reads_tied(tok, terminal);
   for (std::uint32_t k = as.ties; k != as.ties + 2u * as.n && !reads; k += 2)
@@ -656,8 +578,10 @@ Token Machine::read_slow(Token x, unsigned mode, bool keep, Reader lex) {
              t.terminalEntry[terminal]);
     } else if (x.terminal() == kLexStop) {
       watch(p);
-      if (p >= end)
-        return token(static_cast<TextOffset>(end - src), end, ended);
+      if (p >= mark) {
+        p = std::min(p, end);
+        return token(static_cast<TextOffset>(p - src), p, ended);
+      }
     } else {
       // The bytes the reader dropped are walked up to their end, each token
       // once.
@@ -667,7 +591,7 @@ Token Machine::read_slow(Token x, unsigned mode, bool keep, Reader lex) {
         const auto trivia = t.terminalTrivia[x.terminal()];
         if (trivia == Trivia::none) return x;
         if (keep && trivia == Trivia::hidden)
-          hide(x.begin(*this), x.end, t.terminalEntry[x.terminal()]);
+          hide(x.begin(), x.end, t.terminalEntry[x.terminal()]);
         p = x.end;
       } while (p < dropped);
     }
@@ -678,139 +602,52 @@ Token Machine::read_slow(Token x, unsigned mode, bool keep, Reader lex) {
 
 void Machine::watch(const char* at) {
   throwIfCancelled(stop);
-  mark = watched(at, end);
+  watchedTo = watched(at, end);
+  mark = std::min(watchedTo, cut);
   observe_end(at == end);
 }
 
-const char* Machine::run_on(std::uint32_t run, const char* p,
-                            LexSection scope) {
-  const auto start = static_cast<TextOffset>(p - src);
-  std::uint64_t place = scope.mode == kNoToken
-                            ? stretch_place(kNoToken, run, start)
-                            : stretch_place(kDelimiter, scope.mode, start);
+const char* Machine::run_on(std::uint32_t run, const char* p) {
+  std::uint64_t place =
+      stretch_place(kNoToken, run, static_cast<TextOffset>(p - src));
   auto it = stretches.upper_bound(place);
   if (it != stretches.begin() &&
       (std::prev(it)->first >> 32) == (place >> 32) &&
-      std::prev(it)->second.end >= static_cast<TextOffset>(place))
+      std::prev(it)->second >= static_cast<TextOffset>(place))
     place = (--it)->first;
   for (;;) {
-    if (p >= mark) watch(p);
+    if (p >= watchedTo) watch(p);
     const bool known =
         it != stretches.end() && (it->first >> 32) == (place >> 32);
     if (!known) it = stretches.end();
     const char* const next =
         known ? src + static_cast<TextOffset>(it->first) : end;
     if (known && next <= p) {
-      p = std::max(p, std::min(end, src + it->second.end));
+      p = std::max(p, std::min(end, src + it->second));
       it = it->first == place ? std::next(it) : stretches.erase(it);
       continue;
     }
-    const char* const until = std::min(mark, next);
-    if (scope.mode == kNoToken)
-      p = t.runScanners[run](t.runSets + run * 256u, p, until);
-    else
-      while (p < until &&
-             host_token(p, scope.mode, scope.close).terminal() != scope.close)
-        ++p;
+    const char* const until = std::min(watchedTo, next);
+    p = t.runScanners[run](t.runSets + run * 256u, p, until);
     if (p < until || observe_end(p == end)) {
       if (p - src - static_cast<TextOffset>(place) >= kQuietSpan)
-        stretches.insert_or_assign(place,
-                                   Stretch{static_cast<TextOffset>(p - src)});
+        stretches.insert_or_assign(place, static_cast<TextOffset>(p - src));
       return p;
     }
   }
 }
 
-Machine& Machine::section_reader(LexSection scope) {
-  auto& body = readers[scope].body;
-  if (!body) {
-    body = std::make_unique<Machine>(t, std::string_view(src, end), tape, stop);
-    body->outer = this;
-    body->section = scope;
+Token Machine::walk(const char* begin, std::uint32_t mode, std::uint32_t state,
+                    const char* q, const char* last, std::uint16_t terminal) {
+  Walked& kept = walked[mode % walked.size()];
+  const bool ahead = lookahead != nullptr || conditions != nullptr;
+  if (ahead && kept.at == begin && kept.mode == mode) {
+    observe_end(kept.atCut);
+    scanReach = std::max(scanReach, kept.reach);
+    return kept.token;
   }
-  return *body;
-}
-
-// A delimiter inside a token cannot end its section, even if the token itself
-// tests EOF.
-static const char* first_end(Machine& m, const char* p, std::uint16_t mode) {
-  const auto& row = m.t.modes[mode];
-  std::uint16_t state = 1;
-  for (auto q = p; q < m.end && lex_continues(row.onward, state);) {
-    if (q >= m.mark) m.watch(q);
-    state = m.t.transition(state, m.t.byteClass[byte_at(q++)]);
-    if (!state) break;
-    const auto win = row.win.at(0, m.t.lexStates[state].accept);
-    if (win < kWinNone) return q;
-    if (win > kWinNone) return q - m.t.resolutions[win & ~kWinResolved].back;
-  }
-  return p;
-}
-
-// A nested delimiter sees only its caller's text. Resolve enclosing ends
-// outside in.
-Machine& Machine::host_reader(const char* p) {
-  if (t.sections[section.mode].mode == kNoToken) return *outer;
-  const char* after = first_end(*this, p, section.mode);
-  Machine* host = outer;
-  enclosing.clear();
-  for (auto s = t.sections[section.mode]; s.mode != kNoToken;
-       s = t.sections[s.mode])
-    enclosing.push_back(s);
-  for (auto scope : std::views::reverse(enclosing)) {
-    const char* limit = host->run_on(0, after, scope);
-    auto& input = outer->readers[scope].host;
-    if (!input || input->end != limit)
-      input = std::make_unique<Machine>(t, std::string_view(src, limit), tape,
-                                        stop);
-    host = input.get();
-  }
-  return *host;
-}
-
-const char* Machine::section_end(const char* from, std::uint16_t follow) {
-  if (from == end) return end;
-  auto& host = host_reader(from);
-  const char* limit = host.run_on(0, from, section);
-  if (follow == kNoToken || limit == host.end) return limit;
-  while (from < limit) {
-    const Token next = host.walk<false>(from, follow, 1, from);
-    const bool read = next.terminal() < t.terminalCount && next.end > from;
-    const char* after = read ? next.end : first_end(host, from, follow);
-    if (after > limit) return host.run_on(0, after, section);
-    if (!read || t.terminalTrivia[next.terminal()] == Trivia::none) break;
-    from = next.end;
-  }
-  return limit;
-}
-
-Token Machine::host_token(const char* p, std::uint32_t mode,
-                          std::uint16_t close) {
-  const auto lead = t.transition(1, t.byteClass[byte_at(p)]);
-  if (!t.inSet(t.lexStates[lead].reach, close))
-    return token(static_cast<TextOffset>(p - src), p, t.terminalCount);
-  return (outer ? host_reader(p) : *this).walk<false>(p, mode, 1, p);
-}
-
-Token Machine::section_token(const char* begin, std::uint32_t mode,
-                             LexSection scope) {
-  Machine& m = section_reader(scope);
-  const Token host = m.host_token(begin, mode, scope.close);
-  if (host.terminal() == scope.close) return host;
-  m.matchTies = matchTies;
-  m.ended = ended;
-  m.scanReach = 0;
-  const auto reads = m.endReads;
-  const Token read = m.walk<false>(begin, mode, 1, begin);
-  matchTies = m.matchTies;
-  observe_end(m.endReads != reads);
-  scanReach = std::max(scanReach, m.scanReach);
-  return read.terminal() == scope.close ? host : read;
-}
-
-Token Machine::walk_from(const char* begin, std::uint32_t mode,
-                         std::uint32_t state, const char* q, const char* last,
-                         std::uint16_t terminal) {
+  const auto endsBefore = endReads;
+  const auto reachBefore = ahead ? std::exchange(scanReach, 0) : 0;
   if (!last) {
     last = begin;
     terminal = t.terminalCount;
@@ -818,7 +655,7 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode,
   Held held{last, terminal, last, last, false, false};
   const LexBlocks win = t.modes[mode].win;
   const std::uint8_t* const onward = t.modes[mode].onward;
-  const bool vain = noted();
+  const bool vain = failed(begin);
   for (const Matched& read : matchedHere) matchedOf[read.terminal] = {};
   matchedHere.clear();
   const char* entered = q;
@@ -844,11 +681,11 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode,
           matchedOf.resize(t.terminalCount);
         auto& at =
             *std::ranges::find_if(matchedOf[r.token], [&](std::uint32_t i) {
-              return i == 0 || matchedHere[i - 1].entry == r.waits;
+              return i == 0 || matchedHere[i - 1].entry == r.entry;
             });
         if (at == 0) {
-          matchedHere.push_back({r.token, r.waits, r.named, r.keyword,
-                                 r.literal, match(r.waits, begin), begin});
+          matchedHere.push_back({r.token, r.entry, r.named, r.keyword,
+                                 r.literal, match(r.entry, begin), begin});
           at = static_cast<std::uint32_t>(matchedHere.size());
         }
         if (Matched& read = matchedHere[at - 1]; read.end == nullptr)
@@ -863,7 +700,7 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode,
                        static_cast<TextOffset>(q - src)});
       held.quietSince = q;
     }
-    if (q >= mark) {
+    if (q >= watchedTo) {
       watch(q);
       if (q == end) break;
     }
@@ -877,7 +714,7 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode,
       const std::uint64_t place = stretch_place(mode, state, offset);
       if (auto it = stretches.upper_bound(place);
           it != stretches.begin() && (--it)->first >> 32 == place >> 32 &&
-          offset <= it->second.end) {
+          offset <= it->second) {
         observe_end(ended != kEndOfInput);
         break;
       }
@@ -896,9 +733,11 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode,
   if (!trail.empty()) [[unlikely]] {
     const auto from = static_cast<TextOffset>(held.offered - src);
     for (const Quiet& stretch : trail)
-      if (stretch.lo > from)
+      if (stretch.lo > from) {
         stretches.try_emplace(stretch_place(mode, stretch.state, stretch.lo),
                               stretch.hi);
+        failedTo = std::max(failedTo, stretch.hi);
+      }
     trail.clear();
   }
   // Only complete matches compete by length and rank. If none succeeded,
@@ -929,10 +768,8 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode,
                                  read.end);
       if (result == Offer::better) alike.clear();
       // Two branches of one terminal are no tie.
-      if (result == Offer::tied && previous != read.terminal) {
-        if (alike.empty()) alike.push_back(previous);
-        alike.push_back(read.terminal);
-      }
+      if (result == Offer::tied && previous != read.terminal)
+        alike.push_back(previous);
     }
     if (held.terminal == t.terminalCount)
       held.last = std::max(held.last, unclosed);
@@ -940,18 +777,22 @@ Token Machine::walk_from(const char* begin, std::uint32_t mode,
   Token result =
       token(static_cast<TextOffset>(begin - src), held.last, held.terminal);
   if (held.literal) result.head |= kLiteralBranch;
-  if (!alike.empty()) return grouped(result, std::move(alike));
+  if (!alike.empty()) result = grouped(result, std::move(alike));
+  if (ahead) {
+    kept = {begin, result, scanReach, static_cast<std::uint16_t>(mode),
+            endReads != endsBefore};
+    scanReach = std::max(reachBefore, scanReach);
+  }
   return result;
 }
 
-// A record a byte at most: the first 64K records at once, then what the text
-// takes at the density they show.
+// Sample the record density and leave room for rules that outnumber bytes.
 void reserve_for(CstRun& tape, std::size_t bytes) {
-  constexpr std::size_t kFirst = 64 * 1024;
-  tape.reserveRecords(std::min(kFirst, bytes + 64), bytes + 64);
+  tape.reserveRecords(std::min<std::size_t>(bytes / 2 + 64, 8192),
+                      bytes + 1024);
 }
 
-bool parse(const Tables& tables, std::string_view text, Cst& cst,
+bool parse(const Language& language, std::string_view text, Cst& cst,
            const CancellationToken& cancelToken) try {
   throwIfCancelled(cancelToken);
   cst.reset(text);
@@ -960,19 +801,20 @@ bool parse(const Tables& tables, std::string_view text, Cst& cst,
   reserve_for(builder.stream(), text.size());
   for (bool speculate = true;; speculate = false) {
     CstRun::Watch watch(builder.stream(), cancelToken);
-    Machine machine(tables, text, builder.stream(), cancelToken);
+    Repairer machine(language.tables, text, builder.stream(), cancelToken);
     bool retry = false;
     const Exit exit = run(machine, speculate ? &retry : nullptr);
     if (retry) {
       builder.stream().clear();
       continue;
     }
-    const bool accepted = exit == Exit::accepted || repair(machine, builder);
+    const bool accepted =
+        exit == Exit::accepted || repair(machine, builder, language);
     if (!accepted) machine.place_records();
     builder.finish(accepted ? machine.root : kNoNode, accepted);
     return accepted;
   }
-} catch (const OperationCancelled&) {
+} catch (...) {
   cst.reset({});
   throw;
 }

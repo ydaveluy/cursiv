@@ -10,7 +10,7 @@
 #include <string_view>
 #include <vector>
 
-#include "cursiv/utils/JsonString.hpp"
+#include "cursiv/utils/JsonValue.hpp"
 #include "recovery_metric/support/FaultClass.hpp"
 #include "recovery_metric/support/RepairTally.hpp"
 
@@ -172,11 +172,8 @@ struct RepairReport {
     return buf;
   }
   static void quoted(std::FILE* out, std::string_view s) {
-    std::fputc('"', out);
-    detail::escape_json_string(s, [&](std::string_view part) {
-      std::fwrite(part.data(), 1, part.size(), out);
-    });
-    std::fputc('"', out);
+    const std::string text = JsonValue(s).toJsonString();
+    std::fwrite(text.data(), 1, text.size(), out);
   }
 };
 

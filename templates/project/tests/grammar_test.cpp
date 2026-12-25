@@ -1,51 +1,38 @@
 // Parses the sample document and checks its AST. Update the checks at the end
-// when you change the language. CTest reads the exit code: 0 means success.
+// when you change the language.
 
-#include <cstdio>
-#include <fstream>
-#include <iterator>
 #include <string>
 
-#include "cursiv/parser/Parser.hpp"
+#include "cursiv/Check.hpp"
+#include "cursiv/ParseHelper.hpp"
 #include "cursiv/services/CoreLanguage.hpp"
-#include "cursiv/syntax-tree/AstNode.hpp"
 #include "@CURSIV_NEW_ID@/CoreServices.hpp"
 #include "@CURSIV_NEW_ID@/ast.hpp"
 
 namespace {
 
-int fail(const char* what) {
-  std::fprintf(stderr, "@CURSIV_NEW_ID@: %s\n", what);
-  return 1;
-}
-
-}  // namespace
-
-int main() {
-  std::ifstream file(CURSIV_SAMPLE);
-  if (!file) return fail("the sample document is not readable");
-  const std::string text((std::istreambuf_iterator<char>(file)),
-                         std::istreambuf_iterator<char>());
-
+void the_sample_parses() {
   // Create the language services, including the parser.
   const auto language = cursiv::createLanguage<
       @CURSIV_NEW_ID@::@CURSIV_NEW_CLASS@CoreServices,
       @CURSIV_NEW_ID@::@CURSIV_NEW_CLASS@SharedCoreServices,
       @CURSIV_NEW_ID@::install_core_module>();
 
+  const std::string text = cursiv::test::readFile(CURSIV_SAMPLE);
+  CHECK(!text.empty());
   const cursiv::ParseResult result =
-      language.language.parser->parse(text, cursiv::kNoCancel);
-  if (!result || !result.diagnostics.empty())
-    return fail("the sample does not parse cleanly");
+      cursiv::test::expectCleanParse(*language.language.parser, text);
 
-  const auto* const root =
-      cursiv::ast_cast<@CURSIV_NEW_ID@::ast::Model>(result.value);
-  if (root == nullptr) return fail("the parse built no model");
+  const auto* const model = result.valueAs<@CURSIV_NEW_ID@::ast::Model>();
+  REQUIRE(model != nullptr);
+  CHECK(model->persons.size() == 2);
+  CHECK(model->greetings.size() == 2);
+}
 
-  const auto& model = *root;
-  if (model.persons.size() != 2 || model.greetings.size() != 2)
-    return fail("the model does not hold what the sample declares");
+}  // namespace
 
-  std::puts("@CURSIV_NEW_ID@: the sample parses");
-  return 0;
+int main() {
+  cursiv::test::countExpectations();
+  the_sample_parses();
+  return cursiv::test::report("@CURSIV_NEW_ID@_grammar_test");
 }

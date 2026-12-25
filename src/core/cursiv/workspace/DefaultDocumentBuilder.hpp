@@ -1,12 +1,10 @@
 #pragma once
 
 #include <array>
-#include <atomic>
-#include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <initializer_list>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -17,6 +15,7 @@
 
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
+#include "cursiv/utils/Subscription.hpp"
 #include "cursiv/workspace/BuildOptions.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentBuilder.hpp"
@@ -25,12 +24,12 @@
 
 namespace cursiv {
 
+class BuildProgress;
 struct CoreServices;
 struct SharedCoreServices;
 
-// Documents advance in parallel, with barriers before scoping and linking.
-// Resets for new exports happen before any reader is let in. Services are
-// read through `_shared` at each use, so one replaced between builds is safe.
+// Documents advance in parallel, with barriers before linking and validation.
+// New exports invalidate their dependants before readers enter.
 class DefaultDocumentBuilder : public DocumentBuilder {
  public:
   explicit DefaultDocumentBuilder(SharedCoreServices& shared);
@@ -49,24 +48,20 @@ class DefaultDocumentBuilder : public DocumentBuilder {
     return _updateBuildOptions;
   }
 
-  void addBuildPhaseListener(BuildPhaseListener&) override;
-  void removeBuildPhaseListener(BuildPhaseListener&) override;
-  void addDocumentPhaseListener(DocumentPhaseListener&) override;
-  void removeDocumentPhaseListener(DocumentPhaseListener&) override;
-  void addDocumentUpdateListener(DocumentUpdateListener&) override;
-  void removeDocumentUpdateListener(DocumentUpdateListener&) override;
+  [[nodiscard]] Subscription onUpdate(DocumentUpdateListener) override;
+  [[nodiscard]] Subscription onReset(DocumentResetListener) override;
+  [[nodiscard]] Subscription onBuildPhase(DocumentState,
+                                          BuildPhaseListener) override;
+  [[nodiscard]] Subscription onDocumentPhase(DocumentState,
+                                             DocumentPhaseListener) override;
+  [[nodiscard]] Subscription onDocumentBuildFailed(
+      DocumentBuildFailedListener) override;
 
-  [[nodiscard]] WaitOutcome waitUntil(DocumentState,
-                                      const CancellationToken&) const override;
-  [[nodiscard]] WaitOutcome waitUntil(DocumentState, DocumentId,
-                                      const CancellationToken&) const override;
-  [[nodiscard]] DocumentState currentState() const noexcept override;
   ~DefaultDocumentBuilder() noexcept override = default;
 
  protected:
-  // The phase's work list. A document no language claims is left out: it keeps
-  // its state, and a wait on it answers `Unreachable`. An override keeps each
-  // document once: two bodies on one document would run at the same time.
+  // The phase's work list. An override keeps each document once: two bodies on
+  // one document would run at the same time.
   [[nodiscard]] virtual std::vector<Document*> pending(
       std::span<Document* const> all, DocumentState phaseEnd) const;
 
@@ -89,7 +84,7 @@ class DefaultDocumentBuilder : public DocumentBuilder {
 
   // An absent request selects the documents of an update after listeners ran.
   virtual void buildDocuments(std::optional<std::vector<Document*>> requested,
-                              const CancellationToken&);
+                              BuildProgress&, const CancellationToken&);
 
   // The categories of `requested` this document still needs: the request
   // expanded (empty is the built-in half plus every category the language's
@@ -111,10 +106,6 @@ class DefaultDocumentBuilder : public DocumentBuilder {
   [[nodiscard]] virtual bool resultsAreIncomplete(const Document&,
                                                   const BuildOptions&) const;
 
-  // A custom builder checks every document unless its validation requests
-  // depend only on the language options and registered categories.
-  [[nodiscard]] virtual bool validationIsLanguageWide() const noexcept;
-
   // Removes a deleted document once the whole batch has been reset.
   virtual void cleanUpDeleted(std::string_view uri);
 
@@ -134,26 +125,35 @@ class DefaultDocumentBuilder : public DocumentBuilder {
   virtual void emitUpdate(std::span<const std::string_view> changed,
                           std::span<const std::string_view> deleted);
 
-  // Tells one document's state to every listener, in registration order, from
+  // Tells one document's state to its listeners, in subscription order, from
   // the worker that reached it. `OperationCancelled` counts as received;
   // another failure is rethrown after the last listener.
   virtual void notifyDocumentPhase(Document&, DocumentState,
                                    const CancellationToken&);
 
  private:
-  // Throws `std::logic_error` once the write allows immediate reads: a reader
-  // may then hold any tree or link, so nothing may be reset.
+  // Throws `std::logic_error` once the write lets reads in: one may then hold
+  // any tree or link, so nothing may be reset.
   void refuseResetDuringReads() const;
-  // Drop pointers to moving targets before their trees go.
-  void letGoOf(const std::unordered_set<DocumentId>& moved, bool repair);
+  // Drop pointers to moving targets before their trees go. Here and below, a
+  // listener's failure goes to `failure` when there is one, and stops nothing.
+  void letGoOf(const std::unordered_set<DocumentId>& moved, bool repair,
+               std::exception_ptr& failure);
+  // Takes a document below `IndexedReferences` back to `ComputedScopes`: no
+  // dependency row protects the targets of its links. Listeners are told even
+  // if it held none.
+  void dropUnindexedLinks(Document& document,
+                          std::exception_ptr* failure = nullptr);
   // A relink keeps an unfinished request. A batch defers notifications
   // until all its documents have released their trees.
   enum class Reset { Explicit, Relink, Batch };
   void resetDocument(Document& document, DocumentState state,
-                     Reset reason = Reset::Explicit);
-  // Where every document state goes down. The caches kept per state forget the
+                     Reset reason = Reset::Explicit,
+                     std::exception_ptr* failure = nullptr);
+  // Takes the state down and tells it. The caches kept per state forget the
   // document even when its state stays, as its resolutions may have gone.
-  void lower(Document& document, DocumentState state, bool notify = true);
+  void lower(Document& document, DocumentState state,
+             std::exception_ptr* failure = nullptr);
   void notifyReset(const Document& document, DocumentState state) const;
 
   // One state of a phase and the work that reaches it.
@@ -164,65 +164,41 @@ class DefaultDocumentBuilder : public DocumentBuilder {
         body;
   };
 
-  // A document runs the steps above the state it entered at, and each state is
-  // published once the phase has drained. A step is told as it is reached, or,
-  // with `beforePublish`, after it runs, even when the phase failed.
+  // A document runs the steps above the state it entered at, each told as it is
+  // reached, `ComputedScopes` once the states before it are published.
+  // `beforePublish` runs after the workers, even when the phase failed.
   void runPhase(
       std::span<Document* const> all, std::initializer_list<Step> steps,
-      const CancellationToken&,
+      BuildProgress&, const CancellationToken&,
       std::optional<cursiv::FunctionRef<void()>> beforePublish = std::nullopt);
 
   static void computeLocalScopes(Document&, const CoreServices&,
                                  const CancellationToken&);
-  static void bindReferences(Document&, const CoreServices&);
+  static void bindReferences(Document&);
   void applyUpdate(std::span<const std::string_view> changed,
                    std::span<const std::string_view> deleted);
+  // The state a request is done at.
+  [[nodiscard]] static DocumentState lastState(const BuildOptions&);
   // Resume unfinished builds and select documents missing requested checks.
-  [[nodiscard]] std::vector<Document*> prepareUpdate(std::size_t indexed);
-  void runAttempt(cursiv::FunctionRef<void()> body);
-  [[nodiscard]] std::uint64_t beginAttempt();
-  // A document's new state wakes whoever waits on that document, not only at
-  // the end of the phase.
-  void wakeDocumentWaiters(const Document&) const;
-  void publishWorkspaceState(DocumentState);
-  void publishFailure(std::uint64_t attempt);
-  [[nodiscard]] bool failedSince(std::uint64_t attempt) const noexcept {
-    return _failedAttempt != 0 && _failedAttempt >= attempt;
-  }
+  [[nodiscard]] std::vector<Document*> prepareUpdate();
 
   SharedCoreServices& _shared;
   BuildOptions _updateBuildOptions;
-  // Read inside builds without a lock, under the interface's registration
-  // rule: listeners are configuration, installed outside any build.
-  std::vector<BuildPhaseListener*> _phaseListeners;
-  std::vector<DocumentPhaseListener*> _documentPhaseListeners;
-  std::vector<DocumentUpdateListener*> _updateListeners;
-  // Documents to reconsider since the last update, including listener resets.
-  std::vector<DocumentId> _changed;
-  std::unordered_map<const CoreServices*,
-                     std::vector<const ValidationCategory*>>
-      _reviewed;
+  // Read inside builds without a lock, under the interface's subscription rule.
+  // A dropped listener is skipped, and leaves the list at the next
+  // subscription.
+  template <class Listener>
+  using ListenersByState =
+      std::array<detail::Listeners<Listener>, kDocumentStateCount>;
+  detail::Listeners<DocumentUpdateListener> _updateListeners;
+  detail::Listeners<DocumentResetListener> _resetListeners;
+  ListenersByState<BuildPhaseListener> _buildPhaseListeners;
+  ListenersByState<DocumentPhaseListener> _documentPhaseListeners;
+  detail::Listeners<DocumentBuildFailedListener> _buildFailedListeners;
+  // Whether an explicit build brought exports or scopes since an update last
+  // retried the broken references.
+  bool _newExports = false;
 
-  mutable std::mutex _stateMutex;
-  // `condition_variable_any`: its `stop_token` overload registers the callback
-  // and the wait as one operation, so a cancellation racing the last predicate
-  // test cannot be lost.
-  mutable std::condition_variable_any _stateCv;
-  // Written under `_stateMutex`; atomic so `currentState` reads it off the
-  // lock.
-  std::atomic<DocumentState> _currentState = DocumentState::Changed;
-  std::uint64_t _buildAttempt = 0;
-  std::uint64_t _failedAttempt = 0;  // 0 is "none"
-  // Raised under `_stateMutex` by a per-document wait: with none, a state
-  // change costs one load.
-  mutable std::atomic<std::uint32_t> _documentWaiters = 0;
-  // The document of each such wait, under `_stateMutex`: a document nobody
-  // waits on wakes nobody.
-  mutable std::vector<DocumentId> _awaited;
-  // How many times each state was published: a waiter woken by the publication
-  // it awaits has been served, even if a later build already dropped
-  // `_currentState` back.
-  std::array<std::uint64_t, kDocumentStateCount> _published{};
   // Inserted and erased only by the builder's thread, outside phases. Every
   // document of the validating phase has its record first; a body touches only
   // its own.

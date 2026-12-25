@@ -5,11 +5,24 @@ extension. You write the abstract syntax tree (AST) types, the grammar and
 the validation checks. Cursiv supplies parsing, reference resolution and
 editor services.
 
-A grammar is a `struct` deriving from `cursiv::GrammarSpec`. Its rules bind
-directly to members of your AST structs, and the C++ compiler and the
-generator check those bindings. CMake generates the parser when you build.
-To add a language to an existing project, see
+Cursiv is strongly inspired by [Langium](https://langium.org): if you know it,
+you will recognize the document states and the services. The main differences:
+you write the grammar and the AST as C++ headers, a word is a keyword only
+where the grammar expects it, and whitespace goes in `ignored` while `hidden`
+keeps comments in the tree.
+
+A grammar is a `struct` deriving from `cursiv::GrammarSpec`, whose rules fill
+the members of your AST structs. CMake generates the parser when you build. To
+add a language to an existing project, see
 [CMake integration](../reference/cmake.md).
+
+## Why a grammar in C++
+
+There is no separate grammar language, and the build checks your rules against
+the AST: if you rename a member and forget the grammar, it fails. Your IDE
+navigates from a rule to the struct it fills. In return, `kw<"person">` is
+more typing than `'person'`, a grammar change recompiles C++ code, and a
+mistake that these checks miss can give a long template error.
 
 ## Choose the components you need
 
@@ -28,4 +41,3 @@ needs only the core.
 - [Mental model](mental-model.md): syntax trees, references and services.
 - [Create a project](../learn/scaffold.md): build and run your first language.
 - [Features](features.md): available parser and language-tool capabilities.
-- [Why cursiv](why-cursiv.md): the benefits and costs of a grammar written in C++.

@@ -1,74 +1,64 @@
 #include "cursiv/McpToolKit.hpp"
 
-#include <lsp/json/json.h>
-
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
-#include <memory>
-#include <optional>
-#include <stdexcept>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
-#include "cursiv/services/CoreServices.hpp"
-#include "cursiv/services/ServiceRegistry.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/text/Position.hpp"
+#include "cursiv/utils/FunctionRef.hpp"
+#include "cursiv/utils/JsonValue.hpp"
 #include "cursiv/utils/UriUtils.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/workspace/DocumentBuilder.hpp"
-#include "cursiv/workspace/DocumentId.hpp"
 #include "cursiv/workspace/Documents.hpp"
+#include "cursiv/workspace/ServiceRequirement.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
 #include "cursiv/workspace/WorkspaceLock.hpp"
 
 namespace cursiv {
 
-namespace json = lsp::json;
+namespace {
 
-json::Value toolProperty(std::string_view type, std::string_view description) {
-  json::Object out;
-  out["type"] = json::Value(json::String(type));
-  out["description"] = json::Value(json::String(description));
-  return json::Value(std::move(out));
+JsonValue object_schema(std::span<const McpToolArgument> arguments) {
+  JsonValue::Object properties;
+  JsonValue::Array required;
+  for (const McpToolArgument& argument : arguments) {
+    JsonValue::Object property{{"type", argument.type},
+                               {"description", argument.description}};
+    if (argument.type == "integer") {
+      using Limits = std::numeric_limits<std::int32_t>;
+      property.append("minimum", argument.minimum.value_or(Limits::min()));
+      property.append("maximum", Limits::max());
+    }
+    properties.append(std::string(argument.name), std::move(property));
+    if (argument.required) required.emplace_back(argument.name);
+  }
+  JsonValue::Object schema{{"type", "object"}, {"additionalProperties", false}};
+  schema.append("properties", std::move(properties));
+  if (!required.empty()) schema.append("required", std::move(required));
+  return schema;
 }
 
-json::Value toolObjectSchema(json::Object properties, json::Array required) {
-  json::Object out;
-  out["type"] = json::Value(json::String("object"));
-  out["properties"] = json::Value(std::move(properties));
-  if (!required.empty()) out["required"] = json::Value(std::move(required));
-  return json::Value(std::move(out));
+}  // namespace
+
+JsonValue toolObjectSchema(std::initializer_list<McpToolArgument> arguments) {
+  return object_schema(arguments);
 }
 
-json::Value detail::positive_integer_property(std::string_view description) {
-  json::Value property = toolProperty("integer", description);
-  property.object()["minimum"] = 1;
-  property.object()["maximum"] = std::numeric_limits<json::Integer>::max();
-  return property;
-}
-
-json::Value toolPositionSchema() {
-  json::Object properties;
-  properties["file"] =
-      toolProperty("string", "path or file:// uri of the document");
-  properties["line"] = detail::positive_integer_property("1-based line");
-  properties["column"] =
-      detail::positive_integer_property("1-based column, in utf-16 units");
-  json::Array required;
-  required.emplace_back(json::String("file"));
-  required.emplace_back(json::String("line"));
-  required.emplace_back(json::String("column"));
-  return toolObjectSchema(std::move(properties), std::move(required));
-}
-
-const json::Value* toolArgument(const json::Value& arguments,
-                                std::string_view key) {
-  return arguments.isObject() ? arguments.object().find(key) : nullptr;
+JsonValue toolPositionSchema(std::initializer_list<McpToolArgument> more) {
+  std::vector<McpToolArgument> arguments{
+      {"file", "string", "absolute path or uri of the document"},
+      {"line", "integer", "1-based line", true, 1},
+      {"column", "integer", "1-based column, in utf-16 units", true, 1}};
+  arguments.insert(arguments.end(), more);
+  return object_schema(arguments);
 }
 
 namespace {
@@ -96,38 +86,17 @@ std::string toolFileUri(std::string_view file) {
   return pathToFileUri(file);
 }
 
-McpToolPosition toolPosition(const json::Value& arguments) {
-  const json::Value* const file = toolArgument(arguments, "file");
-  const json::Value* const line = toolArgument(arguments, "line");
-  const json::Value* const column = toolArgument(arguments, "column");
-  if (file == nullptr || !file->isString())
-    throw std::invalid_argument("'file' names the document");
-  const std::optional<std::int32_t> lineNumber = detail::tool_integer(line, 1);
-  if (!lineNumber.has_value()) throw std::invalid_argument("'line' is 1-based");
-  const std::optional<std::int32_t> columnNumber =
-      detail::tool_integer(column, 1);
-  if (!columnNumber.has_value())
-    throw std::invalid_argument("'column' is 1-based");
-  return {toolFileUri(file->string()),
-          static_cast<std::uint32_t>(*lineNumber - 1),
-          static_cast<std::uint32_t>(*columnNumber - 1)};
-}
-
-std::optional<std::int32_t> detail::tool_integer(const json::Value* value,
-                                                 std::int32_t minimum) {
-  if (value == nullptr || !value->isNumber()) return std::nullopt;
-  const double number = value->number();
-  // A NaN or an infinity fails the range test.
-  if (!(number >= minimum &&
-        number <= std::numeric_limits<std::int32_t>::max()) ||
-      std::trunc(number) != number)
-    return std::nullopt;
-  return static_cast<std::int32_t>(number);
+McpToolPosition toolPosition(const JsonValue& arguments) {
+  const JsonValue::Object& call = arguments.object();
+  return {toolFileUri(call.at("file").string()),
+          {static_cast<std::uint32_t>(call.at("line").number()) - 1,
+           static_cast<std::uint32_t>(call.at("column").number()) - 1}};
 }
 
 void appendToolPosition(std::string& out, const Document& document,
-                        TextOffset offset) {
-  detail::append_position(out, document.textDocument().positionAt(offset));
+                        TextOffset offset, const CancellationToken& token) {
+  detail::append_position(out,
+                          document.textDocument().positionAt(offset, token));
 }
 
 void detail::append_position(std::string& out, Position position) {
@@ -136,116 +105,41 @@ void detail::append_position(std::string& out, Position position) {
   out += std::to_string(position.character + 1);
 }
 
-void detail::append_outline_row(std::string& out, std::size_t depth,
-                                std::string_view name, std::string_view label,
-                                Position at) {
-  out.append(2 * depth, ' ');
-  out += name;
-  if (!label.empty()) {
-    out += " (";
-    out += label;
-    out += ')';
-  }
-  out += "  ";
-  append_position(out, at);
+void detail::append_elided(std::string& out, std::size_t count,
+                           std::string_view what, std::string_view argument) {
+  if (count == 0) return;
+  out += "... " + std::to_string(count) + " more ";
+  out += what;
+  out += " elided";
+  if (!argument.empty())
+    out.append(" (narrow with '").append(argument).append("')");
   out += '\n';
 }
 
-void detail::append_outline_cut(std::string& out, std::size_t depth,
-                                std::size_t nested) {
-  out.append(2 * depth + 2, ' ');
-  out += "... ";
-  out += std::to_string(nested);
-  out += " nested declaration(s) not shown\n";
-}
-
-namespace {
-
-McpToolResult cancelled() { return {"the request was cancelled", true}; }
-
-McpToolResult not_held(const std::string& uri) {
-  return {uri + " is not in the workspace; the 'documents' tool lists it",
+McpToolResult detail::never_reached(std::string_view subject) {
+  return {std::string(subject) + " never reached the state this tool reads at",
           true};
 }
 
-}  // namespace
+McpToolResult detail::not_held(std::string_view uri) {
+  return {std::string(uri) +
+              " is not in the workspace; the 'documents' tool lists it",
+          true};
+}
 
-// `body` runs once, on a document at the requirement's state. Every other end
-// is an error the model reads, never an empty answer.
 McpToolResult routeDocumentTool(
     SharedCoreServices& shared, const std::string& uri,
-    ServiceRequirement requirement, const CancellationToken& token,
-    cursiv::FunctionRef<void(const Document&, const CoreServices&,
-                             std::string&)>
-        body) {
-  const DocumentState target = requirement.state;
-  const bool workspace =
-      requirement.type == ServiceRequirement::Type::Workspace;
-  // The store is a write's to rehash: its lookup is a read like any other,
-  // and over before the wait.
-  DocumentId id = kNoDocument;
-  if (!shared.workspaceLock->read(
-          [&] {
-            if (const std::shared_ptr<Document> document =
-                    shared.documents->getDocument(uri))
-              id = document->id;
-          },
-          token, WorkspaceLock::ReadPriority::Immediate))
-    return cancelled();
-  if (id == kNoDocument) return not_held(uri);
-  const DocumentBuilder& builder = *shared.documentBuilder;
-  for (;;) {
-    const WaitOutcome reached = workspace
-                                    ? builder.waitUntil(target, token)
-                                    : builder.waitUntil(target, id, token);
-    if (reached == WaitOutcome::Cancelled) return cancelled();
-    if (reached != WaitOutcome::Reached)
-      return {"the document never reached the state this tool reads at", true};
-    enum class Admission : std::uint8_t { Behind, Ran, Gone, Lagging };
-    Admission admission = Admission::Behind;
-    std::string out;
-    // Admission checks again: a write may have reset or removed the document
-    // since the wait. A workspace state is read under a queued read, which no
-    // write runs beside.
-    if (!shared.workspaceLock->read(
-            [&] {
-              using enum Admission;
-              const std::shared_ptr<Document> document =
-                  shared.documents->getDocument(id);
-              if (document == nullptr) {
-                admission = Gone;
-                return;
-              }
-              if (document->language == nullptr) {
-                admission = Lagging;
-                return;
-              }
-              if (workspace && builder.currentState() < target) return;
-              // Under a queued read the build is over: a document still below
-              // the workspace's state was left out of it.
-              if (document->state.load() < target) {
-                if (workspace) admission = Lagging;
-                return;
-              }
-              body(*document, *document->language, out);
-              admission = Ran;
-            },
-            token,
-            workspace ? WorkspaceLock::ReadPriority::Normal
-                      : WorkspaceLock::ReadPriority::Immediate))
-      return cancelled();
-    switch (admission) {
-      case Admission::Ran:
-        return {std::move(out)};
-      case Admission::Gone:
-        return not_held(uri);
-      case Admission::Lagging:
-        return {"the document never reached the state this tool reads at",
-                true};
-      case Admission::Behind:
-        break;
-    }
-  }
+    ServiceRequirement requirement,
+    cursiv::FunctionRef<std::string(const Document&)> body,
+    const CancellationToken& token) {
+  WorkspaceLock& lock = *shared.workspaceLock;
+  if (auto text = lock.readAt(uri, requirement, body, token))
+    return {*std::move(text)};
+  const auto held = lock.readAt(
+      DocumentState::Changed,
+      [&] { return shared.documents->hasDocument(uri); }, token);
+  return held.value_or(false) ? detail::never_reached(uri)
+                              : detail::not_held(uri);
 }
 
 }  // namespace cursiv

@@ -4,19 +4,20 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <thread>
 #include <vector>
 
-#include "cursiv/execution/AtomicNotifier.hpp"
 #include "cursiv/utils/FunctionRef.hpp"
 
 namespace cursiv::detail {
 
-// The publisher and any available workers share one job. A publisher can
-// help other jobs while waiting, including inside a nested run.
+// A publisher shares its job with available workers. Only workers may
+// take another job while waiting for their own to finish.
 class WorkerPool {
  public:
-  explicit WorkerPool(std::size_t workers);
+  // The first shared run starts the threads.
+  explicit WorkerPool(std::size_t workers) : _workers(workers) {}
   ~WorkerPool() noexcept;
   WorkerPool(const WorkerPool&) = delete;
   WorkerPool& operator=(const WorkerPool&) = delete;
@@ -43,21 +44,24 @@ class WorkerPool {
   struct alignas(128) Cell {
     Job* job;
     std::atomic<std::size_t> available{0};
-    std::atomic<std::size_t> pending{0};
+    std::atomic<std::uint32_t> pending{0};
     std::atomic<bool> asleep{false};
   };
 
   bool help() noexcept;
   void workerLoop() noexcept;
-  void stopAndJoin() noexcept;
+  void start() noexcept;
   [[nodiscard]] Cell* claimCell(std::size_t parts) noexcept;
   void corun(Cell& cell) noexcept;
 
-  std::array<Cell, 64> _cells;  // One ready bit per cell.
-  std::atomic<std::uint64_t> _ready{0};
+  // One ready bit per cell. Idle workers sleep on this word: at 32 bits, a run
+  // can wake only those it needs.
+  std::array<Cell, 32> _cells;
+  std::atomic<std::uint32_t> _ready{0};
   std::atomic<bool> _stopping{false};
+  std::once_flag _started;
   std::vector<std::thread> _workers;
-  alignas(128) AtomicNotifier _idle;
+  alignas(128) std::atomic<std::size_t> _asleep{0};
 };
 
 }  // namespace cursiv::detail

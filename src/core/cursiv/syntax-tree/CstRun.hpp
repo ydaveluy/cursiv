@@ -6,7 +6,8 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <memory_resource>
+#include <memory>
+#include <new>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -33,28 +34,15 @@ class CstRun {
   CstRun(CstRun&& other) noexcept { *this = std::move(other); }
   CstRun& operator=(CstRun&& other) noexcept {
     if (this == &other) return *this;
-    _r = std::exchange(other._r, nullptr);
+    _r = std::move(other._r);
     _cap = std::exchange(other._cap, 0);
     _mark = _cap;
     _stop = nullptr;
     _records = std::exchange(other._records, 0);
     _reserveHint = std::exchange(other._reserveHint, 0);
-    _mem = std::exchange(other._mem, nullptr);
     other._mark = 0;
     other._stop = nullptr;
     return *this;
-  }
-
-  // The tree's arena owns the records and the AST. Binding forgets the
-  // previous buffer.
-  void bind(std::pmr::memory_resource* mem) {
-    _r = nullptr;
-    _cap = 0;
-    _mark = 0;
-    _stop = nullptr;
-    _records = 0;
-    _reserveHint = 0;
-    _mem = mem;
   }
 
   // Room for `records` now; the room past the records is never written.
@@ -77,11 +65,11 @@ class CstRun {
          offset += kWatchedRecords) {
       throwIfCancelled(stop);
       const auto count = std::min(source._records - offset, kWatchedRecords);
-      std::memcpy(_r + offset, source._r + offset, count * sizeof(CstNode));
+      std::memcpy(&_r[offset], &source._r[offset], count * sizeof(CstNode));
     }
     _records = source._records;
     rearm();
-    return {_r, _records};
+    return all();
   }
 
   // The records from `records` on are room again: the buffer stays.
@@ -91,40 +79,44 @@ class CstRun {
   }
   void clear() { truncate(0); }
 
-  // A parse's cancellation token, checked by the write that reaches `_mark`,
-  // so the room check stays the only per-record cost. Null, or a token that
-  // cannot stop, disables it.
-  void watch(const CancellationToken* stop) {
-    _stop = stop != nullptr && stop->stop_possible() ? stop : nullptr;
-    rearm();
+  // Ends the writing: the tree keeps little room past its records, unless the
+  // smaller buffer is refused.
+  void settle() noexcept {
+    if (_cap - _records <= _records / 4) return;
+    try {
+      reallocate(_records);
+    } catch (const std::bad_alloc&) {
+    }
   }
 
-  // `watch` for the scope of the parse that writes the run.
+  // Check cancellation at the capacity check for the scope of one parse.
   class Watch {
    public:
-    Watch(CstRun& run, const CancellationToken& stop) : _run(run) {
-      _run.watch(&stop);
+    Watch(CstRun& run, const CancellationToken& stop) : _run(run), _stop(stop) {
+      _run._stop = _stop.stop_possible() ? &_stop : nullptr;
+      _run.rearm();
     }
-    ~Watch() { _run.watch(nullptr); }
+    ~Watch() {
+      _run._stop = nullptr;
+      _run.rearm();
+    }
     Watch(const Watch&) = delete;
     Watch& operator=(const Watch&) = delete;
 
    private:
     CstRun& _run;
+    const CancellationToken _stop;
   };
 
   [[nodiscard]] NodeCount records() const { return _records; }
   [[nodiscard]] bool empty() const { return _records == 0; }
-  [[nodiscard]] const CstNode* data() const { return _r; }
-  [[nodiscard]] std::size_t capacity() const { return _cap; }
+  [[nodiscard]] std::span<CstNode> all() { return {_r.get(), _records}; }
 
-  // Whether the next records fit before the next capacity or cancellation
+  // Whether the next record fits before the next capacity or cancellation
   // check.
-  [[nodiscard]] bool room(std::size_t n = 1) const {
-    return _records <= _mark && n <= _mark - _records;
-  }
+  [[nodiscard]] bool room() const { return _records < _mark; }
   // Room for `need` records in all, a watched stop read first.
-  CURSIV_NOINLINE void makeRoom(std::size_t need) {
+  CURSIV_COLD CURSIV_NOINLINE void makeRoom(std::size_t need) {
     if (_stop != nullptr) throwIfCancelled(*_stop);
     if (need > _cap) grow(need);
     rearm();
@@ -189,37 +181,36 @@ class CstRun {
                 ? _records + kWatchedRecords
                 : _cap;
   }
-  // Off the per-record path, and the one id-space check: every writer grows
-  // through here, doubling but never past what was asked.
-  CURSIV_NOINLINE void grow(std::size_t need) {
+  // The one id-space check: every writer grows
+  // through here, to what the whole text takes at the density read so far, and
+  // to the double without one.
+  void grow(std::size_t need) {
     if (need > kMaxRecords) [[unlikely]]
       throw std::overflow_error("cursiv: CST exceeds the node-id space");
-    // Only the arena jumps to 1 024, since it keeps every step it leaves.
-    const std::size_t twice = _cap == 0 ? 64 : _cap < 1024 ? 1024 : _cap * 2;
-    std::size_t want = twice;
+    std::size_t want = _cap == 0 ? 64 : _cap * 2;
     if (const TextOffset read = _records == 0 ? 0 : _r[_records - 1].end;
         _reserveHint > _cap && read != 0) {
-      // Forecast from the observed density. On 32-bit targets grow past 16 MiB
-      // in steps.
+      // Forecast from the observed density, a quarter more at least. On 32-bit
+      // targets grow past 16 MiB in steps.
       const double whole =
-          static_cast<double>(_records) * 1.125 * _reserveHint / read;
-      want = static_cast<std::size_t>(
-          std::min<double>(_reserveHint, std::max<double>(twice, whole)));
+          _records *
+          std::max(1.25, 1.125 * static_cast<double>(_reserveHint) / read);
+      std::size_t most = _reserveHint;
       if constexpr (sizeof(std::size_t) == 4)
-        want = std::min(
-            want, std::max(twice, (std::size_t{16} << 20) / sizeof(CstNode)));
+        most = std::min(
+            most, std::max(want, (std::size_t{16} << 20) / sizeof(CstNode)));
+      want =
+          static_cast<std::size_t>(std::min(static_cast<double>(most), whole));
     }
     reallocate(want < need ? need : want < kMaxRecords ? want : kMaxRecords);
   }
   // It never zeroes: only the records already written are carried over, the
   // rest is room.
-  CURSIV_NOINLINE void reallocate(std::size_t cap) {
-    auto* const q = static_cast<CstNode*>(
-        _mem->allocate(cap * sizeof(CstNode), alignof(CstNode)));
-    if (_records != 0) std::memcpy(q, _r, _records * sizeof(CstNode));
-    if (_r != nullptr)
-      _mem->deallocate(_r, _cap * sizeof(CstNode), alignof(CstNode));
-    _r = q;
+  void reallocate(std::size_t cap) {
+    auto made = std::make_unique_for_overwrite<CstNode[]>(cap);
+    if (_records != 0)
+      std::memcpy(made.get(), _r.get(), _records * sizeof(CstNode));
+    _r = std::move(made);
     _cap = cap;
     rearm();
   }
@@ -232,7 +223,7 @@ class CstRun {
   // About a millisecond of parsing between two reads of a watched stop.
   static constexpr std::size_t kWatchedRecords = 64 * 1024;
 
-  CstNode* _r = nullptr;
+  std::unique_ptr<CstNode[]> _r;
   std::size_t _cap = 0;
   // Where a write leaves the per-record path: `_cap`, or the next read of
   // the watched stop.
@@ -240,7 +231,6 @@ class CstRun {
   const CancellationToken* _stop = nullptr;
   NodeCount _records = 0;
   std::uint32_t _reserveHint = 0;
-  std::pmr::memory_resource* _mem = nullptr;
 };
 
 }  // namespace cursiv

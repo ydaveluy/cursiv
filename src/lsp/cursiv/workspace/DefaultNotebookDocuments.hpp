@@ -1,8 +1,6 @@
 // Each notebook as the client describes it, and the notebook of each cell by
-// the cell's URI, behind one mutex.
+// the cell's URI, behind one mutex. A URI is found under any spelling of it.
 #pragma once
-
-#include <lsp/types.h>
 
 #include <cstddef>
 #include <functional>
@@ -14,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/utils/TransparentStringHash.hpp"
 #include "cursiv/workspace/NotebookDocuments.hpp"
 

@@ -43,6 +43,16 @@ try {
   const listed = await mcp({ id: 100, method: 'tools/list' });
   console.log('tools: ' + listed.tools.map((t) => t.name).join(', '));
 
+  // An older client's messages carry its protocol version beside them.
+  const older = async (message) => (await request(
+    { method: 'cursiv/mcp', params: { protocolVersion: '2025-11-25', message: { jsonrpc: '2.0', ...message } } },
+    `the older client's ${message.method}`)).result;
+  const olderTools = await older({ id: 102, method: 'tools/list' });
+  if (olderTools?.id !== 102 || !olderTools.result?.tools?.length)
+    throw new Error(`the older client's tools/list: ${JSON.stringify(olderTools)}`);
+  const noAnswer = await older({ method: 'notifications/initialized' });
+  if (noAnswer !== null) throw new Error(`a notification was answered: ${JSON.stringify(noAnswer)}`);
+
   // An unsaved buffer, read through the tunnel.
   const uri = fileUri(path.join(folder, 'unsaved.dmodel'));
   send({

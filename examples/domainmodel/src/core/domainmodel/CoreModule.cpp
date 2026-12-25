@@ -8,15 +8,12 @@
 #include "domainmodel/generated/DomainModel/Module.hpp"
 #include "domainmodel/references/DomainModelScopeComputation.hpp"
 #include "domainmodel/references/DomainModelScopeProvider.hpp"
-#include "domainmodel/references/QualifiedNameProvider.hpp"
 #include "domainmodel/validation/DomainModelValidator.hpp"
 
 namespace dm {
 
 void install_core_module(DomainModelCoreServices& services) {
   dm::generated::DomainModel::installGeneratedModule(services);
-  services.qualifiedNameProvider =
-      std::make_unique<const QualifiedNameProvider>(services.shared);
   services.scopeComputation =
       std::make_unique<DomainModelScopeComputation>(services);
   // The language is case-insensitive: references match symbols whatever the

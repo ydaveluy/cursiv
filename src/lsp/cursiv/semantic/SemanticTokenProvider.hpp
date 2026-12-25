@@ -2,8 +2,7 @@
 // the one before. `full`, `range`, and `full/delta`, which sends only edits.
 #pragma once
 
-#include <lsp/types.h>
-
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 
@@ -32,11 +31,17 @@ class SemanticTokenProvider {
 
   // The edits from the answer `previousResultId` names to the tokens now, or
   // the tokens whole when that answer is not the document's last.
-  [[nodiscard]] virtual lsp::OneOf<lsp::SemanticTokens,
-                                   lsp::SemanticTokensDelta>
+  [[nodiscard]] virtual std::variant<lsp::SemanticTokens,
+                                     lsp::SemanticTokensDelta>
   semanticHighlightDelta(const Document& document,
                          const lsp::SemanticTokensDeltaParams& params,
                          const CancellationToken&) const = 0;
+
+  // Release the last result when its document closes, under the workspace
+  // write lock.
+  virtual void didClose(const Document&) const {
+    // Stateless providers have no cached result to release.
+  }
 };
 
 }  // namespace cursiv

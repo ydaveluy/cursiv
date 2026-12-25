@@ -60,9 +60,7 @@ void WorkspaceFormatter::formatMultilineComment(
   comment.replace(cursiv::AbstractFormatter::formatMultilineComment(
       comment, {.start = docComment ? "/**" : "/*",
                 .end = "*/",
-                .newLineStart = docComment ? " *" : "",
-                .tagStart = docComment ? std::optional<std::string>{"@"}
-                                       : std::nullopt}));
+                .newLineStart = docComment ? " *" : ""}));
 }
 
 void WorkspaceFormatter::formatLineComment(HiddenNodeFormatter& comment) const {

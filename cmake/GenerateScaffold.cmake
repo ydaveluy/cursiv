@@ -1,6 +1,6 @@
 # Run: cmake -DOUT=<path> [-DCURSIV_TAG=<tag>] -P cmake/GenerateScaffold.cmake
-# Packs the project templates and shared configuration into the scaffolder
-# that the documentation site publishes.
+# Packs the project template into the scaffolder that the documentation site
+# publishes.
 cmake_minimum_required(VERSION 3.14)
 
 if(NOT DEFINED CURSIV_TAG)
@@ -21,14 +21,6 @@ foreach(_rel IN LISTS _files)
   file(READ "${_tpl_dir}/${_rel}" _content)
   string(APPEND _body
     "_cursiv_new_emit([==[${_rel}]==] [==[${_content}]==])\n")
-endforeach()
-# Files the project shares with this repository. Its .clang-format is not one
-# of them: templates/project/ carries its own.
-foreach(_rel IN ITEMS CMakePresets.json cmake/wasi.cmake cmake/wasi-platform.cmake
-                      tools/fetch-wasi-sdk.cmake)
-  file(READ "${_root}/${_rel}" _content)
-  string(APPEND _body
-      "_cursiv_new_emit([==[${_rel}]==] [==[${_content}]==])\n")
 endforeach()
 
 # Every word the project's C++ spells outside comments and literals, which one
@@ -54,8 +46,7 @@ set(_banner
 "# =============================================================================
 # GENERATED FILE -- DO NOT EDIT.
 # Produced by cmake/GenerateScaffold.cmake from cmake/cursiv-new.cmake.in and
-# templates/project/, CMakePresets.json, cmake/wasi.cmake,
-# cmake/wasi-platform.cmake and tools/fetch-wasi-sdk.cmake.
+# templates/project/.
 # =============================================================================
 ")
 file(WRITE "${OUT}" "${_banner}${_head}\n${_body}\n_cursiv_new_finish()\n")

@@ -1,6 +1,7 @@
 // A table of constants, as the generated code declares one.
 #pragma once
 
+#include <charconv>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -47,11 +48,12 @@ void emit_array(std::string& out, std::string_view type, std::string_view name,
   std::size_t count = 0;
   for (const auto& value : values) {
     out += count++ % perLine == 0 ? "\n    " : " ";
-    if constexpr (std::is_arithmetic_v<std::remove_cvref_t<decltype(value)>>) {
-      out += std::to_string(value);
-      // A word past the signed range is no decimal constant without its
-      // suffix.
-      if (sizeof(value) == 8) out += "u";
+    if constexpr (std::is_integral_v<std::remove_cvref_t<decltype(value)>>) {
+      char digits[24];
+      const auto end =
+          std::to_chars(digits, digits + sizeof digits, +value).ptr;
+      out.append(digits, end);
+      if constexpr (sizeof(value) == 8) out += 'u';
     } else {
       out += value;
     }

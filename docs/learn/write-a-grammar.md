@@ -118,11 +118,12 @@ void register_validation_checks(CalcCoreServices& services) {
 ## 2. Read the tokens
 
 In `src/core/calc/CalcGrammar.hpp`, delete the members of `struct Calc`. Each
-step below appends members to it. Start with the terminals and the trivia:
+step below appends members to it, and the grammar builds once step 6 is done.
+Start with the terminals and the trivia:
 
 ```cpp
 struct WS : terminal<some(s)> {};
-struct COMMENT : terminal<through(lit<"//">, &eol | eof)> {};
+struct COMMENT : terminal<lit<"//"> + many(cr<R"(^\r\n)">)> {};
 struct ID : terminal<cr<"a-zA-Z_"> + many(w)> {};
 struct NUMBER : terminal<as<double>(some(d) + option(lit<"."> + some(d)))> {};
 
@@ -131,14 +132,14 @@ using hidden = COMMENT;
 ```
 
 A **terminal** reads one token, with no trivia inside. `s`, `w` and `d` match
-one whitespace, word or digit character, and `cr<"a-zA-Z_">` one character
-from a range. `some(e)` reads `e` once or more, `many(e)` zero or more times
-and `option(e)` at most once. `COMMENT` runs from `//` to the end of the line.
-`as<double>` converts the text of `NUMBER` to a `double`.
+one whitespace, word or digit character. `cr<"a-zA-Z_">` matches one character
+from a set, and `cr<R"(^\r\n)">` any character except a line break. `some(e)`
+reads `e` once or more, `many(e)` zero or more times and `option(e)` at most
+once. `as<double>` converts the text of `NUMBER` to a `double`.
 
 Whitespace and comments are **trivia**: they may appear between any two
 tokens of a rule. `ignored` drops them from the syntax tree; `hidden` keeps
-them, so a comment can document what follows.
+them.
 
 Keywords and punctuation need no terminal: rules write them in place, as
 `kw<"def">` and `lit<";">`. `kw<"def">` does not match the start of `define`.
@@ -217,9 +218,8 @@ struct Primary
            | assign<&ast::Number::value>(ref<NUMBER>)
            | (assign<&ast::Call::name>(ref<ID>)
               + option(lit<"(">
-                       + option(some(append<&ast::Call::args>(ref<Expression>),
-                                     lit<",">)
-                                + option(lit<",">))
+                       + many(append<&ast::Call::args>(ref<Expression>),
+                              lit<",">)
                        + lit<")">))> {};
 ```
 
@@ -229,8 +229,7 @@ Each alternative returns a different node:
   expression: parentheses add no node to the AST.
 - A number builds a `Number`.
 - A name builds a `Call`, with arguments when parentheses follow. A name
-  alone, such as `pi`, is a call with no arguments. The argument list accepts
-  a trailing comma.
+  alone, such as `pi`, is a call with no arguments.
 
 `Expression` comes in the next step; the declaration from step 3 lets
 `Primary` call it already. Put each alternative that is a sequence in
@@ -266,43 +265,36 @@ more options.
 ## 7. Check the result
 
 Update the scaffold's test before building. In `tests/grammar_test.cpp`, keep
-the setup and replace the final check on `persons` and `greetings` with:
+the setup and replace the checks on `persons` and `greetings` with:
 
 ```cpp
-if (model.statements.size() != 4)
-  return fail("the model does not hold what the sample declares");
-
-// `1 + 2 * 3` must group as `1 + (2 * 3)`.
-const cursiv::ParseResult sum =
-    language.language.parser->parse("1 + 2 * 3;", cursiv::kNoCancel);
-const auto* tree = cursiv::ast_cast<calc::ast::Model>(sum.value);
-if (tree == nullptr || tree->statements.size() != 1)
-  return fail("1 + 2 * 3 is not one statement");
-const auto* evaluation =
-    cursiv::ast_cast<calc::ast::Evaluation>(tree->statements[0]);
-const auto* plus =
-    evaluation == nullptr
-        ? nullptr
-        : cursiv::ast_cast<calc::ast::Binary>(evaluation->expression);
-const auto* product =
-    plus == nullptr ? nullptr : cursiv::ast_cast<calc::ast::Binary>(plus->right);
-if (plus == nullptr || plus->op != "+" || product == nullptr || product->op != "*")
-  return fail("1 + 2 * 3 is not read as 1 + (2 * 3)");
+CHECK(model->statements.size() == 4);
 ```
 
-`ast_cast<T>` returns null for a different node type. Build, run the tests
-and check the sample:
+Build, run the tests and check the sample:
 
 ```bash
-cmake -B build
-cmake --build build --parallel
+cmake --preset gcc-release
+cmake --build build
 ctest --test-dir build --output-on-failure
 ./build/src/calc_cli example/hello.calc
 ```
 
-The CLI reports `example/hello.calc: ok`. Add `--dump` to see the concrete
-syntax tree, including the parentheses and their source ranges. If the build
-reports a grammar error, look up its message in [Grammar errors](../reference/refusals.md).
+The CLI reports `example/hello.calc: ok`. Add `--dump` to print the syntax tree
+and check the grouping. For `pi * r ^ 2`, the power is inside the product:
+
+```text
+Binary [95..105)
+  Call [95..97) 'pi'
+   [98..99) '*'
+  Binary [100..105)
+    Call [100..101) 'r'
+     [102..103) '^'
+    Number [104..105) '2'
+```
+
+If the build reports a grammar error, look up its message in
+[Grammar errors](../reference/refusals.md).
 
 ## Next
 

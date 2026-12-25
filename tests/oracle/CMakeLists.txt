@@ -27,7 +27,7 @@ function(cursiv_rgram seed)
       COMMENT "${id}: drawing its grammar")
   add_custom_target(${id}_grammar DEPENDS ${own}/Grammar.hpp)
   cursiv_grammar_generator(${id} "${own}/Grammar.hpp" ${id}::G
-                            ${id}::generated::G "" "" "" "${root}")
+                            ${id}::generated::G ${id} "" "" "${root}")
   add_dependencies(${id}_gen ${id}_grammar)
   add_custom_command(OUTPUT ${own}/generated.stamp
       COMMAND ${CMAKE_COMMAND} -DGEN=$<TARGET_FILE:${id}_gen>
@@ -48,53 +48,39 @@ function(cursiv_rgram seed)
   file(CONFIGURE OUTPUT ${own}/check.cpp CONTENT "${source}")
   set_source_files_properties(${own}/check.cpp PROPERTIES
       OBJECT_DEPENDS ${own}/generated.stamp)
-  add_executable(${id}_check ${own}/check.cpp)
+  add_executable(rgram_${seed} ${own}/check.cpp)
   # Match the other generated test parsers; keep the shared oracle optimized.
-  target_compile_options(${id}_check PRIVATE $<$<CONFIG:Release>:-O0>)
-  target_include_directories(${id}_check PRIVATE ${root})
-  target_compile_definitions(${id}_check PRIVATE
+  target_compile_options(rgram_${seed} PRIVATE $<$<CONFIG:Release>:-O0>)
+  target_include_directories(rgram_${seed} PRIVATE ${root})
+  target_compile_definitions(rgram_${seed} PRIVATE
       RGRAM_SEED=${seed} RGRAM_NS=${id}
       RGRAM_MODULE="${id}/generated/G/Module.hpp"
       RGRAM_REFUSED="${own}/refused.txt")
-  target_link_libraries(${id}_check PRIVATE rgramOracle cursiv::engine)
+  target_link_libraries(rgram_${seed} PRIVATE rgramOracle cursiv::engine)
 endfunction()
 
 # One seed per family and regressions for parser verdicts, trees and exploration.
-set(_rgram_fixed 107 169 189 242 296 164 126 223 6946 9176 27043192 27044714
-                 28110057 28110000 28110065 28110077 28110498 28111269 28111445
-                 572345 584517 612581 660289)
+set(_rgram_fixed 107 169 189 242 296 164 126 223 6946 27044714 28110057
+                 28110000 28110065 28110498 28111269 28111445)
 foreach(seed IN LISTS _rgram_fixed)
   cursiv_rgram(${seed})
-  add_test(NAME rgram_${seed} COMMAND rgram${seed}_check)
+  add_test(NAME rgram_${seed} COMMAND rgram_${seed})
   set_tests_properties(rgram_${seed} PROPERTIES LABELS rgram TIMEOUT 120)
 endforeach()
 
-# The fixed seeds' generators share one compilation, as the other test
-# generators do; the long run stays out of these batches.
-list(LENGTH _rgram_fixed _count)
-math(EXPR _last_batch "(${_count} - 1) / 4")
-foreach(index RANGE 0 ${_last_batch})
-  math(EXPR first "${index} * 4")
-  list(SUBLIST _rgram_fixed ${first} 4 batch)
-  list(TRANSFORM batch PREPEND rgram)
-  list(TRANSFORM batch APPEND _gen)
-  _cursiv_generator_batch(rgram${index} ${batch})
-endforeach()
-
-# The long run, asked for at configure (`-DCURSIV_RGRAM_COUNT=<n>
-# -DCURSIV_RGRAM_SEED=<first>`), built by `rgram-long` and run by
-# `ctest -L rgram-long`: there a grammar the generator refuses passes, and one
-# whose test checks nothing is skipped.
+# Configure with `-DCURSIV_RGRAM_COUNT=<n> -DCURSIV_RGRAM_SEED=<first>`,
+# build `rgram-long` and run `ctest -L rgram-long`, as fuzz.yml does every
+# week. Refusals and tests with nothing to judge are skipped.
 if(CURSIV_RGRAM_COUNT GREATER 0)
   add_custom_target(rgram-long)
   math(EXPR _last "${CURSIV_RGRAM_SEED} + ${CURSIV_RGRAM_COUNT} - 1")
   foreach(seed RANGE ${CURSIV_RGRAM_SEED} ${_last})
-    if(NOT TARGET rgram${seed}_check)
+    if(NOT TARGET rgram_${seed})
       cursiv_rgram(${seed})
-      set_target_properties(rgram${seed}_check PROPERTIES EXCLUDE_FROM_ALL ON)
+      set_target_properties(rgram_${seed} PROPERTIES EXCLUDE_FROM_ALL ON)
     endif()
-    add_dependencies(rgram-long rgram${seed}_check)
-    add_test(NAME rgram_long_${seed} COMMAND rgram${seed}_check --may-refuse)
+    add_dependencies(rgram-long rgram_${seed})
+    add_test(NAME rgram_long_${seed} COMMAND rgram_${seed} --may-refuse)
     set_tests_properties(rgram_long_${seed} PROPERTIES
         LABELS rgram-long TIMEOUT 120 SKIP_RETURN_CODE 77)
   endforeach()

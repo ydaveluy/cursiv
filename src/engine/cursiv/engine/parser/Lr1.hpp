@@ -3,6 +3,7 @@
 // wherever that changes neither.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -21,8 +22,27 @@ struct LrState {
   std::vector<std::pair<std::uint32_t, Bits>> reduces;
   // Nonterminal index, target; ascending.
   std::vector<std::pair<std::uint32_t, std::uint32_t>> gotos;
-  // Its kernel's items: production, dot.
-  std::vector<std::pair<std::uint32_t, std::uint32_t>> kernel;
+  // Passed symbols advance the dot without pushing a frame.
+  struct Item {
+    std::uint32_t production, dot, frames;
+    bool operator==(const Item&) const = default;
+  };
+  std::vector<Item> kernel;
+  // The frames the reduction of `production` takes off: those of its kernel
+  // item whose symbols past the dot are all passed, none where the state
+  // opens it. A copy is reduced where its node is.
+  [[nodiscard]] std::uint32_t height(const Cfg& cfg,
+                                     std::uint32_t production) const {
+    const std::uint32_t copied = cfg.productions[production].copyOf;
+    const std::uint32_t node = copied == kNone ? production : copied;
+    const auto& rhs = cfg.productions[node].rhs;
+    for (const auto& item : kernel)
+      if (item.production == node &&
+          std::all_of(rhs.begin() + item.dot, rhs.end(),
+                      [&](Symbol s) { return cfg.passes(s); }))
+        return item.frames;
+    return 0;
+  }
   // The terminals the tests of its productions name, and those it reads as
   // its own whatever acts on them: what follows a test that names tokens,
   // and the operators it refuses.
@@ -37,9 +57,12 @@ struct LrState {
   Bits scopes;
   std::vector<std::pair<std::uint16_t, Bits>> governs;
   std::vector<std::pair<std::uint32_t, Bits>> behind;
-  // The terminals a merge of contexts may have given it, which may stand
-  // where a terminal it reads does: its stack may not take them. Ascending.
+  // The terminals its stack may not take: those a merge of contexts may have
+  // given it, and those a test may refuse once it reduced. Ascending.
   std::vector<std::uint16_t> doubted;
+  // The terminals only tests of its own reductions may refuse: none does once
+  // it reduced. Ascending.
+  std::vector<std::uint16_t> settled;
   // The terminals it reduces on only for a token in hand that a gate let
   // through: its lexer reads none of them. Ascending.
   std::vector<std::uint16_t> through;
@@ -52,11 +75,9 @@ struct LrAutomaton {
   std::vector<std::uint32_t> conditions;
 };
 
-// The left-corner component of each nonterminal, past any given leading
-// conditions.
+// The left-corner component of each nonterminal, past the `nullable` ones.
 std::vector<std::uint32_t> left_components(
-    const Cfg& cfg, std::span<const std::uint32_t> prefix = {},
-    const std::vector<bool>& nullable = {});
+    const Cfg& cfg, const std::vector<bool>& nullable = {});
 
 // Where a production's first token may come after symbols that may read
 // nothing, and its caller reads otherwise, each of them is told apart as it
@@ -75,10 +96,13 @@ Bits trivia_shadows(const Cfg& cfg, const Bits& scopes);
 // production waits for; a node that reads nothing waits for the token.
 std::uint32_t reduced_alone(const Cfg& cfg, const LrState& state);
 
-// Normalizes guarded prefixes, recursive omissions and token bars, then builds.
-// `takes` comes from `lex_rivals`; `always` names the trivia every state reads;
-// nonzero `maxStates` limits refinement to the hottest cells.
+// How many states shift each terminal. Those that may read one text count
+// together: the patterns, and the literals of one spelling.
+std::vector<std::size_t> shift_counts(Cfg& cfg);
+
+// Normalizes left recursions and token bars, then builds.
+// `takes` comes from `lex_rivals`; `lalr` splits no state by its lookaheads.
 LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes,
-                      const Bits& always, std::uint32_t maxStates = 0);
+                      bool lalr = false, std::vector<bool> kept = {});
 
 }  // namespace cursiv::engine::gen

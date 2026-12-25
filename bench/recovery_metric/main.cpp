@@ -131,7 +131,7 @@ void trace(std::string_view lang, metric::FaultClass cls,
     std::fprintf(stderr, "\" w[%u,%u]", windows[i].lo, windows[i].hi);
   }
   std::fprintf(stderr, " | said");
-  for (const cursiv::ParseDiagnostic& d : got.cst().diagnostics())
+  for (const cursiv::ParseDiagnostic& d : got.diagnostics)
     std::fprintf(stderr, " %.*s[%u,%u)",
                  static_cast<int>(kKind[static_cast<int>(d.kind)].size()),
                  kKind[static_cast<int>(d.kind)].data(), d.begin, d.end);

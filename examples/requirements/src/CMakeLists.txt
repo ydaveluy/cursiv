@@ -4,14 +4,12 @@ cursiv_generate_language(ID         requirements-lang
     GRAMMAR    requirements/RequirementsGrammar.hpp
     NAMESPACE  req::Requirements
     EXTENSIONS .req
-    OUT        requirements/generated
     TEXTMATE   ../vscode/syntaxes/requirements.tmLanguage.json)
 
 cursiv_generate_language(ID         tests-lang
     GRAMMAR    requirements/RequirementsGrammar.hpp
     NAMESPACE  req::Tests
     EXTENSIONS .tst
-    OUT        requirements/generated
     TEXTMATE   ../vscode/syntaxes/tests.tmLanguage.json)
 
 file(GLOB_RECURSE _core CONFIGURE_DEPENDS

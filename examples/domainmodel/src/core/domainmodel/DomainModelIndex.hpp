@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "cursiv/syntax-tree/CstUtils.hpp"
+#include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/DefaultIndexManager.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/Documents.hpp"
@@ -53,7 +54,8 @@ class DomainModelIndex final : public cursiv::DefaultIndexManager {
         for (const auto* node : d->parseResult.nodes())
           if (const auto* type = cursiv::ast_cast<ast::Entity>(node);
               type && !type->superType.refText.empty())
-            (void)visitReferences(id, type->cstNodeId, visit);
+            (void)visitReferences({id, type->cstNodeId}, cursiv::kNoCancel,
+                                  visit);
     }
   }
 };

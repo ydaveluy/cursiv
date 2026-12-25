@@ -8,11 +8,12 @@
 #include <string_view>
 
 #include "cursiv/Check.hpp"
+#include "cursiv/ParseHelper.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
-#include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
 #include "optionals/generated/OptionalsG/Module.hpp"
+#include "support/Checks.hpp"
 #include "torture/OptionalsGrammar.hpp"
 
 namespace {
@@ -33,20 +34,6 @@ std::string_view ast::Separated::* const kSeparatedFields[] = {
     &ast::Separated::a04};
 constexpr unsigned kSeparatedClauses = 4;
 
-bool clean(const cursiv::ParseResult& r) {
-  return r.cst().accepted() && !r.cst().recovered();
-}
-
-// A parse no repair finishes still has to leave a tape a reader can walk,
-// and an accepted one a tree.
-void walkable(const cursiv::Parser& parser, std::string_view broken) {
-  const cursiv::ParseResult r = parser.parse(broken, cursiv::kNoCancel);
-  const cursiv::Cst& cst = r.cst();
-  for (cursiv::NodeId i = 0; i < cst.size(); ++i)
-    CHECK(cst[i].begin <= cst[i].end && cst[i].end <= broken.size());
-  CHECK(!cst.accepted() || r.value != nullptr);
-}
-
 // The block, and what every clause is expected to hold after it: an empty
 // expectation is a clause the document leaves out.
 void one(const cursiv::Parser& parser, const std::string& text,
@@ -54,7 +41,7 @@ void one(const cursiv::Parser& parser, const std::string& text,
   const cursiv::ParseResult r = parser.parse(text, cursiv::kNoCancel);
   if (!clean(r)) {
     std::printf("  FAIL optionals: `%s` was not taken cleanly\n", text.c_str());
-    ++failures;
+    ++cursiv::test::failures;
     return;
   }
   const ast::Opts* o = r.valueAs<ast::Opts>();
@@ -65,7 +52,7 @@ void one(const cursiv::Parser& parser, const std::string& text,
       std::printf("  FAIL optionals: clause %u holds `%.*s`, wanted `%s`\n",
                   i + 1, static_cast<int>((o->*kFields[i]).size()),
                   (o->*kFields[i]).data(), want[i].c_str());
-      ++failures;
+      ++cursiv::test::failures;
     }
   CHECK(o->items.size() == items);
 }
@@ -104,7 +91,7 @@ void optionals(const cursiv::Parser& parser) {
   for (std::string_view broken :
        {"optionals { k03 }", "optionals { k03 x k11 }",
         "optionals { k03 x k11 y k20 z r2 }", "optionals { k07"})
-    walkable(parser, broken);
+    cursiv::test::expectValidTree(parser, broken);
 }
 
 void separated_one(const cursiv::Parser& parser, const std::string& text,
@@ -112,7 +99,7 @@ void separated_one(const cursiv::Parser& parser, const std::string& text,
   const cursiv::ParseResult r = parser.parse(text, cursiv::kNoCancel);
   if (!clean(r)) {
     std::printf("  FAIL separated: `%s` was not taken cleanly\n", text.c_str());
-    ++failures;
+    ++cursiv::test::failures;
     return;
   }
   const ast::Separated* o = r.valueAs<ast::Separated>();
@@ -123,7 +110,7 @@ void separated_one(const cursiv::Parser& parser, const std::string& text,
       std::printf("  FAIL separated: clause %u holds `%.*s`, wanted `%s`\n",
                   i + 1, static_cast<int>((o->*kSeparatedFields[i]).size()),
                   (o->*kSeparatedFields[i]).data(), want[i].c_str());
-      ++failures;
+      ++cursiv::test::failures;
     }
 }
 
@@ -139,7 +126,7 @@ void separated(const cursiv::Parser& parser) {
                 {"", "b", "c", ""});
   for (const std::string_view broken : {"separated { k01", "separated { k01 a",
                                         "separated { ; ; }", "separated {"})
-    walkable(parser, broken);
+    cursiv::test::expectValidTree(parser, broken);
 }
 
 // A clause opening on the keyword which may follow its own rule.

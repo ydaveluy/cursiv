@@ -8,7 +8,9 @@
 
 // What one reference site can see, asked three ways: everything visible, the
 // first entry of a name, every entry of a name. The provider decides what
-// matches a name, so a language's case policy lives here.
+// matches a name, so a language's case policy lives here. It answers while a
+// reference resolves: it lets through what a read of another reference throws,
+// and does not call `TaskScheduler::parallelFor`.
 
 namespace cursiv {
 

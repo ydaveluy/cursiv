@@ -47,7 +47,9 @@ struct Item : cursiv::Extends<cursiv::AstNode> {
   float64 value = 0;
 };
 
-struct Starred : cursiv::Extends<Item> {};
+struct Starred : cursiv::Extends<Item> {
+  Item* inner;
+};
 
 struct Doc : cursiv::Extends<cursiv::AstNode> {
   vector<Item*> items;
@@ -96,15 +98,18 @@ struct Dialect : cursiv::extends<Base> {
   using hidden = list<COMMENT>;
 };
 
-// A dialect that adds an alternative to a node rule of its base: the new one
-// builds a class derived from the rule's, and the base's own alternative stays.
+// A dialect that adds alternatives to a node rule of its base: the new ones
+// build a class derived from the rule's, one around what the base's reads, and
+// the base's own alternative stays.
 struct RuleDialect : cursiv::extends<Base> {
-  using overrides = list<
-      replace<Base::ItemRule,
-              rule<create<ast::Starred>(
-                       lit<"*"> + assign<&ast::Item::name>(ref<Base::ID>) +
-                       lit<"="> + assign<&ast::Item::value>(ref<Base::NUM>)) |
-                   super>>>;
+  using overrides = list<replace<
+      Base::ItemRule,
+      rule<create<ast::Starred>(
+               lit<"*"> + assign<&ast::Item::name>(ref<Base::ID>) + lit<"="> +
+               assign<&ast::Item::value>(ref<Base::NUM>)) |
+           create<ast::Starred>(lit<"<"> + assign<&ast::Starred::inner>(super) +
+                                lit<">">) |
+           super>>>;
   // The node-rule override; Base and Dialect cover the terminal guards.
   using entry = Base::DocRule;
 };
@@ -127,27 +132,18 @@ struct Doc : cursiv::Extends<cursiv::AstNode> {
 inline constexpr auto drop_one = [](std::string_view t) { return t.substr(1); };
 inline constexpr auto drop_two = [](std::string_view t) { return t.substr(2); };
 
-// A case-sensitive grammar the base embeds: its keyword keeps its case.
-struct Exact : cursiv::GrammarSpec {
-  struct WS : terminal<some(s)> {};
-  struct Body : rule<kw<"raw">> {};
-  using entry = Body;
-  using ignored = WS;
-};
-
 // Case-insensitive, and the dialects inherit it: the keyword matches in any
-// case, the punctuation stays as it is, and the embedded grammar keeps its
-// own case.
+// case, and the punctuation stays as it is.
 struct Base : cursiv::GrammarSpec {
   static constexpr bool case_insensitive = true;
   struct WS : terminal<some(s)> {};
   struct WORD : terminal<as<drop_one>(lit<"@"> + some(cr<"a-z@">))> {};
   struct Label : rule<kw<"old">> {};
   struct Path : rule<ref<WORD> + lit<"."> + ref<WORD>> {};
-  struct DocRule : rule<create<ast::Doc>(
-                       option(kw<"début"> + lit<":">) +
-                       many(append<&ast::Doc::paths>(ref<Path> | ref<Label>)) +
-                       option(section<Exact>(lit<"[">, lit<"]">)))> {};
+  struct DocRule
+      : rule<create<ast::Doc>(
+            option(kw<"début"> + lit<":">) +
+            many(append<&ast::Doc::paths>(ref<Path> | ref<Label>)))> {};
 
   using ignored = WS;
 };

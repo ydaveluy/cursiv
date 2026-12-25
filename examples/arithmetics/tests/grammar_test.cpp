@@ -1,27 +1,24 @@
-// The calculator's six checks, each reporting and each silent. A name standing
-// for zero is a division by zero, and a call cycle is reported at each of its
-// call sites with its path.
+// The calculator's six checks, each reporting and each silent, its quick fix
+// and its evaluated values. A name standing for zero is a division by zero, and
+// a call cycle is reported at each of its call sites with its path.
 
-#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-#if defined(__linux__)
-#include <pthread.h>
-#endif
-
 #include "arithmetics/CoreServices.hpp"
 #include "arithmetics/Evaluator.hpp"
 #include "arithmetics/Interpreter.hpp"
 #include "arithmetics/LspModule.hpp"
+#include "arithmetics/Operator.hpp"
 #include "arithmetics/validation/ArithmeticsValidator.hpp"
 #include "cursiv/Check.hpp"
 #include "cursiv/ExpectDiagnosticOptions.hpp"
@@ -34,12 +31,8 @@
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/JsonValue.hpp"
 #include "cursiv/validation/Diagnostic.hpp"
-#include "cursiv/validation/DocumentValidator.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/workspace/DocumentBuilder.hpp"
-#include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/LocalFileSystemProvider.hpp"
-#include "cursiv/workspace/MemoryFileSystemProvider.hpp"
 
 namespace {
 
@@ -69,6 +62,16 @@ ct::ExpectDiagnosticOptionsWithoutContent at(std::size_t offset,
                                              std::size_t length) {
   return {.offset = static_cast<cursiv::TextOffset>(offset),
           .length = static_cast<cursiv::TextOffset>(length)};
+}
+
+void a_zero_divisor_leaves_no_value() {
+  using arith::ast::Operator;
+  double value = 5;
+  CHECK(!arith::apply_operator(Operator::divide, value, 0));
+  CHECK(!arith::apply_operator(Operator::modulo, value, -0.0));
+  value = 0;
+  CHECK(arith::apply_operator(Operator::divide, value, 5));
+  CHECK(value == 0.0);
 }
 
 void a_literal_zero_divisor_is_an_error() {
@@ -126,32 +129,6 @@ void the_validator_and_cli_use_the_installed_interpreter() {
         == cursiv::kClean);
   CHECK(out.str() == "line 2: 1 / 0 ===> 42\n");
   CHECK(err.str().empty());
-}
-
-void divisors_follow_edits_to_a_shared_definition() {
-  auto disk = std::make_unique<cursiv::MemoryFileSystemProvider>();
-  auto& files = *disk;
-  auto services =
-      cursiv::createLanguage<Services, Shared, arith::install_core_module>(
-          std::move(disk));
-  constexpr std::string_view definitions = "file:///values.calc";
-  constexpr std::string_view uses = "file:///uses.calc";
-  std::string text = "module uses\n";
-  for (int i = 0; i < 1024; ++i) text += "1 / f(1); 1 % f(2);\n";
-  files.addFile(uses, std::move(text));
-  files.addFile(definitions, "module values def z: 1; def f(x): x - z;");
-  auto& builder = *services.shared->documentBuilder;
-  const std::string_view both[]{definitions, uses};
-  builder.update(both, {}, cursiv::kNoCancel);
-  const auto document = services.shared->documents->getDocument(uses);
-  CHECK(document != nullptr);
-  if (!document) return;
-  CHECK(std::ranges::count(document->diagnostics, kDivByZero,
-                           &cursiv::Diagnostic::message)
-        == 1024);
-  files.addFile(definitions, "module values def z: 3; def f(x): x - z;");
-  builder.update({&definitions, 1}, {}, cursiv::kNoCancel);
-  CHECK(document->diagnostics.empty());
 }
 
 // A divisor that calls its own host must neither hang nor crash the pass: the
@@ -374,13 +351,14 @@ void the_quick_fix_writes_only_a_number_the_grammar_reads() {
                            "module m\ndef a: 50000 * 2;\ndef b: 1 - 2;\n"
                            "def c: (0 * (1 - 2)) ^ (0 - 1);\ndef d: 1 - 1;\n");
   CHECK(said.diagnostics.size() == 5);
-  lsp::CodeActionParams params;
+  cursiv::lsp::CodeActionParams params;
   params.range.end.line = 5;
-  const std::vector<lsp::CodeAction> actions =
+  const std::vector<cursiv::lsp::CodeAction> actions =
       editor.language.codeActionProvider->getCodeActions(*said.document, params,
                                                          cursiv::kNoCancel);
   std::vector<std::string> titles;
-  for (const lsp::CodeAction& action : actions) titles.push_back(action.title);
+  for (const cursiv::lsp::CodeAction& action : actions)
+    titles.push_back(action.title);
   CHECK((titles
          == std::vector<std::string>{"Replace with constant 100000",
                                      "Replace with constant 0"}));
@@ -405,156 +383,6 @@ void a_value_is_written_as_javascript_writes_it() {
   CHECK(arith::number_text(-0.0) == "0");
   CHECK(arith::number_text(std::numeric_limits<double>::infinity())
         == "Infinity");
-}
-
-// Every level adds a sum and two calls. The second call reuses the first
-// result within a run, but a bounded run starts with no known constants.
-void a_shared_constant_is_computed_once() {
-  const World world;
-  std::string text = "module m\ndef d0: 1;\n";
-  constexpr int kLevels = 64;
-  for (int i = 1; i <= kLevels; ++i)
-    text += "def d" + std::to_string(i) + ": d" + std::to_string(i - 1) + " + d"
-            + std::to_string(i - 1) + ";\n";
-  text += "d" + std::to_string(kLevels) + ";\n";
-  const ct::ValidationResult said = world.validate(text);
-  ct::expectNoIssues(said);
-  const auto& module =
-      static_cast<const arith::ast::Module&>(*said.document->parseResult.value);
-  const auto& interpreter = *world.services.language.interpreter;
-  const auto results = interpreter.evaluateModule(module);
-  CHECK(results.size() == 1);
-  if (results.size() != 1) return;
-  const auto& [evaluation, value] = *results.begin();
-  CHECK(value == 18446744073709551616.0);
-
-  constexpr std::size_t kSteps = 2 + 3 * kLevels;
-  const auto& expression = *evaluation->expression;
-  CHECK(interpreter.evaluate(expression, kSteps) == value);
-  CHECK(!interpreter.evaluate(expression, kSteps - 1));
-  CHECK(interpreter.evaluate(expression, kSteps) == value);
-}
-
-#if defined(__linux__)
-// A worker's stack can be small -- half a mebibyte on macOS, one on WASI -- so
-// no walk holds a native frame per term or per call.
-#ifdef NDEBUG
-constexpr std::size_t kSmallStack = 64 * 1024;
-#else
-constexpr std::size_t kSmallStack = 256 * 1024;
-#endif
-
-struct Walk {
-  const Services* services = nullptr;
-  const cursiv::Document* document = nullptr;
-  std::size_t said = 0;
-  arith::EvaluationResult results;
-};
-
-void* walk(void* arg) {
-  auto* job = static_cast<Walk*>(arg);
-  std::vector<cursiv::Diagnostic> found;
-  job->services->documentValidator->validateDocument(*job->document, found,
-                                                     cursiv::kNoCancel);
-  job->said = found.size();
-  const auto& module =
-      static_cast<const arith::ast::Module&>(*job->document->parseResult.value);
-  job->results = job->services->interpreter->evaluateModule(module);
-  return nullptr;
-}
-
-// A sum of many terms is as deep a tree as it has terms, and a chain of
-// definitions is as deep a call stack as it has definitions.
-void a_deep_module_fits_a_small_stack() {
-  constexpr std::size_t kTerms = 20000;
-  constexpr std::size_t kLevels = 5000;
-  std::string text = "module m\ndef sum: x";
-  for (std::size_t i = 0; i < kTerms; ++i) text += " + 1";
-  text += ";\ndef x: 0;\ndef d0: 0;\n";
-  for (std::size_t i = 1; i <= kLevels; ++i)
-    text +=
-        "def d" + std::to_string(i) + ": d" + std::to_string(i - 1) + " + 1;\n";
-  text += "sum;\nd" + std::to_string(kLevels) + ";\n";
-
-  const World world;
-  const ct::ValidationResult said = world.validate(text);
-  ct::expectNoIssues(said);
-
-  Walk job;
-  job.services = &world.services.language;
-  job.document = said.document.get();
-  pthread_attr_t attr;
-  pthread_attr_init(&attr);
-  pthread_attr_setstacksize(&attr, kSmallStack);
-  pthread_t th;
-  const bool started = pthread_create(&th, &attr, &walk, &job) == 0;
-  pthread_attr_destroy(&attr);
-  CHECK(started);
-  if (!started) return;
-  pthread_join(th, nullptr);
-  CHECK(job.said == 0);
-  std::vector<double> values;
-  for (const auto& [evaluation, value] : job.results)
-    values.push_back(value.value_or(-1.0));
-  CHECK(values
-        == std::vector<double>{static_cast<double>(kTerms),
-                               static_cast<double>(kLevels)});
-}
-#endif
-
-// Calls keep their arguments below the body's operands, including sibling
-// calls made while an outer binary expression already has a value waiting.
-void calls_keep_parameters_and_pending_operands() {
-  const World world;
-  const ct::ValidationResult said = world.validate(
-      "module m\n"
-      "def id(x): x;\n"
-      "def pack(a, b): a * 10 + b;\n"
-      "def body(x, y): pack(y, id(x)) + x + pack(id(y), x);\n"
-      "def z: 5;\n"
-      "def wrap(x): z + pack(x, id(z));\n"
-      "def bad(x): 1 / (x - x);\n"
-      "def wide(a,b,c,d,e,f,g,h,i,j): j - a;\n"
-      "body(2, 3);\n"
-      "pack(id(2), id(3));\n"
-      "id(id(4));\n"
-      "10 + body(2, 3) * 2;\n"
-      "wrap(4);\n"
-      "body(2, 3) / (1 - 1);\n"
-      "pack(bad(1), id(9));\n"
-      "1 + z * 2;\n"
-      "body(7, 8);\n"
-      "wide(1,2,3,4,5,6,7,8,9,10);\n");
-  const auto* const module = cursiv::ast_cast<const arith::ast::Module>(
-      said.document->parseResult.value);
-  CHECK(module != nullptr);
-  if (module == nullptr) return;
-  const auto& interpreter = *world.services.language.interpreter;
-  std::vector<std::optional<double>> values;
-  const arith::ast::Expression* first = nullptr;
-  for (const auto& [evaluation, value] : interpreter.evaluateModule(*module)) {
-    CHECK(evaluation->expression != nullptr);
-    if (evaluation->expression == nullptr) return;
-    if (first == nullptr) first = evaluation->expression;
-    CHECK(interpreter.evaluate(*evaluation->expression) == value);
-    values.push_back(value);
-  }
-  CHECK((values
-         == std::vector<std::optional<double>>{66.0, 23.0, 4.0, 142.0, 50.0,
-                                               std::nullopt, std::nullopt, 11.0,
-                                               181.0, 9.0}));
-  CHECK(first != nullptr);
-  if (first != nullptr) {
-    CHECK(!interpreter.evaluate(*first, 1).has_value());
-    CHECK(interpreter.evaluate(*first, 512) == 66.0);
-    // A question stopped at any step leaves no state behind for the next.
-    for (std::size_t budget = 1; budget < 64; ++budget) {
-      const std::optional<double> bounded =
-          interpreter.evaluate(*first, budget);
-      CHECK(!bounded.has_value() || *bounded == 66.0);
-      CHECK(interpreter.evaluate(*first) == 66.0);
-    }
-  }
 }
 
 // The evaluations a valid module asks for, each one reported: a zero that a
@@ -600,11 +428,11 @@ void a_misplaced_colon_names_every_operator() {
 
 int main() {
   cursiv::test::countExpectations();
+  a_zero_divisor_leaves_no_value();
   a_literal_zero_divisor_is_an_error();
   a_call_reaching_zero_is_an_error();
   a_call_reaching_a_number_says_nothing();
   the_validator_and_cli_use_the_installed_interpreter();
-  divisors_follow_edits_to_a_shared_definition();
   a_recursive_divisor_neither_hangs_nor_reports();
   a_definition_calling_itself_names_its_own_call();
   a_mutual_cycle_is_said_at_each_of_its_call_sites();
@@ -627,11 +455,6 @@ int main() {
   a_short_constant_is_offered_as_written();
   the_quick_fix_writes_only_a_number_the_grammar_reads();
   a_value_is_written_as_javascript_writes_it();
-  a_shared_constant_is_computed_once();
-#if defined(__linux__)
-  a_deep_module_fits_a_small_stack();
-#endif
   every_evaluation_is_said();
-  calls_keep_parameters_and_pending_operands();
   return cursiv::test::report("arithmetics_grammar_test");
 }

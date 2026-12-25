@@ -1,7 +1,6 @@
 #include "cursiv/utils/UriUtils.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <optional>
@@ -20,24 +19,14 @@ namespace {
 
 // ASCII case folding: the scheme, the host and a drive letter are folded, and
 // a byte past ASCII is left as it is.
-constexpr auto kLowerTable = [] {
-  std::array<char, 256> t{};
-  for (int i = 0; i < 256; ++i)
-    t[static_cast<std::size_t>(i)] = (i >= 'A' && i <= 'Z')
-                                         ? static_cast<char>(i - 'A' + 'a')
-                                         : static_cast<char>(i);
-  return t;
-}();
-
 constexpr char to_lower(char c) {
-  return kLowerTable[static_cast<unsigned char>(c)];
+  return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
-bool has_file_scheme(std::string_view uri) {
-  if (uri.size() < 5) return false;
-  for (std::size_t i = 0; i < 5; ++i)
-    if (to_lower(uri[i]) != "file:"[i]) return false;
-  return true;
+std::string ascii_lower(std::string_view text) {
+  std::string out(text);
+  for (char& c : out) c = to_lower(c);
+  return out;
 }
 
 // Whether the host writes its paths with drive letters and `\`. A WASI module
@@ -101,10 +90,6 @@ std::string percent_encode(std::string_view text, const detail::CharSet& bare) {
   return encoded;
 }
 
-char to_upper_hex(char c) noexcept {
-  return c >= 'a' && c <= 'f' ? static_cast<char>(c - 'a' + 'A') : c;
-}
-
 int from_hex(char c) noexcept {
   const char l = to_lower(c);
   if (l >= '0' && l <= '9') return l - '0';
@@ -123,6 +108,7 @@ std::optional<unsigned char> decode_percent_escape(std::string_view text,
 }
 
 std::string percent_decode(std::string_view text) {
+  if (text.find('%') == std::string_view::npos) return std::string(text);
   std::string decoded;
   decoded.reserve(text.size());
   for (std::size_t i = 0; i < text.size(); ++i) {
@@ -182,12 +168,6 @@ bool same_place(const UriParts& a, const UriParts& b) {
   return a.scheme == b.scheme && a.authority == b.authority;
 }
 
-std::string ascii_lower(std::string_view text) {
-  std::string out(text);
-  for (char& c : out) c = to_lower(c);
-  return out;
-}
-
 // A drive letter is a syntactic fact of the URI, not of the host: the same
 // document arrives as `/c:/`, `/C:/` or `/c%3A/` and must map to one spelling
 // whatever platform the server runs on.
@@ -245,12 +225,14 @@ std::vector<std::string_view> path_segments(std::string_view path) {
   return segments;
 }
 
-std::string rooted_path_to_uri(const std::filesystem::path& path) {
-  auto normalized =
-      detail::utf8_text(path.lexically_normal().generic_u8string());
-  if (!normalized.starts_with('/')) normalized.insert(normalized.begin(), '/');
-  lower_drive_letter(normalized);
-  return "file://" + percent_encode(normalized, kPathBare);
+// Whether `path` is absolute and normal as it stands: no empty, `.` or `..`
+// segment to fold. Always no on Windows.
+bool is_normal_path(std::string_view path) {
+  const auto has = [&](std::string_view text) {
+    return path.find(text) != std::string_view::npos;
+  };
+  return !kWindowsPaths && path.starts_with('/') && !has("//") && !has("/./") &&
+         !has("/../") && !path.ends_with("/.") && !path.ends_with("/..");
 }
 
 // Whether `text` is one component as a URI writes it, escapes in upper case and
@@ -261,8 +243,7 @@ bool is_encoded(std::string_view text, const detail::CharSet& bare) {
     if (text[i] != '%' || i + 2 >= text.size()) return false;
     const int high = from_hex(text[i + 1]);
     if (const int low = from_hex(text[i + 2]);
-        high < 0 || low < 0 || to_upper_hex(text[i + 1]) != text[i + 1] ||
-        to_upper_hex(text[i + 2]) != text[i + 2] ||
+        high < 0 || low < 0 || text[i + 1] >= 'a' || text[i + 2] >= 'a' ||
         bare.test(static_cast<unsigned char>(high * 16 + low)))
       return false;
     i += 2;
@@ -300,28 +281,6 @@ bool is_normal_uri(const UriParts& parts) {
          is_encoded(parts.fragment, kUnreserved);
 }
 
-// A URI in its one spelling, copied only where it is not in it already.
-class NormalUri {
- public:
-  explicit NormalUri(std::string_view uri) {
-    const UriParts parts = split_uri(uri);
-    if (parts.scheme.empty() || is_normal_uri(parts)) {
-      _view = uri;
-    } else {
-      _owned = normalizeUri(uri);
-      _view = _owned;
-    }
-  }
-  NormalUri(const NormalUri&) = delete;
-  NormalUri& operator=(const NormalUri&) = delete;
-
-  [[nodiscard]] std::string_view view() const { return _view; }
-
- private:
-  std::string _owned;
-  std::string_view _view;
-};
-
 }  // namespace
 
 std::string normalizeUri(std::string_view uri) {
@@ -354,42 +313,27 @@ std::string normalizeUri(std::string_view uri) {
   return out;
 }
 
-bool isFileUri(std::string_view uri) { return has_file_scheme(uri); }
-
 std::optional<std::string> fileUriToPath(std::string_view uri) {
-  if (!has_file_scheme(uri)) return std::nullopt;
   // URI components are separated before decoding: an escaped '?' or '#'
   // belongs to the file name, a literal one starts a query or fragment.
   const UriParts parts = split_uri(uri);
+  if (ascii_lower(parts.scheme) != "file") return std::nullopt;
   std::string decoded = percent_decode(parts.path);
   const std::string host = percent_decode(parts.authority);
-  // A host with no path names no file.
-  if (decoded.empty() && !host.empty()) return std::nullopt;
-  if (!decoded.starts_with('/')) decoded.insert(decoded.begin(), '/');
-  // `localhost` names this machine. On Windows, before a share rather than a
-  // drive, it is the share's host.
-  const bool drive =
-      decoded.size() >= 3 && is_ascii_letter(decoded[1]) && decoded[2] == ':';
-  const bool local =
-      host.empty() ||
-      (std::ranges::equal(host, std::string_view("localhost"), {},
-                          [](char c) { return to_lower(c); }) &&
-       (!kWindowsPaths || drive));
-  if (local) lower_drive_letter(decoded);
-  // Elsewhere a drive keeps its root, where a WASI runner preopens it, and any
-  // other host names a file this process cannot open.
-  if (kWindowsPaths) {
-    if (local) {
-      if (drive) decoded.erase(decoded.begin());
-    } else {
-      // A share: the host is the path's first component.
-      if (decoded == "/") return std::nullopt;
-      decoded.insert(0, "//" + host);
-    }
-    std::ranges::replace(decoded, '/', '\\');
-  } else if (!local) {
-    return std::nullopt;
+  if (!host.empty()) {
+    // A share, which only Windows opens by its path: the host comes first.
+    if (!kWindowsPaths || decoded.empty() || decoded == "/")
+      return std::nullopt;
+    decoded.insert(0, "//" + host);
+  } else {
+    if (!decoded.starts_with('/')) decoded.insert(decoded.begin(), '/');
+    lower_drive_letter(decoded);
+    // Elsewhere a drive keeps its root, where a WASI runner preopens it.
+    if (kWindowsPaths && decoded.size() >= 3 && is_ascii_letter(decoded[1]) &&
+        decoded[2] == ':')
+      decoded.erase(decoded.begin());
   }
+  if (kWindowsPaths) std::ranges::replace(decoded, '/', '\\');
   // An escaped NUL, in the path or the host, would end the path where the
   // system call stops reading and open another file than the URI names.
   if (decoded.find('\0') != std::string::npos) return std::nullopt;
@@ -415,15 +359,20 @@ std::string pathToFileUri(std::string_view path) {
     return "file://" + format_authority(host, plain) +
            percent_encode(rest, kPathBare);
   }
-  return rooted_path_to_uri(std::filesystem::absolute(detail::utf8_path(path)));
+  std::string normal =
+      is_normal_path(path)
+          ? std::string(path)
+          : detail::utf8_text(std::filesystem::absolute(detail::utf8_path(path))
+                                  .lexically_normal()
+                                  .generic_u8string());
+  if (!normal.starts_with('/')) normal.insert(normal.begin(), '/');
+  lower_drive_letter(normal);
+  return "file://" + percent_encode(normal, kPathBare);
 }
 
 std::string normalizeExtension(std::string_view extension) {
   if (extension.empty()) return {};
-  std::string normalized(extension);
-  if (!normalized.starts_with('.')) normalized.insert(normalized.begin(), '.');
-  for (char& c : normalized) c = to_lower(c);
-  return normalized;
+  return (extension.starts_with('.') ? "" : ".") + ascii_lower(extension);
 }
 
 std::string uriFileName(std::string_view uri) {
@@ -438,20 +387,18 @@ std::string uriExtension(std::string_view uri) {
   const std::size_t dot = name.find_last_of('.');
   if (dot == std::string::npos || dot == 0 || name == "..") return {};
   // Extensions are case-insensitive, as the registry expects.
-  std::string ext = name.substr(dot);
-  for (char& c : ext) c = to_lower(c);
-  return ext;
+  return ascii_lower(std::string_view(name).substr(dot));
 }
 
 bool equalsUri(std::string_view left, std::string_view right) {
-  return left == right || NormalUri(left).view() == NormalUri(right).view();
+  return left == right || normalizeUri(left) == normalizeUri(right);
 }
 
 bool containsUri(std::string_view parent, std::string_view child) {
-  const NormalUri normalizedParent(parent);
-  const NormalUri normalizedChild(child);
-  const UriParts p = split_uri(normalizedParent.view());
-  const UriParts c = split_uri(normalizedChild.view());
+  const std::string normalizedParent = normalizeUri(parent);
+  const std::string normalizedChild = normalizeUri(child);
+  const UriParts p = split_uri(normalizedParent);
+  const UriParts c = split_uri(normalizedChild);
   if (!same_place(p, c)) return false;
   const std::string_view parentPath = without_trailing_slash(p.path);
   const std::string_view childPath = without_trailing_slash(c.path);

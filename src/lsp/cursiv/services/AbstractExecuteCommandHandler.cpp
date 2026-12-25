@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <functional>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -11,7 +10,7 @@
 
 #include "cursiv/services/ExecuteCommandHandler.hpp"
 #include "cursiv/utils/Cancellation.hpp"
-#include "lsp/types.h"
+#include "cursiv/utils/JsonValue.hpp"
 
 namespace cursiv {
 
@@ -48,12 +47,12 @@ std::vector<std::string> AbstractExecuteCommandHandler::commands() const {
   return names;
 }
 
-std::optional<lsp::LSPAny> AbstractExecuteCommandHandler::executeCommand(
-    std::string_view name, const lsp::LSPArray& arguments,
+JsonValue AbstractExecuteCommandHandler::executeCommand(
+    std::string_view name, const JsonValue::Array& arguments,
     const CancellationToken& cancelToken) const {
   const Table& registered = table();
   const auto found = std::ranges::find_if(registered, named(name));
-  if (found == registered.end()) return std::nullopt;
+  if (found == registered.end()) return nullptr;
   return found->second(arguments, cancelToken);
 }
 

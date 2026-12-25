@@ -17,7 +17,11 @@ struct BuildOptions {
 
   // Which categories the validating phase runs; empty is every one. Owned, not
   // a span: the builder keeps this past the call that handed it over.
-  std::vector<const ValidationCategory*> validationCategories;
+  std::vector<const ValidationCategory*> validationCategories{};
+
+  // Builds a text that is only tried, such as the one the MCP `validate` tool
+  // checks: no reader sees it, and the same write puts the former text back.
+  bool isolated = false;
 };
 
 namespace detail {

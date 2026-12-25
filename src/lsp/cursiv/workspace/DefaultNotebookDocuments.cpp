@@ -1,7 +1,5 @@
 #include "cursiv/workspace/DefaultNotebookDocuments.hpp"
 
-#include <lsp/types.h>
-
 #include <algorithm>
 #include <cstddef>
 #include <mutex>
@@ -12,6 +10,10 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
+#include "cursiv/utils/JsonValue.hpp"
+#include "cursiv/utils/UriUtils.hpp"
+
 namespace cursiv {
 
 namespace {
@@ -19,7 +21,8 @@ namespace {
 // The store takes each new value by a move: one that could fail would leave
 // half an update behind.
 static_assert(std::is_nothrow_move_assignable_v<lsp::NotebookDocument>);
-static_assert(std::is_nothrow_move_assignable_v<std::optional<lsp::LSPObject>>);
+static_assert(
+    std::is_nothrow_move_assignable_v<std::optional<JsonValue::Object>>);
 static_assert(std::is_nothrow_move_assignable_v<lsp::NotebookCell>);
 
 // The URI of each cell, as the index keys it.
@@ -27,7 +30,7 @@ std::vector<std::string> uris_of(const std::vector<lsp::NotebookCell>& cells) {
   std::vector<std::string> uris;
   uris.reserve(cells.size());
   for (const lsp::NotebookCell& cell : cells)
-    uris.push_back(cell.document.toString());
+    uris.push_back(normalizeUri(cell.document));
   return uris;
 }
 
@@ -38,14 +41,14 @@ DefaultNotebookDocuments::CellIndex DefaultNotebookDocuments::indexOf(
   CellIndex index;
   index.reserve(cells.size());
   for (std::size_t i = 0; i < cells.size(); ++i)
-    index.try_emplace(cells[i].document.toString(), uri, i);
+    index.try_emplace(normalizeUri(cells[i].document), uri, i);
   return index;
 }
 
 std::optional<lsp::NotebookDocument>
 DefaultNotebookDocuments::getNotebookDocument(std::string_view uri) const {
   const std::scoped_lock lock(_mutex);
-  const auto at = _notebooks.find(uri);
+  const auto at = _notebooks.find(normalizeUri(uri));
   if (at == _notebooks.end()) return std::nullopt;
   return at->second;
 }
@@ -53,7 +56,7 @@ DefaultNotebookDocuments::getNotebookDocument(std::string_view uri) const {
 std::optional<lsp::NotebookCell> DefaultNotebookDocuments::getNotebookCell(
     std::string_view cellUri) const {
   const std::scoped_lock lock(_mutex);
-  const auto owner = _cells.find(cellUri);
+  const auto owner = _cells.find(normalizeUri(cellUri));
   if (owner == _cells.end()) return std::nullopt;
   const auto& [notebook, position] = owner->second;
   return _notebooks.at(notebook).cells[position];
@@ -63,14 +66,14 @@ std::optional<lsp::NotebookDocument>
 DefaultNotebookDocuments::findNotebookDocumentForCell(
     std::string_view cellUri) const {
   const std::scoped_lock lock(_mutex);
-  const auto owner = _cells.find(cellUri);
+  const auto owner = _cells.find(normalizeUri(cellUri));
   if (owner == _cells.end()) return std::nullopt;
   return _notebooks.at(owner->second.notebook);
 }
 
 void DefaultNotebookDocuments::didOpen(
     const lsp::DidOpenNotebookDocumentParams& params) {
-  const std::string uri = params.notebookDocument.uri.toString();
+  const std::string uri = normalizeUri(params.notebookDocument.uri);
   lsp::NotebookDocument notebook = params.notebookDocument;
   CellIndex cells = indexOf(uri, notebook.cells);
   const std::scoped_lock lock(_mutex);
@@ -86,7 +89,7 @@ void DefaultNotebookDocuments::didOpen(
 
 bool DefaultNotebookDocuments::didChange(
     const lsp::DidChangeNotebookDocumentParams& params) {
-  const std::string uri = params.notebookDocument.uri.toString();
+  const std::string uri = normalizeUri(params.notebookDocument.uri);
   const lsp::NotebookDocumentChangeEvent& change = params.change;
   const std::scoped_lock lock(_mutex);
   const auto at = _notebooks.find(uri);
@@ -125,7 +128,7 @@ bool DefaultNotebookDocuments::didChange(
     auto& target = cells ? *cells : notebook.cells;
     updates.reserve(change.cells->data->size());
     for (const auto& cell : *change.cells->data) {
-      const auto pos = positions.find(cell.document.toString());
+      const auto pos = positions.find(normalizeUri(cell.document));
       if (pos != positions.end() && pos->second.notebook == uri)
         updates.emplace_back(&target[pos->second.position], cell);
     }
@@ -148,7 +151,7 @@ void DefaultNotebookDocuments::didSave(
 
 void DefaultNotebookDocuments::didClose(
     const lsp::DidCloseNotebookDocumentParams& params) {
-  const std::string uri = params.notebookDocument.uri.toString();
+  const std::string uri = normalizeUri(params.notebookDocument.uri);
   const std::scoped_lock lock(_mutex);
   const auto at = _notebooks.find(uri);
   if (at == _notebooks.end()) return;

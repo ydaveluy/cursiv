@@ -1,18 +1,11 @@
 # Build a language end to end
 
-This tutorial builds a recipe language with declarations, nested blocks,
-references and a validation check. With the
-[required tools](index.md#before-you-start) installed, create a project named
-`Recipe`:
+This tutorial turns the `Recipe` project of
+[Create a project](scaffold.md) into a recipe language with declarations,
+nested blocks, references and a validation check.
 
-```bash
-curl -fsSLO https://ydaveluy.github.io/cursiv/cursiv-new.cmake
-cmake -DNAME=Recipe -P cursiv-new.cmake
-cd recipe
-```
-
-Replace the hello-world sample in `example/hello.recipe` with this one. Do
-not build yet: the steps below replace the hello-world sources first.
+Replace the hello-world sample in `example/hello.recipe` with this one. You
+build again in step 4, once the hello-world sources are replaced.
 
 ```text
 unit gram
@@ -104,7 +97,7 @@ struct Recipe : cursiv::GrammarSpec {
       : rule<kw<"recipe"> + assign<&ast::Recipe::name>(ref<ID>) + lit<"{">
              + many(append<&ast::Recipe::uses>(ref<Use>)) + lit<"}">> {};
 
-  struct Model : rule<some(append<&ast::Model::units>(ref<Unit>)
+  struct Model : rule<many(append<&ast::Model::units>(ref<Unit>)
                            | append<&ast::Model::ingredients>(ref<Ingredient>)
                            | append<&ast::Model::recipes>(ref<RecipeDecl>))> {};
 
@@ -116,9 +109,12 @@ struct Recipe : cursiv::GrammarSpec {
 }  // namespace recipe
 ```
 
-A `terminal` reads one token, such as a name or a number. A `rule` reads a
-sequence of tokens and rules, and builds the AST class whose members it fills:
-`Unit` builds an `ast::Unit` and `Model` an `ast::Model`. In a rule:
+A `terminal` reads one token, such as a name or a number: `s`, `w` and `d`
+match a whitespace, word or digit character, `cr` one character from a set
+written as in a regular expression, and `through` the text from one mark to
+another. A `rule` reads a sequence of tokens and rules, and builds the AST class
+whose members it fills: `Unit` builds an `ast::Unit` and `Model` an
+`ast::Model`. In a rule:
 
 - `kw<"unit">` matches a whole keyword, and `lit<"{">` matches punctuation.
 - `ref` calls a terminal or a rule.
@@ -175,7 +171,6 @@ void RecipeValidator::checkNoDuplicateUse(
     const ast::Recipe& recipe, cursiv::ValidationAcceptor& accept) const {
   std::unordered_set<const ast::Ingredient*> seen;
   for (const ast::Use* const use : recipe.uses) {
-    if (use == nullptr) continue;
     const ast::Ingredient* const target = use->ingredient.get();
     if (target != nullptr && !seen.insert(target).second)
       accept.error(*use, "This ingredient is already used in this recipe.")
@@ -193,7 +188,8 @@ void register_validation_checks(RecipeCoreServices& services) {
 }  // namespace recipe
 ```
 
-The type of the first parameter decides where a check runs: here, on every
+The scaffold calls `register_validation_checks` when it sets up the language.
+The type of a check's first parameter decides where it runs: here, on every
 `ast::Recipe` node. `.property<&ast::Use::ingredient>()` puts the error on the
 ingredient name instead of the whole `use` line. `get()` returns the target of
 a reference, or null when the name does not resolve; the linker already reports
@@ -201,20 +197,19 @@ that case. See [Custom validation](../recipes/validation.md).
 
 ## 4. Update the test and build
 
-In `tests/grammar_test.cpp`, keep the setup. Replace the final size check,
-which counts hello-world declarations, with:
+In `tests/grammar_test.cpp`, keep the setup. Replace the size checks, which
+count hello-world declarations, with:
 
 ```cpp
-if (model.units.size() != 2 || model.ingredients.size() != 2 ||
-    model.recipes.size() != 1)
-  return fail("the model does not hold what the sample declares");
+CHECK(model->units.size() == 2);
+CHECK(model->ingredients.size() == 2);
+CHECK(model->recipes.size() == 1);
 ```
 
 Now build and test:
 
 ```bash
-cmake -B build
-cmake --build build --parallel
+cmake --build build
 ctest --test-dir build --output-on-failure
 ./build/src/recipe_cli example/hello.recipe
 ./build/src/recipe_cli --dump example/hello.recipe
@@ -225,9 +220,11 @@ prints the concrete syntax tree: the AST classes built and the tokens read.
 
 ## 5. Try the reference resolution
 
-`in gram` refers to a `Unit`, and each `use` to an `Ingredient`. By default,
-a named node is visible inside its container. Units and ingredients belong to
-the `Model`, so the recipes see them.
+`in gram` refers to a `Unit`, and each `use` to an `Ingredient`. A reference
+looks for a node whose `name` member holds the written name. By default, that
+node is visible inside the node that contains it, and a top-level one also from
+the workspace's other files. Units and ingredients belong to the `Model`, so
+the recipes see them.
 
 In the sample, replace `use Flour 200` with `use Sugar 200` and run the CLI
 again:
@@ -264,10 +261,8 @@ go-to-definition and rename follow your references, and the duplicate check
 shows as a diagnostic.
 
 To add hover documentation, write `/** The gram unit. */` before `unit gram`.
-Hover then shows it on `gram` and on each reference to it. Hover reads these
-comments from the `hidden` terminal named `ML_COMMENT`, which stays in the
-syntax tree. The build writes the Recipe keywords into the extension's
-TextMate grammar, so the editor highlights them, as that guide explains.
+Hover then shows it on `gram` and on each reference to it, as long as the
+hidden comment terminal is named `ML_COMMENT`.
 
 ## What to change next
 
@@ -277,4 +272,5 @@ TextMate grammar, so the editor highlights them, as that guide explains.
 | Consistent spaces and indentation | [Formatting](../recipes/formatting.md) |
 | Keywords in any case | [Case-insensitive languages](../recipes/case-insensitive.md) |
 | A second language in the same project | [Several languages](../recipes/multiple-languages.md) |
-| Use the AST in your program | [Read the AST](consume-the-ast.md) |
+| The AST in your own program | [Read the AST](consume-the-ast.md) |
+| Code generated from the AST | [Generate text](consume-the-ast.md#generate-text) |

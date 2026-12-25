@@ -1,14 +1,12 @@
 #include "cursiv/formatting/FormattingEngine.hpp"
 
-#include <lsp/types.h>
-
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -17,9 +15,11 @@
 
 #include "cursiv/formatting/FormattingAction.hpp"
 #include "cursiv/formatting/LineTerminator.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
-#include "cursiv/text/LspPosition.hpp"
+#include "cursiv/text/Range.hpp"
+#include "cursiv/text/TextEdit.hpp"
 #include "cursiv/text/scalar_at.hpp"
 #include "cursiv/text/unicode/UnicodeRanges.hpp"
 #include "cursiv/utils/Cancellation.hpp"
@@ -36,11 +36,12 @@ namespace {
 struct TextSpan {
   TextOffset begin = 0;
   TextOffset end = 0;
-  mutable std::optional<lsp::Range> lines;
+  mutable std::optional<Range> lines;
   const TextDocument* text = nullptr;
+  const CancellationToken& token;
 
-  [[nodiscard]] const lsp::Range& range() const {
-    if (!lines.has_value()) lines = toLsp(text->rangeAt(begin, end));
+  [[nodiscard]] const Range& range() const {
+    if (!lines.has_value()) lines = text->rangeAt(begin, end, token);
     return *lines;
   }
 };
@@ -50,16 +51,17 @@ struct TextSpan {
 struct PendingEdit {
   TextOffset begin = 0;
   TextOffset end = 0;
-  // The priority of the rule that wrote the edit: two rules on the two sides
-  // of one gap are told apart by it.
-  std::int32_t priority = 0;
   std::string newText;
+  // The record whose rule wrote the edit, and the priority of that rule.
+  NodeId source = kNoNode;
+  std::int32_t priority = 0;
 };
 
 struct FormatContext {
   const Document& document;
   const Cst& cst;
   const lsp::FormattingOptions& options;
+  const CancellationToken& token;
   std::int32_t indentation = 0;
   std::string_view newlineStyle = "\n";
 };
@@ -96,11 +98,26 @@ constexpr std::uint32_t kMaxTabSize = 64;
   return static_cast<std::int32_t>(count);
 }
 
-[[nodiscard]] std::string whitespace_text(
-    std::int32_t characters, const lsp::FormattingOptions& options) {
-  characters = std::max(characters, 0);
-  return std::string(static_cast<std::size_t>(characters),
-                     options.insertSpaces ? ' ' : '\t');
+// A margin `columns` wide, in the characters the options ask for.
+[[nodiscard]] std::string margin_text(std::int64_t columns,
+                                      const lsp::FormattingOptions& options) {
+  const auto width = static_cast<std::size_t>(
+      checked_count(std::max<std::int64_t>(columns, 0)));
+  if (options.insertSpaces) return std::string(width, ' ');
+  const auto tabSize = effective_tab_size(options);
+  std::string margin(width / tabSize, '\t');
+  margin.append(width % tabSize, ' ');
+  return margin;
+}
+
+[[nodiscard]] std::int64_t indentation_columns(
+    std::int32_t level, const lsp::FormattingOptions& options) {
+  return static_cast<std::int64_t>(level) * effective_tab_size(options);
+}
+
+[[nodiscard]] std::string indentation_text(const FormatContext& context) {
+  return margin_text(indentation_columns(context.indentation, context.options),
+                     context.options);
 }
 
 // The gap before `node`: from the end of `previous`, or from the start of the
@@ -113,101 +130,66 @@ constexpr std::uint32_t kMaxTabSize = 64;
                        : outside_crlf(text, context.cst[previous].end),
           .end = outside_crlf(text, context.cst[node].begin),
           .lines = std::nullopt,
-          .text = &context.document.textDocument()};
+          .text = &context.document.textDocument(),
+          .token = context.token};
 }
 
-[[nodiscard]] std::int32_t line_count(const lsp::Range& range) {
+[[nodiscard]] std::int32_t column_count(const Range& range) {
+  return checked_count(static_cast<std::int64_t>(range.end.character) -
+                       range.start.character);
+}
+
+[[nodiscard]] std::int32_t line_count(const Range& range) {
   return checked_count(static_cast<std::int64_t>(range.end.line) -
                        range.start.line);
 }
 
-// The order of a client's edit list. One definition: the sink watches for it
-// and `finalize_edits` restores it.
-[[nodiscard]] bool edit_before(const PendingEdit& left,
-                               const PendingEdit& right) noexcept {
-  return left.begin != right.begin ? left.begin < right.begin
-                                   : left.end < right.end;
-}
-
-// Where a format's edits go: the window is applied at the push, and the
-// order watched there. A rule on a record that has children emits the gap
-// past its whole subtree before the subtree, so the order is not a given.
+// Where a format's edits go, in document order. The rules over one gap follow
+// each other, so an edit is held until the next gap settles it.
 class EditSink {
  public:
-  EditSink(std::vector<PendingEdit>& out,
+  EditSink(const FormatContext& context,
            const std::optional<RangeLines>& range) noexcept
-      : _out(out), _range(range) {}
+      : _context(context), _range(range) {}
 
+  // Over one gap, the higher priority wins; on a tie, the rule of a record
+  // inside the other's does, or else the later one.
   void push(PendingEdit&& edit) {
     if (_range.has_value() && !_range->keeps(edit.begin, edit.end)) return;
-    if (!_out.empty() && edit_before(edit, _out.back())) _sorted = false;
-    _out.push_back(std::move(edit));
+    if (!_held.has_value() || _held->begin != edit.begin ||
+        _held->end != edit.end)
+      publish();
+    else if (_held->priority > edit.priority ||
+             (_held->priority == edit.priority &&
+              _held->source != edit.source &&
+              _context.cst.contains(edit.source, _held->source)))
+      return;
+    _held = std::move(edit);
   }
 
-  [[nodiscard]] bool sorted() const noexcept { return _sorted; }
+  [[nodiscard]] std::vector<TextEdit> take() {
+    publish();
+    return std::move(_edits);
+  }
 
  private:
-  std::vector<PendingEdit>& _out;
-  const std::optional<RangeLines>& _range;
-  bool _sorted = true;
-};
-
-// The first piece of a line's leading whitespace: one tab, or a whole run of
-// spaces. No bytes means the whitespace is over.
-struct MarginPiece {
-  std::uint32_t bytes = 0;
-  bool tab = false;
-};
-
-[[nodiscard]] MarginPiece first_margin_piece(std::string_view text) noexcept {
-  if (!text.empty() && text.front() == '\t') return {.bytes = 1, .tab = true};
-  return {.bytes = static_cast<std::uint32_t>(
-              std::min(text.find_first_not_of(' '), text.size()))};
-}
-
-// The indentation units of a piece: columns when inserting spaces (a tab
-// counts `tabSize`), levels when inserting tabs (a tab or `tabSize` spaces
-// count one, and each space left over counts one).
-[[nodiscard]] std::int64_t piece_units(
-    const MarginPiece& piece, const lsp::FormattingOptions& options) noexcept {
-  const auto tabSize = effective_tab_size(options);
-  if (piece.tab) return options.insertSpaces ? tabSize : 1;
-  if (options.insertSpaces) return piece.bytes;
-  return piece.bytes / tabSize + piece.bytes % tabSize;
-}
-
-// The spaces to drop from a run of `spaces` to take `units` off it, fewer
-// than the run counts for. When tabs are inserted, the spaces the groups leave
-// over go first, so the run keeps its whole groups.
-[[nodiscard]] std::uint32_t spaces_for_units(
-    std::uint32_t spaces, std::int64_t units,
-    const lsp::FormattingOptions& options) noexcept {
-  const auto count = static_cast<std::uint32_t>(units);
-  if (options.insertSpaces) return count;
-  const auto tabSize = effective_tab_size(options);
-  const std::uint32_t leftover = spaces % tabSize;
-  return count <= leftover ? count : leftover + (count - leftover) * tabSize;
-}
-
-// The indentation already written at the head of a line, in the unit the
-// options ask for.
-[[nodiscard]] std::int32_t existing_indentation_count(
-    std::string_view text, const lsp::FormattingOptions& options) {
-  std::int64_t count = 0;
-  for (MarginPiece piece = first_margin_piece(text); piece.bytes > 0;
-       piece = first_margin_piece(text)) {
-    count += piece_units(piece, options);
-    text.remove_prefix(piece.bytes);
+  // An edit that changes nothing is dropped.
+  void publish() {
+    if (!_held.has_value()) return;
+    const TextDocument& text = _context.document.textDocument();
+    if (_held->newText ==
+        text.getText().substr(_held->begin, _held->end - _held->begin))
+      return;
+    _edits.push_back(TextEdit{
+        .range = text.rangeAt(_held->begin, _held->end, _context.token),
+        .newText = std::move(_held->newText)});
   }
-  return checked_count(count);
-}
 
-[[nodiscard]] std::int32_t indentation_count(
-    std::int32_t level, const lsp::FormattingOptions& options) {
-  return options.insertSpaces ? checked_count(static_cast<std::int64_t>(level) *
-                                              effective_tab_size(options))
-                              : level;
-}
+  const FormatContext& _context;
+  const std::optional<RangeLines>& _range;
+  std::optional<PendingEdit> _held;
+  std::vector<TextEdit> _edits;
+};
 
 [[nodiscard]] std::int32_t fit_into_options(
     std::int32_t value, std::int32_t existing,
@@ -222,15 +204,22 @@ struct MarginPiece {
 // pull a construction the author spread over three back onto one.
 [[nodiscard]] const FormattingMove* find_fitting_move(
     const TextSpan& gap, const FormattingAction& action) {
-  if (action.moves.empty()) return nullptr;
-  if (action.moves.size() == 1u) return &action.moves.front();
+  if (!action.move.has_value()) return nullptr;
+  if (action.looserMoves.empty()) return &*action.move;
 
-  const std::int32_t existingLines = line_count(gap.range());
-  for (const FormattingMove& move : action.moves) {
-    if (move.lines.has_value() && existingLines <= *move.lines) return &move;
-    if (!move.lines.has_value() && existingLines == 0) return &move;
+  const std::int32_t lines = line_count(gap.range());
+  const std::int32_t columns = column_count(gap.range());
+  const FormattingMove* found = nullptr;
+  for (std::size_t at = 0; at <= action.looserMoves.size(); ++at) {
+    const FormattingMove& move =
+        at == 0 ? *action.move : action.looserMoves[at - 1];
+    if (lines > move.lines.value_or(0)) continue;
+    // Too few spaces are kept unless the next candidate has more of them.
+    if (found != nullptr && !move.characters) break;
+    found = &move;
+    if (!move.characters || columns <= *move.characters) break;
   }
-  return &action.moves.back();
+  return found != nullptr ? found : &action.looserMoves.back();
 }
 
 // The indentation delta a rule's fitting move carries; none for a move
@@ -247,12 +236,8 @@ struct MarginPiece {
     const FormattingActionOptions& options) {
   // What the gap holds counts only for a rule that may keep it.
   if ((options.allowMore || options.allowLess) &&
-      gap.range().start.line == gap.range().end.line) {
-    const auto existing =
-        checked_count(static_cast<std::int64_t>(gap.range().end.character) -
-                      gap.range().start.character);
-    spaces = fit_into_options(spaces, existing, options);
-  }
+      gap.range().start.line == gap.range().end.line)
+    spaces = fit_into_options(spaces, column_count(gap.range()), options);
   return PendingEdit{.begin = gap.begin,
                      .end = gap.end,
                      .newText = std::string(
@@ -268,13 +253,16 @@ struct MarginPiece {
   return result;
 }
 
+// After a leading comment, a rule adds no break to those already there: it
+// never parts the comment from its token.
 [[nodiscard]] PendingEdit create_line_edit(
-    const TextSpan& gap, std::int32_t lines, const FormatContext& context,
-    const FormattingActionOptions& options) {
+    const TextSpan& gap, bool leading, std::int32_t lines,
+    const FormatContext& context, const FormattingActionOptions& options) {
   if (options.allowMore || options.allowLess)
     lines = fit_into_options(lines, line_count(gap.range()), options);
+  if (leading) lines = std::max(1, std::min(lines, line_count(gap.range())));
   std::string newText = repeat_newlines(lines, context.newlineStyle);
-  newText += indentation_text(context.indentation, context.options);
+  newText += indentation_text(context);
   return PendingEdit{
       .begin = gap.begin, .end = gap.end, .newText = std::move(newText)};
 }
@@ -284,166 +272,72 @@ struct MarginPiece {
   const std::int32_t lines =
       std::max(line_count(gap.range()), hasPrevious ? 1 : 0);
   std::string newText = repeat_newlines(lines, context.newlineStyle);
-  newText += indentation_text(context.indentation, context.options);
+  newText += indentation_text(context);
   return PendingEdit{
       .begin = gap.begin, .end = gap.end, .newText = std::move(newText)};
 }
 
-// A replacement comment, shifted as a block: the first line keeps whatever the
-// margin edit put in front of it and every later line moves by the same delta,
-// so a block comment's internal ` * ` alignment survives being indented.
-[[nodiscard]] std::string reindent_text(std::string_view text,
-                                        std::int32_t characterIncrease,
-                                        const lsp::FormattingOptions& options) {
-  if (characterIncrease == 0) return std::string(text);
-  const std::string prefix = characterIncrease > 0
-                                 ? whitespace_text(characterIncrease, options)
-                                 : std::string();
-
-  std::string result;
-  result.reserve(text.size());
-  bool firstLine = true;
-  std::size_t cursor = 0;
-  while (cursor <= text.size()) {
-    const auto terminator = find_next_line_terminator(text, cursor);
-    const std::size_t lineEnd =
-        terminator.has_value() ? terminator->position : text.size();
-    const std::string_view line = text.substr(cursor, lineEnd - cursor);
-
-    if (firstLine) {
-      result.append(line);
-      firstLine = false;
-    } else if (characterIncrease > 0) {
-      result += prefix;
-      result.append(line);
-    } else {
-      std::size_t trim = 0;
-      auto remaining = static_cast<std::size_t>(
-          -static_cast<std::int64_t>(characterIncrease));
-      while (trim < line.size() && remaining > 0 &&
-             is_horizontal_whitespace(line[trim])) {
-        ++trim;
-        --remaining;
-      }
-      result.append(line.substr(trim));
-    }
-
-    if (!terminator.has_value()) break;
-    // The terminator's own bytes, verbatim: turning a lone '\r' into "\r\n"
-    // would insert a byte that was never in the document.
-    result.append(text.substr(terminator->position, terminator->length));
-    cursor = terminator->position + terminator->length;
-  }
-  return result;
+// The margin of the comment at `begin`, when it starts its line. The blanks
+// before `from`, the end of the record before it, are that record's.
+[[nodiscard]] std::optional<std::string_view> leading_margin(
+    std::string_view text, TextOffset from, TextOffset begin) {
+  constexpr std::string_view kBreaks = "\r\n";
+  if (from > begin) return std::nullopt;
+  std::string_view margin = text.substr(from, begin - from);
+  if (const auto at = margin.find_last_of(kBreaks); at != margin.npos)
+    margin.remove_prefix(at + 1);
+  else if (from != 0 && kBreaks.find(text[from - 1]) == kBreaks.npos)
+    return std::nullopt;
+  if (!whitespace_only(margin)) return std::nullopt;
+  return margin;
 }
 
-// Only a comment's margin is rewritten, to `level` units, never the gap in
-// front of it; a trailing comment keeps its column, the author's alignment.
-void emit_hidden_edits(NodeId previous, NodeId hidden, const TextSpan& gap,
-                       std::int32_t level, const std::string* replacement,
-                       const FormatContext& context, EditSink& sink) {
+// Appends `text` with the margin of each line after the first moved by `shift`
+// columns; a blank line stays empty.
+void append_shifted(std::string& out, std::string_view text, std::int64_t shift,
+                    const lsp::FormattingOptions& options) {
+  while (const auto terminator = find_next_line_terminator(text, 0)) {
+    const std::size_t next = terminator->position + terminator->length;
+    out.append(text.substr(0, next));
+    text.remove_prefix(next);
+    const std::int64_t columns = take_margin(text, options) + shift;
+    if (!text.empty() && text.front() != '\r' && text.front() != '\n')
+      out += margin_text(columns, options);
+  }
+  out.append(text);
+}
+
+// Moves a comment to `level` as a block, in one edit that also writes its
+// replacement, if any. Without a margin it follows code and keeps its column;
+// only a replacement, whose lines carry none, is then written.
+void emit_hidden_edit(NodeId hidden, std::optional<std::string_view> margin,
+                      std::int32_t level, std::string_view replacement,
+                      const FormatContext& context, EditSink& sink) {
+  if (!margin.has_value() && replacement.empty()) return;
+  const std::string_view text = context.cst.text();
   const CstNode& node = context.cst[hidden];
-  const TextOffset nodeEnd = outside_crlf(context.cst.text(), node.end);
-  const TextDocument& document = context.document.textDocument();
-  const std::uint32_t startLine = gap.range().end.line;
-  const TextOffset lineStart = document.offsetAt(Position{startLine, 0});
-  const std::string_view margin =
-      document.getText().substr(lineStart, node.begin - lineStart);
-  const bool trailing =
-      (previous != kNoNode && gap.range().start.line == startLine) ||
-      !whitespace_only(margin);
-  const std::int32_t expected = indentation_count(level, context.options);
-  const std::int32_t increase =
-      trailing
-          ? 0
-          : checked_count(static_cast<std::int64_t>(expected) -
-                          existing_indentation_count(margin, context.options));
-
-  // A rewritten comment is replaced whole, and its first line's margin travels
-  // inside the replacement when the comment starts the line -- a separate
-  // margin edit would collide with the node replacement at the same offset.
-  if (replacement != nullptr) {
-    std::string foldedIndent;
-    if (increase != 0) {
-      if (lineStart == node.begin)
-        foldedIndent = indentation_text(level, context.options);
-      else
-        sink.push(
-            PendingEdit{.begin = lineStart,
-                        .end = node.begin,
-                        .newText = indentation_text(level, context.options)});
-    }
-    std::string text = reindent_text(*replacement, expected, context.options);
-    if (!foldedIndent.empty()) text.insert(0, foldedIndent);
-    sink.push(PendingEdit{
-        .begin = node.begin, .end = nodeEnd, .newText = std::move(text)});
-    return;
+  const TextOffset end = outside_crlf(text, node.end);
+  const std::int64_t columns = indentation_columns(level, context.options);
+  PendingEdit edit{
+      .begin = node.begin, .end = end, .newText = {}, .source = hidden};
+  if (margin.has_value()) {
+    edit.begin -= static_cast<TextOffset>(margin->size());
+    edit.newText = margin_text(columns, context.options);
   }
-
-  if (increase == 0) return;
-
-  // Margin only, one column-0 edit per line of the comment. No whole-node
-  // replacement, so there is no offset to collide with -- and the comment's own
-  // bytes are never rewritten.
-  const std::string_view text =
-      context.cst.text().substr(node.begin, nodeEnd - node.begin);
-  std::uint32_t lineIndex = 0;
-  std::size_t cursor = 0;
-  // Use the same line boundaries as TextDocument, including a lone '\r'.
-  while (cursor <= text.size()) {
-    const auto terminator = find_next_line_terminator(text, cursor);
-    const std::size_t lineEnd =
-        terminator.has_value() ? terminator->position : text.size();
-    const std::string_view line = text.substr(cursor, lineEnd - cursor);
-    const std::uint32_t at = startLine + lineIndex;
-    const TextOffset lineOffset = document.offsetAt(Position{at, 0});
-    if (increase > 0) {
-      sink.push(
-          PendingEdit{.begin = lineOffset,
-                      .end = lineOffset,
-                      .newText = whitespace_text(increase, context.options)});
-    } else {
-      // The first line's whitespace lives before the record, in the margin;
-      // every later line's lives in the record's own text. The units come off
-      // in the measure that counted them, not one byte each.
-      const std::string_view own = lineIndex == 0 ? margin : line;
-      std::int64_t left = -static_cast<std::int64_t>(increase);
-      std::uint32_t removable = 0;
-      std::string kept;
-      while (left > 0) {
-        const MarginPiece piece = first_margin_piece(own.substr(removable));
-        if (piece.bytes == 0) break;
-        const std::int64_t units = piece_units(piece, context.options);
-        if (units <= left) {
-          removable += piece.bytes;
-          left -= units;
-          continue;
-        }
-        // Part of the piece stays. A tab worth several columns cannot be cut,
-        // so the columns it keeps are written as spaces.
-        if (piece.tab) {
-          ++removable;
-          kept = whitespace_text(checked_count(units - left), context.options);
-        } else {
-          removable += spaces_for_units(piece.bytes, left, context.options);
-        }
-        break;
-      }
-      if (removable > 0)
-        sink.push(PendingEdit{.begin = lineOffset,
-                              .end = lineOffset + removable,
-                              .newText = std::move(kept)});
-    }
-    if (!terminator.has_value()) break;
-    ++lineIndex;
-    cursor = terminator->position + terminator->length;
-  }
+  if (!replacement.empty())
+    append_shifted(edit.newText, replacement, columns, context.options);
+  else
+    append_shifted(edit.newText, text.substr(node.begin, end - node.begin),
+                   columns - take_margin(*margin, context.options),
+                   context.options);
+  sink.push(std::move(edit));
 }
 
 // The gap between two records, rewritten. `context.indentation` is mutated by a
 // move carrying tabs and the caller restores it: that is how an `indent` on a
-// composite record reaches everything inside it.
-void emit_gap_edits(NodeId previous, NodeId node,
+// composite record reaches everything inside it. `source` is the record of the
+// two that has the rule; `leading` is for a gap that follows a leading comment.
+void emit_gap_edits(NodeId previous, NodeId node, NodeId source, bool leading,
                     const FormattingAction& action, FormatContext& context,
                     EditSink& sink) {
   if (previous != kNoNode &&
@@ -452,6 +346,7 @@ void emit_gap_edits(NodeId previous, NodeId node,
 
   const TextSpan gap = gap_before(context, previous, node);
   const auto push = [&](PendingEdit&& edit) {
+    edit.source = source;
     edit.priority = action.options.priority;
     sink.push(std::move(edit));
   };
@@ -460,10 +355,15 @@ void emit_gap_edits(NodeId previous, NodeId node,
     context.indentation = checked_count(
         static_cast<std::int64_t>(context.indentation) + *move->tabs);
   const auto text = gap.text->getText().substr(gap.begin, gap.end - gap.begin);
-  if (!whitespace_only(text)) return;
-  if (move == nullptr) {
-    // A rule with no move keeps the gap, at its priority, against a rule on the
-    // gap's other side.
+  // Only blanks are rewritten, and never before a token a repair supplied.
+  if (!whitespace_only(text) ||
+      context.cst[context.cst.subtreeBegin(node)].isRecovered())
+    return;
+  // A rule with no move, or one whose options keep a gap without a break, keeps
+  // the gap, at its priority, against a rule on the gap's other side.
+  if (move == nullptr ||
+      (move->lines.value_or(0) > 0 && line_count(gap.range()) == 0 &&
+       fit_into_options(*move->lines, 0, action.options) == 0)) {
     push(PendingEdit{
         .begin = gap.begin, .end = gap.end, .newText = std::string(text)});
     return;
@@ -474,110 +374,51 @@ void emit_gap_edits(NodeId previous, NodeId node,
     if (previous == kNoNode || !context.cst[previous].isHidden())
       push(create_space_edit(gap, *move->characters, action.options));
   } else if (move->lines.has_value()) {
-    push(create_line_edit(gap, *move->lines, context, action.options));
+    push(create_line_edit(gap, leading, *move->lines, context, action.options));
   } else if (move->tabs.has_value()) {
     push(create_tab_edit(gap, previous != kNoNode, context));
   }
 }
 
-// Two edits over one range are two rules over one gap: the higher priority
-// wins, the later one on a tie. Other overlaps keep the later edit, and an
-// edit that changes nothing is dropped.
-[[nodiscard]] std::vector<lsp::TextEdit> finalize_edits(
-    const Document& document, std::vector<PendingEdit> edits, bool sorted) {
-  if (!sorted) std::ranges::stable_sort(edits, edit_before);
-
-  std::size_t kept = 0;
-  for (std::size_t at = 0; at < edits.size(); ++at) {
-    PendingEdit& edit = edits[at];
-    if (kept > 0 && edits[kept - 1].begin == edit.begin &&
-        edits[kept - 1].end == edit.end) {
-      if (edits[kept - 1].priority <= edit.priority)
-        edits[kept - 1] = std::move(edit);
-      continue;
-    }
-    while (kept > 0 && edit.begin < edits[kept - 1].end) --kept;
-    if (kept != at) edits[kept] = std::move(edit);
-    ++kept;
-  }
-  edits.resize(kept);
-
-  std::vector<lsp::TextEdit> result;
-  result.reserve(edits.size());
-  const TextDocument& lines = document.textDocument();
-  const std::string_view text = lines.getText();
-  for (PendingEdit& edit : edits) {
-    // Compared as-is: stripping '\r' here would make a CRLF document's lines
-    // differ from the CRLF just produced, turning an already-formatted file
-    // into a full-file diff of no-op edits.
-    if (edit.newText == text.substr(edit.begin, edit.end - edit.begin))
-      continue;
-    result.push_back(
-        lsp::TextEdit{.range = toLsp(lines.rangeAt(edit.begin, edit.end)),
-                      .newText = std::move(edit.newText)});
-  }
-  return result;
-}
-
 }  // namespace
 
-std::string indentation_text(std::int32_t indentation,
-                             const lsp::FormattingOptions& options) {
-  indentation = std::max(indentation, 0);
-  if (options.insertSpaces)
-    return std::string(
-        static_cast<std::size_t>(indentation_count(indentation, options)), ' ');
-  return std::string(static_cast<std::size_t>(indentation), '\t');
+std::int32_t take_margin(std::string_view& line,
+                         const lsp::FormattingOptions& options,
+                         std::int32_t from) {
+  const std::int64_t tabSize = effective_tab_size(options);
+  std::int64_t columns = from;
+  for (; !line.empty() && is_horizontal_whitespace(line.front());
+       line.remove_prefix(1))
+    columns += line.front() == '\t' ? tabSize - columns % tabSize : 1;
+  return checked_count(columns - from);
 }
 
-void FormattingActions::collect(NodeId node, FormattingMode mode,
-                                const FormattingAction& action) {
-  const std::size_t k = key(node, mode);
-  if (k >= _at.size()) return;
-  std::uint32_t& slot = _at[k];
-  if (slot == kNoAction) {
-    slot = static_cast<std::uint32_t>(_pool.size());
-    _pool.push_back(action);
-  } else if (_pool[slot].options.priority <= action.options.priority) {
-    _pool[slot] = action;
-  }
-}
-
-void FormattingActions::replaceHidden(NodeId node, std::string text) {
-  _replacements.insert_or_assign(node, std::move(text));
-}
-
-const FormattingAction* FormattingActions::find(NodeId node,
-                                                FormattingMode mode) const {
-  const std::size_t k = key(node, mode);
-  if (k >= _at.size()) return nullptr;
-  const std::uint32_t slot = _at[k];
-  return slot == kNoAction ? nullptr : &_pool[slot];
-}
-
-const std::string* FormattingActions::replacement(NodeId node) const {
-  const auto it = _replacements.find(node);
-  return it == _replacements.end() ? nullptr : &it->second;
-}
-
-RangeLines::RangeLines(const TextDocument& text, const lsp::Range& range) {
-  const std::uint32_t lines = text.lineCount();
+RangeLines::RangeLines(const Cst& cst, const TextDocument& text,
+                       const Range& range, const CancellationToken& token) {
+  const std::uint32_t lines = text.lineCount(token);
   const auto start = [&](std::uint32_t line) -> std::uint64_t {
     if (line >= lines) return std::uint64_t{text.getText().size()} + 1;
-    return text.offsetAt(Position{line, 0});
+    return text.offsetAt(Position{line, 0}, token);
   };
   _first = start(range.start.line);
-  _afterFirst = start(range.start.line + 1);
-  _last = start(range.end.line);
-  _afterLast = start(range.end.line + 1);
+  const auto last = lastLine(range);
+  _last = start(last);
+  _afterLast = start(last + 1);
+  NodeId next = cst.leafAfter(static_cast<TextOffset>(_afterLast));
+  while (next < cst.size() && cst[next].isHidden()) next = cst.nextLeaf(next);
+  _next = next < cst.size() ? cst[next].begin : _afterLast;
+  NodeId previous = cst.leafAfter(static_cast<TextOffset>(_first));
+  do previous = previous == 0 ? kNoNode : cst.leafBefore(previous);
+  while (previous != kNoNode && (cst[previous].isHidden() ||
+                                 cst[previous].begin == cst[previous].end));
+  _previous = previous == kNoNode ? 0 : cst[previous].end;
 }
 
-std::vector<lsp::TextEdit> run_formatting(
+std::vector<TextEdit> run_formatting(
     const Document& document, const Cst& cst,
     const lsp::FormattingOptions& options,
     const std::optional<RangeLines>& range, FormattingActions& actions,
-    cursiv::FunctionRef<void(NodeId, std::int32_t, std::string_view)>
-        visitHidden,
+    cursiv::FunctionRef<void(HiddenNodeFormatter&)> formatHidden,
     const CancellationToken& token) {
   throwIfCancelled(token);
   if (cst.size() == 0) return {};
@@ -586,124 +427,162 @@ std::vector<lsp::TextEdit> run_formatting(
       .document = document,
       .cst = cst,
       .options = options,
+      .token = token,
       .indentation = 0,
       .newlineStyle = detect_newline_style(document.textDocument().getText())};
 
+  // A record to visit, or to leave once its content is behind: `outside` is
+  // the level in front of it, `inside` the one its content has.
   struct Frame {
     NodeId id;
-    std::int32_t saved;
-    bool exit;
+    bool exit = false;
+    std::int32_t outside = 0;
+    std::int32_t inside = 0;
   };
   std::vector<Frame> stack;
   // Where the frames of nodes still to visit stand in `stack`, the next last.
   std::vector<std::size_t> pending;
   const auto push = [&](Frame frame) {
+    throwIfCancelled(token);
     if (!frame.exit) pending.push_back(stack.size());
     stack.push_back(frame);
   };
   for (NodeId past = cst.size(); past > 0; past = cst.subtreeBegin(past - 1))
-    push(Frame{.id = past - 1, .saved = 0, .exit = false});
+    push(Frame{.id = past - 1});
   // The node after the one just popped, its children not yet pushed: its next
   // sibling, or the nearest ancestor's -- what an `append` targets.
   const auto next_node = [&]() {
     return pending.empty() ? kNoNode : stack[pending.back()].id;
   };
 
-  // An `append` whose target is a hidden record shapes that record's margin
-  // at the record's own visit, from the level in force where the rule was
-  // read; the record's own `prepend` takes precedence.
+  // The level an `append` that changes it gives the hidden record after it, for
+  // the record's own visit. Of several nested ones, the innermost stays.
   struct PendingAppend {
     NodeId target = kNoNode;
-    // Hidden callbacks may grow the action pool; retain its key, not a pointer.
-    NodeId source = kNoNode;
-    std::int32_t indentation = 0;
+    std::int32_t level = 0;
   };
   PendingAppend pendingAppend;
+  // The level of the comments before the next token that have no rule of their
+  // own, once one of them needs it.
+  std::optional<std::int32_t> commentLevel;
+  // Whether a comment that starts its line leads the next token.
+  bool led = false;
 
-  std::vector<PendingEdit> edits;
-  EditSink sink(edits, range);
+  const auto level_after = [&](std::int32_t level, const TextSpan& gap,
+                               const FormattingAction* action) {
+    return checked_count(static_cast<std::int64_t>(level) +
+                         tabs_of(gap, action));
+  };
+  // The level of the token after the comment `id`: the rules in front of it are
+  // its own and those of the constructions it opens.
+  const auto next_level = [&](NodeId id) {
+    std::int32_t level = context.indentation;
+    for (const Frame& frame : stack | std::views::reverse) {
+      if (frame.exit) {
+        level = frame.outside;
+      } else if (cst[frame.id].isHidden()) {
+        id = frame.id;
+      } else {
+        const TextSpan gap = gap_before(context, id, frame.id);
+        for (NodeId at = frame.id; at != kNoNode;) {
+          level = level_after(level, gap,
+                              actions.find(at, FormattingMode::Prepend));
+          const NodeId parent = std::exchange(at, kNoNode);
+          for (const NodeId child : cst.reverseChildren(parent)) at = child;
+        }
+        break;
+      }
+    }
+    return level;
+  };
+
+  EditSink sink(context, range);
+  // Runs the `append` of a record whose content is behind, and gives the level
+  // of what follows: the one in front of the record, moved by that rule when
+  // its target has an inside to carry it.
+  const auto close = [&](NodeId id, std::int32_t outside, bool leading) {
+    const FormattingAction* const append =
+        actions.find(id, FormattingMode::Append);
+    const NodeId next = append != nullptr ? next_node() : kNoNode;
+    if (next == kNoNode) return outside;
+    const std::int32_t before = context.indentation;
+    if (cst[next].isHidden()) {
+      if (const auto level =
+              level_after(before, gap_before(context, id, next), append);
+          level != before && pendingAppend.target != next)
+        pendingAppend = PendingAppend{.target = next, .level = level};
+      return outside;
+    }
+    emit_gap_edits(id, next, id, leading, *append, context, sink);
+    if (cst.childless(next)) return outside;
+    return checked_count(static_cast<std::int64_t>(outside) +
+                         context.indentation - before);
+  };
+
   NodeId lastLeaf = kNoNode;
   while (!stack.empty()) {
     throwIfCancelled(token);
     const Frame frame = stack.back();
     stack.pop_back();
-    if (!frame.exit) pending.pop_back();
+    const NodeId id = frame.id;
     if (frame.exit) {
-      context.indentation = frame.saved;
+      context.indentation = frame.inside;
+      context.indentation = close(id, frame.outside, false);
       continue;
     }
+    pending.pop_back();
 
-    const NodeId id = frame.id;
-    const std::int32_t initial = context.indentation;
+    const std::int32_t outside = context.indentation;
     const bool hidden = cst[id].isHidden();
-    const FormattingAction* prepend = actions.find(id, FormattingMode::Prepend);
+    // Out of the range's reach, a record only sets the level of what follows.
+    const bool reached = !range || range->reaches(cst[id].begin, cst[id].end);
+    const FormattingAction* const prepend =
+        actions.find(id, FormattingMode::Prepend);
 
-    if (hidden) {
+    if (hidden && reached) {
       const TextSpan gap = gap_before(context, lastLeaf, id);
-      const auto level = [&](const FormattingAction* own) {
-        if (own != nullptr)
-          return checked_count(static_cast<std::int64_t>(context.indentation) +
-                               tabs_of(gap, own));
-        if (pendingAppend.target == id)
-          return checked_count(
-              static_cast<std::int64_t>(pendingAppend.indentation) +
-              tabs_of(gap, actions.find(pendingAppend.source,
-                                        FormattingMode::Append)));
-        return context.indentation;
-      };
-      // The margin the comment is about to get, which is what
-      // `HiddenNodeFormatter::indentation()` reports.
-      visitHidden(id, level(prepend), context.newlineStyle);
-      // The callback may have just registered a rule for this very record,
-      // which moves the pool: re-read before the uses below.
-      prepend = actions.find(id, FormattingMode::Prepend);
-      emit_hidden_edits(lastLeaf, id, gap, level(prepend),
-                        actions.replacement(id), context, sink);
+      const auto margin = leading_margin(cst.text(), gap.begin, cst[id].begin);
+      led = led || margin.has_value();
+      if (pendingAppend.target == id) commentLevel = pendingAppend.level;
+      std::int32_t level = context.indentation;
+      if (prepend != nullptr) {
+        level = level_after(level, gap, prepend);
+      } else {
+        if (margin.has_value() && !commentLevel.has_value())
+          commentLevel = next_level(id);
+        level = commentLevel.value_or(level);
+      }
+      HiddenNodeFormatter comment(cst, id, options, context.newlineStyle);
+      formatHidden(comment);
+      emit_hidden_edit(id, margin, level, comment.replacement(), context, sink);
     }
 
     // A level is set on the record and travels down its subtree; a childless
     // record has no inside to carry it.
     if (prepend != nullptr && !hidden) {
-      const std::int32_t before = context.indentation;
-      emit_gap_edits(lastLeaf, id, *prepend, context, sink);
-      if (cst.childless(id)) context.indentation = before;
+      emit_gap_edits(lastLeaf, id, id, led, *prepend, context, sink);
+      if (cst.childless(id)) context.indentation = outside;
     }
 
-    // The level an `append` sets starts past its source: at the source's exit
-    // when the source has an inside.
-    std::int32_t after = initial;
-    if (const FormattingAction* append =
-            actions.find(id, FormattingMode::Append);
-        append != nullptr) {
-      if (const NodeId next = next_node(); next == kNoNode) {
-        // nothing follows: there is no gap to format
-      } else if (cst[next].isHidden()) {
-        pendingAppend = PendingAppend{
-            .target = next, .source = id, .indentation = context.indentation};
-      } else {
-        const std::int32_t before = context.indentation;
-        emit_gap_edits(id, next, *append, context, sink);
-        if (cst.childless(next)) context.indentation = before;
-        after = checked_count(static_cast<std::int64_t>(initial) +
-                              context.indentation - before);
-        if (!cst.childless(id)) context.indentation = before;
+    if (const bool leaf = cst.childless(id); leaf || !reached) {
+      lastLeaf = leaf ? id : cst.leafBefore(id);
+      context.indentation = close(id, outside, hidden && led);
+      if (!hidden) {
+        commentLevel.reset();
+        led = false;
       }
-    }
-
-    if (cst.childless(id)) {
-      lastLeaf = id;
       continue;
     }
 
-    push(Frame{.id = id, .saved = after, .exit = true});
+    push(Frame{.id = id,
+               .exit = true,
+               .outside = outside,
+               .inside = context.indentation});
     // `reverseChildren` yields the last child first, so pushing in that order
     // pops them back in document order.
-    for (const NodeId child : cst.reverseChildren(id))
-      push(Frame{.id = child, .saved = 0, .exit = false});
+    for (const NodeId child : cst.reverseChildren(id)) push(Frame{.id = child});
   }
-
-  const bool sorted = sink.sorted();
-  return finalize_edits(document, std::move(edits), sorted);
+  return sink.take();
 }
 
 }  // namespace cursiv::detail

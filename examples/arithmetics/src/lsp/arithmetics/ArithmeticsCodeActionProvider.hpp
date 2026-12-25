@@ -12,8 +12,9 @@ class ArithmeticsCodeActionProvider final
     : public cursiv::DefaultCodeActionProvider {
  protected:
   void appendCodeActions(
-      const cursiv::Document& document, const ::lsp::CodeActionParams& params,
-      std::vector<::lsp::CodeAction>& actions,
+      const cursiv::Document& document,
+      const cursiv::lsp::CodeActionParams& params,
+      std::vector<cursiv::lsp::CodeAction>& actions,
       const cursiv::CancellationToken& cancelToken) const override;
 };
 

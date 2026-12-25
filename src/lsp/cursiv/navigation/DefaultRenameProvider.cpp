@@ -1,8 +1,7 @@
 #include "cursiv/navigation/DefaultRenameProvider.hpp"
 
-#include <lsp/types.h>
-
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -11,36 +10,40 @@
 #include <tuple>
 #include <vector>
 
+#include "cursiv/content/TextDocumentContentProvider.hpp"
+#include "cursiv/execution/TaskScheduler.hpp"
 #include "cursiv/grammar/Grammar.hpp"
 #include "cursiv/parser/Parser.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/references/NameProvider.hpp"
 #include "cursiv/references/References.hpp"
+#include "cursiv/rpc/RequestError.hpp"
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
+#include "cursiv/services/SharedLspServices.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/syntax-tree/CstNodeView.hpp"
 #include "cursiv/syntax-tree/CstUtils.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
-#include "cursiv/text/LspPosition.hpp"
+#include "cursiv/text/Position.hpp"
+#include "cursiv/text/Range.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentId.hpp"
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/ReferenceDescription.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
-#include "lsp/uri.h"
 
 namespace cursiv {
 
 namespace {
 
-// What a name is written as: the member its record writes, the class of the
-// node it writes it into, and whether a repair produced any part of it.
+// The node and property written by the name, including any repaired part.
 struct NameRole {
   std::string_view property;
-  const AstTypeTag* owner = nullptr;
+  const AstNode* owner = nullptr;
   bool repaired = false;
 };
 
@@ -65,25 +68,48 @@ struct NameRole {
     bool repaired = false;
     for (NodeId at = cst.subtreeBegin(id); at <= id && !repaired; ++at)
       repaired = cst[at].isRecovered();
-    return NameRole{property, owner->type, repaired};
+    return NameRole{property, owner, repaired};
   }
   return std::nullopt;
 }
 
+// Whether `declaration` writes its name. One that does not has none to rename:
+// its site would be its whole record.
+[[nodiscard]] bool writes_name(const AstNode& declaration,
+                               const CancellationToken& token) {
+  const Document* const document = declaration.getDocument();
+  return document != nullptr && document->language->nameProvider->getNameNode(
+                                    declaration, document, token);
+}
+
+[[noreturn]] void refuse(std::string_view newName, const Document& source) {
+  throw RequestError("cannot rename to '" + std::string(newName) +
+                     "': the edit would not read back as a name in " +
+                     source.uri);
+}
+
 }  // namespace
 
-std::optional<lsp::Range> DefaultRenameProvider::prepareRename(
-    const Document& document, lsp::Position position,
+std::optional<Range> DefaultRenameProvider::prepareRename(
+    const Document& document, Position position,
     const CancellationToken& token) const {
   throwIfCancelled(token);
   // The span is the leaf range of either arm of `findDeclarations` -- a
   // cross-reference or a declaration's own name -- so one call answers both.
   // An unresolved reference is still renamable: `rename` fixes the typo alone.
   const Declaration found = services.references->findDeclarations(
-      document, document.textDocument().offsetAt(fromLsp(position)), token);
-  if (!found && found.span.end <= found.span.begin) return std::nullopt;
-  return toLsp(
-      document.textDocument().rangeAt(found.span.begin, found.span.end));
+      document, document.textDocument().offsetAt(position, token), token);
+  if (found ? !writes_name(*found.targets.front(), token)
+            : found.span.end <= found.span.begin)
+    return std::nullopt;
+  if (served(document) ||
+      std::ranges::any_of(found.targets, [&](const AstNode* target) {
+        const Document* const home = target->getDocument();
+        return home != nullptr && served(*home);
+      }))
+    return std::nullopt;
+  return document.textDocument().rangeAt(found.span.begin, found.span.end,
+                                         token);
 }
 
 std::vector<DefaultRenameProvider::RenameSite>
@@ -91,25 +117,34 @@ DefaultRenameProvider::renameSites(std::span<const AstNode* const> targets,
                                    std::string_view newName,
                                    const CancellationToken& token) const {
   std::vector<RenameSite> sites;
-  for (const ReferenceDescription& row :
-       services.references->findReferences(targets, {true, kNoDocument}, token))
+  for (const ReferenceDescription& row : services.references->findReferences(
+           targets, {true, kNoDocument}, token)) {
+    throwIfCancelled(token);
     sites.push_back({.document = row.sourceDocumentId,
                      .span = {row.sourceBegin, row.sourceEnd},
                      .text = std::string(newName)});
+  }
   return sites;
 }
 
-bool DefaultRenameProvider::isNameOfLanguage(
-    const Document& source, std::span<const RenameSite> sites,
-    const CancellationToken& token) const {
-  if (source.language == nullptr || !source.hasAst()) return false;
+bool DefaultRenameProvider::served(const Document& document) const {
+  return detail::isServed(_lsp.lspShared.textDocumentContentProvider.get(),
+                          document.uri);
+}
+
+bool DefaultRenameProvider::validRename(const Document& source,
+                                        std::span<const RenameSite> sites,
+                                        const CancellationToken& token) const {
+  if (!source.hasAst()) return false;
   const std::string_view text = source.textDocument().getText();
 
   // Substitutes every site at once, as the edits apply, and refuses an empty
   // text, which a zero-width record could read back as the name.
   std::string candidate;
+  candidate.reserve(text.size());
   TextOffset copied = 0;
   for (const RenameSite& site : sites) {
+    throwIfCancelled(token);
     if (site.text.empty() || site.span.begin < copied ||
         site.span.end < site.span.begin || site.span.end > text.size())
       return false;
@@ -118,9 +153,9 @@ bool DefaultRenameProvider::isNameOfLanguage(
     copied = site.span.end;
   }
   candidate.append(text.substr(copied));
-  // The tree slices `candidate`, so both live exactly as long as this frame.
+  const auto& language = *source.language;
   const ParseResult reparsed =
-      parseDocumentText(*source.language, source.uri, candidate, token);
+      parseDocumentText(language, source.uri, candidate, token);
 
   const ParseResult& before = source.parseResult;
   if (before.accepted && !reparsed.accepted) return false;
@@ -142,7 +177,7 @@ bool DefaultRenameProvider::isNameOfLanguage(
     if (const std::optional<NameRole> now =
             name_role_at(reparsed.cst(), at, at + length);
         !was || !now || now->repaired || now->property != was->property ||
-        now->owner != was->owner)
+        now->owner->type != was->owner->type)
       return false;
     at += length;
   }
@@ -150,67 +185,77 @@ bool DefaultRenameProvider::isNameOfLanguage(
 }
 
 std::optional<lsp::WorkspaceEdit> DefaultRenameProvider::rename(
-    const Document& document, lsp::Position position, std::string_view newName,
+    const Document& document, Position position, std::string_view newName,
     const CancellationToken& token) const {
   throwIfCancelled(token);
   const Declaration found = services.references->findDeclarations(
-      document, document.textDocument().offsetAt(fromLsp(position)), token);
+      document, document.textDocument().offsetAt(position, token), token);
   lsp::WorkspaceEdit edit;
   auto& changes = edit.changes.emplace();
   const auto rewrite = [&](const Document& source,
                            std::span<const RenameSite> sites) {
-    if (!isNameOfLanguage(source, sites, token)) return false;
-    auto& edits = changes[lsp::Uri::parse(source.uri)];
+    if (served(source))
+      throw RequestError("cannot rename: " + source.uri + " is read-only");
+    auto& edits = changes[source.uri];
     edits.reserve(sites.size());
     for (const RenameSite& site : sites) {
       throwIfCancelled(token);
-      edits.push_back({.range = toLsp(source.textDocument().rangeAt(
-                           site.span.begin, site.span.end)),
+      edits.push_back({.range = source.textDocument().rangeAt(
+                           site.span.begin, site.span.end, token),
                        .newText = site.text});
     }
-    return true;
   };
   if (!found) {
+    if (found.span.end <= found.span.begin) return std::nullopt;
     const RenameSite typo{document.id, found.span, std::string(newName)};
-    if (found.span.end <= found.span.begin || !rewrite(document, {&typo, 1}))
-      return std::nullopt;
+    if (!validRename(document, {&typo, 1}, token)) refuse(newName, document);
+    rewrite(document, {&typo, 1});
     return edit;
   }
-  // A declaration that writes no name has none to rename: its site would be
-  // its whole record.
-  const AstNode* target = found.targets.front();
-  const Document* declaringDocument = target->getDocument();
-  if (declaringDocument == nullptr) return std::nullopt;
-  const auto* language = declaringDocument->language;
-  if (!language || !language->nameProvider ||
-      !language->nameProvider->getNameNode(*target, declaringDocument))
-    return std::nullopt;
+  if (!writes_name(*found.targets.front(), token)) return std::nullopt;
 
   // Of the sites over one span the last returned is kept: reversed, the
   // stable sort puts it first.
   std::vector<RenameSite> sites = renameSites(found.targets, newName, token);
-  const auto key = [](const RenameSite& site) {
-    return std::tuple{site.document, site.span.begin, site.span.end};
-  };
-  std::ranges::reverse(sites);
-  std::ranges::stable_sort(sites, {}, key);
-  const auto repeats = std::ranges::unique(sites, {}, key);
-  sites.erase(repeats.begin(), repeats.end());
+  if (sites.empty()) refuse(newName, document);
+  if (const auto key =
+          [&](const RenameSite& site) {
+            throwIfCancelled(token);
+            return std::tuple{site.document, site.span.begin, site.span.end};
+          };
+      std::ranges::adjacent_find(sites, std::ranges::greater_equal{}, key) !=
+      sites.end()) {
+    std::ranges::reverse(sites);
+    std::ranges::stable_sort(sites, {}, key);
+    const auto repeats = std::ranges::unique(sites, {}, key);
+    sites.erase(repeats.begin(), repeats.end());
+  }
 
-  // Each touched document is read back with all its sites, by its own
-  // language; one refusal refuses the whole rename.
-  const Documents& store = *services.shared().documents;
+  // Validate each document independently before assembling the workspace edit.
+  struct File {
+    std::shared_ptr<Document> source;
+    std::span<const RenameSite> sites;
+    bool valid = false;
+  };
+  std::vector<File> files;
   for (auto first = sites.begin(); first != sites.end();) {
     throwIfCancelled(token);
     const auto last =
         std::ranges::find_if(first, sites.end(), [&](const RenameSite& site) {
           return site.document != first->document;
         });
-    const std::shared_ptr<Document> source = store.getDocument(first->document);
-    if (source && !rewrite(*source, {first, last})) return std::nullopt;
+    files.push_back(
+        {shared.documents->getDocument(first->document), {first, last}});
+    if (!files.back().source) return std::nullopt;
     first = last;
   }
-  if (changes.empty()) return std::nullopt;
+  shared.taskScheduler->parallelFor(token, files, [&](File& file) {
+    file.valid = validRename(*file.source, file.sites, token);
+  });
+  for (const File& file : files) {
+    if (!file.valid) refuse(newName, *file.source);
+    rewrite(*file.source, file.sites);
+  }
   return edit;
 }
 

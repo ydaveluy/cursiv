@@ -167,17 +167,13 @@ class TextBuilder {
     return *this;
   }
 
-  [[nodiscard]] std::size_t size() const noexcept { return _text.size(); }
-  // The text written since `at`, taken out with the regions it holds.
-  [[nodiscard]] std::string cutFrom(std::size_t at);
-
   void reserve(std::size_t bytes) { _text.reserve(bytes); }
 
   [[nodiscard]] const std::string& text() const noexcept { return _text; }
 
-  // The text, handed over: the builder starts again from nothing. The trace
-  // gets the regions of the text, those still open ending with it, and
-  // nothing more.
+  // The text, handed over: the builder goes on from an empty one, at the same
+  // indentation. The trace gets the regions of the text, those still open
+  // ending with it, and nothing more.
   [[nodiscard]] std::string take();
 
  private:

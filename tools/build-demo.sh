@@ -14,7 +14,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 demo=$root/docs/demo
 
 "$root/tools/bundle-demo-editor.sh" "$out"
-cp "$servers"/{cursiv,lsp-framework,mimalloc}.LICENSE "$out/licenses/"
+cp "$servers"/*.LICENSE "$out/licenses/"
 
 # Each server and example document at the path languages.json gives it.
 node - "$demo/languages.json" "$servers" "$root/examples" "$out" <<'NODE'

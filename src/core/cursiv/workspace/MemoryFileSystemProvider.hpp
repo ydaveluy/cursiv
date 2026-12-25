@@ -31,8 +31,8 @@ class MemoryFileSystemProvider : public FileSystemProvider {
   [[nodiscard]] std::string readFile(std::string_view uri) const override;
 
   // One level of the prefix hierarchy: the files directly under `uri`, and one
-  // synthesized directory per distinct next segment -- a map of flat keys has
-  // no folders, so the descent is derived from them.
+  // synthesized directory per distinct next segment. Throws when no file sits
+  // under `uri`, as a disk does for a missing folder.
   [[nodiscard]] std::vector<FileSystemNode> readDirectory(
       std::string_view uri) const override;
 
@@ -41,8 +41,7 @@ class MemoryFileSystemProvider : public FileSystemProvider {
   // directory answer `stat` and `exists` as one.
   [[nodiscard]] bool isFolder(std::string_view uri) const;
 
-  // `std::map` and not a hash map: the enumeration order is the contract the
-  // interface states, and an ordered container is that contract for free.
+  // Ordered, so the keys under one folder follow one another.
   std::map<std::string, std::string, std::less<>> _files;
 };
 

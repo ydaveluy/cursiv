@@ -1,12 +1,10 @@
 #pragma once
 
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <iterator>
 #include <string_view>
 
 #include "cursiv/text/scalar_at.hpp"
@@ -31,18 +29,8 @@ namespace detail {
                                                              [cp & 63u]]);
 }
 
-// The fold deltas negated, ascending: a scalar that folds to `to` is `to`
-// plus one of them.
-inline constexpr auto kUnfoldOffsets = [] {
-  std::array<std::int32_t, std::size(unicode::detail::kFoldDelta)> out{};
-  for (std::size_t i = 0; i < out.size(); ++i)
-    out[i] = -unicode::detail::kFoldDelta[i];
-  std::ranges::sort(out);
-  return out;
-}();
-
 // Calls `each` with every other scalar that folds as `cp` does, its other
-// cases: the one it folds to first, then the others ascending.
+// cases: the one it folds to first.
 template <class Each>
 constexpr void for_each_other_case(char32_t cp, Each&& each) {
   if (cp < 0x80) {  // an ASCII letter has its other ASCII case alone
@@ -52,10 +40,9 @@ constexpr void for_each_other_case(char32_t cp, Each&& each) {
   }
   const char32_t to = fold_scalar(cp);
   if (to != cp) each(to);
-  for (const std::int32_t offset : kUnfoldOffsets) {
-    const auto x =
-        static_cast<char32_t>(static_cast<std::int32_t>(to) + offset);
-    if (offset != 0 && x != cp && fold_scalar(x) == to) each(x);
+  for (const std::int32_t delta : unicode::detail::kFoldDelta) {
+    const auto x = static_cast<char32_t>(static_cast<std::int32_t>(to) - delta);
+    if (delta != 0 && x != cp && fold_scalar(x) == to) each(x);
   }
 }
 
@@ -162,20 +149,21 @@ inline constexpr std::uint64_t kHashMix = 0x9e3779b97f4a7c15ull;
 
 }  // namespace detail
 
-// Multiply-xor over the folded words -- one pass, no temporary string. The
-// length seeds the hash, so a short name and its zero-padded tail differ. A
-// name with a non-ASCII byte hashes its folded scalars instead.
+// Multiply-xor over the words with the case bit set, so names equal up to case
+// hash alike. The length seeds the hash, so a short name and its zero-padded
+// tail differ. A name with a non-ASCII byte hashes its folded scalars instead.
 [[nodiscard]] inline std::uint64_t foldedHash(std::string_view name) noexcept {
   using detail::kHashMix;
+  constexpr std::uint64_t kCaseBit = 0x2020202020202020ull;
   std::uint64_t h = 0xcbf29ce484222325ull ^ (name.size() * kHashMix);
   const auto last = detail::last_word(name);
   std::uint64_t bytes = last;
   for (std::size_t i = 0; name.size() - i > 8; i += 8) {
     const auto w = detail::load<std::uint64_t>(name.data() + i);
     bytes |= w;
-    h = (h ^ detail::fold_word(w)) * kHashMix;
+    h = (h ^ (w | kCaseBit)) * kHashMix;
   }
-  if (!name.empty()) h = (h ^ detail::fold_word(last)) * kHashMix;
+  if (!name.empty()) h = (h ^ (last | kCaseBit)) * kHashMix;
   if ((bytes & 0x8080808080808080ull) != 0) [[unlikely]]
     return detail::folded_scalars_hash(name.data(), name.size());
   return detail::hash_avalanche(h);
@@ -183,8 +171,8 @@ inline constexpr std::uint64_t kHashMix = 0x9e3779b97f4a7c15ull;
 
 namespace detail {
 
-// The size of an open-addressed table keyed by `foldedHash`: the smallest
-// power of two that leaves it at most half full, so a linear probe stays short.
+// The size of an open-addressed table: the smallest power of two that leaves it
+// at most half full, so a linear probe stays short.
 [[nodiscard]] inline std::size_t table_size(std::size_t entries) noexcept {
   return std::bit_ceil(std::max<std::size_t>(entries * 2, 1));
 }

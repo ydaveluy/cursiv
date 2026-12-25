@@ -1,25 +1,25 @@
 #include "cursiv/workspace/DefaultConfigurationProvider.hpp"
 
-#include <lsp/json/json.h>
-#include <lsp/messages.h>
-
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <exception>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "cursiv/protocol/Messages.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/runtime/LanguageClient.hpp"
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/ServiceRegistry.hpp"
+#include "cursiv/utils/JsonValue.hpp"
+#include "cursiv/utils/Subscription.hpp"
 #include "cursiv/validation/ValidationCategory.hpp"
 #include "cursiv/validation/ValidationRegistry.hpp"
 #include "cursiv/workspace/ConfigurationProvider.hpp"
-#include "lsp/types.h"
 
 namespace cursiv {
 
@@ -36,16 +36,16 @@ constexpr std::string_view kDidChangeConfigurationId =
 // Matched by description against what `registry` declares: configuration
 // is the one place a category must arrive as text.
 std::vector<const cursiv::ValidationCategory*> detail::validation_categories(
-    const lsp::LSPAny& validation, const ValidationRegistry& registry) {
+    const JsonValue& validation, const ValidationRegistry& registry) {
   std::vector<const cursiv::ValidationCategory*> out;
-  const lsp::LSPAny* names = &validation;
+  const JsonValue* names = &validation;
   if (names->isObject()) {
     names = names->object().find("categories");
     if (names == nullptr) return out;
   }
   if (!names->isArray()) return out;
 
-  for (const lsp::LSPAny& name : names->array()) {
+  for (const JsonValue& name : names->array()) {
     if (!name.isString()) continue;
     const std::string& spelled = name.string();
     const cursiv::ValidationCategory* found = nullptr;
@@ -75,38 +75,28 @@ std::vector<const cursiv::ValidationCategory*> detail::validation_categories(
 DefaultConfigurationProvider::~DefaultConfigurationProvider() noexcept =
     default;
 
-std::optional<std::uint64_t>
-DefaultConfigurationProvider::updateSectionConfiguration(
-    const std::string& section, lsp::LSPAny value) {
-  const std::scoped_lock lock(_mutex);
-  const auto previous = _bySection.find(section);
-  const bool changed = previous == _bySection.end() ||
-                       !previous->second.delivered ||
-                       previous->second.value != value;
-  _bySection.insert_or_assign(section,
-                              Section{std::move(value), ++_revision, !changed});
-  if (!changed) return std::nullopt;
-  return _revision;
+Subscription DefaultConfigurationProvider::onConfigurationSectionUpdate(
+    ConfigurationSectionListener listener) {
+  return detail::subscribe(_listeners, std::move(listener));
 }
 
-void DefaultConfigurationProvider::deliver(std::string_view section,
-                                           const lsp::LSPAny& value,
-                                           std::uint64_t revision,
-                                           std::exception_ptr& failure) {
-  bool delivered = true;
-  for (ConfigurationSectionListener* listener : _listeners) {
-    try {
-      listener->onConfigurationSectionUpdate(section, value);
-    } catch (...) {
-      delivered = false;
-      if (!failure) failure = std::current_exception();
-    }
-  }
-  if (!delivered) return;
+void DefaultConfigurationProvider::updateSectionConfiguration(
+    const std::string& section, JsonValue value) {
   const std::scoped_lock lock(_mutex);
-  if (const auto at = _bySection.find(section);
-      at != _bySection.end() && at->second.revision == revision)
-    at->second.delivered = true;
+  _bySection.insert_or_assign(section, std::move(value));
+}
+
+// The listeners are told outside the lock: they may read the new settings.
+void DefaultConfigurationProvider::receive(const JsonValue::Object& values) {
+  for (const auto& [section, value] : values)
+    updateSectionConfiguration(section, value);
+  std::exception_ptr failure;
+  for (const auto& [section, value] : values)
+    detail::keep_first_failure(failure, [&] {
+      detail::tell_every(
+          _listeners, [&](const auto& listener) { listener(section, value); });
+    });
+  if (failure) std::rethrow_exception(failure);
 }
 
 std::vector<std::string> DefaultConfigurationProvider::sections() const {
@@ -130,54 +120,29 @@ void DefaultConfigurationProvider::initialize(
           .value_or(false);
 }
 
-void DefaultConfigurationProvider::initialized(LanguageClient* client) {
-  _client = client;
-  // Nothing to pull is ready at once, so no reader waits for a client that
-  // never answers. A detach, from a dying session, allocates nothing.
-  std::vector<std::string> names;
-  if (_supported && client != nullptr) names = sections();
-  if (names.empty()) {
-    const std::scoped_lock lock(_mutex);
-    ++_pullGeneration;
-    _ready = true;
-    return;
+// Subscribe before pulling: a change made meanwhile is then announced. Only a
+// client that accepts the registration is asked; another may still send the
+// notification itself.
+void DefaultConfigurationProvider::initialized() {
+  LanguageClient* const client = _shared.languageClient;
+  const std::vector<std::string> names = sections();
+  if (_dynamicRegistration && client != nullptr && !names.empty()) {
+    JsonValue::Array section(names.begin(), names.end());
+    client->sendRequest<lsp::RegistrationRequest>(
+        {.registrations = {
+             {.id = std::string(kDidChangeConfigurationId),
+              .method =
+                  std::string(lsp::DidChangeConfigurationNotification::kMethod),
+              .registerOptions =
+                  JsonValue::Object{{"section", std::move(section)}}}}});
   }
-
-  // Subscribe before pulling. A change arriving before the reply takes
-  // precedence over the initial snapshot. Only a client that accepts the
-  // registration is asked; another may still send the notification itself.
-  if (_dynamicRegistration) {
-    lsp::DidChangeConfigurationRegistrationOptions options;
-    if (names.size() == 1)
-      options.section = names.front();
-    else
-      options.section = lsp::Array<lsp::String>(names.begin(), names.end());
-    lsp::Registration registration;
-    registration.id = std::string(kDidChangeConfigurationId);
-    registration.method = std::string(
-        lsp::notifications::WorkspaceDidChangeConfiguration::Method);
-    lsp::json::Writer writer;
-    lsp::writeJson(options, writer);
-    registration.registerOptions = lsp::json::parse(writer.text());
-    lsp::RegistrationParams registrationParams;
-    registrationParams.registrations.push_back(std::move(registration));
-    client->registerCapability(std::move(registrationParams));
-  }
-
-  pullConfiguration(std::move(names));
+  pullConfiguration();
 }
 
-void DefaultConfigurationProvider::pullConfiguration(
-    std::vector<std::string> names) {
-  if (!_supported || _client == nullptr || names.empty()) return;
-  std::uint64_t revision;
-  std::uint64_t generation;
-  {
-    const std::scoped_lock lock(_mutex);
-    revision = _revision;
-    generation = ++_pullGeneration;
-    _ready = false;
-  }
+void DefaultConfigurationProvider::pullConfiguration() {
+  LanguageClient* const client = _shared.languageClient;
+  std::vector<std::string> names = sections();
+  if (!_supported || client == nullptr || names.empty()) return;
 
   // No `scopeUri`: the workspace-level value of each section.
   lsp::ConfigurationParams request;
@@ -188,38 +153,22 @@ void DefaultConfigurationProvider::pullConfiguration(
     request.items.push_back(std::move(item));
   }
 
+  _changed.clear();
   // `this` outlives the answer: the provider is a slot of the shared container
   // and the container outlives the session that installed the client.
-  _client->configuration(
-      std::move(request), [this, names = std::move(names), revision,
-                           generation](std::vector<lsp::LSPAny> values) {
+  client->sendRequest<lsp::ConfigurationRequest>(
+      request, [this, names = std::move(names),
+                pull = ++_lastPull](std::vector<JsonValue> values) {
+        if (pull != _lastPull) return;
         // Matched by position, clamped by length. The protocol answers one
         // value per item in the order asked; a client that answers short is
         // wrong, and reading past its array would be worse than believing it.
+        JsonValue::Object received;
         const std::size_t count = std::min(names.size(), values.size());
-        std::vector<std::size_t> changed;
-        {
-          const std::scoped_lock lock(_mutex);
-          if (generation != _pullGeneration) return;
-          changed.reserve(count);
-          for (std::size_t i = 0; i < count; ++i) {
-            const auto previous = _bySection.find(names[i]);
-            if (previous != _bySection.end() &&
-                previous->second.revision > revision)
-              continue;
-            const bool toDeliver = previous == _bySection.end() ||
-                                   !previous->second.delivered ||
-                                   previous->second.value != values[i];
-            if (toDeliver) changed.push_back(i);
-            _bySection.insert_or_assign(
-                names[i], Section{values[i], revision, !toDeliver});
-          }
-          _ready = true;
-        }
-        std::exception_ptr failure;
-        for (const std::size_t i : changed)
-          deliver(names[i], values[i], revision, failure);
-        if (failure) std::rethrow_exception(failure);
+        for (std::size_t i = 0; i < count; ++i)
+          if (!_changed.contains(names[i]))
+            received[names[i]] = std::move(values[i]);
+        receive(received);
       });
 }
 
@@ -228,31 +177,21 @@ void DefaultConfigurationProvider::updateConfiguration(
   // Pull clients announce a change without sending values. VS Code also
   // sends an empty object when a registered section has been removed.
   if (params.settings.isNull() ||
-      (params.settings.isObject() && params.settings.object().isEmpty())) {
-    pullConfiguration(sections());
-    return;
+      (params.settings.isObject() && params.settings.object().empty())) {
+    pullConfiguration();
+  } else if (params.settings.isObject()) {
+    const JsonValue::Object& values = params.settings.object();
+    for (const auto& [section, value] : values) _changed.insert(section);
+    receive(values);
   }
-  if (!params.settings.isObject()) return;
-  std::exception_ptr failure;
-  for (const auto& [section, value] : params.settings.object()) {
-    // A value sent again is no change, as for a pulled one: the language is
-    // not revalidated for it.
-    const std::optional<std::uint64_t> revision =
-        updateSectionConfiguration(section, value);
-    if (!revision.has_value()) continue;
-    // Notify outside the cache lock: listeners may read the new settings.
-    deliver(section, value, *revision, failure);
-  }
-  if (failure) std::rethrow_exception(failure);
 }
 
-std::optional<lsp::LSPAny> DefaultConfigurationProvider::getConfiguration(
+std::optional<JsonValue> DefaultConfigurationProvider::getConfiguration(
     std::string_view language, std::string_view configuration) const {
   const std::scoped_lock lock(_mutex);
   const auto it = _bySection.find(language);
-  if (it == _bySection.end() || !it->second.value.isObject())
-    return std::nullopt;
-  const lsp::LSPAny* value = it->second.value.object().find(configuration);
+  if (it == _bySection.end() || !it->second.isObject()) return std::nullopt;
+  const JsonValue* value = it->second.object().find(configuration);
   if (value == nullptr) return std::nullopt;
   return *value;
 }

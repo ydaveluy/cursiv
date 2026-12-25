@@ -198,7 +198,7 @@ auto convert_leaf([[maybe_unused]] std::string_view raw) {
 
 template <class R>
 std::optional<std::string> denote_of(std::string_view raw) {
-  auto result = convert_leaf<cursiv::detail::conv_t<R>>(raw);
+  auto result = convert_leaf<typename R::slot>(raw);
   if constexpr (fallible<decltype(result)>) {
     if (!result) return std::nullopt;
     return std::string(*result.value);
@@ -214,10 +214,9 @@ consteval DenoteFn denote_entry() {
   using T = std::remove_cvref_t<E>;
   if constexpr (requires { typename T::kind; })
     if constexpr (kIsTerminalRule<T> || cursiv::detail::is_data_rule<T>)
-      if constexpr (cursiv::detail::HasConverter<cursiv::detail::conv_t<T>>) {
+      if constexpr (cursiv::detail::HasConverter<typename T::slot>) {
         using V = cursiv::detail::unwrap_result_t<
-            decltype(convert_leaf<cursiv::detail::conv_t<T>>(
-                std::string_view{}))>;
+            decltype(convert_leaf<typename T::slot>(std::string_view{}))>;
         if constexpr (std::is_same_v<V, std::string_view> ||
                       std::is_same_v<V, std::string>)
           return &denote_of<T>;
@@ -250,7 +249,7 @@ Write write_node_of(AstNode& owner, AstNode* child) {
   }
 }
 
-// The converter's answer. A failed positioned result is still modelled: the
+// The converter's answer. A failed `ConversionResult` is still modelled: the
 // engine leaves the member at its default, as here.
 template <class F, class A, class Res>
 Write accept(WalkTree& ar, typename F::owner& o, Res&& r) {
@@ -298,44 +297,40 @@ Write one_text([[maybe_unused]] WalkTree& ar,
                [[maybe_unused]] ElementId payload,
                [[maybe_unused]] bool fallback,
                [[maybe_unused]] std::string_view text) {
-  if constexpr (!cursiv::detail::is_text_payload<S>) {
+  using R = typename S::rule;
+  constexpr ElementId kRow = payload_row<C, R>();
+  if (fallback ? kRow != kNoElement : kRow != payload)
+    return Write::NotModelled;
+  // The name picks the source; the resolved rule converts it.
+  using RR = typename payload_rule<C, R>::type;
+  using A = typename cursiv::engine::written_as<
+      typename F::member, typename F::held,
+      cursiv::detail::text_payload<RR>>::type;
+  using CR = cursiv::detail::converter_rule_t<RR>;
+  if constexpr (cursiv::detail::is_ref_content(F::content)) {
+    // A terminal has one part. A joined data rule no longer has its part
+    // boundaries.
+    if constexpr (std::is_void_v<CR>)
+      return accept<F, A>(ar, o, text);
+    else if constexpr (!cursiv::detail::HasConverter<CR> ||
+                       (cursiv::detail::is_data_rule<RR> &&
+                        cursiv::detail::ConvertsParts<CR>))
+      return Write::NotModelled;
+    else
+      return accept<F, A>(ar, o, convert_leaf<CR>(text));
+  } else if constexpr (!std::is_void_v<CR>) {
+    if constexpr (cursiv::detail::ConvertsText<CR>) {
+      return accept<F, A>(ar, o, CR::convert(text));
+    } else {
+      // A converter reading `Parts`, or a value a data rule passes on, is
+      // not modelled.
+      return Write::NotModelled;
+    }
+  } else if constexpr (std::is_void_v<A> ||
+                       !cursiv::detail::has_default_convert<A>) {
     return Write::NotModelled;
   } else {
-    using R = typename S::rule;
-    constexpr ElementId kRow = payload_row<C, R>();
-    if (fallback ? kRow != kNoElement : kRow != payload)
-      return Write::NotModelled;
-    // The name picks the source; the resolved rule converts it.
-    using RR = typename payload_rule<C, R>::type;
-    using A = typename cursiv::engine::written_as<
-        typename F::member, typename F::held,
-        cursiv::detail::text_payload<RR>>::type;
-    using CR = cursiv::detail::converter_rule_t<RR>;
-    if constexpr (cursiv::detail::is_ref_content(F::content)) {
-      // A terminal has one part. A joined data rule no longer has its part
-      // boundaries.
-      if constexpr (std::is_void_v<CR>)
-        return accept<F, A>(ar, o, text);
-      else if constexpr (!cursiv::detail::HasConverter<CR> ||
-                         (cursiv::detail::is_data_rule<RR> &&
-                          cursiv::detail::ConvertsParts<CR>))
-        return Write::NotModelled;
-      else
-        return accept<F, A>(ar, o, convert_leaf<CR>(text));
-    } else if constexpr (!std::is_void_v<CR>) {
-      if constexpr (cursiv::detail::ConvertsText<CR>) {
-        return accept<F, A>(ar, o, CR::convert(text));
-      } else {
-        // A converter reading `Parts`, or a value a data rule passes on, is
-        // not modelled.
-        return Write::NotModelled;
-      }
-    } else if constexpr (std::is_void_v<A> ||
-                         !cursiv::detail::has_default_convert<A>) {
-      return Write::NotModelled;
-    } else {
-      return accept<F, A>(ar, o, default_convert<A>(text));
-    }
+    return accept<F, A>(ar, o, default_convert<A>(text));
   }
 }
 
@@ -468,7 +463,7 @@ template <class Op>
 constexpr auto op_value(std::string_view text) {
   using Rule = typename model::op_position<Op>::type;
   if constexpr (requires { typename Rule::slot; }) {
-    using Conv = cursiv::detail::conv_t<Rule>;
+    using Conv = typename Rule::slot;
     if constexpr (cursiv::detail::ConvertsNothing<Conv>)
       return Conv::convert();
     else if constexpr (cursiv::detail::ConvertsText<Conv>)

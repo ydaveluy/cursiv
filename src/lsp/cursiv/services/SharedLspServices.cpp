@@ -1,18 +1,19 @@
-// Every slot's type must be complete here: a `ServiceSlot`'s `unique_ptr`
-// needs it to destroy. These includes are used even where no name is.
+// Every service's type must be complete here: its `unique_ptr` needs it to
+// destroy. These includes are used even where no name is.
 
 #include "cursiv/services/SharedLspServices.hpp"  // NOLINT(misc-include-cleaner)
 
 #include <memory>
+#include <string_view>
 
 #include "cursiv/McpService.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/completion/DefaultFuzzyMatcher.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/content/TextDocumentContentProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/runtime/DefaultLanguageServer.hpp"  // NOLINT(misc-include-cleaner)
+#include "cursiv/runtime/LanguageClient.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/services/ExecuteCommandHandler.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/symbols/DefaultNodeKindProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/symbols/DefaultWorkspaceSymbolProvider.hpp"  // NOLINT(misc-include-cleaner)
-#include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/workspace/DefaultConfigurationProvider.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/workspace/DocumentSaveHandler.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/workspace/FileOperationHandler.hpp"  // NOLINT(misc-include-cleaner)
@@ -22,33 +23,19 @@
 namespace cursiv {
 
 SharedLspServices::SharedLspServices() noexcept = default;
-SharedLspServices::~SharedLspServices() noexcept {
-  // The server unsubscribes while its builder and configuration still live.
-  languageServer.reset();
-}
+SharedLspServices::~SharedLspServices() noexcept = default;
 
-void SharedLspServices::visitServices(
-    cursiv::FunctionRef<void(const ServiceSlot&)> yield) const {
-  SharedCoreServices::visitServices(yield);
-  yield({"workspaceSymbolProvider", true, workspaceSymbolProvider != nullptr});
-  yield({"nodeKindProvider", true, nodeKindProvider != nullptr});
-  yield({"fuzzyMatcher", true, fuzzyMatcher != nullptr});
-  // A language installs one; the server answers "no such command" without.
-  yield({"executeCommandHandler", false, executeCommandHandler != nullptr});
-  // A host installs one; without it the six file-operation routes are neither
-  // announced nor registered.
-  yield({"fileOperationHandler", false, fileOperationHandler != nullptr});
-  // Without these, the save notifications and notebook synchronization are
-  // not announced.
-  yield({"documentSaveHandler", false, documentSaveHandler != nullptr});
-  yield({"notebookDocuments", false, notebookDocuments != nullptr});
-  yield({"mcpService", false, mcpService != nullptr});
-  yield({"languageServer", true, languageServer != nullptr});
-  // Set only inside a session, so never reported missing.
-  yield({"languageClient", false, languageClient != nullptr});
-  yield({"textDocumentContentProvider", false,
-         textDocumentContentProvider != nullptr});
-  yield({"configurationProvider", true, configurationProvider != nullptr});
+std::string_view SharedLspServices::firstMissingService() const {
+  if (const std::string_view missing =
+          SharedCoreServices::firstMissingService();
+      !missing.empty())
+    return missing;
+  if (workspaceSymbolProvider == nullptr) return "workspaceSymbolProvider";
+  if (nodeKindProvider == nullptr) return "nodeKindProvider";
+  if (fuzzyMatcher == nullptr) return "fuzzyMatcher";
+  if (languageServer == nullptr) return "languageServer";
+  if (configurationProvider == nullptr) return "configurationProvider";
+  return {};
 }
 
 void installDefaultSharedLspServices(SharedLspServices& shared) {

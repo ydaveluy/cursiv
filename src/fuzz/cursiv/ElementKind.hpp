@@ -32,15 +32,11 @@ enum class ElementKind : std::uint8_t {
   repetition,
   and_predicate,
   not_predicate,
-  // cursiv's own three: a choice proven order-free, a bounded scan, and a
-  // local skip configuration.
-  unordered_choice,
+  // cursiv's own: a bounded scan, a local skip configuration, and the
+  // absence of any gap.
   through,
   skip_region,
   empty_gap,
-  // The two reserved rows every table ends with.
-  trivia,
-  error,
 };
 
 }  // namespace cursiv::fuzzer::detail

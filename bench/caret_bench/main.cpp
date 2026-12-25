@@ -14,7 +14,7 @@
 #include <string_view>
 #include <vector>
 
-#include "benchcaret/generated/G/Module.hpp"
+#include "caret_bench/generated/G/Module.hpp"
 #include "cursiv/grammar/NextFeature.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
@@ -78,7 +78,6 @@ int main(int argc, char** argv) {
   std::vector<cursiv::NextFeature> next;
   if (print)
     for (const cursiv::TextOffset at : carets) {
-      next.clear();
       parser->nextFeaturesAt(parsed.cst(), at, at, next, cursiv::kNoCancel);
       std::printf("at %u:", static_cast<unsigned>(at));
       for (const cursiv::NextFeature& f : next) {
@@ -97,14 +96,12 @@ int main(int argc, char** argv) {
 
   std::size_t sink = 0;
   for (const cursiv::TextOffset at : carets) {
-    next.clear();
     parser->nextFeaturesAt(parsed.cst(), at, at, next, cursiv::kNoCancel);
     sink += next.size();
   }
   const auto t0 = std::chrono::steady_clock::now();
   for (int r = 0; r < reps; ++r)
     for (const cursiv::TextOffset at : carets) {
-      next.clear();
       parser->nextFeaturesAt(parsed.cst(), at, at, next, cursiv::kNoCancel);
       sink += next.size();
     }

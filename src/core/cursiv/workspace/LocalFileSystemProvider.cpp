@@ -12,6 +12,7 @@
 #include <system_error>
 #include <vector>
 
+#include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/UriUtils.hpp"
 #include "cursiv/utils/Utf8Path.hpp"
 #include "cursiv/workspace/FileSystemProvider.hpp"
@@ -110,8 +111,11 @@ std::vector<std::uint8_t> LocalFileSystemProvider::readBinary(
   return read_whole<std::vector<std::uint8_t>>(uri);
 }
 
+// The text as an editor shows it, without the byte order mark.
 std::string LocalFileSystemProvider::readFile(std::string_view uri) const {
-  return read_whole<std::string>(uri, _maxTextBytes);
+  auto text = read_whole<std::string>(uri, kMaxDocument);
+  if (text.starts_with("\xEF\xBB\xBF")) text.erase(0, 3);
+  return text;
 }
 
 std::vector<FileSystemNode> LocalFileSystemProvider::readDirectory(
@@ -123,10 +127,13 @@ std::vector<FileSystemNode> LocalFileSystemProvider::readDirectory(
   for (auto it = std::filesystem::directory_iterator(local_path(uri), ec);
        !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
     std::error_code kind;
-    // The entry itself, not what a symlink leads to: following a directory
-    // link can loop forever. One entry that cannot be inspected is skipped,
-    // never fatal to the scan.
-    const auto status = it->symlink_status(kind);
+    // The entry itself, not what a link leads to: following a folder's link can
+    // loop forever. The listing tells a file; anything else is inspected, and
+    // skipped if it cannot be, never fatal to the scan.
+    const auto status =
+        !it->is_symlink(kind) && it->is_regular_file(kind)
+            ? std::filesystem::file_status(std::filesystem::file_type::regular)
+            : it->symlink_status(kind);
     if (kind) continue;
     const bool file = std::filesystem::is_regular_file(status);
     const bool directory = std::filesystem::is_directory(status);

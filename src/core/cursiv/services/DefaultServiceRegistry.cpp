@@ -43,57 +43,39 @@ void DefaultServiceRegistry::registerServices(
     throw ServiceRegistrationError("cursiv: language '" + meta.languageId +
                                    "' was built for another workspace");
 
+  // Written in a copy: a refusal leaves the routes as they were.
   const CoreServices* const language = services.get();
-  const CoreServices* const old = lookup(_byLanguageId, meta.languageId);
-  struct Claim {
-    ByName& table;
-    ByName::value_type& row;
-    const CoreServices* previous;
-  };
-  std::vector<Claim> claims;
-  claims.reserve(1 + meta.fileExtensions.size() + meta.fileNames.size());
+  const CoreServices* const old = lookup(_routes.byLanguageId, meta.languageId);
+  Routes routes = _routes;
+  if (old) {
+    const auto obsolete = [old](const auto& row) { return row.second == old; };
+    std::erase_if(routes.byLanguageId, obsolete);
+    std::erase_if(routes.byExtension, obsolete);
+    std::erase_if(routes.byFileName, obsolete);
+    std::ranges::replace(routes.all, old, language);
+  } else {
+    routes.all.push_back(language);
+  }
   std::vector<Observation> collisions;
   const auto claim = [&](ByName& table, std::string key, const char* kind) {
     if (key.empty()) return;
-    auto& row = *table.try_emplace(std::move(key), nullptr).first;
+    auto& row = *table.try_emplace(std::move(key), language).first;
     if (row.second == language) return;
-    claims.push_back({table, row, row.second});
-    if (row.second && row.second != old)
-      collisions.push_back({.severity = ObservationSeverity::Warning,
-                            .code = ObservationCode::LanguageMappingCollision,
-                            .message = std::string("two languages claim ") +
-                                       kind + " '" + row.first + "'",
-                            .uri = {},
-                            .languageId = meta.languageId});
+    collisions.push_back({.severity = ObservationSeverity::Warning,
+                          .code = ObservationCode::LanguageMappingCollision,
+                          .message = std::string("two languages claim ") +
+                                     kind + " '" + row.first + "'",
+                          .uri = {},
+                          .languageId = meta.languageId});
     row.second = language;
   };
-
-  // Map rows keep their addresses across rehashes. Restore every changed
-  // route if the registration cannot take ownership of the container.
-  try {
-    claim(_byLanguageId, meta.languageId, "language id");
-    for (const auto& extension : meta.fileExtensions)
-      claim(_byExtension, normalizeExtension(extension), "extension");
-    for (const auto& name : meta.fileNames)
-      claim(_byFileName, name, "file name");
-    if (!old) _all.push_back(language);
-    _owned.push_back(std::move(services));
-  } catch (...) {
-    if (!_all.empty() && _all.back() == language) _all.pop_back();
-    for (const auto& [table, row, previous] : claims) {
-      if (previous)
-        row.second = previous;
-      else
-        table.erase(row.first);
-    }
-    throw;
-  }
-  if (old) {
-    const auto obsolete = [old](const auto& row) { return row.second == old; };
-    std::erase_if(_byExtension, obsolete);
-    std::erase_if(_byFileName, obsolete);
-    std::ranges::replace(_all, old, language);
-  }
+  claim(routes.byLanguageId, meta.languageId, "language id");
+  for (const auto& extension : meta.fileExtensions)
+    claim(routes.byExtension, normalizeExtension(extension), "extension");
+  for (const auto& name : meta.fileNames)
+    claim(routes.byFileName, name, "file name");
+  _owned.push_back(std::move(services));
+  _routes = std::move(routes);
   for (const Observation& collision : collisions)
     shared.observabilitySink->publish(collision);
 }
@@ -107,18 +89,20 @@ const CoreServices* DefaultServiceRegistry::lookup(
 const CoreServices* DefaultServiceRegistry::findServices(
     std::string_view uri, std::string_view languageId) const {
   if (!languageId.empty())
-    if (const CoreServices* const claimed = lookup(_byLanguageId, languageId))
+    if (const CoreServices* const claimed =
+            lookup(_routes.byLanguageId, languageId))
       return claimed;
-  if (const CoreServices* const named = lookup(_byFileName, uriFileName(uri)))
+  if (const CoreServices* const named =
+          lookup(_routes.byFileName, uriFileName(uri)))
     return named;
-  return lookup(_byExtension, uriExtension(uri));
+  return lookup(_routes.byExtension, uriExtension(uri));
 }
 
 const CoreServices& DefaultServiceRegistry::getServices(
     std::string_view uri, std::string_view languageId) const {
   // An empty registry is its own failure: nothing was ever installed, which
   // no URI-shaped message would say.
-  if (_byLanguageId.empty())
+  if (_routes.byLanguageId.empty())
     throw ServiceRegistryError(
         "cursiv: the service registry is empty -- no language was "
         "registered");

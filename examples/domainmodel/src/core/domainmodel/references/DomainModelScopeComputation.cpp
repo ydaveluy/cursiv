@@ -1,148 +1,97 @@
 #include "domainmodel/references/DomainModelScopeComputation.hpp"
 
 #include <cstddef>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <utility>
+#include <vector>
 
-#include "cursiv/grammar/Conversion.hpp"
-#include "cursiv/references/NameProvider.hpp"
-#include "cursiv/syntax-tree/AstReflection.hpp"
-#include "cursiv/workspace/AstNodeDescriptionProvider.hpp"
+#include "cursiv/workspace/AstNodeDescription.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "domainmodel/CoreServices.hpp"
-#include "domainmodel/references/QualifiedNameProvider.hpp"
 
 namespace dm {
 
 DomainModelScopeComputation::DomainModelScopeComputation(
     const DomainModelCoreServices& services) noexcept
-    : cursiv::DefaultScopeComputation(services), _dm(services) {}
+    : cursiv::DefaultScopeComputation(services) {}
 
-// Every `Type` of the document, wherever it nests: the exported slice is the
-// Type family, not the root's direct children -- so the walk is this one, and
-// only what a member exports as goes through the hook.
 std::vector<cursiv::AstNodeDescription>
 DomainModelScopeComputation::collectExportedSymbols(
     const cursiv::Document& document,
     const cursiv::CancellationToken& cancelToken) const {
-  std::vector<cursiv::AstNodeDescription> exported;
-  if (document.parseResult.value == nullptr) return exported;
-
-  for (cursiv::AstNode* const node : document.parseResult.nodes()) {
-    cursiv::throwIfCancelled(cancelToken);
-    if (cursiv::ast_cast<ast::Type>(node) != nullptr)
-      addExportedSymbol(*node, exported, document);
-  }
-  return exported;
+  const auto keep = [&](std::string_view qualifier, std::string_view name) {
+    return document.keepText(qualifier, name);
+  };
+  return qualifyTypes(document, keep, cancelToken).types;
 }
 
-void DomainModelScopeComputation::addExportedSymbol(
-    cursiv::AstNode& node, std::vector<cursiv::AstNodeDescription>& exported,
-    const cursiv::Document& document) const {
-  const auto* const package =
-      cursiv::ast_cast<const ast::PackageDeclaration>(node.parent);
-  if (package == nullptr) {
-    cursiv::DefaultScopeComputation::addExportedSymbol(node, exported,
-                                                       document);
-    return;
-  }
-  const std::optional<std::string_view> own =
-      services.nameProvider->getName(node);
-  if (!own.has_value() || own->empty()) return;
-  const std::string_view qualified =
-      _dm.qualifiedNameProvider->keepQualifiedName(document, *package, *own);
-  if (auto description = _dm.astNodeDescriptionProvider->createDescription(
-          node, qualified, &document))
-    exported.push_back(*std::move(description));
-}
-
-// The other direction: the walk descends, and a nested package requalifies what
-// its children declared -- so a name is spelled at every level it is visible
-// from, and `foo.bar.E2` resolves from the root as `E2` does from inside.
 cursiv::LocalSymbols DomainModelScopeComputation::collectLocalSymbols(
     const cursiv::Document& document,
     const cursiv::CancellationToken& cancelToken) const {
-  const auto* const root =
-      cursiv::ast_cast<ast::DomainModel>(document.parseResult.value);
-  if (root == nullptr) return {};
-
   cursiv::LocalSymbols::Builder symbols;
-  symbols.reserve(document.parseResult.nodes().size() / 4);
-  processContainer(*root, root->elements, document, symbols, cancelToken);
+  const auto keep = [&](std::string_view qualifier, std::string_view name) {
+    return symbols.keepText(qualifier, name);
+  };
+  const auto [types, containers] = qualifyTypes(document, keep, cancelToken);
+  std::size_t visible = 0;
+  for (const Container& at : containers) visible += at.end - at.first;
+  symbols.reserve(visible);
+  for (const Container& at : containers)
+    for (std::size_t i = at.first; i != at.end; ++i) {
+      cursiv::AstNodeDescription type = types[i];
+      type.name.remove_prefix(at.qualifier);
+      symbols.add(at.node, type);
+    }
   return symbols.build();
 }
 
-void DomainModelScopeComputation::processContainer(
-    const cursiv::AstNode& root,
-    std::span<ast::AbstractElement* const> elements,
-    const cursiv::Document& document, cursiv::LocalSymbols::Builder& symbols,
+DomainModelScopeComputation::QualifiedTypes
+DomainModelScopeComputation::qualifyTypes(
+    const cursiv::Document& document, KeepText keep,
     const cursiv::CancellationToken& cancelToken) const {
-  // One `Level` per open container, so packages nested a thousand deep hold
-  // no native frame each. Each collects what it declares in element order,
-  // its nested packages' names at their places.
-  struct Level {
-    const cursiv::AstNode* container;
-    std::span<ast::AbstractElement* const> elements;
-    std::size_t next = 0;
-    std::vector<cursiv::AstNodeDescription> declared;
-    // How long `qualifier` is while this level is open.
-    std::size_t qualified = 0;
-  };
-  // The open packages' names, outermost first, each with its dot. A nested
-  // type's qualified name is kept once, and each level names it by a suffix:
-  // `E`, then `q.E`, then `p.q.E`.
-  std::string qualifier;
-  std::vector<Level> open;
-  open.push_back({&root, elements, 0, {}, 0});
-  while (!open.empty()) {
-    if (Level& level = open.back(); level.next < level.elements.size()) {
-      ast::AbstractElement* const element = level.elements[level.next++];
-      cursiv::throwIfCancelled(cancelToken);
-      if (element == nullptr) continue;
+  QualifiedTypes found;
+  auto& [types, containers] = found;
+  const auto* const model =
+      cursiv::ast_cast<ast::DomainModel>(document.parseResult.value);
+  if (model == nullptr) return found;
 
-      if (cursiv::ast_cast<ast::Type>(element) != nullptr) {
-        if (element->name.empty()) continue;
-        const std::string_view name =
-            qualifier.empty() ? element->name
-                              : symbols.keepText(qualifier, element->name)
-                                    .substr(qualifier.size());
-        if (auto description =
-                _dm.astNodeDescriptionProvider->createDescription(
-                    *element, name, &document))
-          level.declared.push_back(*std::move(description));
-        continue;
-      }
-      if (const auto* const package =
-              cursiv::ast_cast<ast::PackageDeclaration>(element)) {
-        open.push_back({package, package->elements, 0, {}, qualifier.size()});
-        // A package whose name is missing qualifies nothing.
-        if (!package->name.empty()) {
-          qualifier += package->name;
-          qualifier += '.';
-        }
-      }
+  // The open containers and the elements left in each. A loop: packages may
+  // nest deeper than a small stack allows.
+  struct Level {
+    std::size_t container;
+    std::span<ast::AbstractElement* const> left;
+  };
+  std::vector<Level> open{{0, model->elements}};
+  containers.push_back({model, 0, 0});
+  // The names of the open packages, outermost first, each with its dot.
+  std::string qualifier;
+  while (!open.empty()) {
+    auto& [container, left] = open.back();
+    if (left.empty()) {
+      containers[container].end = types.size();
+      open.pop_back();
+      if (!open.empty())
+        qualifier.resize(containers[open.back().container].qualifier);
       continue;
     }
-
-    // A level closes: its names are known there, and gain its package's name
-    // and dot for the enclosing level.
-    Level done = std::move(open.back());
-    open.pop_back();
-    for (const cursiv::AstNodeDescription& description : done.declared)
-      symbols.add(done.container, description);
-    if (open.empty()) break;
-    // The width the package's name and dot added to `qualifier`.
-    const std::size_t package = qualifier.size() - done.qualified;
-    qualifier.resize(done.qualified);
-    for (cursiv::AstNodeDescription& nested : done.declared) {
-      nested.name = std::string_view(nested.name.data() - package,
-                                     nested.name.size() + package);
-      open.back().declared.push_back(std::move(nested));
+    cursiv::throwIfCancelled(cancelToken);
+    ast::AbstractElement* const element = left.front();
+    left = left.subspan(1);
+    if (const auto* const package =
+            cursiv::ast_cast<ast::PackageDeclaration>(element)) {
+      // A package whose name is missing qualifies nothing.
+      if (!package->name.empty()) (qualifier += package->name) += '.';
+      open.push_back({containers.size(), package->elements});
+      containers.push_back({package, qualifier.size(), types.size()});
+    } else if (cursiv::ast_cast<ast::Type>(element) != nullptr
+               && !element->name.empty()) {
+      const std::string_view name =
+          qualifier.empty() ? element->name : keep(qualifier, element->name);
+      types.push_back(cursiv::describe(*element, name, document.id));
     }
   }
+  return found;
 }
 
 }  // namespace dm

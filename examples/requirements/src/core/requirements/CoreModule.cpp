@@ -5,13 +5,11 @@
 #include "requirements/CoreModule.hpp"
 
 #include <memory>
-#include <string>
 #include <utility>
 
-#include "cursiv/services/ServiceRegistry.hpp"
+#include "cursiv/services/CoreLanguage.hpp"
 #include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/validation/ValidationRegistry.hpp"
-#include "cursiv/workspace/EmptyFileSystemProvider.hpp"
 #include "cursiv/workspace/FileSystemProvider.hpp"
 #include "requirements/generated/Requirements/Module.hpp"
 #include "requirements/generated/Tests/Module.hpp"
@@ -43,44 +41,35 @@ void install_tests_core_module(RequirementsCoreServices& services) {
       *services.testsValidator);
 }
 
-std::unique_ptr<RequirementsCoreServices> create_requirements_core_services(
-    RequirementsSharedCoreServices& sharedServices, std::string languageId) {
-  auto services = cursiv::makeDefaultCoreServices<RequirementsCoreServices>(
-      sharedServices, std::move(languageId));
-  install_requirements_core_module(*services);
-  return services;
+namespace {
+
+RequirementsCoreServices& register_requirements(
+    cursiv::SharedCoreServices& shared) {
+  return cursiv::registerLanguage<RequirementsCoreServices,
+                                  RequirementsSharedCoreServices,
+                                  install_requirements_core_module>(shared);
+}
+RequirementsCoreServices& register_tests(cursiv::SharedCoreServices& shared) {
+  return cursiv::registerLanguage<RequirementsCoreServices,
+                                  RequirementsSharedCoreServices,
+                                  install_tests_core_module>(shared);
 }
 
-std::unique_ptr<RequirementsCoreServices> create_tests_core_services(
-    RequirementsSharedCoreServices& sharedServices, std::string languageId) {
-  auto services = cursiv::makeDefaultCoreServices<RequirementsCoreServices>(
-      sharedServices, std::move(languageId));
-  install_tests_core_module(*services);
-  return services;
-}
+}  // namespace
 
 RequirementsCoreLanguage create_core_services(
     std::unique_ptr<cursiv::FileSystemProvider> files) {
   auto shared = std::make_unique<RequirementsSharedCoreServices>();
-  shared->fileSystemProvider =
-      files != nullptr ? std::move(files)
-                       : std::make_unique<cursiv::EmptyFileSystemProvider>();
+  shared->fileSystemProvider = std::move(files);
   cursiv::installDefaultSharedCoreServices(*shared);
-  auto requirements = create_requirements_core_services(*shared);
-  auto tests = create_tests_core_services(*shared);
-  RequirementsCoreServices& one = *requirements;
-  RequirementsCoreServices& other = *tests;
-  shared->serviceRegistry->registerServices(std::move(requirements));
-  shared->serviceRegistry->registerServices(std::move(tests));
-  return {std::move(shared), one, other};
+  auto& requirements = register_requirements(*shared);
+  auto& tests = register_tests(*shared);
+  return {std::move(shared), requirements, tests};
 }
 
 void register_core_services(cursiv::SharedCoreServices& sharedServices) {
-  auto& shared = dynamic_cast<RequirementsSharedCoreServices&>(sharedServices);
-  sharedServices.serviceRegistry->registerServices(
-      create_requirements_core_services(shared));
-  sharedServices.serviceRegistry->registerServices(
-      create_tests_core_services(shared));
+  register_requirements(sharedServices);
+  register_tests(sharedServices);
 }
 
 }  // namespace req

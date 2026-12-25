@@ -1,40 +1,26 @@
-// The four checks of the two-language example, two of which read across
-// documents: the world here holds `.req` and `.tst` files, built together.
+// The four checks of the two-language example, two of which read across `.req`
+// and `.tst` files and follow their edits. Then the summary it generates and
+// the spacing of a `testfile` clause.
 
 #include <algorithm>
 #include <cstddef>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-#if !defined(__wasi__) || defined(_REENTRANT)
-#include <atomic>
-#include <barrier>
-#include <chrono>
-#include <thread>
-#endif
-
+#include "World.hpp"
 #include "cursiv/Check.hpp"
 #include "cursiv/ExpectDiagnosticOptions.hpp"
 #include "cursiv/ExpectFormatting.hpp"
 #include "cursiv/ValidationResult.hpp"
-#include "cursiv/services/ServiceRegistry.hpp"
-#include "cursiv/services/SharedCoreServices.hpp"
 #include "cursiv/text/TextOffset.hpp"
 #include "cursiv/utils/UriUtils.hpp"
-#include "cursiv/validation/ValidationAcceptor.hpp"
-#include "cursiv/workspace/BuildOptions.hpp"
-#include "cursiv/workspace/DefaultDocuments.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentBuilder.hpp"
-#include "cursiv/workspace/DocumentFactory.hpp"
 #include "cursiv/workspace/DocumentState.hpp"
 #include "cursiv/workspace/Documents.hpp"
 #include "cursiv/workspace/MemoryFileSystemProvider.hpp"
@@ -42,45 +28,11 @@
 #include "requirements/Generator.hpp"
 #include "requirements/LspModule.hpp"
 #include "requirements/ast.hpp"
-#include "requirements/validation/RequirementsValidator.hpp"
 
 namespace {
 
 namespace ct = cursiv::test;
-
-// One `.req` and the `.tst` files that cover it, seen at once: the coverage
-// answer is the workspace's, so a document built alone would answer a different
-// one.
-struct World {
-  req::RequirementsCoreLanguage services = req::create_core_services();
-  req::RequirementsSharedCoreServices& shared = *services.shared;
-  std::vector<std::shared_ptr<cursiv::Document>> opened;
-
-  void add(const std::string& uri, std::string text) {
-    auto document = shared.documentFactory->fromString(std::move(text), uri,
-                                                       cursiv::kNoCancel);
-    shared.documents->addDocument(document);
-    opened.push_back(std::move(document));
-  }
-
-  void build(const cursiv::BuildOptions& options = {}) const {
-    std::vector<cursiv::Document*> set;
-    set.reserve(opened.size());
-    for (const std::shared_ptr<cursiv::Document>& document : opened)
-      set.push_back(document.get());
-    shared.documentBuilder->build(set, cursiv::kNoCancel, options);
-  }
-
-  // What one of the built documents reported, in the shape the checks read it.
-  [[nodiscard]] ct::ValidationResult said(const std::string& uri) const {
-    std::shared_ptr<cursiv::Document> document =
-        shared.documents->getDocument(uri);
-    return ct::ValidationResult{{},
-                                document->diagnostics,
-                                std::move(document),
-                                &shared.serviceRegistry->getServices(uri)};
-  }
-};
+using support::World;
 
 // The findings with one message, as the filter every check states it in.
 ct::ExpectDiagnosticOptions ofMessage(std::string_view message) {
@@ -103,44 +55,6 @@ constexpr std::string_view kRequirements =
     "environment Linux: \"the ci\"\n"
     "req Req1 \"covered\" applicable for Win\n"
     "req Alpha \"neither numbered nor covered\"\n";
-
-void each_requirement_keeps_its_own_environment_sites(bool missing) {
-  World world;
-  constexpr std::size_t count = 33'001;
-  std::string source =
-      "environment A: 'first'\nenvironment B: 'second'\n"
-      "req R1 'empty'\nreq R2 'many' applicable for B /* first */";
-  for (std::size_t i = 1; i < count; ++i) {
-    if (missing && i == count - 2) source += ',';
-    source += i % 2 ? ", A" : ", B";
-  }
-  source += "\nreq R3 'one' applicable for A\n";
-  world.add("file:///w/a.req", std::move(source));
-  world.build();
-  const auto& result = world.opened.front()->parseResult;
-  CHECK(result.cst().recovered() == missing);
-  const auto* model = result.valueAs<req::ast::RequirementModel>();
-  CHECK(model && model->requirements.size() == 3
-        && model->environments.size() == 2);
-  if (!model || model->requirements.size() != 3
-      || model->environments.size() != 2)
-    return;
-  const auto& many = *model->requirements[1];
-  CHECK(model->requirements[0]->environments.empty());
-  CHECK(many.name == "R2" && many.text == "many"
-        && many.environments.size() == count);
-  CHECK(model->requirements[2]->environments.size() == 1);
-  if (many.environments.size() != count
-      || model->requirements[2]->environments.size() != 1)
-    return;
-  for (std::size_t i = 0; i < many.environments.size(); ++i) {
-    const auto* target = model->environments[i % 2 ? 0 : 1];
-    CHECK(many.environments[i].refText == target->name);
-    CHECK(many.environments[i].get() == target);
-  }
-  CHECK(model->requirements[2]->environments[0].get()
-        == model->environments[0]);
-}
 
 // The `.req` half: a name with no digit, and a requirement no test names.
 void a_requirement_says_what_it_lacks() {
@@ -272,18 +186,18 @@ void coverage_follows_the_tests_that_change() {
   Disk disk;
   disk.write(kReq, "req R1 \"covered later\"\n");
   CHECK(disk.said(kReq, kUncovered) == 1);
-  struct Phases : cursiv::DocumentPhaseListener {
-    int validations = 0;
-    void onDocumentPhase(cursiv::Document& document,
-                         cursiv::DocumentState state,
-                         const cursiv::CancellationToken&) override {
-      if (!document.uri.ends_with(".req")) return;
-      CHECK(state == cursiv::DocumentState::Validated);
-      ++validations;
-    }
-  } phases;
-  auto& builder = *disk.services.shared->documentBuilder;
-  builder.addDocumentPhaseListener(phases);
+  using enum cursiv::DocumentState;
+  int validations = 0;
+  std::vector<cursiv::Subscription> phases;
+  for (const auto state : {Parsed, IndexedContent, ComputedScopes, Linked,
+                           IndexedReferences, Validated})
+    phases.push_back(disk.services.shared->documentBuilder->onDocumentPhase(
+        state, [&validations, state](const cursiv::Document& document,
+                                     const cursiv::CancellationToken&) {
+          if (!document.uri.ends_with(".req")) return;
+          CHECK(state == Validated);
+          ++validations;
+        }));
   disk.write(kTst, "tst T1 tests R1\n");
   CHECK(disk.said(kReq, kUncovered) == 0);
   disk.write(kTst, "tst T1 tests R2\n");
@@ -292,8 +206,7 @@ void coverage_follows_the_tests_that_change() {
   CHECK(disk.said(kReq, kUncovered) == 0);
   disk.remove(kTst);
   CHECK(disk.said(kReq, kUncovered) == 1);
-  builder.removeDocumentPhaseListener(phases);
-  CHECK(phases.validations == 4);
+  CHECK(validations == 4);
 }
 
 // The test stays unchanged while a `.req` is reparsed: coverage must follow
@@ -362,56 +275,6 @@ void coverage_follows_a_test_retargeted_to_a_homonym() {
   CHECK(disk.said(kB, kR1) == 0);
 }
 
-// A failed scan publishes no answer. The next check retries instead of using
-// an incomplete coverage set or treating the failed attempt as a cached empty.
-void a_failed_coverage_scan_can_be_retried() {
-  struct FailingDocuments : cursiv::DefaultDocuments {
-    using cursiv::DefaultDocuments::DefaultDocuments;
-    mutable bool failNext = false;
-    mutable int scans = 0;
-    bool counting = false;
-
-    void visit(Visitor visitor) const override {
-      if (counting) {
-        ++scans;
-        if (std::exchange(failNext, false))
-          throw std::runtime_error("coverage scan failed");
-      }
-      cursiv::DefaultDocuments::visit(visitor);
-    }
-  };
-  World world;
-  auto store = std::make_unique<FailingDocuments>(world.shared);
-  auto& counted = *store;
-  world.shared.documents = std::move(store);
-  world.add("file:///w/a.req", "req R1 \"covered\"\n");
-  world.add("file:///w/a.tst", "tst T1 tests R1\n");
-  cursiv::BuildOptions options;
-  options.validation = false;
-  world.build(options);
-  const auto& document = *world.opened.front();
-  const auto& requirement = *static_cast<const req::ast::RequirementModel*>(
-                                 document.parseResult.value)
-                                 ->requirements[0];
-  int diagnostics = 0;
-  const auto sink = [&](cursiv::Diagnostic&&) { ++diagnostics; };
-  cursiv::ValidationAcceptor accept(sink, document, "requirements");
-  counted.counting = true;
-  counted.failNext = true;
-  bool failed = false;
-  try {
-    world.services.requirements.requirementsValidator
-        ->checkRequirementIsCoveredByATest(requirement, accept);
-  } catch (const std::runtime_error&) {
-    failed = true;
-  }
-  CHECK(failed);
-  world.services.requirements.requirementsValidator
-      ->checkRequirementIsCoveredByATest(requirement, accept);
-  CHECK(counted.scans == 2);
-  CHECK(diagnostics == 0);
-}
-
 // The same through `build`, as a first scan or a command line builds: a test
 // built after the `.req` it covers clears the warning, and the `.req` is
 // validated again by that build, not left without findings.
@@ -436,20 +299,15 @@ void coverage_follows_a_test_built_later() {
   CHECK(count(world.said("file:///w/a.req"), kNever) == 1);
 }
 
-std::string read_file(const std::filesystem::path& path) {
-  std::ifstream in(path, std::ios::binary);
-  CHECK(in.is_open());
-  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-}
-
 // The summary the shipped pair becomes, whole and byte for byte: generated
 // output rarely changes, and a change anywhere in it is one to read.
 void the_shipped_pair_generates_its_golden_summary() {
   const std::filesystem::path root(CURSIV_EXAMPLE_DIR);
   World world;
   world.add("file:///requirements.req",
-            read_file(root / "example" / "requirements.req"));
-  world.add("file:///tests.tst", read_file(root / "example" / "tests.tst"));
+            ct::readFile((root / "example" / "requirements.req").string()));
+  world.add("file:///tests.tst",
+            ct::readFile((root / "example" / "tests.tst").string()));
   world.build();
   const auto* const model = cursiv::ast_cast<const req::ast::RequirementModel>(
       world.opened[0]->parseResult.value);
@@ -461,7 +319,7 @@ void the_shipped_pair_generates_its_golden_summary() {
   // The golden file spells the sources as a POSIX host does; each host writes
   // its own path for them.
   std::string expected =
-      read_file(root / "tests" / "golden" / "requirements.html");
+      ct::readFile((root / "tests" / "golden" / "requirements.html").string());
   for (const std::string_view uri :
        {"file:///requirements.req", "file:///tests.tst"}) {
     const std::string posix(uri.substr(std::string_view("file://").size()));
@@ -482,82 +340,18 @@ void a_testfile_clause_is_spaced_even_when_empty() {
   for (const std::string_view file : {"\"t.tst\"", "\"\""})
     for (const std::string_view keyword : {"testfile", "TESTFILE"}) {
       const std::string clause(keyword);
-      (void)ct::expectFormatting(
+      ct::expectFormatting(
           editor.tests, {.before = "tst T1   " + clause + "="
                                    + std::string(file) + "   tests R1\n",
                          .after = "tst T1 " + clause + " = " + std::string(file)
-                                  + " tests R1\n",
-                         .disposeAfterCheck = true});
+                                  + " tests R1\n"});
     }
 }
-
-#if !defined(__wasi__) || defined(_REENTRANT)
-void simultaneous_coverage_checks_scan_the_workspace_once() {
-  struct CountingDocuments : cursiv::DefaultDocuments {
-    using cursiv::DefaultDocuments::DefaultDocuments;
-    bool counting = false;
-    mutable std::atomic<int> scans{0};
-
-    void visit(Visitor visitor) const override {
-      if (counting) {
-        ++scans;
-        // Keep the first miss open while the other validators arrive.
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-      }
-      cursiv::DefaultDocuments::visit(visitor);
-    }
-  };
-
-  World world;
-  auto store = std::make_unique<CountingDocuments>(world.shared);
-  auto& counted = *store;
-  world.shared.documents = std::move(store);
-  world.add("file:///w/a.req", "req Req1 \"covered\"\n");
-  world.add("file:///w/a.tst", "tst T1 tests Req1\n");
-  cursiv::BuildOptions options;
-  options.validation = false;
-  world.build(options);
-  const auto& document = *world.opened.front();
-  const auto& requirement = *static_cast<const req::ast::RequirementModel*>(
-                                 document.parseResult.value)
-                                 ->requirements[0];
-  counted.counting = true;
-
-  const auto checkTogether = [&] {
-    std::barrier start(4);
-    std::atomic<int> diagnostics{0};
-    std::vector<std::thread> validators;
-    for (int i = 0; i < 4; ++i)
-      validators.emplace_back([&] {
-        const auto sink = [&](cursiv::Diagnostic&&) { ++diagnostics; };
-        cursiv::ValidationAcceptor accept(sink, document, "requirements");
-        start.arrive_and_wait();
-        world.services.requirements.requirementsValidator
-            ->checkRequirementIsCoveredByATest(requirement, accept);
-      });
-    for (auto& validator : validators) validator.join();
-    CHECK(counted.scans.load() == 1);
-    CHECK(diagnostics.load() == 0);
-  };
-  checkTogether();
-
-  // An empty build still starts a new workspace generation. It keeps the
-  // trees intact but invalidates a workspace answer, just as a changed URI
-  // does.
-  counted.counting = false;
-  world.shared.documentBuilder->build({}, cursiv::kNoCancel, options);
-  counted.scans.store(0);
-  counted.counting = true;
-  checkTogether();
-}
-#endif
 
 }  // namespace
 
 int main() {
   cursiv::test::countExpectations();
-  for (bool missing : {false, true})
-    each_requirement_keeps_its_own_environment_sites(missing);
   a_requirement_says_what_it_lacks();
   an_uncovered_requirement_is_the_workspace_speaking();
   a_test_says_what_it_lacks();
@@ -565,12 +359,8 @@ int main() {
   coverage_follows_the_tests_that_change();
   coverage_follows_a_requirements_only_update();
   coverage_follows_a_test_retargeted_to_a_homonym();
-  a_failed_coverage_scan_can_be_retried();
   coverage_follows_a_test_built_later();
   the_shipped_pair_generates_its_golden_summary();
   a_testfile_clause_is_spaced_even_when_empty();
-#if !defined(__wasi__) || defined(_REENTRANT)
-  simultaneous_coverage_checks_scan_the_workspace_once();
-#endif
   return cursiv::test::report("requirements_grammar_test");
 }

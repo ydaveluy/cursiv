@@ -83,8 +83,8 @@ const InsertOrder::Listed& InsertOrder::filled(std::uint32_t id) {
   if (!std::exchange(_lists[id].filled, true)) {
     Listed& list = _lists[id];
     for (const std::uint32_t s : *list.states) {
-      const auto& kernel = _lr.states[s].kernel;
-      list.items.insert(list.items.end(), kernel.begin(), kernel.end());
+      for (const auto& item : _lr.states[s].kernel)
+        list.items.emplace_back(item.production, item.dot);
       list.returns.push_back(returns(s));
     }
     sort_unique(list.items);
@@ -94,26 +94,27 @@ const InsertOrder::Listed& InsertOrder::filled(std::uint32_t id) {
 }
 
 // Read the items depth first, opening each nonterminal once and continuing
-// past nullable symbols.
+// past nullable symbols. A terminal a rule begun goes on with joins `_ahead`,
+// one that begins a rule `out`.
 void InsertOrder::read(const Bits& row, std::size_t want,
                        std::vector<std::uint16_t>& out) {
-  while (!_todo.empty() && out.size() < want) {
-    auto [p, j] = _todo.back();
+  while (!_todo.empty() && _ahead.size() + out.size() < want) {
+    auto [p, j, begun] = _todo.back();
     _todo.pop_back();
     const Production& q = _cfg.productions[p];
     for (; j < q.rhs.size(); ++j) {
       const Symbol y = q.rhs[j];
       if (is_terminal(y)) {
         if (_met.first(y) && row.test(y))
-          out.push_back(static_cast<std::uint16_t>(y));
+          (begun ? _ahead : out).push_back(static_cast<std::uint16_t>(y));
         break;
       }
       const std::uint32_t b = index_of(y);
       if (_seen.first(b)) {
-        if (_needs.nullable[b]) _todo.emplace_back(p, j + 1);
+        if (_needs.nullable[b]) _todo.emplace_back(p, j + 1, begun);
         for (const std::uint32_t arm :
              std::views::reverse(_cfg.productionsOf[b]))
-          _todo.emplace_back(arm, 0);
+          _todo.emplace_back(arm, 0, false);
         break;
       }
       if (!_needs.nullable[b]) break;
@@ -123,18 +124,18 @@ void InsertOrder::read(const Bits& row, std::size_t want,
 
 // The list of states the rules of the kernel items of `state` that can end
 // return to: the goto on the left side of each from the states under its
-// symbols, walked down once for all items by depth.
+// frames, walked down once for all items by depth.
 std::uint32_t InsertOrder::returns(std::uint32_t state) {
   if (_returnsOf[state] != kNoList) return _returnsOf[state];
   std::vector<std::pair<std::uint32_t, std::uint32_t>> asked;
-  for (const auto& [prod, dot] : _lr.states[state].kernel)
+  for (const auto& [prod, dot, frames] : _lr.states[state].kernel)
     if (dot >= _nullFrom[prod])
-      asked.emplace_back(dot, _cfg.productions[prod].lhs);
+      asked.emplace_back(frames, _cfg.productions[prod].lhs);
   sort_unique(asked);
   std::vector<std::uint32_t> out, here{state}, next;
   std::uint32_t depth = 0;
-  for (const auto& [dot, lhs] : asked) {
-    for (; depth < dot; ++depth) {
+  for (const auto& [frames, lhs] : asked) {
+    for (; depth < frames; ++depth) {
       next.clear();
       _under.next();
       for (const std::uint32_t x : here)
@@ -154,6 +155,7 @@ std::uint32_t InsertOrder::returns(std::uint32_t state) {
 void InsertOrder::of(std::uint32_t state, const Bits& row,
                      std::vector<std::uint16_t>& out) {
   out.clear();
+  _ahead.clear();
   std::size_t want = 0;
   for (std::size_t i = 0; i < row.words().size(); ++i)
     want += std::popcount(row.words()[i] & _read.words()[i]);
@@ -162,7 +164,7 @@ void InsertOrder::of(std::uint32_t state, const Bits& row,
   _walked.next();
   _level.assign(1, list_of({state}));
   _walked.first(_level[0]);
-  while (!_level.empty() && out.size() < want) {
+  while (!_level.empty() && _ahead.size() + out.size() < want) {
     _placed.next();
     _todo.clear();
     _next.clear();
@@ -170,16 +172,19 @@ void InsertOrder::of(std::uint32_t state, const Bits& row,
       const Listed& list = filled(id);
       for (const auto& item : list.items)
         if (_placed.first(_base[item.first] + item.second))
-          _todo.push_back(item);
+          _todo.emplace_back(item.first, item.second, true);
       for (const std::uint32_t to : list.returns)
         if (_walked.first(to)) _next.push_back(to);
     }
-    std::ranges::sort(_todo, std::greater{}, [&](const Item& item) {
-      return std::pair{item.second, _rank[item.first]};
+    std::ranges::sort(_todo, std::greater{}, [&](const auto& item) {
+      return std::pair{std::get<1>(item), _rank[std::get<0>(item)]};
     });
     read(row, want, out);
     _level.swap(_next);
   }
+  out.insert(out.begin(), _ahead.rbegin(), _ahead.rend());
+  std::ranges::stable_partition(
+      out, [&](std::uint16_t y) { return !_cfg.terminals[y].word; });
 }
 
 }  // namespace cursiv::engine::gen

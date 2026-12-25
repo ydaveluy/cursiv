@@ -52,8 +52,7 @@ struct Doc;
 // Exact text, behind every literal spelling. `CI` folds case; `Guard` runs
 // right after the match, with no skipper between: `void` is none,
 // `WordBound` the grammar's `word_boundary`, else applied as written.
-template <str S, bool CI = false, class Guard = void,
-          bool Keyword = std::is_same_v<Guard, WordBound>>
+template <str S, bool CI = false, class Guard = void>
 struct Lit : GrammarNode {
   static_assert(S.size() > 0, "lit<> needs a non-empty literal");
   static_assert(std::is_void_v<Guard> || std::is_same_v<Guard, WordBound> ||
@@ -193,15 +192,10 @@ struct Ref : GrammarNode {};
 template <class C, class E>
 struct As : GrammarNode {};
 
-template <auto Body, class... Opts>
+template <auto Body, class Conv = void>
 struct Rule;
-template <template <auto, class> class Directive, auto S, class E>
-struct directive_operand;
-
-// `E` is `Seq<open, Ref<G>, close>`: `G`'s entry between two tokens of the
-// caller. A directive over the section is written on the `Ref<G>`.
-template <class G, class E>
-struct Embed : GrammarNode {};
+template <class E>
+struct operand_of;
 
 // The overridden body, inside an override's body; `plug` splices the
 // parent's body over it. A template, so each walk's refusal fires on use.
@@ -621,9 +615,8 @@ consteval void class_refused() {
 template <str Spec>
 consteval ClassFault class_fault() {
   constexpr bool negated = Spec.size() > 1 && Spec[0] == '^';
-  constexpr ClassFault fault = for_class_ranges(
-      Spec.view().substr(negated ? 1 : 0),
-      [](char32_t, char32_t) { /* only the fault is wanted */ });
+  constexpr ClassFault fault =
+      ClassRanges::of(Spec.view().substr(negated ? 1 : 0)).fault;
   class_refused<fault>();
   return fault;
 }
@@ -857,7 +850,7 @@ struct MarkFn {
 template <auto S>
 struct AssignFn {
   template <Expr E>
-  constexpr typename directive_operand<Assign, S, std::remove_cvref_t<E>>::type
+  constexpr Assign<S, typename operand_of<std::remove_cvref_t<E>>::type>
   operator()(E) const {
     return {};
   }
@@ -866,7 +859,7 @@ struct AssignFn {
 template <auto S>
 struct AppendFn {
   template <Expr E>
-  constexpr typename directive_operand<Append, S, std::remove_cvref_t<E>>::type
+  constexpr Append<S, typename operand_of<std::remove_cvref_t<E>>::type>
   operator()(E) const {
     return {};
   }

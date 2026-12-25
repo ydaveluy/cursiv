@@ -6,8 +6,6 @@
 #include "cursiv/execution/TaskScheduler.hpp"
 #include "cursiv/observability/StderrObservabilitySink.hpp"
 #include "cursiv/services/DefaultServiceRegistry.hpp"
-#include "cursiv/services/ServiceSlot.hpp"
-#include "cursiv/utils/FunctionRef.hpp"
 #include "cursiv/workspace/DefaultDocumentBuilder.hpp"
 #include "cursiv/workspace/DefaultDocumentFactory.hpp"
 #include "cursiv/workspace/DefaultDocuments.hpp"
@@ -21,24 +19,18 @@ namespace cursiv {
 SharedCoreServices::SharedCoreServices() noexcept = default;
 SharedCoreServices::~SharedCoreServices() noexcept = default;
 
-// Declaration order: `firstMissingService` reports the first missing slot in
-// this order.
-void SharedCoreServices::visitServices(
-    cursiv::FunctionRef<void(const ServiceSlot&)> yield) const {
-  yield({"observabilitySink", true, observabilitySink != nullptr});
-  yield({"taskScheduler", true, taskScheduler != nullptr});
-  yield({"documents", true, documents != nullptr});
-  yield({"documentFactory", true, documentFactory != nullptr});
-  yield({"indexManager", true, indexManager != nullptr});
-  yield({"documentBuilder", true, documentBuilder != nullptr});
-  yield({"serviceRegistry", true, serviceRegistry != nullptr});
-  yield({"fileSystemProvider", true, fileSystemProvider != nullptr});
-  yield({"workspaceLock", true, workspaceLock != nullptr});
-  yield({"workspaceManager", true, workspaceManager != nullptr});
-}
-
 std::string_view SharedCoreServices::firstMissingService() const {
-  return detail::first_missing_service(*this);
+  if (observabilitySink == nullptr) return "observabilitySink";
+  if (taskScheduler == nullptr) return "taskScheduler";
+  if (documents == nullptr) return "documents";
+  if (documentFactory == nullptr) return "documentFactory";
+  if (indexManager == nullptr) return "indexManager";
+  if (documentBuilder == nullptr) return "documentBuilder";
+  if (serviceRegistry == nullptr) return "serviceRegistry";
+  if (fileSystemProvider == nullptr) return "fileSystemProvider";
+  if (workspaceLock == nullptr) return "workspaceLock";
+  if (workspaceManager == nullptr) return "workspaceManager";
+  return {};
 }
 
 void installDefaultSharedCoreServices(SharedCoreServices& shared) {
@@ -59,7 +51,7 @@ void installDefaultSharedCoreServices(SharedCoreServices& shared) {
   if (shared.fileSystemProvider == nullptr)
     shared.fileSystemProvider = std::make_unique<EmptyFileSystemProvider>();
   if (shared.workspaceLock == nullptr)
-    shared.workspaceLock = std::make_unique<DefaultWorkspaceLock>();
+    shared.workspaceLock = std::make_unique<DefaultWorkspaceLock>(shared);
   if (shared.workspaceManager == nullptr)
     shared.workspaceManager = std::make_unique<DefaultWorkspaceManager>(shared);
   // stderr and not stdout: stdout is the protocol's.

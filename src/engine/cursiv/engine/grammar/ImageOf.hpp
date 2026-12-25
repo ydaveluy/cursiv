@@ -3,14 +3,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <type_traits>
 
 #include "cursiv/engine/grammar/GrammarImage.hpp"
 #include "cursiv/engine/grammar/reached.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
-#include "cursiv/grammar/GrammarUtils.hpp"
-#include "cursiv/grammar/InGrammar.hpp"
 #include "cursiv/grammar/RuleTraits.hpp"
 #include "cursiv/grammar/expr.hpp"
 #include "cursiv/syntax-tree/MemberTraits.hpp"
@@ -28,7 +27,7 @@ namespace cursiv::engine::gen {
 using namespace cursiv::detail;
 
 template <class V, class D>
-inline constexpr const void* kRowOf = nullptr;
+inline constexpr const RowDesc* kRowOf = nullptr;
 template <class V, class D>
 inline constexpr const ImageStageDesc* kStageOf = nullptr;
 
@@ -75,7 +74,7 @@ template <class V, class E>
 inline constexpr ImageDesc kNode = no_image<E>();
 
 template <class V, class... Es>
-inline constexpr const ImageDesc* kChildren[] = {&kNode<V, Es>...};
+inline constexpr const ImageDesc* kChildren[sizeof...(Es)] = {&kNode<V, Es>...};
 
 // A rule refers to its body and the body to the rule: the rule is made by a
 // class defined after both, and only its address is taken in between.
@@ -132,20 +131,18 @@ template <class Gd>
 inline constexpr bool kExpressionGuard =
     !std::is_void_v<Gd> && !std::is_same_v<Gd, WordBound>;
 template <class V, class Gd>
-consteval const ImageDesc* const* guard_children() {
+consteval std::span<const ImageDesc* const> guard_children() {
   if constexpr (kExpressionGuard<Gd>)
     return kChildren<V, Gd>;
   else
-    return nullptr;
+    return {};
 }
-template <class V, str S, bool CI, class Gd, bool Keyword>
-inline constexpr ImageDesc kNode<V, Lit<S, CI, Gd, Keyword>> =
+template <class V, str S, bool CI, class Gd>
+inline constexpr ImageDesc kNode<V, Lit<S, CI, Gd>> =
     ImageDesc{.kind = ImageKind::lit,
               .flags = static_cast<std::uint8_t>(
-                  (CI ? kLitFolded : 0) | (Keyword ? kLitKeyword : 0) |
-                  (std::is_same_v<Gd, WordBound> ? kLitGuardWord : 0) |
-                  (kExpressionGuard<Gd> ? kLitGuardExpr : 0)),
-              .count = kExpressionGuard<Gd> ? 1u : 0u,
+                  (CI ? kLitFolded : 0) |
+                  (std::is_same_v<Gd, WordBound> ? kLitGuardWord : 0)),
               .children = guard_children<V, Gd>(),
               .text = S.view()};
 
@@ -154,37 +151,31 @@ inline constexpr ImageDesc kNode<V, CpSet<M, N, S>> =
     ImageDesc{.kind = ImageKind::cpset,
               .flags = static_cast<std::uint8_t>(N ? kCpNot : 0),
               .m = M,
-              .n = 0,
               .text = S.view()};
 
 template <class V, class E, str T>
-inline constexpr ImageDesc kNode<V, Doc<E, T>> =
-    ImageDesc{.kind = ImageKind::doc,
-              .count = 1,
-              .children = kChildren<V, E>,
-              .text = T.view()};
+inline constexpr ImageDesc kNode<V, Doc<E, T>> = ImageDesc{
+    .kind = ImageKind::doc, .children = kChildren<V, E>, .text = T.view()};
 
 template <class V, class E>
 inline constexpr ImageDesc kNode<V, GapHas<E>> = ImageDesc{
     .kind = ImageKind::gapHas,
     .flags = static_cast<std::uint8_t>(std::is_same_v<E, Eol> ? kGapLine : 0),
-    .count = 1,
     .children = kChildren<V, E>};
 template <class V, class E>
-inline constexpr ImageDesc kNode<V, GapIs<E>> = ImageDesc{
-    .kind = ImageKind::gapIs, .count = 1, .children = kChildren<V, E>};
+inline constexpr ImageDesc kNode<V, GapIs<E>> =
+    ImageDesc{.kind = ImageKind::gapIs, .children = kChildren<V, E>};
 template <class V, class T, class C>
-inline constexpr ImageDesc kNode<V, Implied<T, C>> = ImageDesc{
-    .kind = ImageKind::implied, .count = 2, .children = kChildren<V, T, C>};
+inline constexpr ImageDesc kNode<V, Implied<T, C>> =
+    ImageDesc{.kind = ImageKind::implied, .children = kChildren<V, T, C>};
 template <class V, class O, class Cl>
-inline constexpr ImageDesc kNode<V, Through<O, Cl>> = ImageDesc{
-    .kind = ImageKind::through, .count = 2, .children = kChildren<V, O, Cl>};
+inline constexpr ImageDesc kNode<V, Through<O, Cl>> =
+    ImageDesc{.kind = ImageKind::through, .children = kChildren<V, O, Cl>};
 
 // A tag is shown by its name and told apart by its qualified name.
 template <class V, class Tag, class E>
 inline constexpr ImageDesc kNode<V, Mark<Tag, E>> =
     ImageDesc{.kind = ImageKind::mark,
-              .count = 1,
               .children = kChildren<V, E>,
               .text = kTypeNameView<Tag>,
               .text2 = raw_type_name<Tag>()};
@@ -196,46 +187,30 @@ inline constexpr ImageDesc kNode<V, Same<Tag>> =
 
 template <class V, class... Es>
 inline constexpr ImageDesc kNode<V, Seq<Es...>> =
-    ImageDesc{.kind = ImageKind::seq,
-              .count = sizeof...(Es),
-              .children = kChildren<V, Es...>};
+    ImageDesc{.kind = ImageKind::seq, .children = kChildren<V, Es...>};
 template <class V, class... Es>
 inline constexpr ImageDesc kNode<V, Choice<Es...>> =
-    ImageDesc{.kind = ImageKind::choice,
-              .count = sizeof...(Es),
-              .children = kChildren<V, Es...>};
+    ImageDesc{.kind = ImageKind::choice, .children = kChildren<V, Es...>};
 template <class V, class... Es>
 inline constexpr ImageDesc kNode<V, Unordered<Es...>> =
-    ImageDesc{.kind = ImageKind::unordered,
-              .count = sizeof...(Es),
-              .children = kChildren<V, Es...>};
+    ImageDesc{.kind = ImageKind::unordered, .children = kChildren<V, Es...>};
 
 template <class V, std::size_t Mn, std::size_t Mx, class E>
-inline constexpr ImageDesc kNode<V, Repeat<Mn, Mx, E>> =
-    ImageDesc{.kind = ImageKind::repeat,
-              .count = 1,
-              .children = kChildren<V, E>,
-              .m = Mn,
-              .n = Mx};
+inline constexpr ImageDesc kNode<V, Repeat<Mn, Mx, E>> = ImageDesc{
+    .kind = ImageKind::repeat, .children = kChildren<V, E>, .m = Mn, .n = Mx};
 
 template <class V, class E>
-inline constexpr ImageDesc kNode<V, Not<E>> = ImageDesc{
-    .kind = ImageKind::notOf, .count = 1, .children = kChildren<V, E>};
+inline constexpr ImageDesc kNode<V, Not<E>> =
+    ImageDesc{.kind = ImageKind::notOf, .children = kChildren<V, E>};
 template <class V, class E>
-inline constexpr ImageDesc kNode<V, And<E>> = ImageDesc{
-    .kind = ImageKind::andOf, .count = 1, .children = kChildren<V, E>};
+inline constexpr ImageDesc kNode<V, And<E>> =
+    ImageDesc{.kind = ImageKind::andOf, .children = kChildren<V, E>};
 template <class V, class E>
-inline constexpr ImageDesc kNode<V, Trigger<E>> = ImageDesc{
-    .kind = ImageKind::trigger, .count = 1, .children = kChildren<V, E>};
+inline constexpr ImageDesc kNode<V, Trigger<E>> =
+    ImageDesc{.kind = ImageKind::trigger, .children = kChildren<V, E>};
 template <class V, class P, class B>
-inline constexpr ImageDesc kNode<V, Commit<P, B>> = ImageDesc{
-    .kind = ImageKind::commit, .count = 2, .children = kChildren<V, P, B>};
-template <class V, class Gr, class E>
-inline constexpr ImageDesc kNode<V, Embed<Gr, E>> =
-    ImageDesc{.kind = ImageKind::embed,
-              .count = 1,
-              .children = kChildren<V, E>,
-              .rule = &kRule<V, Gr>};
+inline constexpr ImageDesc kNode<V, Commit<P, B>> =
+    ImageDesc{.kind = ImageKind::commit, .children = kChildren<V, P, B>};
 
 template <class V, class R>
 inline constexpr ImageDesc kNode<V, Ref<R>> =
@@ -244,7 +219,6 @@ inline constexpr ImageDesc kNode<V, Ref<R>> =
 template <class V, class T, class E>
 inline constexpr ImageDesc kNode<V, Create<T, E>> =
     ImageDesc{.kind = ImageKind::create,
-              .count = 1,
               .children = kChildren<V, E>,
               .text = type_name<T>(),
               .row = kRowOf<V, Create<T, E>>};
@@ -252,7 +226,6 @@ inline constexpr ImageDesc kNode<V, Create<T, E>> =
 template <class V, class T, auto P, class E>
 inline constexpr ImageDesc kNode<V, Nest<T, P, E>> =
     ImageDesc{.kind = ImageKind::nest,
-              .count = 1,
               .children = kChildren<V, E>,
               .text = type_name<T>(),
               .text2 = member_identifier<P>(),
@@ -261,7 +234,6 @@ inline constexpr ImageDesc kNode<V, Nest<T, P, E>> =
 template <class V, auto Sp, class E>
 inline constexpr ImageDesc kNode<V, Assign<Sp, E>> =
     ImageDesc{.kind = ImageKind::assign,
-              .count = 1,
               .children = kChildren<V, E>,
               .text = member_identifier<spec_ptr<Sp>>(),
               .text2 = narrow_name<Sp>(),
@@ -269,7 +241,6 @@ inline constexpr ImageDesc kNode<V, Assign<Sp, E>> =
 template <class V, auto Sp, class E>
 inline constexpr ImageDesc kNode<V, Append<Sp, E>> =
     ImageDesc{.kind = ImageKind::append,
-              .count = 1,
               .children = kChildren<V, E>,
               .text = member_identifier<spec_ptr<Sp>>(),
               .text2 = narrow_name<Sp>(),
@@ -277,7 +248,6 @@ inline constexpr ImageDesc kNode<V, Append<Sp, E>> =
 template <class V, auto P, class E>
 inline constexpr ImageDesc kNode<V, Flag<P, E>> =
     ImageDesc{.kind = ImageKind::flag,
-              .count = 1,
               .children = kChildren<V, E>,
               .text = member_identifier<P>(),
               .row = kRowOf<V, Flag<P, E>>};
@@ -285,7 +255,6 @@ inline constexpr ImageDesc kNode<V, Flag<P, E>> =
 template <class V, class... Is, class... Hs, class E>
 inline constexpr ImageDesc kNode<V, Skip<TypeList<Is...>, TypeList<Hs...>, E>> =
     ImageDesc{.kind = ImageKind::skip,
-              .count = 1,
               .children = kChildren<V, E>,
               .trivia = &kTrivia<V, TypeList<Is...>, TypeList<Hs...>>};
 
@@ -296,19 +265,6 @@ struct class_of_bound<CpSet<M, N, S>> {
   static constexpr ImageClassDesc value{M, N, S.view()};
 };
 
-// What a section of grammar `G` reads: its entry, and its trivia.
-template <class V, class G>
-consteval ImageGrammarDesc section_of() {
-  using Ig = section_ignored_t<G>;
-  using Hd = section_hidden_t<G>;
-  ImageGrammarDesc g;
-  g.entry = &kRule<V, declared_of_t<section_entry_t<G>>>;
-  g.trivia = kTrivia<V, Ig, Hd>;
-  return g;
-}
-template <class V, class G>
-inline constexpr ImageGrammarDesc kSection = section_of<V, G>();
-
 template <class V, class D>
 struct RuleMaker {
   static consteval ImageRuleDesc make() {
@@ -316,13 +272,7 @@ struct RuleMaker {
     r.name = type_name<D>();
     r.qualified = raw_type_name<D>();
     r.anonymous = is_anonymous_rule<D>;
-    if constexpr (!std::is_void_v<typename owner_grammar_of<D>::type>)
-      r.ownerGrammar = &kRule<V, typename owner_grammar_of<D>::type>;
     r.stage = kStageOf<V, D>;
-    if constexpr (is_grammar<D>) {
-      r.caseInsensitive = ResolveOverride<D>::case_insensitive;
-      r.section = &kSection<V, D>;
-    }
     return r;
   }
 };
@@ -330,17 +280,14 @@ struct RuleMaker {
 template <class V>
 consteval ImageGrammarDesc grammar_of() {
   using G = typename V::grammar;
-  using Ig = typename ResolveOverride<G>::ignored;
-  using Hd = typename ResolveOverride<G>::hidden;
+  using St = typename V::stage;
   ImageGrammarDesc g;
   g.name = type_name<G>();
   g.entry = &kRule<V, declared_of_t<typename G::entry>>;
-  g.trivia = kTrivia<V, Ig, Hd>;
-  g.bound = class_of_bound<
-      std::remove_cvref_t<decltype(ResolveOverride<G>::word_boundary)>>::value;
-  g.plain =
-      class_of_bound<std::remove_cvref_t<decltype(GrammarSpec::w)>>::value;
-  g.caseInsensitive = ResolveOverride<G>::case_insensitive;
+  g.trivia = kTrivia<V, typename St::ignored, typename St::hidden>;
+  g.bound =
+      class_of_bound<std::remove_cvref_t<decltype(St::word_boundary)>>::value;
+  g.caseInsensitive = St::case_insensitive;
   using Open = std::remove_cvref_t<decltype(G::indent_open)>;
   using Block = std::remove_cvref_t<decltype(G::indent_block)>;
   using Close = std::remove_cvref_t<decltype(G::indent_close)>;

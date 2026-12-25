@@ -37,17 +37,17 @@ class Parser {
     return {};
   }
 
-  // What may be written at `at`, where the document's text resumes at `resume`
-  // (`at == resume` for an insertion). The offsets are the document's, in a
-  // tree read through a translation too.
+  // Sets `out` to what may be written at `at`, where the document's text
+  // resumes at `resume` (`at == resume` for an insertion). The offsets are the
+  // document's, in a tree read through a translation too.
   void nextFeaturesAt(const Cst& cst, TextOffset at, TextOffset resume,
                       std::vector<NextFeature>& out,
                       const CancellationToken& cancelToken) const;
 
  protected:
   // The same at the offsets of the text the parser read, from the element ids
-  // the engine wrote. None by default; an engine's answer throws
-  // `OperationCancelled` on a stop.
+  // the engine wrote, into an empty `out`. None by default; an engine's answer
+  // throws `OperationCancelled` on a stop.
   virtual void nextFeaturesInText(
       const Cst&, TextOffset, TextOffset, std::vector<NextFeature>&,
       const CancellationToken& /*cancelToken*/) const {}

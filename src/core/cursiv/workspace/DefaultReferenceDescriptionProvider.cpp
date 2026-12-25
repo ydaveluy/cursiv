@@ -1,10 +1,10 @@
 #include "cursiv/workspace/DefaultReferenceDescriptionProvider.hpp"
 
+#include <algorithm>
 #include <cstddef>
-#include <optional>
 #include <span>
 #include <unordered_map>
-#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "cursiv/execution/TaskScheduler.hpp"
@@ -15,159 +15,110 @@
 #include "cursiv/utils/macros.hpp"
 #include "cursiv/workspace/Document.hpp"
 #include "cursiv/workspace/DocumentId.hpp"
-#include "cursiv/workspace/ReferenceDescription.hpp"
 #include "cursiv/workspace/ReferenceDescriptions.hpp"
 
 namespace cursiv {
 
 namespace {
 
-struct TargetHash {
-  std::size_t operator()(const ReferenceDescription& row) const noexcept {
-    const auto d = static_cast<std::size_t>(row.targetDocumentId);
-    const auto s = static_cast<std::size_t>(row.targetSymbolId);
-    return d ^ (s + 0x9e3779b9u + (d << 6u) + (d >> 2u));
+using Sites = std::unordered_map<DocumentId, ReferenceBatches>;
+
+// Groups the sites of one run of references by target file.
+struct Run {
+  // Most runs name one file: its sites get the run's room at once.
+  std::size_t room = 0;
+  Sites sites;
+  // The group of each ancestor walked, so a deep tree is walked once.
+  std::unordered_map<const AstNode*, ReferenceBatches*> known;
+  // The last target's parent, group and batch.
+  const AstNode* parent = nullptr;
+  ReferenceBatches* group = nullptr;
+  std::vector<ReferenceSite>* batch = nullptr;
+
+  void append(TextOffset begin, TextOffset end, const AstNode& target,
+              bool multi, const CancellationToken& token) {
+    if (parent && target.parent == parent && batch->size() != batch->capacity())
+      batch->emplace_back(begin, end, target.cstNodeId, multi);
+    else
+      selectAndAppend(begin, end, target, multi, token);
   }
-};
 
-bool same_span(const ReferenceDescription& a,
-               const ReferenceDescription& b) noexcept {
-  return a.sourceBegin == b.sourceBegin && a.sourceEnd == b.sourceEnd;
-}
-
-struct LargeGroup {
-  std::size_t first = 0;
-  std::optional<std::unordered_set<ReferenceDescription, TargetHash>> seen;
-
-  // Scan nearby targets first and hash the rest of a long run.
-  CURSIV_NOINLINE bool drawn(const std::vector<ReferenceDescription>& rows,
-                             ReferenceDescription row) {
-    unsigned compared = 0;
-    for (auto it = rows.rbegin(); it != rows.rend() && same_span(*it, row);
-         ++it) {
-      if (*it == row) return true;
-      if (++compared == 16) break;
+  // Out of line and called last, so `append` stays free of stack traffic.
+  CURSIV_NOINLINE void selectAndAppend(TextOffset begin, TextOffset end,
+                                       const AstNode& target, bool multi,
+                                       const CancellationToken& token) {
+    auto* const batches = groupOf(target, token);
+    parent = target.parent;
+    if (batches != group || batch->size() == batch->capacity()) {
+      group = batches;
+      if (group->empty())
+        group->emplace_back().reserve(std::exchange(room, 0));
+      else if (group->back().size() >= detail::kReferenceRun)
+        group->emplace_back().reserve(detail::kReferenceRun);
+      batch = &group->back();
     }
-    if (compared < 16) return false;
-
-    if (!seen || rows.size() != first + seen->size()) {
-      first = rows.size();
-      while (first != 0 && same_span(rows[first - 1], row)) --first;
-      seen.emplace(rows.begin() + first, rows.end());
-    }
-    return !seen->insert(row).second;
+    batch->emplace_back(begin, end, target.cstNodeId, multi);
   }
-};
 
-// The document of each target. A target answers for its siblings; past that,
-// a short walk remembers nothing, and a long one is remembered: the next one
-// stops where it reaches it, so a deep chain is walked once.
-class TargetDocuments {
- public:
-  [[nodiscard]] const Document* of(const AstNode& node) {
-    if (node.parent != nullptr && node.parent == _parent) return _document;
-    const AstNode* at = &node;
-    std::size_t steps = 0;
-    const Document* targetDocument = nullptr;
-    for (;;) {
-      if (!_known.empty())
-        if (const auto hit = _known.find(at); hit != _known.end()) {
-          targetDocument = hit->second;
-          break;
-        }
-      if (at->parent == nullptr) {
-        targetDocument = ast_cast<Document>(at);
-        break;
+  ReferenceBatches* groupOf(const AstNode& target,
+                            const CancellationToken& token) {
+    const auto* const start = target.parent ? target.parent : &target;
+    const auto* at = start;
+    ReferenceBatches* batches = nullptr;
+    unsigned steps = 0;
+    while (!batches) {
+      if ((++steps & 0x3ff) == 0) throwIfCancelled(token);
+      if (const auto hit = known.find(at); hit != known.end()) {
+        batches = hit->second;
+      } else if (at->parent) {
+        at = at->parent;
+      } else {
+        const auto* document = ast_cast<Document>(at);
+        batches = &sites[document ? document->id : kNoDocument];
       }
-      at = at->parent;
-      ++steps;
     }
-    if (steps > kShort)
-      for (const AstNode* p = &node; p != at; p = p->parent)
-        _known.emplace(p, targetDocument);
-    _parent = node.parent;
-    _document = targetDocument;
-    return targetDocument;
+    for (const auto* p = start; p != at; p = p->parent) {
+      if ((++steps & 0x3ff) == 0) throwIfCancelled(token);
+      known.emplace(p, batches);
+    }
+    return batches;
   }
-
- private:
-  static constexpr std::size_t kShort = 64;
-  // The last target's parent, and the document found from it.
-  const AstNode* _parent = nullptr;
-  const Document* _document = nullptr;
-  std::unordered_map<const AstNode*, const Document*> _known;
 };
 
 }  // namespace
 
 ReferenceDescriptions DefaultReferenceDescriptionProvider::createDescriptions(
     const Document& document, const CancellationToken& cancelToken) const {
-  const DocumentReferences* const references =
-      document.parseResult.references.get();
-  if (references == nullptr) return {};
+  const auto* references = document.parseResult.references.get();
+  if (!references || references->handles.empty()) return {};
   const std::span handles(references->handles);
-
-  // One row per resolved target, as the inverse table groups rows by target:
-  // every member of a multi reference's set finds it. Two targets built on one
-  // CST record share one row. A reference pointing nowhere is no edge.
-  const auto describe = [&](std::span<const detail::RefHandle> run) {
-    std::vector<ReferenceDescription> rows;
-    rows.reserve(run.size());
-    LargeGroup large;
-    TargetDocuments targetDocuments;
-    references->visitResolved(run, [&](TextOffset begin, TextOffset end,
-                                       const AstNode& target, bool multi) {
-      throwIfCancelled(cancelToken);
-      const Document* const home = targetDocuments.of(target);
-      const ReferenceDescription row{
-          .sourceDocumentId = document.id,
-          .sourceBegin = begin,
-          .sourceEnd = end,
-          .targetDocumentId = home ? home->id : kNoDocument,
-          .targetSymbolId = target.cstNodeId,
-          .local = home == &document,
-          .multiReference = multi};
-      if (rows.empty() || !same_span(rows.back(), row) ||
-          !large.drawn(rows, row))
-        rows.push_back(row);
-    });
-    return rows;
-  };
-
   auto& scheduler = *shared.taskScheduler;
-  ReferenceDescriptions rows;
-  if (handles.size() < 2 * detail::kReferenceRun ||
-      scheduler.workerCount() == 0) {
-    rows.append(describe(handles));
-    return rows;
-  }
-
-  // Each worker fills the slot of its run; they finish in any order.
-  std::vector<std::vector<ReferenceDescription>> runs(handles.size() /
-                                                      detail::kReferenceRun);
+  const auto threads = scheduler.workerCount() + 1;
+  const auto width = std::max(detail::kReferenceRun, handles.size() / threads);
+  std::vector<Sites> runs(TaskScheduler::runCount(handles.size(), width));
   scheduler.parallelFor(
-      cancelToken, handles, detail::kReferenceRun,
-      [&](std::span<const detail::RefHandle> run) {
-        runs[static_cast<std::size_t>(run.data() - handles.data()) /
-             detail::kReferenceRun] = describe(run);
+      cancelToken, handles, width,
+      [&](std::span<const detail::RefHandle> run, std::size_t index) {
+        Run out;
+        out.room = std::min(run.size(), detail::kReferenceRun);
+        references->visitResolved(run, cancelToken,
+                                  [&](TextOffset begin, TextOffset end,
+                                      const AstNode& target, bool multi) {
+                                    out.append(begin, end, target, multi,
+                                               cancelToken);
+                                  });
+        runs[index] = std::move(out.sites);
       });
-  // A span that ends one run and starts the next is grouped across the seam:
-  // its rows join the run that holds its first one, appended once complete.
-  auto* open = &runs.front();
-  LargeGroup large;
-  for (auto& run : std::span(runs).subspan(1)) {
-    auto rest = run.begin();
-    if (!open->empty())
-      for (; rest != run.end() && same_span(open->back(), *rest); ++rest)
-        if (!large.drawn(*open, *rest)) open->push_back(*rest);
-    run.erase(run.begin(), rest);
-    if (run.empty()) continue;
-    rows.append(std::move(*open));
-    open = &run;
-    large = {};
+
+  ReferenceDescriptions result;
+  for (auto& sites : runs) {
+    for (auto& [id, batches] : sites) {
+      throwIfCancelled(cancelToken);
+      batches.back().shrink_to_fit();
+      result.append(id, std::move(batches), cancelToken);
+    }
   }
-  rows.append(std::move(*open));
-  return rows;
+  return result;
 }
 
 }  // namespace cursiv

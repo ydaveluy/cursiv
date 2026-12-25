@@ -6,7 +6,6 @@
 #include <map>
 #include <numeric>
 #include <optional>
-#include <queue>
 #include <ranges>
 #include <span>
 #include <unordered_map>
@@ -17,23 +16,16 @@
 
 namespace cursiv::engine::gen {
 
-// One-action conditions preserve the alphabet and actions of their LR context.
-struct TurnContexts {
-  // A specialized infix node, gate or guarded copy, and its original.
-  std::vector<std::pair<std::uint32_t, std::uint32_t>> infixCopies;
-  // Initial condition states, ordered by the production in their kernel.
-  std::vector<LrState> readers;
-
-  TurnContexts(Cfg& cfg, const LrAutomaton& lr,
-               std::span<const std::uint32_t> guarded);
-};
-
 namespace {
 
 // An item is a production and a dot, numbered in one sequence.
 struct Items {
   explicit Items(const Cfg& cfg, std::vector<bool> blanks = {})
-      : cfg(cfg), nterms(cfg.terminals.size()) {
+      : cfg(cfg),
+        nterms(cfg.terminals.size()),
+        every(nterms),
+        none(cfg.regions.size()) {
+    for (std::size_t t = 0; t < nterms; ++t) every.set(t);
     const std::size_t nnts = cfg.nonterminals;
     base.reserve(cfg.productions.size());
     for (std::uint32_t p = 0; p < cfg.productions.size(); ++p) {
@@ -51,14 +43,6 @@ struct Items {
     std::vector<bool> open(nnts);
     std::vector<Bits> lets(nnts);
     first.assign(nnts, Bits(nterms));
-    if (cfg.turnContexts)
-      for (const auto& reader : cfg.turnContexts->readers) {
-        auto& alphabet =
-            first[cfg.productions[reader.kernel.front().first].lhs];
-        for (const auto& [p, on] : reader.reduces) alphabet.merge(on);
-        for (const auto* row : {&reader.named, &reader.follow})
-          for (const auto t : *row) alphabet.set(t);
-      }
     // A production is read again only when a nonterminal it may begin with
     // changed.
     const auto leads = cfg.productionUsers();
@@ -225,7 +209,6 @@ struct Items {
     // its dot, per nonterminal those of the token after it. That token follows
     // the gap past the last token read, or the caller's where none was read.
     const bool scoped = cfg.regions.size() > 1;
-    const Bits none(cfg.regions.size());
     Bits outermost = none;
     outermost.set(0);
     under.assign(scoped ? prod.size() : 0, outermost);
@@ -328,26 +311,26 @@ struct Items {
     }
   }
 
-  // Whether a test of production `p` names the end of its scope's text.
+  // Whether a test of production `p` names the end of input.
   [[nodiscard]] bool ends(std::uint32_t p) const {
-    const Production& q = cfg.productions[p];
-    return std::ranges::any_of(q.tests, [&](const Test& test) {
-      return std::ranges::find(test.ahead, cfg.regions[q.region].end) !=
-             test.ahead.end();
+    return std::ranges::any_of(cfg.productions[p].tests, [](const Test& test) {
+      return std::ranges::find(test.ahead, kEndOfInput) != test.ahead.end();
     });
   }
   // Adds to `into` the scopes the token after production `p` is read under,
-  // true where it grew: its own where it tests its scope's end, those after its
-  // nonterminal where another may come; `at` and `tail` stand in if given.
+  // true where it grew: its own where it tests the end of input, those after
+  // its nonterminal where another may come; `at` and `tail` stand in if given.
   bool behind(Bits& into, std::uint32_t p, const Bits* at = nullptr,
               const Bits* tail = nullptr) const {
     const Production& q = cfg.productions[p];
     bool grew = false;
-    if (ends(p) && at) {
-      grew = into.merge(*at);
-    } else if (ends(p) && !into.test(q.region)) {
-      into.set(q.region);
-      grew = true;
+    if (ends(p)) {
+      if (at)
+        grew = into.merge(*at);
+      else {
+        grew = !into.test(q.region);
+        into.set(q.region);
+      }
     }
     return (cfg.allowsFollowingToken(q) &&
             into.merge(tail ? *tail : follows[q.lhs])) ||
@@ -384,9 +367,9 @@ struct Items {
   [[nodiscard]] Symbol symbol(std::uint32_t item) const {
     return cfg.productions[prod[item]].rhs[dot[item]];
   }
-
   const Cfg& cfg;
   const std::size_t nterms;
+  Bits every, none;  // All terminals and no trivia scopes.
   std::vector<std::uint32_t> base, prod, dot;
   // Per nonterminal, the terminals it may begin with.
   std::vector<Bits> first;
@@ -405,7 +388,7 @@ struct Items {
   std::vector<Bits> under;
   std::vector<Bits> follows;
   // Per production, where the symbols to its end that may all read nothing
-  // and let a token other than their scope's end through begin, and where
+  // and let a token other than the end of input through begin, and where
   // those that read nothing whatever they derive do.
   std::vector<std::uint32_t> passFrom, blankFrom;
   // Per nonterminal, the scopes its first token is read under; per item,
@@ -415,13 +398,28 @@ struct Items {
   [[nodiscard]] bool blank_before(std::uint32_t item) const {
     return !blankBefore.empty() && blankBefore[item];
   }
+  // The scopes the token at the dot of `item` is read under.
+  [[nodiscard]] const Bits& read_under(std::uint32_t item,
+                                       const Bits& lead) const {
+    if (under.empty()) return begins[0];
+    return blank_before(item) ? lead : under[item];
+  }
+  // What the scopes told before the symbol an item reads leave to `next`, the
+  // item past it: of its production's first token, of the token past it.
+  [[nodiscard]] std::pair<const Bits&, const Bits&> told(
+      std::uint32_t next, const Bits& lead, const Bits& tail) const {
+    const bool blank = blank_before(next);
+    const bool tailed = blank && dot[next] >= passFrom[prod[next]];
+    return {blank ? lead : none, tailed ? tail : none};
+  }
 };
 
-// A kernel item and the scopes its context tells while the symbols before
-// its dot read nothing: of its production's first token and of the token past
-// it.
+// A kernel item, the frames its production holds on the stack, and the
+// scopes its context tells while the symbols before its dot read nothing: of
+// its production's first token and of the token past it.
 struct Position {
   std::uint32_t item;
+  std::uint32_t height;
   Bits lead;
   Bits tail;
 };
@@ -429,15 +427,6 @@ struct Position {
 struct Start {
   Position position;
   Bits lookahead;
-};
-
-// A key of words, hashed whole.
-struct WordsHash {
-  std::size_t operator()(const std::vector<std::uint64_t>& words) const {
-    std::uint64_t h = 1469598103934665603ull;
-    for (const std::uint64_t w : words) h = (h ^ w) * 1099511628211ull;
-    return static_cast<std::size_t>(h);
-  }
 };
 
 // A token that may read the text of a trivia ends what it may follow
@@ -484,56 +473,73 @@ class Closure {
         _here(it.barred.empty() ? 0 : it.cfg.nonterminals),
         _gated(it.gates.empty() ? 0 : it.cfg.nonterminals),
         _gatedHere(it.gates.empty() ? 0 : _here.size()),
-        _terminals(it.nterms),
-        _leads(it.cfg.nonterminals, Bits(it.cfg.regions.size())),
+        _leads(it.cfg.nonterminals, it.none),
         _tails(_leads),
         _isOpen(it.cfg.nonterminals, false),
-        _work(it.cfg.nonterminals) {
-    for (std::size_t t = 0; t < it.nterms; ++t) _terminals.set(t);
-  }
+        _work(it.cfg.nonterminals) {}
 
-  // Visits each kernel item and the items it opens, with their lookahead, the
-  // scopes at the dot and those their context tells, and the lookaheads that
-  // flow in through gates.
+  // Propagate lookaheads, then visit the kernel and the items it opens.
+  // Advancing over a passed symbol leaves the stack height unchanged.
   template <class Take>
   void close(std::span<const Position> kernel, std::span<const Bits> la,
              Take&& take) {
-    const auto under = [&](std::size_t k) -> const Bits& {
-      if (_it.under.empty()) return _it.begins[0];
-      return _it.blank_before(kernel[k].item) ? kernel[k].lead
-                                              : _it.under[kernel[k].item];
+    const auto seated = [&](std::size_t k) {
+      const Position& pos = kernel[k];
+      return At{pos.item, &_it.read_under(pos.item, pos.lead), &pos.lead,
+                &pos.tail};
+    };
+    const auto opened = [&](std::uint32_t nt, std::uint32_t p) {
+      return At{_it.base[p], &_leads[nt], &_leads[nt], &_tails[nt]};
     };
     for (std::size_t k = 0; k < kernel.size(); ++k)
-      offer(kernel[k].item, la[k], la[k], nullptr, nullptr, under(k),
-            kernel[k].tail);
+      for (At at = seated(k); at.under; at = past(at))
+        offer(at.item, la[k], la[k], nullptr, nullptr, *at.under, *at.tail);
     while (!_work.empty()) {
       const std::uint32_t nt = _work.take();
       for (const std::uint32_t p : _it.cfg.productionsOf[nt])
-        offer(_it.base[p], _opened[nt], _here.empty() ? _opened[nt] : _here[nt],
-              gated_of(_gated, nt), gated_of(_gatedHere, nt), _leads[nt],
-              _tails[nt]);
+        for (At at = opened(nt, p); at.under; at = past(at))
+          offer(at.item, _opened[nt], _here.empty() ? _opened[nt] : _here[nt],
+                gated_of(_gated, nt), gated_of(_gatedHere, nt), *at.under,
+                *at.tail);
     }
-    for (std::size_t k = 0; k < kernel.size(); ++k) {
-      const std::uint32_t item = kernel[k].item;
-      take(item, silent(item) ? barred(la[k], item) : la[k], under(k),
-           kernel[k].lead, kernel[k].tail, nullptr);
-    }
+    for (std::size_t k = 0; k < kernel.size(); ++k)
+      for (At at = seated(k); at.under; at = past(at))
+        take(at.item, silent(at.item) ? barred(la[k], at.item) : la[k],
+             *at.under, *at.lead, *at.tail, nullptr, kernel[k].height);
     for (const std::uint32_t nt : _open) {
-      for (const std::uint32_t p : _it.cfg.productionsOf[nt]) {
-        const std::uint32_t item = _it.base[p];
-        if (!_here.empty() && silent(item))
-          take(item, barred(_here[nt], item), _leads[nt], _leads[nt],
-               _tails[nt], gated_of(_gatedHere, nt));
-        else
-          take(item, _opened[nt], _leads[nt], _leads[nt], _tails[nt],
-               gated_of(_gated, nt));
-      }
+      const bool passed = _it.cfg.passes(nonterminal(nt));
+      for (const std::uint32_t p : _it.cfg.productionsOf[nt])
+        for (At at = opened(nt, p); at.under; at = past(at)) {
+          if (_it.complete(at.item) && passed && _it.cfg.productions[p].mute())
+            break;
+          if (!_here.empty() && silent(at.item))
+            take(at.item, barred(_here[nt], at.item), *at.under, *at.lead,
+                 *at.tail, gated_of(_gatedHere, nt), 0);
+          else
+            take(at.item, _opened[nt], *at.under, *at.lead, *at.tail,
+                 gated_of(_gated, nt), 0);
+        }
       _isOpen[nt] = false;
     }
     _open.clear();
   }
 
  private:
+  // An item of the state: the scopes at its dot, and those its context tells.
+  struct At {
+    std::uint32_t item;
+    const Bits* under;
+    const Bits* lead;
+    const Bits* tail;
+  };
+  // Advance over a symbol that passes. A null scope ends the walk.
+  [[nodiscard]] At past(At at) const {
+    if (_it.complete(at.item) || !_it.cfg.passes(_it.symbol(at.item)))
+      return {};
+    const std::uint32_t next = at.item + 1;
+    const auto [lead, tail] = _it.told(next, *at.lead, *at.tail);
+    return {next, &_it.read_under(next, lead), &lead, &tail};
+  }
   // Opens the nonterminal at the dot of `item` with what may follow it: what
   // the item reads next, then `la` and `via` where that may be nothing; `here`
   // and `viaHere` stand for them where the nonterminal reads nothing.
@@ -592,7 +598,7 @@ class Closure {
     _let &= gate;
     bool grew = into.merge(_let);
     _marks = la;
-    _marks.remove(_terminals);
+    _marks.remove(_it.every);
     if (_marks.any()) grew |= pass(*through, gate, _marks);
     if (via != nullptr)
       for (const auto& [held, marks] : *via) {
@@ -619,8 +625,6 @@ class Closure {
   std::vector<Bits> _opened, _here;
   // Per nonterminal opened, the lookaheads that flow in through gates.
   std::vector<Gated> _gated, _gatedHere;
-  // Every terminal.
-  Bits _terminals;
   Bits _cut, _let, _marks, _both;
   std::vector<Bits> _leads, _tails;
   std::vector<bool> _isOpen;
@@ -634,12 +638,12 @@ class Closure {
 std::vector<Start> start_kernels(const Items& it) {
   const Cfg& cfg = it.cfg;
   std::vector<Start> starts;
-  const Bits none(cfg.regions.size());
   const auto add = [&](std::uint32_t p) -> Bits& {
     const auto item = it.base[p];
     const Bits& scopes =
-        it.blank_before(item) ? it.begins[cfg.productions[p].lhs] : none;
-    return starts.emplace_back(Position{item, scopes, scopes}, Bits(it.nterms))
+        it.blank_before(item) ? it.begins[cfg.productions[p].lhs] : it.none;
+    return starts
+        .emplace_back(Position{item, 0, scopes, scopes}, Bits(it.nterms))
         .lookahead;
   };
   add(0).set(0);
@@ -679,13 +683,12 @@ struct Core {
   std::vector<std::pair<std::uint32_t, Flow>> reduces;
 };
 
-// Each kernel item and the scopes its context tells, each set as many words
-// long as the grammar's scopes need, identify the core.
+// The kernel items, their stack heights and their scopes identify the core.
 std::vector<std::uint64_t> core_key(std::span<const Position> items) {
   std::vector<std::uint64_t> key;
   key.reserve(items.size() * (1 + 2 * items.front().lead.words().size()));
   for (const auto& pos : items) {
-    key.push_back(pos.item);
+    key.push_back(std::uint64_t{pos.height} << 32 | pos.item);
     for (const Bits* scopes : {&pos.lead, &pos.tail})
       for (const std::uint64_t word : scopes->words()) key.push_back(word);
   }
@@ -694,13 +697,10 @@ std::vector<std::uint64_t> core_key(std::span<const Position> items) {
 
 // The cores, from the start kernels on, each closed once with a mark in place
 // of the lookahead of each of its kernel items, numbered past the terminals.
-// `startCores` names the core of each start.
-std::vector<Core> cores_of(const Items& it, Closure& closure,
-                           const std::vector<Start>& starts,
-                           std::vector<std::uint32_t>& startCores,
-                           std::uint32_t maxStates) {
-  Bits every(it.nterms);
-  for (std::size_t t = 0; t < it.nterms; ++t) every.set(t);
+// An item reached twice requires a frame for the symbol before its dot.
+std::optional<std::vector<Core>> try_cores(
+    const Items& it, Closure& closure, const std::vector<Start>& starts,
+    std::vector<std::uint32_t>& startCores, std::vector<bool>& kept) {
   const auto flow = [&](const Bits& la, const Closure::Gated* via) {
     Flow f{Bits(it.nterms), {}, {}};
     la.each([&](std::size_t b) {
@@ -711,7 +711,7 @@ std::vector<Core> cores_of(const Items& it, Closure& closure,
     });
     if (via != nullptr)
       for (const auto& [gate, marks] : *via) {
-        Bits less = every;
+        Bits less = it.every;
         less.remove(gate);
         less.merge(f.terminals);
         marks.each([&](std::size_t b) {
@@ -725,48 +725,59 @@ std::vector<Core> cores_of(const Items& it, Closure& closure,
   const auto intern = [&](std::vector<Position> items) {
     const auto [at, fresh] = ids.try_emplace(
         core_key(items), static_cast<std::uint32_t>(cores.size()));
-    if (fresh) {
-      if (maxStates && cores.size() == maxStates)
-        throw Refused(
-            "the grammar has more LR states than LR_MAX_STATES allows (" +
-            std::to_string(maxStates) + ")");
-      cores.emplace_back().kernel = std::move(items);
-    }
+    if (fresh) cores.emplace_back().kernel = std::move(items);
     return at->second;
   };
   for (const Start& start : starts)
     startCores.push_back(intern({start.position}));
-  const Bits none(it.cfg.regions.size());
   struct Move {
     Position position;
     Flow flow;
   };
+  // Whether it ends a condition: that holds, whatever else could be read there.
+  const auto holds = [&](const Move& m) {
+    const Production& q = it.cfg.productions[it.prod[m.position.item]];
+    return q.start && !q.tested() && q.bars.empty() &&
+           it.complete(m.position.item);
+  };
   std::vector<Bits> marked;
+  std::vector<std::uint32_t> heldBy(it.prod.size(), kNone);
+  bool whole = true;
   for (std::uint32_t c = 0; c < cores.size(); ++c) {
+    std::map<Symbol, std::vector<Move>> moves;
+    std::vector<std::pair<std::uint32_t, Flow>> reduces;
     const auto& kernel = cores[c].kernel;
     marked.assign(kernel.size(), Bits(it.nterms + kernel.size()));
     for (std::size_t k = 0; k < marked.size(); ++k)
       marked[k].set(it.nterms + k);
-    std::map<Symbol, std::vector<Move>> moves;
-    std::vector<std::pair<std::uint32_t, Flow>> reduces;
     closure.close(
         kernel, marked,
         [&](std::uint32_t item, const Bits& la, const Bits&, const Bits& lead,
-            const Bits& tail, const Closure::Gated* via) {
+            const Bits& tail, const Closure::Gated* via, std::uint32_t height) {
+          if (heldBy[item] == c && it.dot[item] != 0) {
+            kept[index_of(
+                it.cfg.productions[it.prod[item]].rhs[it.dot[item] - 1])] =
+                true;
+            whole = false;
+            return;
+          }
+          heldBy[item] = c;
           if (it.complete(item)) {
             reduces.emplace_back(it.prod[item], flow(la, via));
             return;
           }
           const auto next = item + 1;
-          const bool blank = it.blank_before(next);
-          const bool tailed =
-              blank && it.dot[next] >= it.passFrom[it.prod[next]];
+          const auto [first, past] = it.told(next, lead, tail);
           moves[it.symbol(item)].emplace_back(
-              Position{next, blank ? lead : none, tailed ? tail : none},
-              flow(la, via));
+              Position{next, height + 1, first, past}, flow(la, via));
         });
     for (auto& [symbol, way] : moves) {
       std::ranges::sort(way, {}, [](const Move& m) { return m.position.item; });
+      if (const auto held = std::ranges::find_if(way, holds);
+          held != way.end()) {
+        way.erase(held + 1, way.end());
+        way.erase(way.begin(), held);
+      }
       std::vector<Position> positions;
       std::vector<Flow> flows;
       positions.reserve(way.size());
@@ -782,6 +793,7 @@ std::vector<Core> cores_of(const Items& it, Closure& closure,
     std::ranges::sort(reduces, {}, [](const auto& r) { return r.first; });
     cores[c].reduces = std::move(reduces);
   }
+  if (!whole) return std::nullopt;
   return cores;
 }
 
@@ -940,13 +952,11 @@ std::vector<Bits> lookaheads(const Items& it, const std::vector<Core>& cores,
 }
 
 // The states, from the starts on: one per core and part of its kernel items'
-// lookaheads that `rel` keeps. `limit`, zero for no limit, bounds construction.
-std::optional<Graph> split(const std::vector<Core>& cores, const Nodes& perCore,
-                           const std::vector<Bits>& rel,
-                           const std::vector<Start>& starts,
-                           const std::vector<std::uint32_t>& startCores,
-                           std::vector<std::uint32_t>& startStates,
-                           std::uint32_t limit) {
+// lookaheads that `rel` keeps.
+Graph split(const std::vector<Core>& cores, const Nodes& perCore,
+            const std::vector<Bits>& rel, const std::vector<Start>& starts,
+            const std::vector<std::uint32_t>& startCores,
+            std::vector<std::uint32_t>& startStates) {
   Graph g;
   // A state's key: its core, then the words of its kernel items' parts.
   std::unordered_map<std::vector<std::uint64_t>, std::uint32_t, WordsHash> ids;
@@ -960,18 +970,14 @@ std::optional<Graph> split(const std::vector<Core>& cores, const Nodes& perCore,
     const auto [at, fresh] = ids.try_emplace(
         std::move(key), static_cast<std::uint32_t>(parts.size()));
     if (fresh) {
-      if (limit != 0 && parts.size() == limit) return kNone;
       g.coreOf.push_back(c);
       parts.push_back(std::move(part));
     }
     return at->second;
   };
   startStates.clear();
-  for (std::size_t i = 0; i < starts.size(); ++i) {
-    const auto start = intern(startCores[i], {starts[i].lookahead});
-    if (start == kNone) return std::nullopt;
-    startStates.push_back(start);
-  }
+  for (std::size_t i = 0; i < starts.size(); ++i)
+    startStates.push_back(intern(startCores[i], {starts[i].lookahead}));
   for (std::uint32_t s = 0; s < parts.size(); ++s) {
     const Core& core = cores[g.coreOf[s]];
     std::vector<std::uint32_t> to;
@@ -981,71 +987,48 @@ std::optional<Graph> split(const std::vector<Core>& cores, const Nodes& perCore,
         Bits& la = part.emplace_back(f.terminals);
         for (const std::uint32_t from : f.from) la.merge(parts[s][from]);
       }
-      const auto target = intern(core.edges[e].second, std::move(part));
-      if (target == kNone) return std::nullopt;
-      to.push_back(target);
+      to.push_back(intern(core.edges[e].second, std::move(part)));
     }
     g.to.push_back(std::move(to));
   }
   return g;
 }
 
-// Close the kernel under its lookaheads. A second closure through token
-// gates needs only the reductions.
 LrState facts(const Items& it, Closure& closure,
-              std::span<const Position> kernel, std::span<const Bits> lookahead,
-              bool reductionsOnly = false) {
+              std::span<const Position> kernel,
+              std::span<const Bits> lookahead) {
   LrState state;
   const Cfg& cfg = it.cfg;
-  if (cfg.turnContexts && kernel.size() == 1 &&
-      it.dot[kernel.front().item] == 0) {
-    const auto root = it.prod[kernel.front().item];
-    const auto& readers = cfg.turnContexts->readers;
-    const auto gate = std::ranges::lower_bound(
-        readers, root, {},
-        [](const LrState& s) { return s.kernel.front().first; });
-    if (gate != readers.end() && gate->kernel.front().first == root) {
-      if (reductionsOnly)
-        state.reduces = gate->reduces;
-      else
-        state = *gate;
-      return state;
-    }
-  }
-  if (!reductionsOnly) state.scopes = Bits(cfg.regions.size());
+  state.kernel.reserve(kernel.size());
+  for (const Position& pos : kernel)
+    state.kernel.push_back({it.prod[pos.item], it.dot[pos.item], pos.height});
+  state.scopes = Bits(cfg.regions.size());
   // Per item before a terminal, the terminal and the scopes it is read under.
   std::vector<std::pair<std::uint16_t, const Bits*>> reads;
   closure.close(
       kernel, lookahead,
       [&](std::uint32_t item, const Bits& la, const Bits& at, const Bits&,
-          const Bits& tail, const Closure::Gated*) {
+          const Bits& tail, const Closure::Gated*, std::uint32_t) {
         // The token that comes where a bar stands is read as one it refuses.
-        if (!reductionsOnly) {
-          if (const auto* bar =
-                  find_key(cfg.productions[it.prod[item]].bars, it.dot[item])) {
-            state.barred = true;
-            for (const std::uint16_t t : *bar)
-              if (t != kEndOfInput) state.named.push_back(t);
-          }
+        if (const auto* bar =
+                find_key(cfg.productions[it.prod[item]].bars, it.dot[item])) {
+          state.barred = true;
+          for (const std::uint16_t t : *bar)
+            if (t != kEndOfInput) state.named.push_back(t);
         }
         if (!it.complete(item)) {
-          if (!reductionsOnly && is_terminal(it.symbol(item)))
+          if (is_terminal(it.symbol(item)))
             reads.emplace_back(static_cast<std::uint16_t>(it.symbol(item)),
                                &at);
           return;
         }
         const Production& p = cfg.productions[it.prod[item]];
-        if (!reductionsOnly) {
-          // Behind symbols that read nothing at a scope's head, its end is read
-          // where the head's first token is, another token past the head. An
-          // end written first in its scope stands behind its own.
-          const bool head = it.blank_before(item) && at.any_but(p.region) &&
-                            !(p.rhs.empty() && it.ends(it.prod[item]));
-          Bits& then =
-              state.behind.emplace_back(it.prod[item], state.scopes).second;
-          it.behind(then, it.prod[item], head ? &at : nullptr,
-                    head ? &tail : nullptr);
-        }
+        const bool head = it.blank_before(item) && at.any_but(p.region) &&
+                          !(p.rhs.empty() && it.ends(it.prod[item]));
+        auto& scopes =
+            state.behind.emplace_back(it.prod[item], state.scopes).second;
+        it.behind(scopes, it.prod[item], head ? &at : nullptr,
+                  head ? &tail : nullptr);
         // Tests reduce on the tokens they name or all that may follow but
         // those. The state reads both what follows and what the test names.
         if (p.tests.empty()) {
@@ -1057,28 +1040,23 @@ LrState facts(const Items& it, Closure& closure,
         for (const Test& test : p.tests) {
           through.clear();
           if (test.unless || test.ahead.empty()) through = la;
-          if (!reductionsOnly) {
-            if (test.condition != 0)
-              it.first[cfg.productions[cfg.conditions[test.condition - 1]].lhs]
-                  .each([&](std::size_t t) {
+          if (test.condition != 0)
+            it.first[cfg.productions[cfg.conditions[test.condition - 1]].lhs]
+                .each([&](std::size_t t) {
+                  if (t != kEndOfInput)
                     state.named.push_back(static_cast<std::uint16_t>(t));
-                  });
-            else if (!test.unless &&
-                     std::ranges::any_of(test.ahead, [&](std::uint16_t t) {
-                       return t != kEndOfInput &&
-                              t != cfg.regions[p.region].end;
-                     }))
-              la.each([&](std::size_t t) {
-                if (t != kEndOfInput)
-                  state.follow.push_back(static_cast<std::uint16_t>(t));
-              });
-          }
+                });
+          else if (test.rereads())
+            la.each([&](std::size_t t) {
+              if (t != kEndOfInput)
+                state.follow.push_back(static_cast<std::uint16_t>(t));
+            });
           for (const std::uint16_t t : test.ahead) {
             if (test.unless)
               through.reset(t);
             else if (t != kEndOfInput || la.test(t))
               through.set(t);
-            if (!reductionsOnly && t != kEndOfInput) state.named.push_back(t);
+            if (t != kEndOfInput) state.named.push_back(t);
           }
           // A shadow may satisfy a positive test. A held end can also fail a
           // negative test's spelling check when another scope skipped its gap.
@@ -1090,7 +1068,6 @@ LrState facts(const Items& it, Closure& closure,
         if (on.any()) state.reduces.emplace_back(it.prod[item], std::move(on));
       });
   std::ranges::sort(state.reduces, {}, [](const auto& r) { return r.first; });
-  if (reductionsOnly) return state;
   std::ranges::sort(state.behind);
   std::ranges::sort(reads, {}, [](const auto& read) { return read.first; });
   for (const auto& [terminal, at] : reads)
@@ -1184,10 +1161,9 @@ std::vector<Bits> cells_of(const Items& it, Closure& closure,
 void settle_infix(const Items& it, std::vector<LrState>& states) {
   const Cfg& cfg = it.cfg;
   if (cfg.infixes.empty()) return;
-  // Per infix node or operator gate: its table, level and role.
+  // Per infix node: its table, level and guarded copies.
   struct Place {
     std::uint32_t table = kNone, level = kNone;
-    bool gate = false;
     std::span<const std::pair<std::uint16_t, std::uint32_t>> past{};
   };
   std::vector<Place> places(cfg.productions.size());
@@ -1198,49 +1174,24 @@ void settle_infix(const Items& it, std::vector<LrState>& states) {
   for (std::uint32_t x = 0; x < cfg.infixes.size(); ++x) {
     const Infix& table = cfg.infixes[x];
     for (std::uint32_t l = 0; l < table.levels.size(); ++l) {
-      places[table.levels[l].node] = {x, l, false, table.levels[l].past};
+      places[table.levels[l].node] = {x, l, table.levels[l].past};
       if (table.levels[l].group == Association::Prefix) continue;
-      for (const auto p : cfg.productionsOf[table.levels[l].operators])
-        if (cfg.productions[p].rhs.empty()) places[p] = {x, l, true};
       it.first[table.levels[l].operators].each([&](std::size_t t) {
         opens[x].emplace_back(static_cast<std::uint16_t>(t), l);
       });
     }
     std::ranges::sort(opens[x]);
   }
-  std::map<std::uint32_t, std::vector<std::pair<std::uint16_t, std::uint32_t>>>
-      copiedPast;
-  if (cfg.turnContexts) {
-    std::map<std::uint32_t, std::vector<std::uint16_t>> on;
-    for (const auto& table : cfg.infixes)
-      for (const auto& level : table.levels)
-        for (const auto [t, p] : level.past) on[p].push_back(t);
-    for (const auto [p, original] : cfg.turnContexts->infixCopies) {
-      places[p] = places[original];
-      places[p].past = {};
-      if (const auto from = on.find(original); from != on.end()) {
-        for (const auto t : from->second)
-          copiedPast[cfg.productions[p].copyOf].emplace_back(t, p);
-      }
-    }
-    for (auto& [p, row] : copiedPast) {
-      std::ranges::sort(row);
-      places[p].past = row;
-    }
-  }
   // The terminals on which a state does not begin the operator that comes;
   // the copies of nodes it reduces where the operator's gap test fails.
   Bits unread(it.nterms);
-  std::map<std::pair<std::uint32_t, std::uint16_t>, std::uint32_t> limits;
   std::vector<std::tuple<std::uint32_t, std::uint16_t, std::uint32_t>> past;
   for (LrState& state : states) {
     bool emptied = false;
     past.clear();
-    limits.clear();
     for (auto& [prod, on] : state.reduces) {
-      const auto [x, l, gate, copies] = places[prod];
-      if (x == kNone || gate) continue;
-      const Infix::Level& level = cfg.infixes[x].levels[l];
+      const auto [x, l, copies] = places[prod];
+      if (x == kNone) continue;
       unread.clear();
       // Where the token begins operators of several levels, a reading
       // stays where one of them lets it.
@@ -1249,20 +1200,12 @@ void settle_infix(const Items& it, std::vector<LrState>& states) {
             std::ranges::equal_range(opens[x], static_cast<std::uint16_t>(t),
                                      {}, [](const auto& o) { return o.first; });
         if (from == to) return;
-        if (cfg.terminals[t].body == kNoImage &&
-            level.group != Association::Postfix) {
-          const auto limit =
-              l + cfg.infixes[x].order(l, std::span(&l, 1)).second;
-          const auto [at, fresh] = limits.try_emplace(
-              std::pair(x, static_cast<std::uint16_t>(t)), limit);
-          if (!fresh) at->second = std::min(at->second, limit);
-        }
         const auto [before, coming] = cfg.infixes[x].order(
             l, std::ranges::subrange(from, to) | std::views::values);
-        const auto* copy = find_key(copies, static_cast<std::uint16_t>(t));
-        if (!before || (copy && cfg.terminals[t].body == kNoImage)) {
+        if (!before) {
           on.reset(t);
-          if (copy)
+          if (const auto* copy =
+                  find_key(copies, static_cast<std::uint16_t>(t)))
             past.emplace_back(*copy, static_cast<std::uint16_t>(t), prod);
         }
         if (!coming) unread.set(t);
@@ -1278,20 +1221,10 @@ void settle_infix(const Items& it, std::vector<LrState>& states) {
         return unread.test(shift.first);
       });
       for (auto& [begun, with] : state.reduces)
-        if (cfg.productions[begun].rhs.empty() && with.intersects(unread)) {
+        if (state.height(cfg, begun) == 0 && with.intersects(unread)) {
           with.remove(unread);
           emptied = emptied || !with.any();
         }
-    }
-    // A virtual token's gates retain the precedence of their individual levels.
-    for (auto& [prod, on] : state.reduces) {
-      const auto [x, l, gate, copies] = places[prod];
-      if (x == kNone || !gate) continue;
-      on.each([&](std::size_t t) {
-        const auto limit = limits.find({x, static_cast<std::uint16_t>(t)});
-        if (limit != limits.end() && l >= limit->second) on.reset(t);
-      });
-      emptied = emptied || !on.any();
     }
     if (emptied)
       std::erase_if(state.reduces,
@@ -1314,9 +1247,9 @@ void settle_infix(const Items& it, std::vector<LrState>& states) {
   }
 }
 
-// The coarsest partition of the states of one core that decide alike on each
-// terminal of their `cells` and move to one part on each symbol: joining them
-// changes no cell or token. Per state, its part, numbered by first state.
+// Parts of the states of one core that decide alike on each terminal of their
+// `cells`, each state in the first that takes it, then split until each moves
+// to one part on each symbol. Per state, its part, numbered by first state.
 std::vector<std::uint32_t> join_states(const Items& it,
                                        const std::vector<LrState>& states,
                                        const Graph& g,
@@ -1457,16 +1390,14 @@ std::vector<std::uint32_t> join_states(const Items& it,
 
 }  // namespace
 
-std::vector<std::uint32_t> left_components(
-    const Cfg& cfg, std::span<const std::uint32_t> prefix,
-    const std::vector<bool>& nullable) {
+std::vector<std::uint32_t> left_components(const Cfg& cfg,
+                                           const std::vector<bool>& nullable) {
   std::vector<std::uint32_t> starts{0}, edges;
   for (const auto& rules : cfg.productionsOf) {
     for (const auto p : rules) {
-      const auto& rhs = cfg.productions[p].rhs;
-      for (auto at = prefix.empty() ? 0u : prefix[p];
-           at < rhs.size() && !is_terminal(rhs[at]); ++at) {
-        const auto child = index_of(rhs[at]);
+      for (const Symbol s : cfg.productions[p].rhs) {
+        if (is_terminal(s)) break;
+        const auto child = index_of(s);
         edges.push_back(child);
         if (nullable.empty() || !nullable[child]) break;
       }
@@ -1482,7 +1413,7 @@ std::vector<std::uint32_t> left_components(
 
 void split_leads(Cfg& cfg) {
   auto blanks = cfg.nullable();
-  const auto group = left_components(cfg, {}, blanks);
+  const auto group = left_components(cfg, blanks);
   std::vector<bool> hidden(cfg.productions.size());
   bool recursive = false;
   for (std::size_t q = 0; q < hidden.size(); ++q) {
@@ -1591,13 +1522,9 @@ void split_leads(Cfg& cfg) {
       p.prefixTurn = Production::PrefixTurn::led;
     p.rhs = std::move(rhs);
   };
-  // A production that tests its scope's end reads that end after its symbols.
-  for (std::uint32_t q = 0; q < hidden.size(); ++q) {
-    const Production& p = cfg.productions[q];
-    if (fixed[p.lhs] || p.rhs.size() < (it.ends(q) ? 1u : 2u) ||
-        !nullable(p.rhs[0]) ||
-        (!hidden[q] && !it.begins[p.lhs].any_but(p.region)))
-      continue;
+  // The productions a nullable symbol begins, each split at most once.
+  std::vector<std::vector<std::uint32_t>> begun(cfg.nonterminals);
+  const auto split = [&](std::uint32_t q) {
     bool first = true;
     const Production& from = source(q);
     ways(from, true, [&](std::vector<Symbol>&& rhs, std::size_t folded) {
@@ -1609,11 +1536,31 @@ void split_leads(Cfg& cfg) {
       cfg.productions.push_back(from);
       replace(cfg.productions.back(), std::move(rhs), folded);
     });
+  };
+  // A production that tests the end of input reads it after its symbols.
+  for (std::uint32_t q = 0; q < hidden.size(); ++q) {
+    const Production& p = cfg.productions[q];
+    if (fixed[p.lhs] || p.rhs.size() < (it.ends(q) ? 1u : 2u) ||
+        !nullable(p.rhs[0]))
+      continue;
+    if (hidden[q] || it.begins[p.lhs].any_but(p.region))
+      split(q);
+    else if (index_of(p.rhs[0]) != p.lhs)
+      begun[index_of(p.rhs[0])].push_back(q);
   }
   while (!asked.empty()) {
     const auto [nt, reads] = asked.back();
     asked.pop_back();
+    // A prefix read by its copy in one production is read by it in all.
+    if (reads)
+      for (const std::uint32_t q : begun[nt]) split(q);
     const std::uint32_t made = (reads ? full : empty)[nt];
+    // Split, a repetition is no fold: reading nothing ranks past all it reads.
+    const bool repeats =
+        !reads && std::ranges::any_of(cfg.productionsOf[nt], [&](auto q) {
+          const auto& rhs = source(q).rhs;
+          return rhs.size() > 1 && rhs[0] == nonterminal(nt);
+        });
     for (const std::uint32_t q : cfg.productionsOf[nt]) {
       const Production& p = source(q);
       const auto add = [&](std::vector<Symbol>&& rhs, std::size_t folded) {
@@ -1627,13 +1574,13 @@ void split_leads(Cfg& cfg) {
         std::vector<Symbol> rhs;
         for (const Symbol s : p.rhs) rhs.push_back(copy(s, false));
         add(std::move(rhs), 0);
+        if (repeats)
+          cfg.productions.back().rank +=
+              static_cast<std::uint32_t>(hidden.size());
       }
     }
   }
-  cfg.productionsOf.assign(cfg.nonterminals, {});
-  for (std::uint32_t q = 0; q < cfg.productions.size(); ++q)
-    if (cfg.productions[q].copyOf == kNone)
-      cfg.productionsOf[cfg.productions[q].lhs].push_back(q);
+  cfg.index_productions();
 }
 
 void shadow_tests(Cfg& cfg, const std::vector<RivalRow>& reads) {
@@ -1680,203 +1627,52 @@ static bool atomic_test(const Production& q) {
          q.entry == kNone;
 }
 
-// Each entry leaves its prefix conditions on the stack for its turns to
-// consult. Implied prefixes are returned for context specialization first.
-static std::vector<std::uint32_t> guard_turns(Cfg& cfg) {
-  const std::size_t n = cfg.productions.size();
-  std::vector<std::uint32_t> prefix(n);
-  // A choice or sequence of conditions still reads no input. A transparent
-  // unary rule uses the same marker as its child.
-  std::vector<Symbol> guard(cfg.nonterminals, kNone);
-  std::vector<bool> writes(cfg.nonterminals), tested(cfg.nonterminals),
-      fallback(cfg.nonterminals);
-  std::vector<std::uint32_t> pending(cfg.nonterminals);
-  std::vector<std::vector<std::uint32_t>> parents(cfg.nonterminals);
-  std::vector<std::uint32_t> work;
-  for (std::uint32_t nt = 0; nt < cfg.nonterminals; ++nt) {
-    for (const auto p : cfg.productionsOf[nt]) {
-      const auto& q = cfg.productions[p];
-      writes[nt] = writes[nt] || q.entry != kNone;
-      tested[nt] = tested[nt] || q.tested();
-      fallback[nt] = fallback[nt] || q.implied;
-      if (q.start || std::ranges::any_of(q.rhs, is_terminal)) {
-        pending[nt] = kNone;
-        break;
-      }
-      for (const auto s : q.rhs) {
-        ++pending[nt];
-        parents[index_of(s)].push_back(nt);
-      }
-    }
-    if (pending[nt] == 0 && !cfg.productionsOf[nt].empty()) work.push_back(nt);
-  }
+// Leaves out what reads nothing before a call that starts its rule again: a
+// left recursion cannot test or write there.
+static void lead_with_recursion(Cfg& cfg) {
+  std::vector<bool> blank(cfg.nonterminals, true), acts(cfg.nonterminals);
+  const auto users = cfg.productionUsers();
+  Worklist work(cfg.productions.size());
+  work.all();
   while (!work.empty()) {
-    const auto nt = work.back();
-    work.pop_back();
-    guard[nt] = nonterminal(nt);
-    const auto& ways = cfg.productionsOf[nt];
-    if (ways.size() == 1) {
-      const auto& q = cfg.productions[ways.front()];
-      if (q.rhs.size() == 1 && q.entry == kNone && !q.tested() &&
-          q.takes.empty())
-        guard[nt] = guard[index_of(q.rhs.front())];
-    }
-    for (const auto parent : parents[nt]) {
-      tested[parent] = tested[parent] || tested[nt];
-      writes[parent] = writes[parent] || writes[nt];
-      fallback[parent] = fallback[parent] || fallback[nt];
-      if (pending[parent] != kNone && --pending[parent] == 0)
-        work.push_back(parent);
-    }
+    const Production& q = cfg.productions[work.take()];
+    const bool reads = std::ranges::any_of(
+        q.rhs, [&](Symbol s) { return is_terminal(s) || !blank[index_of(s)]; });
+    const bool does = q.entry != kNone || q.tested() || q.implied ||
+                      std::ranges::any_of(q.rhs, [&](Symbol s) {
+                        return !is_terminal(s) && acts[index_of(s)];
+                      });
+    if ((!reads || !blank[q.lhs]) && (!does || acts[q.lhs])) continue;
+    if (reads) blank[q.lhs] = false;
+    if (does) acts[q.lhs] = true;
+    for (const auto user : users[q.lhs]) work.add(user);
   }
-  bool needed = false;
-  for (std::uint32_t p = 0; p < n; ++p) {
-    const auto& rhs = cfg.productions[p].rhs;
-    auto& at = prefix[p];
-    while (at < rhs.size() && !is_terminal(rhs[at]) &&
-           guard[index_of(rhs[at])] != kNone)
-      ++at;
-    needed |= at != 0 && at < rhs.size() && !is_terminal(rhs[at]);
-  }
-  if (!needed) return {};
-  const auto group = left_components(cfg, prefix);
-  struct Mark {
-    Symbol symbol;
-    std::uint16_t scope;
-    std::uint32_t take;
-    auto operator<=>(const Mark&) const = default;
+  const auto passes = [&](Symbol s) {
+    return !is_terminal(s) && blank[index_of(s)];
   };
-  const auto mark_at = [&](const Production& q, std::size_t i) {
-    return Mark{guard[index_of(q.rhs[i])], q.scope_at(i),
-                q.takes.empty() ? kNone : q.takes[i]};
-  };
-  std::map<std::uint32_t, std::map<Mark, std::uint32_t>> marks;
-  std::vector<bool> turn(n);
-  std::vector<std::uint32_t> deferred;
-  for (std::uint32_t p = 0; p < n; ++p) {
-    const auto& q = cfg.productions[p];
-    const auto at = prefix[p];
-    if (at == q.rhs.size() || is_terminal(q.rhs[at]) ||
-        group[q.lhs] != group[index_of(q.rhs[at])])
+  if (std::ranges::none_of(cfg.productions, [&](const Production& q) {
+        return q.rhs.size() > 1 && passes(q.rhs.front());
+      }))
+    return;
+  const auto group = left_components(cfg, blank);
+  for (Production& q : cfg.productions) {
+    const auto call = std::ranges::find_if_not(q.rhs, passes);
+    if (call == q.rhs.end() || is_terminal(*call) ||
+        group[q.lhs] != group[index_of(*call)])
       continue;
-    turn[p] = true;
-    for (std::uint32_t i = 0; i < at; ++i) {
-      const auto nt = index_of(q.rhs[i]);
-      if (fallback[nt]) deferred.push_back(nt);
-      if (tested[nt] || writes[nt])
-        marks[group[q.lhs]].try_emplace(mark_at(q, i), 0);
-    }
+    if (std::any_of(q.rhs.begin(), call,
+                    [&](Symbol s) { return acts[index_of(s)]; }))
+      throw Refused(
+          "a condition, an implied token or an empty node stands before a call "
+          "that starts its rule again");
+    q.erase(0, static_cast<std::size_t>(call - q.rhs.begin()));
   }
-  if (!deferred.empty()) return deferred;
-  std::map<Mark, std::pair<Symbol, Symbol>> answers;
-  for (auto& [component, tests] : marks) {
-    auto depth = static_cast<std::uint32_t>(tests.size());
-    for (auto& [mark, index] : tests) {
-      index = --depth;
-      const auto [it, fresh] = answers.try_emplace(mark);
-      if (!fresh) continue;
-      auto& [yes, no] = it->second;
-      yes = mark.symbol;
-      no = kNone;
-      const auto& ways = cfg.productionsOf[index_of(yes)];
-      Production q;
-      if (writes[index_of(yes)]) {
-        q.lhs = cfg.nonterminals++;
-        q.rhs = {yes};
-        q.region = mark.scope;
-        q.capture = true;
-        if (mark.take != kNone) q.takes = {mark.take};
-        yes = nonterminal(q.lhs);
-        cfg.recordInputs.push_back(
-            {static_cast<std::uint32_t>(cfg.productions.size()), {}, {}});
-        cfg.productions.push_back(std::move(q));
-        if (!tested[index_of(mark.symbol)]) continue;
-        q = {};
-      }
-      if (ways.size() == 1 && atomic_test(cfg.productions[ways.front()])) {
-        q = cfg.productions[ways.front()];
-      } else {
-        // A compound condition uses the same subparser for both answers.
-        q.region = mark.scope;
-        q.tests.emplace_back().condition =
-            cfg.addCondition(index_of(mark.symbol), mark.scope);
-        if (yes == mark.symbol) {
-          q.lhs = cfg.nonterminals++;
-          yes = nonterminal(q.lhs);
-          cfg.productions.push_back(q);
-        }
-      }
-      q.lhs = cfg.nonterminals++;
-      no = nonterminal(q.lhs);
-      q.tests.front().negate();
-      cfg.productions.push_back(std::move(q));
-    }
-  }
-  std::map<Symbol, Symbol> wrapped;
-  for (std::uint32_t p = 0; p < n; ++p) {
-    auto& q = cfg.productions[p];
-    const auto at = turn[p] ? prefix[p] : 0;
-    if (at) {
-      std::vector<Cfg::Opening> opening;
-      for (std::uint32_t i = 0; i < at; ++i) {
-        const auto mark = mark_at(q, i);
-        const auto nt = index_of(mark.symbol);
-        if (tested[nt] || writes[nt])
-          opening.push_back({index_of(answers.at(mark).first),
-                             marks.at(group[q.lhs]).at(mark), writes[nt]});
-      }
-      if (std::ranges::any_of(opening, &Cfg::Opening::writes))
-        cfg.recordInputs.push_back({p, q.rhs, q.takes});
-      if (!opening.empty()) {
-        cfg.openings.push_back(std::move(opening));
-        q.opening = static_cast<std::uint32_t>(cfg.openings.size());
-      }
-      q.erase(0, at);
-    }
-    for (std::size_t i = turn[p] ? 1 : 0; i < q.rhs.size(); ++i) {
-      auto& symbol = q.rhs[i];
-      if (is_terminal(symbol) || !marks.contains(group[index_of(symbol)]))
-        continue;
-      const auto [it, fresh] =
-          wrapped.try_emplace(symbol, nonterminal(cfg.nonterminals));
-      if (fresh) ++cfg.nonterminals;
-      symbol = it->second;
-    }
-  }
-  for (const auto& [nt, outer] : wrapped) {
-    const auto& tests = marks.at(group[index_of(nt)]);
-    Symbol target = nt;
-    for (const auto& [mark, depth] : std::views::reverse(tests)) {
-      const auto lhs =
-          depth + 1 == tests.size() ? outer : nonterminal(cfg.nonterminals++);
-      const auto [yes, no] = answers.at(mark);
-      for (const auto answer : {yes, no}) {
-        if (answer == kNone) continue;
-        auto& q = cfg.productions.emplace_back();
-        q.lhs = index_of(lhs);
-        q.region = mark.scope;
-        q.rhs = {answer, target};
-      }
-      target = lhs;
-    }
-  }
-  cfg.productionsOf.resize(cfg.nonterminals);
-  for (std::uint32_t p = n; p < cfg.productions.size(); ++p)
-    cfg.productionsOf[cfg.productions[p].lhs].push_back(p);
-  return {};
 }
 
-// Token-only refusals become item bars except where their stack slots belong
-// to an opening, whether that opening's conditions held or failed.
-static std::vector<std::uint32_t> bar_tests(Cfg& cfg) {
-  if (auto deferred = guard_turns(cfg); !deferred.empty()) return deferred;
-  if (std::ranges::none_of(cfg.productions, atomic_test)) return {};
+// Token-only refusals become item bars.
+static void bar_tests(Cfg& cfg) {
+  if (std::ranges::none_of(cfg.productions, atomic_test)) return;
   std::vector<const Test*> refuses(cfg.nonterminals, nullptr);
-  const auto ends_scope = [&](std::uint16_t t) {
-    return t != kEndOfInput &&
-           std::ranges::any_of(cfg.regions,
-                               [&](const Region& r) { return r.end == t; });
-  };
   for (std::uint32_t nt = 0; nt < cfg.nonterminals; ++nt) {
     const auto& ways = cfg.productionsOf[nt];
     if (ways.size() != 1) continue;
@@ -1884,65 +1680,21 @@ static std::vector<std::uint32_t> bar_tests(Cfg& cfg) {
     if (!atomic_test(q)) continue;
     const Test& test = q.tests.front();
     if (test.unless && !test.ahead.empty() && test.condition == 0 &&
-        test.gap == Test::Gap::any && test.shadows.empty() && !test.elected &&
-        std::ranges::none_of(test.ahead, ends_scope))
+        test.gap == Test::Gap::any && test.shadows.empty() && !test.elected)
       refuses[nt] = &test;
   }
   if (std::ranges::none_of(refuses,
                            [](const Test* test) { return test != nullptr; }))
-    return {};
-  // Slots required below a nonterminal propagate to its callers, less the
-  // symbols before the call. Largest first settles each nonterminal once.
-  std::vector<std::uint32_t> needs(cfg.nonterminals);
-  if (!cfg.openings.empty()) {
-    std::vector<std::uint32_t> depths(cfg.openings.size());
-    for (std::size_t i = 0; i < cfg.openings.size(); ++i)
-      for (const auto& slot : cfg.openings[i])
-        depths[i] = std::max(depths[i], slot.depth + 1);
-    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> callers(
-        cfg.nonterminals);
-    for (const auto& q : cfg.productions) {
-      if (q.opening)
-        needs[q.lhs] = std::max(needs[q.lhs], depths[q.opening - 1]);
-      for (std::uint32_t at = 0; at < q.rhs.size(); ++at)
-        if (!is_terminal(q.rhs[at]))
-          callers[index_of(q.rhs[at])].emplace_back(q.lhs, at);
-    }
-    std::priority_queue<std::pair<std::uint32_t, std::uint32_t>> work;
-    for (std::uint32_t nt = 0; nt < needs.size(); ++nt)
-      if (needs[nt]) work.emplace(needs[nt], nt);
-    while (!work.empty()) {
-      const auto [depth, nt] = work.top();
-      work.pop();
-      if (needs[nt] != depth) continue;
-      for (const auto [lhs, at] : callers[nt]) {
-        if (depth <= at || depth - at <= needs[lhs]) continue;
-        needs[lhs] = depth - at;
-        work.emplace(needs[lhs], lhs);
-      }
-    }
-  }
+    return;
   const Items it(cfg);
-  std::vector<bool> held;
   for (std::uint32_t p = 0; p < cfg.productions.size(); ++p) {
     Production& q = cfg.productions[p];
-    held.assign(q.rhs.size(), false);
-    std::uint32_t depth = 0;
-    for (std::size_t at = q.rhs.size(); at-- > 0;) {
-      if (depth) {
-        held[at] = true;
-        --depth;
-      }
-      const auto s = q.rhs[at];
-      if (!is_terminal(s)) depth = std::max(depth, needs[index_of(s)]);
-    }
     // A disjoint negative test becomes a bar on the next symbol kept, which
     // takes the gap of the first test cut before it; of tests that end their
     // production, the first stays where its gap is not the production's scope.
     const auto cut = [&](std::size_t at) -> const Test* {
       const Symbol s = q.rhs[at];
-      const Test* test =
-          held[at] || is_terminal(s) ? nullptr : refuses[index_of(s)];
+      const Test* test = is_terminal(s) ? nullptr : refuses[index_of(s)];
       if (test && std::ranges::any_of(test->ahead, [&](std::uint16_t t) {
             return it.after[it.base[p] + at].test(t);
           }))
@@ -1975,7 +1727,6 @@ static std::vector<std::uint32_t> bar_tests(Cfg& cfg) {
     }
     if (keep < q.rhs.size()) q.erase(keep, q.rhs.size() - keep);
   }
-  return {};
 }
 
 Bits trivia_shadows(const Cfg& cfg, const Bits& scopes) {
@@ -1992,7 +1743,7 @@ std::uint32_t reduced_alone(const Cfg& cfg, const LrState& state) {
   const std::uint32_t lone = state.reduces.front().first;
   const Production& q = cfg.productions[lone];
   const bool emptyNode =
-      q.rhs.empty() && q.entry != kNone &&
+      state.height(cfg, lone) == 0 && q.entry != kNone &&
       cfg.rows[cfg.entries[q.entry].action]->kind == WriteKind::create;
   return lone != 0 && (!q.tested() || q.conditionedOnly()) && !q.start &&
                  !emptyNode
@@ -2030,13 +1781,26 @@ static void reduce_through_gates(
   // leads to: where the production is read from, the state its symbol leads to.
   std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> leads(
       states.size());
+  // Passing a symbol or taking its edge can reach the same state.
+  VisitMarks seen;
+  std::vector<std::uint32_t> at, next;
   for (std::uint32_t from = 0; from < states.size(); ++from)
     for (const auto& [nt, to] : states[from].gotos)
       for (const std::uint32_t p : cfg.productionsOf[nt]) {
-        std::uint32_t at = from;
-        for (const Symbol x : cfg.productions[p].rhs)
-          if (at != kNone) at = target(states[at], x);
-        if (at != kNone) leads[at].emplace_back(p, to);
+        at.assign(1, from);
+        for (const Symbol x : cfg.productions[p].rhs) {
+          next.clear();
+          seen.next();
+          const bool pass = cfg.passes(x);
+          for (const std::uint32_t s : at) {
+            if (pass && seen.first(s)) next.push_back(s);
+            if (const std::uint32_t moved = target(states[s], x);
+                moved != kNone && seen.first(moved))
+              next.push_back(moved);
+          }
+          at.swap(next);
+        }
+        for (const std::uint32_t s : at) leads[s].emplace_back(p, to);
       }
   for (auto& list : leads) sort_unique(list);
   std::vector<Bits> added(states.size(), Bits(it.nterms));
@@ -2070,15 +1834,87 @@ static void reduce_through_gates(
   }
 }
 
-static LrAutomaton automaton_of(const Cfg& cfg,
-                                const std::vector<RivalRow>& takes,
-                                const Bits& always, std::uint32_t maxStates) {
+// Each nonterminal that can pass without a frame stands for its first
+// mute production by rank whose symbols can all pass.
+static std::vector<std::uint32_t> passed_of(const Cfg& cfg,
+                                            std::vector<bool>& kept) {
+  for (const Production& q : cfg.productions) {
+    // Keep the last reduction before a scope end so recovery can stop
+    // before the trivia that its end test refuses.
+    if (!q.rhs.empty() && !is_terminal(q.rhs.back()) &&
+        !cfg.allowsFollowingToken(q))
+      kept[index_of(q.rhs.back())] = true;
+    // A take needs the suffix from its symbol to the end of the reduction.
+    for (std::size_t i = 0; i < q.takes.size(); ++i)
+      if (q.takes[i] != kNone) {
+        for (const Symbol s : std::span(q.rhs).subspan(i))
+          if (!is_terminal(s)) kept[index_of(s)] = true;
+        break;
+      }
+    for (const auto& [dot, terms] : q.bars)
+      if (dot < q.rhs.size() && !is_terminal(q.rhs[dot]))
+        kept[index_of(q.rhs[dot])] = true;
+  }
+  for (const Infix& table : cfg.infixes)
+    for (const Infix::Level& level : table.levels) kept[level.operators] = true;
+  std::vector<std::uint32_t> passed(cfg.nonterminals, kNone);
+  cfg.eachNullable([&](std::uint32_t p) {
+    const Production& q = cfg.productions[p];
+    if (p == 0 || kept[q.lhs] || !q.mute()) return false;
+    auto& best = passed[q.lhs];
+    const bool first = best == kNone;
+    if (first ||
+        std::pair{q.rank, p} < std::pair{cfg.productions[best].rank, best})
+      best = p;
+    return first;
+  });
+  return passed;
+}
+
+// The cores of `cfg`, whose nonterminals they cannot pass are reduced.
+static std::vector<Core> cores_of(Cfg& cfg, const Items& it, Closure& closure,
+                                  const std::vector<Start>& starts,
+                                  std::vector<std::uint32_t>& startCores,
+                                  std::vector<bool> kept = {}) {
+  kept.resize(cfg.nonterminals);
+  cfg.passed.clear();
+  for (;;) {
+    cfg.passed = passed_of(cfg, kept);
+    startCores.clear();
+    if (auto made = try_cores(it, closure, starts, startCores, kept))
+      return std::move(*made);
+  }
+}
+
+std::vector<std::size_t> shift_counts(Cfg& cfg) {
+  const Items it(cfg);
+  Closure closure(it);
+  std::vector<std::uint32_t> startCores;
+  const std::vector<Core> cores =
+      cores_of(cfg, it, closure, start_kernels(it), startCores);
+  cfg.passed.clear();
+  const auto spelling = [&](std::size_t t) {
+    return GrammarWord::key(cfg.terminals[t].text);
+  };
+  std::unordered_map<std::uint64_t, std::size_t> alike;
+  for (const Core& core : cores)
+    for (const Symbol symbol : core.edges | std::views::keys)
+      if (is_terminal(symbol)) ++alike[spelling(symbol)];
+  std::vector<std::size_t> counts(it.nterms);
+  for (std::size_t t = 0; t < it.nterms; ++t) counts[t] = alike[spelling(t)];
+  return counts;
+}
+
+LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
+                      std::vector<bool> kept) {
+  lead_with_recursion(cfg);
+  bar_tests(cfg);
   const Items it(cfg);
   const std::vector<Start> starts = start_kernels(it);
   std::vector<std::uint32_t> startCores;
   Closure closure(it);
   const std::vector<Core> cores =
-      cores_of(it, closure, starts, startCores, maxStates);
+      cores_of(cfg, it, closure, starts, startCores, std::move(kept));
   Graph g;
   for (std::uint32_t c = 0; c < cores.size(); ++c) {
     g.coreOf.push_back(c);
@@ -2090,89 +1926,18 @@ static LrAutomaton automaton_of(const Cfg& cfg,
   std::vector<Bits> rivalled(cores.size(), Bits(it.nterms));
   auto la = lookaheads(it, cores, g, nodes, starts, startCores);
   std::vector<std::uint32_t> startStates = startCores;
-  std::vector<Bits> selected;
-  if (auto seeds = cells_of(it, closure, cores, nodes, la, takes, always, cells,
-                            rivalled);
-      std::ranges::any_of(seeds, &Bits::any)) {
+  // The trivia every state reads.
+  Bits always(it.nterms);
+  for (std::size_t t = 1; t < it.nterms; ++t)
+    if (cfg.terminals[t].trivia != Trivia::none && cfg.terminals[t].twin == 0)
+      always.set(t);
+  auto seeds =
+      cells_of(it, closure, cores, nodes, la, takes, always, cells, rivalled);
+  const bool contextual = std::ranges::any_of(seeds, &Bits::any);
+  if (contextual && !lalr) {
     la.clear();
-    const Relation flow(cores, g, nodes);
-    auto full = maxStates ? seeds : std::move(seeds);
-    spread(flow, full);
-    if (auto made = split(cores, nodes, full, starts, startCores, startStates,
-                          maxStates)) {
-      g = std::move(*made);
-    } else {
-      // Choices rank by reductions, rivals and incoming contexts per estimated
-      // propagation work. Only context-dependent choices need refinement.
-      struct Hot {
-        std::uint32_t core;
-        std::uint16_t terminal;
-        double score;
-      };
-      std::vector<Hot> hot;
-      std::vector<std::uint32_t> incoming(cores.size(), 0);
-      std::vector<std::size_t> cost(it.nterms, 0), uses(it.nterms, 0);
-      for (const Bits& bits : full)
-        bits.each([&](std::size_t t) { ++cost[t]; });
-      for (const Core& core : cores)
-        for (const auto& [symbol, target] : core.edges) ++incoming[target];
-      Bits varying(it.nterms);
-      for (std::uint32_t c = 0; c < cores.size(); ++c) {
-        varying.clear();
-        for (std::uint32_t k = nodes.first[c]; k != nodes.first[c + 1]; ++k)
-          seeds[k].each([&](std::size_t t) {
-            if (uses[t]++ == 0) varying.set(t);
-          });
-        varying.each([&](std::size_t t) {
-          const double score = static_cast<double>(cores[c].reduces.size() + 1 +
-                                                   rivalled[c].test(t)) *
-                               std::max(incoming[c], 1u) /
-                               (static_cast<double>(cost[t]) * uses[t]);
-          hot.push_back({c, static_cast<std::uint16_t>(t), score});
-          uses[t] = 0;
-        });
-      }
-      std::ranges::sort(hot, [](const auto& a, const auto& b) {
-        return a.score != b.score ? a.score > b.score
-                                  : std::pair{a.core, a.terminal} <
-                                        std::pair{b.core, b.terminal};
-      });
-      const auto select = [&](std::size_t keep) {
-        selected.assign(cores.size(), Bits(it.nterms));
-        for (std::size_t i = 0; i < keep; ++i)
-          selected[hot[i].core].set(hot[i].terminal);
-      };
-      const auto refine = [&](std::size_t keep,
-                              std::vector<std::uint32_t>& startsOf) {
-        select(keep);
-        std::vector<Bits> rel = seeds;
-        for (std::uint32_t c = 0; c < cores.size(); ++c)
-          for (std::uint32_t k = nodes.first[c]; k != nodes.first[c + 1]; ++k)
-            rel[k] &= selected[c];
-        spread(flow, rel);
-        return split(cores, nodes, rel, starts, startCores, startsOf,
-                     maxStates);
-      };
-      full.clear();
-      // More seeds can only split states. Find the largest prefix that fits.
-      std::size_t fits = 0, fails = hot.size();
-      Graph best = std::move(g);
-      std::vector<std::uint32_t> bestStarts = startCores;
-      while (fits + 1 < fails) {
-        const std::size_t mid = fits + (fails - fits) / 2;
-        std::vector<std::uint32_t> trialStarts;
-        if (auto trial = refine(mid, trialStarts)) {
-          fits = mid;
-          best = std::move(*trial);
-          bestStarts = std::move(trialStarts);
-        } else {
-          fails = mid;
-        }
-      }
-      select(fits);
-      g = std::move(best);
-      startStates = std::move(bestStarts);
-    }
+    spread(Relation(cores, g, nodes), seeds);
+    g = split(cores, nodes, seeds, starts, startCores, startStates);
     nodes = Nodes(cores, g);
     la = lookaheads(it, cores, g, nodes, starts, startStates);
   }
@@ -2201,7 +1966,7 @@ static LrAutomaton automaton_of(const Cfg& cfg,
     const auto in =
         std::span(through).subspan(nodes.first[s], core.kernel.size());
     if (!std::ranges::equal(in, lookahead))
-      gated[s] = facts(it, closure, core.kernel, in, true).reduces;
+      gated[s] = facts(it, closure, core.kernel, in).reduces;
   }
   if (!through.empty()) reduce_through_gates(it, states, gated);
   pass_trivia(it, states);
@@ -2221,15 +1986,10 @@ static LrAutomaton automaton_of(const Cfg& cfg,
     LrState& state = out.states.emplace_back(std::move(states[first]));
     for (auto& [terminal, to] : state.shifts) to = part[to];
     for (auto& [nt, to] : state.gotos) to = part[to];
-    if (state.kernel.empty()) {
-      for (const auto& pos : cores[core].kernel)
-        state.kernel.emplace_back(it.prod[pos.item], it.dot[pos.item]);
-      if (!selected.empty())
-        rivalled[core].each([&](std::size_t t) {
-          if (!selected[core].test(t))
-            state.doubted.push_back(static_cast<std::uint16_t>(t));
-        });
-    }
+    if (contextual && lalr)
+      rivalled[core].each([&](std::size_t t) {
+        state.doubted.push_back(static_cast<std::uint16_t>(t));
+      });
     if (group.size() > 1) {
       std::map<std::uint32_t, Bits> reduces;
       // What one of them reads for itself, the part reads.
@@ -2263,342 +2023,139 @@ static LrAutomaton automaton_of(const Cfg& cfg,
          {&state.named, &state.follow, &state.through})
       sort_unique(*list);
   }
+  // Per test of each production, the tokens it may refuse where the gap before
+  // them reads as it asks.
+  std::vector<std::vector<Bits>> refusable;
+  // What the tests ask of that gap: one reads the same for all of them.
+  using Question = std::pair<Test::Gap, std::uint32_t>;
+  std::vector<Question> questions;
+  const auto question = [&](const Test& test) {
+    return std::ranges::find(questions, Question{test.gap, test.gapMonitor});
+  };
+  for (const Production& p : cfg.productions) {
+    std::vector<Bits>& tests = refusable.emplace_back();
+    for (const Test& test : p.tests) {
+      if (test.gap != Test::Gap::any && question(test) == questions.end())
+        questions.emplace_back(test.gap, test.gapMonitor);
+      Bits& may = tests.emplace_back(it.nterms);
+      Bits named(it.nterms), shadows(it.nterms), under(it.nterms);
+      for (const std::uint16_t t : test.ahead) named.set(t);
+      if (!test.unless) {
+        if (!test.ahead.empty() || test.condition != 0) may = it.every;
+        if (test.condition == 0) may.remove(named);
+        continue;
+      }
+      for (const std::uint16_t t : test.shadows) shadows.set(t);
+      if (test.condition != 0) {
+        const auto lhs =
+            cfg.productions[cfg.conditions[test.condition - 1]].lhs;
+        named.merge(it.first[lhs]);
+        named.each([&](std::size_t t) { shadows.merge(takes[t]); });
+      }
+      // Another token that may read a named text counts where a third could be
+      // read in place of both.
+      for (const RivalRow& over : takes)
+        if (named.intersects(over)) under.merge(over);
+      named.merge(shadows &= under);
+      may = std::move(named);
+    }
+  }
+  // Per state, the tokens it may not take: under one reading of the gap, a bit
+  // per question, a test may refuse each of its actions on them, there or once
+  // it reduced. A question past the first few may refuse them always.
+  std::vector<Bits> doubts(out.states.size(), Bits(it.nterms));
+  // Per state, those a test may refuse once its own let them through.
+  std::vector<Bits> late = doubts;
+  constexpr std::size_t kMostQuestions = 4;
+  questions.resize(std::min(questions.size(), kMostQuestions));
+  for (unsigned reading = 0; reading < 1u << questions.size(); ++reading) {
+    std::vector<Bits> tested;
+    for (std::size_t p = 0; p < refusable.size(); ++p) {
+      const std::vector<Test>& tests = cfg.productions[p].tests;
+      Bits& all = tested.emplace_back(it.nterms);
+      if (!tests.empty()) all = it.every;
+      for (std::size_t t = 0; t < tests.size(); ++t) {
+        const auto asked = question(tests[t]);
+        if (tests[t].gap == Test::Gap::any ||
+            (asked != questions.end() &&
+             (reading >> (asked - questions.begin()) & 1) !=
+                 unsigned{tests[t].gapUnless}))
+          all &= refusable[p][t];
+      }
+    }
+    // Per nonterminal, the tokens a test may refuse once it is reduced.
+    std::vector<Bits> refused(cfg.nonterminals, Bits(it.nterms));
+    // A token the tests of a state name and none of its actions takes is
+    // refused there. An implied token gives way to an action no test refuses.
+    const auto checked_in = [&](const LrState& state) {
+      Bits checked(it.nterms), taken(it.nterms), plain(it.nterms);
+      for (const std::uint16_t t : state.named) checked.set(t);
+      for (const auto& [terminal, to] : state.shifts) taken.set(terminal);
+      for (const auto& [prod, on] : state.reduces) {
+        const Production& rule = cfg.productions[prod];
+        if (!rule.checks() && !rule.implied) plain.merge(on);
+      }
+      for (const auto& [prod, on] : state.reduces) {
+        const Production& rule = cfg.productions[prod];
+        Bits next = refused[rule.lhs];
+        next.merge(tested[prod]);
+        next &= on;
+        checked.merge(next);
+        Bits passed = on;
+        passed.remove(next);
+        if (rule.implied) passed.remove(plain);
+        taken.merge(passed);
+      }
+      return checked.remove(taken);
+    };
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (const LrState& state : out.states) {
+        const auto& item = state.kernel.front();
+        if (item.dot == 0) continue;
+        const Symbol read = cfg.productions[item.production].rhs[item.dot - 1];
+        if (!is_terminal(read))
+          grew |= refused[index_of(read)].merge(checked_in(state));
+      }
+    }
+    for (std::size_t s = 0; s < doubts.size(); ++s) {
+      const LrState& state = out.states[s];
+      doubts[s].merge(checked_in(state));
+      for (const auto& [prod, on] : state.reduces) {
+        if (!cfg.productions[prod].checks()) continue;
+        Bits next = refused[cfg.productions[prod].lhs];
+        late[s].merge(next &= on);
+      }
+    }
+  }
+  // A state doubts those of them it reduces on that may stand for another token
+  // it reads.
+  for (std::size_t s = 0; s < doubts.size(); ++s) {
+    LrState& state = out.states[s];
+    const Bits& checked = doubts[s];
+    Bits here(it.nterms), reduced(it.nterms), rivals(it.nterms);
+    for (const auto& [prod, on] : state.reduces)
+      (cfg.productions[prod].checks() ? here : reduced).merge(on);
+    for (const std::uint16_t t : state.doubted) late[s].set(t);
+    Bits settled = here;
+    settled.remove(late[s]).each([&](std::size_t t) {
+      state.settled.push_back(static_cast<std::uint16_t>(t));
+    });
+    for (const auto& [terminal, to] : state.shifts) here.set(terminal);
+    if (!reduced.intersects(checked)) continue;
+    Bits plain = reduced;
+    here.merge(plain.remove(checked));
+    here.each([&](std::size_t t) { rivals.merge(takes[t]); });
+    reduced &= checked;
+    reduced &= rivals;
+    reduced.each([&](std::size_t t) {
+      state.doubted.push_back(static_cast<std::uint16_t>(t));
+    });
+    sort_unique(state.doubted);
+  }
   for (std::size_t i = 1; i < startStates.size(); ++i)
     out.conditions.push_back(part[startStates[i]]);
   return out;
-}
-
-TurnContexts::TurnContexts(Cfg& cfg, const LrAutomaton& lr,
-                           std::span<const std::uint32_t> guarded) {
-  const auto& productions = cfg.productions;
-  const auto original = productions.size();
-  auto of = std::move(cfg.productionsOf);
-  const auto conditions = cfg.conditions.size();
-  const auto nnts = cfg.nonterminals;
-  // Infix nodes stay whole; nodes, gates and guarded copies inherit their
-  // level.
-  std::vector<std::uint8_t> infix(original);
-  for (const auto& table : cfg.infixes)
-    for (const auto& level : table.levels) {
-      infix[level.node] = 2;
-      for (const auto p : of[level.operators])
-        if (productions[p].rhs.empty()) infix[p] = 1;
-      for (const auto [t, p] : level.past) infix[p] = 1;
-    }
-  std::vector<bool> affected(nnts);
-  std::vector<std::vector<std::uint32_t>> parents(nnts), inverses(original);
-  std::vector<std::uint32_t> work;
-  for (std::uint32_t p = 0; p < original; ++p) {
-    const auto& q = productions[p];
-    if (q.copyOf != kNone) inverses[q.copyOf].push_back(p);
-    for (const auto s : q.rhs)
-      if (!is_terminal(s)) parents[index_of(s)].push_back(q.lhs);
-  }
-  std::vector<bool> visited(nnts);
-  const auto visit = [&](std::uint32_t nt) {
-    if (!visited[nt]) {
-      visited[nt] = true;
-      work.push_back(nt);
-    }
-  };
-  for (const auto nt : guarded) visit(nt);
-  std::vector<std::uint32_t> leaves;
-  while (!work.empty()) {
-    const auto nt = work.back();
-    work.pop_back();
-    for (const auto p : of[nt]) {
-      const auto& q = productions[p];
-      if (q.implied && !affected[nt]) {
-        affected[nt] = true;
-        leaves.push_back(nt);
-      }
-      for (const auto symbol : q.rhs)
-        if (!is_terminal(symbol)) visit(index_of(symbol));
-    }
-  }
-  // Omissions competing in one state keep the same fallback decision.
-  std::vector<std::vector<std::uint32_t>> statesOf(nnts),
-      impliedIn(lr.states.size());
-  for (std::uint32_t s = 0; s < lr.states.size(); ++s)
-    for (const auto& [p, on] : lr.states[s].reduces)
-      if (productions[p].implied) {
-        const auto nt = productions[p].lhs;
-        statesOf[nt].push_back(s);
-        impliedIn[s].push_back(nt);
-      }
-  std::vector<bool> reached(lr.states.size());
-  for (std::size_t i = 0; i < leaves.size(); ++i)
-    for (const auto s : statesOf[leaves[i]]) {
-      if (reached[s]) continue;
-      reached[s] = true;
-      for (const auto nt : impliedIn[s])
-        if (!affected[nt]) {
-          affected[nt] = true;
-          leaves.push_back(nt);
-        }
-    }
-  work = std::move(leaves);
-  while (!work.empty()) {
-    const auto nt = work.back();
-    work.pop_back();
-    for (const auto parent : parents[nt])
-      if (!affected[parent]) {
-        affected[parent] = true;
-        work.push_back(parent);
-      }
-  }
-  const auto append = [&](Production q, std::uint32_t original = kNone) {
-    const auto p = static_cast<std::uint32_t>(cfg.productions.size());
-    cfg.productions.push_back(std::move(q));
-    if (original != kNone && infix[original])
-      infixCopies.emplace_back(p, original);
-    return p;
-  };
-  std::uint32_t falseCondition = 0;
-  const auto false_test = [&] {
-    if (falseCondition == 0)
-      falseCondition = cfg.addCondition(cfg.nonterminals++, 0);
-    return falseCondition;
-  };
-  std::unordered_map<std::uint32_t, Symbol> gateOf;
-  const auto gate = [&](std::uint32_t state, std::uint16_t scope) {
-    if (const auto known = gateOf.find(state); known != gateOf.end())
-      return known->second;
-    const auto& from = lr.states[state];
-    const auto active = cfg.nonterminals++;
-    const auto condition = cfg.addCondition(active, scope);
-    const auto root = cfg.conditions[condition - 1];
-    Production negative;
-    negative.lhs = cfg.nonterminals++;
-    negative.region = scope;
-    negative.tests.emplace_back().condition = condition;
-    negative.tests.back().unless = true;
-    const auto answer = nonterminal(negative.lhs);
-    append(std::move(negative));
-    gateOf.emplace(state, answer);
-    LrState reader;
-    reader.named = from.named;
-    reader.follow = from.follow;
-    reader.barred = from.barred;
-    reader.scopes = from.scopes;
-    reader.doubted = from.doubted;
-    reader.through = from.through;
-    reader.kernel = {{root, 0}};
-    const auto action = [&](Production q, const Bits& on, const Bits& scopes) {
-      q.lhs = active;
-      const auto p = append(std::move(q));
-      reader.reduces.emplace_back(p, on);
-      reader.behind.emplace_back(p, scopes);
-    };
-    const auto terms = [](const Bits& on) {
-      std::vector<std::uint16_t> out;
-      on.each(
-          [&](std::size_t t) { out.push_back(static_cast<std::uint16_t>(t)); });
-      return out;
-    };
-    for (const auto& [p, on] : from.reduces) {
-      Production q;
-      q.region = productions[p].region;
-      if (productions[p].implied) {
-        q.tests.emplace_back().condition = false_test();
-        q.tests.back().ahead = terms(on);
-      } else {
-        q.tests = productions[p].tests;
-        if (q.tests.empty()) q.tests.emplace_back().ahead = terms(on);
-      }
-      const auto* behind = find_key(from.behind, p);
-      action(std::move(q), on, behind ? *behind : from.scopes);
-    }
-    for (const auto [t, target] : from.shifts) {
-      Production q;
-      q.region = scope;
-      q.tests.emplace_back().ahead = {t};
-      Bits on(cfg.terminals.size());
-      on.set(t);
-      const auto* under = find_key(from.governs, t);
-      action(std::move(q), on, under ? *under : from.scopes);
-    }
-    readers.push_back(std::move(reader));
-    return answer;
-  };
-  // Callers are specialized by entry state; converged item tails are shared.
-  std::unordered_map<std::uint64_t, Symbol> copies;
-  std::vector<std::pair<std::uint32_t, std::uint32_t>> sites;
-  const auto symbol_at = [&](std::uint32_t state, Symbol symbol) {
-    if (is_terminal(symbol) || !affected[index_of(symbol)]) return symbol;
-    const auto key = std::uint64_t{state} << 32 | index_of(symbol);
-    const auto [known, fresh] =
-        copies.try_emplace(key, nonterminal(cfg.nonterminals));
-    if (fresh) {
-      ++cfg.nonterminals;
-      sites.emplace_back(state, index_of(symbol));
-    }
-    return known->second;
-  };
-  const auto rewrite = [&](Production& q, std::uint32_t state) {
-    for (auto& symbol : q.rhs) {
-      const auto old = symbol;
-      symbol = symbol_at(state, old);
-      state = target(lr.states[state], old);
-      if (state == kNone) return;
-    }
-  };
-  rewrite(cfg.productions[0], 0);
-  for (std::size_t i = 0; i < conditions; ++i)
-    rewrite(cfg.productions[cfg.conditions[i]], lr.conditions[i]);
-  struct Tail {
-    std::uint32_t production, dot, state;
-    Symbol symbol = kNone;
-    std::uint32_t next = kNone, uses = 0;
-    bool complete = false;
-  };
-  std::vector<std::uint32_t> base(original);
-  std::uint32_t items = 0;
-  for (std::uint32_t p = 0; p < original; ++p) {
-    base[p] = items;
-    items += static_cast<std::uint32_t>(productions[p].rhs.size());
-  }
-  std::unordered_map<std::uint64_t, std::uint32_t> tailOf;
-  std::vector<Tail> tails;
-  const auto tail_at = [&](std::uint32_t p, std::uint32_t dot,
-                           std::uint32_t state) {
-    const auto key = std::uint64_t{base[p] + dot} << 32 | state;
-    const auto [at, fresh] =
-        tailOf.try_emplace(key, static_cast<std::uint32_t>(tails.size()));
-    if (fresh) tails.push_back({p, dot, state});
-    ++tails[at->second].uses;
-    return at->second;
-  };
-  struct Alternative {
-    std::uint32_t production, lhs, state, tail;
-  };
-  std::vector<Alternative> alternatives;
-  std::size_t site = 0, tail = 0;
-  while (site < sites.size() || tail < tails.size()) {
-    while (site < sites.size()) {
-      const auto [state, nt] = sites[site++];
-      const auto lhs = index_of(copies.at(std::uint64_t{state} << 32 | nt));
-      for (const auto p : of[nt])
-        alternatives.push_back(
-            {p, lhs, state,
-             productions[p].rhs.empty() ? kNone : tail_at(p, 0, state)});
-    }
-    while (tail < tails.size()) {
-      const auto at = tail++;
-      const auto [p, dot, state, symbol, next, uses, complete] = tails[at];
-      const auto old = productions[p].rhs[dot];
-      tails[at].symbol = symbol_at(state, old);
-      const auto reached = target(lr.states[state], old);
-      if (reached == kNone) continue;
-      if (dot + 1 == productions[p].rhs.size())
-        tails[at].complete = true;
-      else {
-        const auto next = tail_at(p, dot + 1, reached);
-        tails[at].next = next;
-      }
-    }
-  }
-  // An absent transition discards its entire alternative, including shared
-  // tails.
-  std::vector<std::uint8_t> viable(tails.size());
-  for (std::uint32_t t = 0; t < tails.size(); ++t) {
-    auto at = t;
-    work.clear();
-    while (viable[at] == 0) {
-      work.push_back(at);
-      if (tails[at].next == kNone) {
-        viable[at] = tails[at].complete ? 2 : 1;
-        break;
-      }
-      at = tails[at].next;
-    }
-    for (const auto part : work) viable[part] = viable[at];
-  }
-  std::vector<Symbol> shared(tails.size(), kNone);
-  std::vector<std::uint32_t> pending;
-  const auto share = [&](std::uint32_t at) {
-    if (shared[at] == kNone) {
-      shared[at] = nonterminal(cfg.nonterminals++);
-      pending.push_back(at);
-    }
-    return shared[at];
-  };
-  const auto emit = [&](std::uint32_t p, std::uint32_t lhs, std::uint32_t state,
-                        std::uint32_t first, bool whole) {
-    const auto& from = productions[p];
-    Production q;
-    q.lhs = lhs;
-    q.rule = from.rule;
-    q.alternative = from.alternative;
-    q.region = from.region;
-    if (whole) {
-      q.prefixTurn = from.prefixTurn;
-      q.entry = from.entry;
-      q.tests = from.tests;
-      q.opening = from.opening;
-      q.capture = from.capture;
-      q.start = from.start;
-      q.rank = from.rank;
-    }
-    const auto begin = first == kNone ? 0 : tails[first].dot;
-    auto end = static_cast<std::uint32_t>(from.rhs.size());
-    for (auto at = first; at != kNone; at = tails[at].next) {
-      const auto& part = tails[at];
-      q.rhs.push_back(part.symbol);
-      if (!from.scopes.empty()) q.scopes.push_back(from.scope_at(part.dot));
-      if (!from.takes.empty()) q.takes.push_back(from.takes[part.dot]);
-      if (part.next != kNone && tails[part.next].uses > 1 && infix[p] != 2) {
-        end = tails[part.next].dot;
-        q.rhs.push_back(share(part.next));
-        if (!from.scopes.empty()) q.scopes.push_back(from.scope_at(end));
-        if (!from.takes.empty()) q.takes.push_back(kNone);
-        break;
-      }
-    }
-    const auto bars = std::ranges::lower_bound(
-        from.bars, begin, {}, [](const auto& b) { return b.first; });
-    for (auto b = bars; b != from.bars.end() && b->first <= end; ++b)
-      q.bars.emplace_back(b->first - begin, b->second);
-    if (from.implied) q.rhs.push_back(gate(state, q.region));
-    return append(std::move(q), whole ? p : kNone);
-  };
-  for (const auto& [p, lhs, state, first] : alternatives) {
-    if (first != kNone && viable[first] != 2) continue;
-    const auto made = emit(p, lhs, state, first, true);
-    for (const auto inverse : inverses[p]) {
-      Production copy = productions[inverse];
-      copy.lhs = lhs;
-      copy.rhs = cfg.productions[made].rhs;
-      copy.copyOf = made;
-      append(std::move(copy), inverse);
-    }
-  }
-  for (std::size_t i = 0; i < pending.size(); ++i) {
-    const auto at = pending[i];
-    emit(tails[at].production, index_of(shared[at]), tails[at].state, at,
-         false);
-  }
-  cfg.productionsOf = std::move(of);
-  cfg.productionsOf.resize(cfg.nonterminals);
-  for (auto& row : cfg.productionsOf) row.clear();
-  for (std::uint32_t p = 0; p < cfg.productions.size(); ++p) {
-    const auto& q = cfg.productions[p];
-    if (q.copyOf == kNone &&
-        (p >= original || !affected[q.lhs] || p == 0 || q.start))
-      cfg.productionsOf[q.lhs].push_back(p);
-  }
-}
-
-LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes,
-                      const Bits& always, std::uint32_t maxStates) {
-  if (!cfg.turnContexts) {
-    if (const auto deferred = bar_tests(cfg); !deferred.empty()) {
-      cfg.turnContexts = std::make_shared<TurnContexts>(
-          cfg, automaton_of(cfg, takes, always, maxStates), deferred);
-      bar_tests(cfg);
-    }
-  }
-  return automaton_of(cfg, takes, always, maxStates);
 }
 
 }  // namespace cursiv::engine::gen

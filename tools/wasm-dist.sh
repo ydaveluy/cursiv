@@ -10,14 +10,12 @@ dist=${2:-dist}
 mkdir -p "$dist"
 # This build's modules only: one an earlier run left would ship beside them.
 rm -f "$dist"/*_lsp.wasm
-for notice in cursiv.LICENSE lsp-framework.LICENSE mimalloc.LICENSE; do
-  source="$build/cursiv-licenses/$notice"
-  [ -f "$source" ] || {
-    echo "missing $source; configure the threaded WASI build again" >&2
-    exit 1
-  }
-  cp "$source" "$dist/"
-done
+# Only a WASI build gathers this notice.
+[ -f "$build/cursiv-licenses/wasi-libc.LICENSE" ] || {
+  echo "$build is not an up-to-date WASI build: configure and build it again" >&2
+  exit 1
+}
+cp "$build"/cursiv-licenses/*.LICENSE "$dist/"
 found=0
 for bin in "$build"/examples/*/src/*_lsp; do
   [ -f "$bin" ] || continue

@@ -3,12 +3,8 @@
 #include <memory>
 #include <string_view>
 
-#include "cursiv/services/ServiceSlot.hpp"
-#include "cursiv/utils/FunctionRef.hpp"
-
 // The container of the whole workspace, every language. Non-movable, as what
-// it installs binds to it. Stop all readers before replacing or destroying a
-// service.
+// it installs binds to it. Stop all readers before destroying the workspace.
 
 namespace cursiv {
 
@@ -23,6 +19,7 @@ class WorkspaceLock;
 class WorkspaceManager;
 class ObservabilitySink;
 
+// Shared services stay fixed after initialization, including the builder.
 struct SharedCoreServices {
   SharedCoreServices() noexcept;
   virtual ~SharedCoreServices() noexcept;
@@ -35,7 +32,6 @@ struct SharedCoreServices {
   std::unique_ptr<ObservabilitySink> observabilitySink;
   // The workspace's one pool, replaceable, sized by `CURSIV_WORKERS` or the
   // hardware. Declared early so every service using it is gone before it stops.
-  // `TaskScheduler::parallelFor` may be called from a task.
   std::unique_ptr<TaskScheduler> taskScheduler;
   std::unique_ptr<Documents> documents;
   std::unique_ptr<DocumentFactory> documentFactory;
@@ -49,10 +45,13 @@ struct SharedCoreServices {
   std::unique_ptr<WorkspaceLock> workspaceLock;
   std::unique_ptr<WorkspaceManager> workspaceManager;
 
-  virtual void visitServices(
-      cursiv::FunctionRef<void(const ServiceSlot&)> yield) const;
+  // What an unreadable root or file does to a scan, set by the program that
+  // runs it. An unreadable subfolder is always reported and skipped.
+  enum class ReadErrors { Report, Throw };
+  ReadErrors readErrors = ReadErrors::Report;
 
-  [[nodiscard]] std::string_view firstMissingService() const;
+  // Like `CoreServices::firstMissingService`; the LSP container adds its own.
+  [[nodiscard]] virtual std::string_view firstMissingService() const;
 };
 
 // Fills the empty slots, like `installDefaultCoreServices`.

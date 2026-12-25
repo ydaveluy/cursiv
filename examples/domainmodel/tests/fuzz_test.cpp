@@ -2,6 +2,7 @@
 
 #include <memory>
 
+#include "cursiv/Check.hpp"
 #include "cursiv/FuzzLane.hpp"
 #include "domainmodel/DomainModelGrammar.hpp"
 #include "domainmodel/generated/DomainModel/Module.hpp"
@@ -12,8 +13,9 @@ void fuzz_domainmodel() {
   const std::unique_ptr<cursiv::Parser> parser = g::createParser();
   const std::unique_ptr<cursiv::AstReflection> reflection =
       g::createAstReflection();
-  cursiv::fuzzer::lane<dm::DomainModel>("domainmodel", *parser, *reflection,
-                                        400, 0x5eed06);
+  CHECK(cursiv::fuzzer::lane<dm::DomainModel>("domainmodel", *parser,
+                                              *reflection, 400, 0x5eed06)
+        == 0);
 }
 }  // namespace
 

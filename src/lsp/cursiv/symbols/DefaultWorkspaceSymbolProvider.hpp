@@ -1,13 +1,12 @@
-// Reads the index, filters with the fuzzy matcher and takes icons from the
-// node-kind provider.
+// Reads the index, keeps what the fuzzy matcher finds nearest and takes icons
+// from the node-kind provider.
 #pragma once
-
-#include <lsp/types.h>
 
 #include <optional>
 #include <string_view>
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
 #include "cursiv/symbols/WorkspaceSymbolProvider.hpp"
 #include "cursiv/workspace/AstNodeDescription.hpp"
@@ -26,7 +25,8 @@ class DefaultWorkspaceSymbolProvider : public WorkspaceSymbolProvider {
   // One symbol from one index row, or none to drop the row: a language
   // reshapes a symbol here without rewriting the walk.
   [[nodiscard]] virtual std::optional<lsp::WorkspaceSymbol> getWorkspaceSymbol(
-      const AstNodeDescription& astDescription) const;
+      const AstNodeDescription& astDescription,
+      const CancellationToken& cancelToken) const;
 
  private:
   SharedLspServices& _shared;

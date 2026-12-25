@@ -1,15 +1,15 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
-#include "cursiv/references/LinkingError.hpp"
 #include "cursiv/syntax-tree/ReferenceInfo.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/AstNodeDescription.hpp"
 
 // What a name points at: `link` and `unlink` walk a document's references,
-// `getCandidate` and `getCandidates` answer one site, and `createLinkingError`
+// `getCandidate` and `getCandidates` answer one site, and `buildErrorMessage`
 // says why a site failed.
 
 namespace cursiv {
@@ -20,8 +20,9 @@ class Linker {
  public:
   virtual ~Linker() noexcept = default;
 
-  // Resolves every reference of the document, checking cancellation inside the
-  // loop.
+  // Resolves every reference of a document whose scopes a build computed, each
+  // through the linker of the document's language. Checks cancellation inside
+  // the loop.
   virtual void link(Document& document,
                     const CancellationToken& cancelToken) const = 0;
 
@@ -39,12 +40,10 @@ class Linker {
   [[nodiscard]] virtual std::vector<const AstNodeDescription*> getCandidates(
       const ReferenceInfo& reference) const = 0;
 
-  // Override to customize linking diagnostics. When available,
-  // `targetDescription` describes the candidate the lookup reached.
-  [[nodiscard]] virtual LinkingError createLinkingError(
+  // The message of a failed reference's diagnostic. Override it to reword it.
+  [[nodiscard]] virtual std::string buildErrorMessage(
       const ReferenceInfo& reference,
-      LinkingErrorKind why = LinkingErrorKind::NotFound,
-      const AstNodeDescription* targetDescription = nullptr) const = 0;
+      LinkingErrorKind why = LinkingErrorKind::NotFound) const = 0;
 };
 
 }  // namespace cursiv

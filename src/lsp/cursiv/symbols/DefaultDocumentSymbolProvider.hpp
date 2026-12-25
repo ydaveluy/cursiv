@@ -2,11 +2,10 @@
 // symbol, one without dissolves into its children.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <string_view>
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/services/LspServices.hpp"
 #include "cursiv/symbols/DocumentSymbolProvider.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
@@ -30,7 +29,8 @@ class DefaultDocumentSymbolProvider : public DocumentSymbolProvider {
   // a declared name that matched nothing; the name node's text stands in.
   [[nodiscard]] virtual lsp::DocumentSymbol createSymbol(
       const Document& document, const AstNode& node, TextRange span,
-      CstNodeView nameNode, std::string_view computedName) const;
+      CstNodeView nameNode, std::string_view computedName,
+      const CancellationToken& token) const;
 
   const LspServices& services;
 };

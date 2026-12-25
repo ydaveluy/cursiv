@@ -9,11 +9,12 @@ class CstBuilder;
 
 namespace cursiv::engine {
 
-struct Machine;
+struct Language;
+struct Repairer;
 
 // Reads on from the token `machine` was refused to the end of its text, noting
-// each fault repaired on `builder`; false where no repair reads through. With
-// `whole`, the text ends at a caret and goes on to `whole`: no edit past it.
-bool repair(Machine& machine, CstBuilder& builder, const char* whole = nullptr);
+// each fault repaired and where it went on from on `builder`; false where no
+// repair reads through.
+bool repair(Repairer& machine, CstBuilder& builder, const Language& language);
 
 }  // namespace cursiv::engine

@@ -3,10 +3,9 @@
 // the grammar's to decide.
 #pragma once
 
-#include <lsp/types.h>
-
 #include <optional>
 
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 

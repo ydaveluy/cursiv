@@ -2,14 +2,13 @@
 // document's language, not the asking one.
 #pragma once
 
-#include <lsp/types.h>
-
-#include <optional>
 #include <vector>
 
 #include "cursiv/navigation/DefinitionProvider.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/services/DefaultCoreService.hpp"
+#include "cursiv/text/Position.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 
@@ -21,8 +20,8 @@ class DefaultDefinitionProvider : public DefinitionProvider,
   explicit DefaultDefinitionProvider(const CoreServices& core) noexcept
       : DefaultCoreService(core) {}
 
-  [[nodiscard]] std::optional<std::vector<lsp::LocationLink>> getDefinition(
-      const Document& document, lsp::Position position,
+  [[nodiscard]] std::vector<lsp::LocationLink> getDefinition(
+      const Document& document, Position position,
       const CancellationToken& token) const override;
 };
 

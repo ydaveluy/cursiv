@@ -31,14 +31,21 @@ class TaskScheduler {
   [[nodiscard]] static std::size_t defaultWorkerCount() noexcept;
 
   // Runs inline for a single item or a range without a size or random access.
-  // Nested calls are allowed. The first exception takes priority over
+  // Calls may nest, but not start while a reference resolves: a task that reads
+  // the same reference would never end. The first exception takes priority over
   // cancellation and is rethrown after every part has finished.
   template <class Range, class F>
   void parallelFor(const CancellationToken& token, Range&& range, F&& task);
 
-  // As above, for many small items: `task` takes runs of at least `minRun`
-  // items, starting at multiples of `minRun`. A span shorter than two runs goes
-  // to `task` whole, on the calling thread.
+  // Runs start at multiples of minRun. The last run takes the remainder.
+  [[nodiscard]] static constexpr std::size_t runCount(std::size_t size,
+                                                      std::size_t minRun) {
+    assert(minRun > 0 && "a run holds at least one item");
+    return size == 0 ? 0 : std::max<std::size_t>(1, size / minRun);
+  }
+
+  // The task takes a span and its zero-based run index.
+  // A single run stays on the calling thread.
   template <class T, class F>
   void parallelFor(const CancellationToken& token, std::span<T> items,
                    std::size_t minRun, F&& task);
@@ -87,13 +94,11 @@ template <class T, class F>
 void TaskScheduler::parallelFor(const CancellationToken& token,
                                 std::span<T> items, std::size_t minRun,
                                 F&& task) {
-  assert(minRun > 0 && "a run holds at least one item");
-  const std::size_t runs =
-      items.empty() ? 0 : std::max<std::size_t>(1, items.size() / minRun);
+  const auto runs = runCount(items.size(), minRun);
   parallelFor(token, std::views::iota(std::size_t{0}, runs),
               [&](std::size_t run) {
                 const std::span<T> rest = items.subspan(run * minRun);
-                task(run + 1 == runs ? rest : rest.first(minRun));
+                task(run + 1 == runs ? rest : rest.first(minRun), run);
               });
 }
 

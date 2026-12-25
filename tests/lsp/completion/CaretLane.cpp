@@ -1,7 +1,4 @@
-#include "lsp/completion/CaretLane.hpp"
-
-#include <lsp/types.h>
-
+// Completion on the caret grammar.
 #include <algorithm>
 #include <chrono>
 #include <memory>
@@ -10,8 +7,10 @@
 #include <utility>
 #include <vector>
 
+#include "caret/generated/Caret/Module.hpp"
 #include "cursiv/Check.hpp"
 #include "cursiv/grammar/NextFeature.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/services/LspServices.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/ParseResult.hpp"
@@ -20,36 +19,35 @@
 #include "support/OffersEveryKeyword.hpp"
 #include "support/World.hpp"
 
+namespace lsp = cursiv::lsp;
+
 namespace {
 
 namespace ast = tcaret::ast;
+namespace g = tcaret::generated::Caret;
 
+using cursiv::test::offers;
 using support::offered;
-using support::offers;
 
 struct World : support::World<cursiv::SharedLspServices> {
-  cursiv::LspServices* lang;
+  cursiv::LspServices* lang = &support::add_language<cursiv::LspServices>(
+      shared, {"caret", {".caret"}, {}}, g::createParser(),
+      g::createAstReflection(), support::offer_every_keyword);
 
-  explicit World(const CaretEngine& engine)
-      : lang(&support::add_language<cursiv::LspServices>(
-            shared, {"caret", {".caret"}, {}}, engine.parser(),
-            engine.reflection(), support::offer_every_keyword)) {
-    support::take_both_ranges(shared);
-  }
+  World() { support::take_both_ranges(shared); }
 };
 
 // `KW_END` is a terminal that holds `kw<"end">`.
-void a_named_keyword_is_offered_by_its_bytes(const CaretEngine& engine) {
-  const World world(engine);
-  offered(*world.lang, "fn f() { e<|> }", [](const lsp::CompletionList& list) {
-    CHECK(offers(list, "end"));
-    CHECK(!offers(list, "KW_END"));
-    CHECK(!offers(list, "ID"));
-  });
+void a_named_keyword_is_offered_by_its_bytes() {
+  const World world;
+  const lsp::CompletionList list = offered(*world.lang, "fn f() { e<|> }");
+  CHECK(offers(list, "end"));
+  CHECK(!offers(list, "KW_END"));
+  CHECK(!offers(list, "ID"));
 }
 
-void a_terminal_does_not_answer_to_its_own_name(const CaretEngine& engine) {
-  const std::unique_ptr<cursiv::Parser> parser = engine.parser();
+void a_terminal_does_not_answer_to_its_own_name() {
+  const std::unique_ptr<cursiv::Parser> parser = g::createParser();
   const auto takes = [&](std::string_view text) {
     const cursiv::ParseResult r = parser->parse(text, cursiv::kNoCancel);
     return r.cst().accepted() && !r.cst().recovered();
@@ -61,9 +59,8 @@ void a_terminal_does_not_answer_to_its_own_name(const CaretEngine& engine) {
 
 // `ID` is declared before `KW_END` and `IKW_LET`: the order does not decide
 // the tie.
-void a_named_literal_beats_a_named_terminal_at_equal_length(
-    const CaretEngine& engine) {
-  const std::unique_ptr<cursiv::Parser> parser = engine.parser();
+void a_named_literal_beats_a_named_terminal_at_equal_length() {
+  const std::unique_ptr<cursiv::Parser> parser = g::createParser();
   const cursiv::ParseResult r =
       parser->parse("fn f() { end; let; }", cursiv::kNoCancel);
   CHECK(r.cst().accepted() && !r.cst().recovered());
@@ -79,78 +76,68 @@ void a_named_literal_beats_a_named_terminal_at_equal_length(
 
 // After `@~`, `DeclR` and `UseR` differ only on the next token, where the caret
 // is: both are offered.
-void a_two_token_cell_offers_both_arms(const CaretEngine& engine) {
-  const World world(engine);
-  offered(*world.lang, "fn f() { @~<|>!; }",
-          [](const lsp::CompletionList& list) {
-            CHECK(offers(list, "!"));
-            CHECK(offers(list, "?"));
-          });
+void a_two_token_cell_offers_both_arms() {
+  const World world;
+  const lsp::CompletionList list = offered(*world.lang, "fn f() { @~<|>!; }");
+  CHECK(offers(list, "!"));
+  CHECK(offers(list, "?"));
 }
 
 // `see` takes only an `Alpha`, though `Link::to` accepts any `Sym`: the
 // reference is not written yet, so only the grammar can narrow it.
-void a_narrowed_site_offers_its_subtype_alone(const CaretEngine& engine) {
-  const World world(engine);
-  offered(*world.lang, "fn f() { alpha a; beta b; see <|> }",
-          [](const lsp::CompletionList& list) {
-            CHECK(offers(list, "a"));
-            CHECK(!offers(list, "b"));
-          });
+void a_narrowed_site_offers_its_subtype_alone() {
+  const World world;
+  const lsp::CompletionList list =
+      offered(*world.lang, "fn f() { alpha a; beta b; see <|> }");
+  CHECK(offers(list, "a"));
+  CHECK(!offers(list, "b"));
 }
 
 // `Link` and `Bond` both have a `to` member: the class the rule writes decides
 // the reference, here `Bond::to`, which takes a `Beta`.
-void a_member_two_classes_spell_answers_for_its_own_site(
-    const CaretEngine& engine) {
-  const World world(engine);
-  offered(*world.lang, "fn f() { alpha a; beta b; tie <|> }",
-          [](const lsp::CompletionList& list) {
-            CHECK(offers(list, "b"));
-            CHECK(!offers(list, "a"));
-          });
+void a_member_two_classes_spell_answers_for_its_own_site() {
+  const World world;
+  const lsp::CompletionList list =
+      offered(*world.lang, "fn f() { alpha a; beta b; tie <|> }");
+  CHECK(offers(list, "b"));
+  CHECK(!offers(list, "a"));
 }
 
-void a_new_reference_uses_its_own_type_before_an_ancestors(
-    const CaretEngine& engine) {
-  const World world(engine);
-  offered(*world.lang, "fn f() { alpha a; beta b; nest a { tie <|> } }",
-          [](const lsp::CompletionList& list) {
-            CHECK(offers(list, "b"));
-            CHECK(!offers(list, "a"));
-          });
+void a_new_reference_uses_its_own_type_before_an_ancestors() {
+  const World world;
+  const lsp::CompletionList list =
+      offered(*world.lang, "fn f() { alpha a; beta b; nest a { tie <|> } }");
+  CHECK(offers(list, "b"));
+  CHECK(!offers(list, "a"));
 }
 
-void a_site_that_narrows_nothing_offers_the_whole_member(
-    const CaretEngine& engine) {
-  const World world(engine);
-  offered(*world.lang, "fn f() { alpha a; beta b; any <|> }",
-          [](const lsp::CompletionList& list) {
-            CHECK(offers(list, "a"));
-            CHECK(offers(list, "b"));
-          });
+void a_site_that_narrows_nothing_offers_the_whole_member() {
+  const World world;
+  const lsp::CompletionList list =
+      offered(*world.lang, "fn f() { alpha a; beta b; any <|> }");
+  CHECK(offers(list, "a"));
+  CHECK(offers(list, "b"));
 }
 
 // `TICK` writes a reference in `TickR`, but after `bare` it writes nothing.
-void a_bare_terminal_offers_no_reference(const CaretEngine& engine) {
-  const World world(engine);
-  offered(*world.lang, "fn f() { alpha a; beta b; bare <|> }",
-          [](const lsp::CompletionList& list) {
-            CHECK(!offers(list, "a"));
-            CHECK(!offers(list, "b"));
-          });
+void a_bare_terminal_offers_no_reference() {
+  const World world;
+  const lsp::CompletionList list =
+      offered(*world.lang, "fn f() { alpha a; beta b; bare <|> }");
+  CHECK(!offers(list, "a"));
+  CHECK(!offers(list, "b"));
 }
 
 // 40 000 nested levels of a data rule around the caret: completion time must
 // stay linear in the depth.
-void a_deep_data_rule_costs_its_depth(const CaretEngine& engine) {
-  const World world(engine);
+void a_deep_data_rule_costs_its_depth() {
+  const World world;
   const std::size_t depth = 40000;
   const std::string text = "fn f() { alpha a; deep " + std::string(depth, '[') +
                            "<|>x" + std::string(depth, ']') + "; }";
   const auto begin = std::chrono::steady_clock::now();
-  offered(*world.lang, text,
-          [](const lsp::CompletionList& list) { CHECK(list.isIncomplete); });
+  const lsp::CompletionList list = offered(*world.lang, text);
+  CHECK(list.isIncomplete);
   CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(8));
 }
 
@@ -191,8 +178,8 @@ void a_deep_data_rule_costs_its_depth(const CaretEngine& engine) {
 
 // After `either`, `dotted` or `opens`, the next `ID` may fill `alpha` or
 // `beta`: completion offers the targets of both.
-void readings_of_one_token_each_name_their_member(const CaretEngine& engine) {
-  const World world(engine);
+void readings_of_one_token_each_name_their_member() {
+  const World world;
   CHECK(identifier_members(world, "fn f() { alpha a; split ") ==
         (std::vector<std::string_view>{"alpha"}));
   const std::vector<std::string_view> both{"alpha", "beta"};
@@ -200,59 +187,54 @@ void readings_of_one_token_each_name_their_member(const CaretEngine& engine) {
     const std::string text =
         "fn f() { alpha a; beta b; " + std::string(head) + " ";
     CHECK(identifier_members(world, text) == both);
-    offered(*world.lang, text + "<|> }", [](const lsp::CompletionList& list) {
-      CHECK(offers(list, "a"));
-      CHECK(offers(list, "b"));
-    });
+    const lsp::CompletionList list = offered(*world.lang, text + "<|> }");
+    CHECK(offers(list, "a"));
+    CHECK(offers(list, "b"));
   }
 }
 
 // `ModelR` and `AssemblyR` share the prefix `x :`, then each fill their own
 // member through data rules.
-void rules_sharing_a_prefix_each_name_their_member(const CaretEngine& engine) {
-  const World world(engine);
+void rules_sharing_a_prefix_each_name_their_member() {
+  const World world;
   const std::string text = "fn f() { alpha a; beta b; child x : ";
   CHECK(identifier_members(world, text) ==
         (std::vector<std::string_view>{"alpha", "beta"}));
-  offered(*world.lang, text + "<|> }", [](const lsp::CompletionList& list) {
-    CHECK(offers(list, "a"));
-    CHECK(offers(list, "b"));
-  });
+  const lsp::CompletionList list = offered(*world.lang, text + "<|> }");
+  CHECK(offers(list, "a"));
+  CHECK(offers(list, "b"));
 }
 
 // After `maybe`, one branch writes `alpha` and the other writes nothing.
-void a_reading_naming_nothing_leaves_the_member(const CaretEngine& engine) {
-  const World world(engine);
+void a_reading_naming_nothing_leaves_the_member() {
+  const World world;
   const std::string text = "fn f() { alpha a; beta b; maybe ";
   CHECK(identifier_members(world, text) ==
         std::vector<std::string_view>{"alpha"});
-  offered(*world.lang, text + "<|> }", [](const lsp::CompletionList& list) {
-    CHECK(offers(list, "a"));
-    CHECK(!offers(list, "b"));
-  });
+  const lsp::CompletionList list = offered(*world.lang, text + "<|> }");
+  CHECK(offers(list, "a"));
+  CHECK(!offers(list, "b"));
 }
 
 // `box` starts `BoxR`, which `HoldR` assigns whole to `inner`: the member is
 // `inner`, not the enclosing `stmts`.
-void a_member_written_by_a_record_of_its_own_is_named(
-    const CaretEngine& engine) {
-  const World world(engine);
+void a_member_written_by_a_record_of_its_own_is_named() {
+  const World world;
   CHECK(member(world, "fn f() { ", "box") == "inner");
   CHECK(member(world, "fn f() { ", "end") == "stmts");
 }
 
 // `FnR` is appended to `fns` by the call that names it, whatever rules lead to
 // that call.
-void the_call_that_names_a_rule_wins_over_one_that_reaches_it(
-    const CaretEngine& engine) {
-  const World world(engine);
+void the_call_that_names_a_rule_wins_over_one_that_reaches_it() {
+  const World world;
   CHECK(member(world, "", "fn") == "fns");
 }
 
 // Inside a rule already started, a token that is not a member fills nothing:
 // `)` closes a call, it does not append an argument.
-void a_token_inside_a_rule_names_no_member(const CaretEngine& engine) {
-  const World world(engine);
+void a_token_inside_a_rule_names_no_member() {
+  const World world;
   CHECK(member(world, "fn f() { f(", "end") == "args");
   CHECK(member(world, "fn f() { f(", ")").empty());
   CHECK(member(world, "fn f() { ", "}").empty());
@@ -260,64 +242,63 @@ void a_token_inside_a_rule_names_no_member(const CaretEngine& engine) {
 
 // With two constructs left open, completion answers from the last token read,
 // not from the start of the file.
-void a_caret_under_nested_open_constructs_keeps_its_state(
-    const CaretEngine& engine) {
-  const World world(engine);
-  offered(*world.lang, "fn add(<|>", [](const lsp::CompletionList& list) {
-    CHECK(offers(list, ")"));
-    CHECK(!offers(list, "fn"));
-  });
-  offered(*world.lang, "fn f() { f(<|>", [](const lsp::CompletionList& list) {
-    CHECK(offers(list, ")"));
-    CHECK(!offers(list, "fn"));
-  });
+void a_caret_under_nested_open_constructs_keeps_its_state() {
+  const World world;
+  lsp::CompletionList list = offered(*world.lang, "fn add(<|>");
+  CHECK(offers(list, ")"));
+  CHECK(!offers(list, "fn"));
+  list = offered(*world.lang, "fn f() { f(<|>");
+  CHECK(offers(list, ")"));
+  CHECK(!offers(list, "fn"));
 }
 
 // A non-ASCII name is one token: the completion edit replaces it whole, not
 // only up to `Ü`.
-void a_name_outside_ascii_is_replaced_whole(const CaretEngine& engine) {
-  const World world(engine);
-  offered(*world.lang,
-          "fn f() { alpha \xC3\x9C"
-          "ber; see \xC3\x9C"
-          "b<|> }",
-          [](const lsp::CompletionList& list) {
-            const auto at = std::ranges::find_if(
-                list.items, [](const lsp::CompletionItem& i) {
-                  return i.label ==
-                         "\xC3\x9C"
-                         "ber";
-                });
-            CHECK(at != list.items.end());
-            if (at == list.items.end() || !at->textEdit.has_value()) return;
-            const auto& edit = std::get<lsp::InsertReplaceEdit>(*at->textEdit);
-            // `Ü` is one UTF-16 unit: the word starts at column 25.
-            CHECK(edit.replace.start.character == 25);
-            CHECK(edit.replace.end.character == 27);
-            CHECK(edit.insert.start.character == 25);
-            CHECK(edit.insert.end.character == 27);
-          });
+void a_name_outside_ascii_is_replaced_whole() {
+  const World world;
+  const lsp::CompletionList list = offered(*world.lang,
+                                           "fn f() { alpha \xC3\x9C"
+                                           "ber; see \xC3\x9C"
+                                           "b<|> }");
+  const auto at =
+      std::ranges::find_if(list.items, [](const lsp::CompletionItem& i) {
+        return i.label ==
+               "\xC3\x9C"
+               "ber";
+      });
+  CHECK(at != list.items.end());
+  if (at == list.items.end() || !at->textEdit.has_value()) return;
+  const auto& edit = std::get<lsp::InsertReplaceEdit>(*at->textEdit);
+  // `Ü` is one UTF-16 unit: the word starts at column 25.
+  CHECK(edit.replace.start.character == 25);
+  CHECK(edit.replace.end.character == 27);
+  CHECK(edit.insert.start.character == 25);
+  CHECK(edit.insert.end.character == 27);
 }
 
 }  // namespace
 
-void run_caret_lane(const CaretEngine& engine) {
-  a_new_reference_uses_its_own_type_before_an_ancestors(engine);
-  a_name_outside_ascii_is_replaced_whole(engine);
-  a_named_keyword_is_offered_by_its_bytes(engine);
-  a_terminal_does_not_answer_to_its_own_name(engine);
-  a_named_literal_beats_a_named_terminal_at_equal_length(engine);
-  a_two_token_cell_offers_both_arms(engine);
-  a_narrowed_site_offers_its_subtype_alone(engine);
-  a_member_two_classes_spell_answers_for_its_own_site(engine);
-  a_site_that_narrows_nothing_offers_the_whole_member(engine);
-  a_bare_terminal_offers_no_reference(engine);
-  a_deep_data_rule_costs_its_depth(engine);
-  a_caret_under_nested_open_constructs_keeps_its_state(engine);
-  a_member_written_by_a_record_of_its_own_is_named(engine);
-  the_call_that_names_a_rule_wins_over_one_that_reaches_it(engine);
-  a_token_inside_a_rule_names_no_member(engine);
-  readings_of_one_token_each_name_their_member(engine);
-  rules_sharing_a_prefix_each_name_their_member(engine);
-  a_reading_naming_nothing_leaves_the_member(engine);
+namespace caret_lane {
+
+void run() {
+  a_new_reference_uses_its_own_type_before_an_ancestors();
+  a_name_outside_ascii_is_replaced_whole();
+  a_named_keyword_is_offered_by_its_bytes();
+  a_terminal_does_not_answer_to_its_own_name();
+  a_named_literal_beats_a_named_terminal_at_equal_length();
+  a_two_token_cell_offers_both_arms();
+  a_narrowed_site_offers_its_subtype_alone();
+  a_member_two_classes_spell_answers_for_its_own_site();
+  a_site_that_narrows_nothing_offers_the_whole_member();
+  a_bare_terminal_offers_no_reference();
+  a_deep_data_rule_costs_its_depth();
+  a_caret_under_nested_open_constructs_keeps_its_state();
+  a_member_written_by_a_record_of_its_own_is_named();
+  the_call_that_names_a_rule_wins_over_one_that_reaches_it();
+  a_token_inside_a_rule_names_no_member();
+  readings_of_one_token_each_name_their_member();
+  rules_sharing_a_prefix_each_name_their_member();
+  a_reading_naming_nothing_leaves_the_member();
 }
+
+}  // namespace caret_lane

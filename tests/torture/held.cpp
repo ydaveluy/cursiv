@@ -74,7 +74,8 @@ void torture_held() {
   // and the search sets the machine back before `etrn`, a keyword misspelt.
   const std::unique_ptr<cursiv::Parser> parser =
       tasi::generated::G::createParser();
-  const cursiv::test::Proj back = cursiv::test::project(*parser, "a go etrn(");
+  const cursiv::test::RepairedText back =
+      cursiv::test::repairedText(*parser, "a go etrn(");
   CHECK(back.accepted && back.recovered);
   // A reader set past the end of a text cut short gives the end.
   const engine::Tables& tables = tasi::generated::G::kTables;

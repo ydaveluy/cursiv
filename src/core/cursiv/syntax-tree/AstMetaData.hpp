@@ -62,7 +62,9 @@ struct AstMetaData {
     site.property = &fields[h.field];
     if (narrowOf != nullptr) site.narrow = narrowOf[h.action];
     if (site.property->storage == FieldStorage::vector) site.index = h.index;
-    site.referenceText = (ref ? *ref : reference(h)).text();
+    const RefAccess& access = ref ? *ref : reference(h);
+    site.referenceText = access.text();
+    site.rank = access.handle;
     return site;
   }
 

@@ -1,33 +1,41 @@
 #include "cursiv/runtime/LanguageServerMain.hpp"
 
-#include <lsp/types.h>
-
-#include <charconv>
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
+#include <ranges>
+#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <variant>
+#include <utility>
 #include <vector>
+
+#include "cursiv/protocol/Types.hpp"
+
+#if !defined(__wasi__)
+#include <csignal>
+#endif
 
 #include "cursiv/McpServer.hpp"
 #include "cursiv/McpService.hpp"
-#include "cursiv/completion/CompletionProvider.hpp"
+#include "cursiv/execution/TaskScheduler.hpp"
 #include "cursiv/mcp/LspMcpService.hpp"
+#include "cursiv/rpc/ByteStream.hpp"
+#include "cursiv/runtime/LanguageServer.hpp"
 #include "cursiv/runtime/LanguageServerRuntime.hpp"
-#include "cursiv/services/LspServices.hpp"
-#include "cursiv/services/ServiceRegistry.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
 #include "cursiv/utils/UriUtils.hpp"
 #include "cursiv/utils/Utf8Path.hpp"
 #include "cursiv/workspace/Document.hpp"
+#include "cursiv/workspace/DocumentBuilder.hpp"
 #include "cursiv/workspace/Documents.hpp"
+#include "cursiv/workspace/FileSystemProvider.hpp"
 #include "cursiv/workspace/LocalFileSystemProvider.hpp"
 #include "cursiv/workspace/WorkspaceFolder.hpp"
 #include "cursiv/workspace/WorkspaceManager.hpp"
@@ -36,114 +44,75 @@ namespace cursiv::detail {
 
 namespace {
 
-// `FILE:LINE:CHARACTER`, LSP's own zero-based numbering.
-struct CompletionQuery {
-  std::string path;
-  unsigned line = 0;
-  unsigned character = 0;
-};
-
-// Writes `text` whole: unlike `fputs`, it keeps a NUL byte.
-void put(std::string_view text, std::FILE* out) {
-  std::fwrite(text.data(), 1, text.size(), out);
+// The files of the workspace's languages in `folder`, sorted. A folder that
+// cannot be read is an error here, where the scan only reports it.
+std::vector<std::string> files_in(const SharedLspServices& shared,
+                                  const std::string& folder) {
+  std::vector<std::string> files =
+      shared.workspaceManager->searchFolder(folder, kNoCancel);
+  if (files.empty()) (void)shared.fileSystemProvider->readDirectory(folder);
+  std::ranges::sort(files);
+  return files;
 }
 
-std::optional<CompletionQuery> parse_complete_at(std::string_view spec) {
-  const std::size_t c = spec.rfind(':');
-  if (c == std::string_view::npos || c == 0) return std::nullopt;
-  const std::size_t l = spec.rfind(':', c - 1);
-  if (l == std::string_view::npos || l == 0) return std::nullopt;
-  CompletionQuery query;
-  query.path = std::string(spec.substr(0, l));
-  const auto number = [](std::string_view t, unsigned& out) {
-    if (t.empty()) return false;
-    const auto [end, error] =
-        std::from_chars(t.data(), t.data() + t.size(), out);
-    return error == std::errc{} && end == t.data() + t.size();
-  };
-  if (!number(spec.substr(l + 1, c - l - 1), query.line)) return std::nullopt;
-  if (!number(spec.substr(c + 1), query.character)) return std::nullopt;
-  return query;
+// Tells the server what changed in `folder` since `known` was listed, as an
+// editor's file watcher would.
+void follow_disk(const SharedLspServices& shared, const std::string& folder,
+                 std::vector<std::string>& known) {
+  std::vector<std::string> files = files_in(shared, folder);
+  std::vector<std::string> gone;
+  std::ranges::set_difference(known, files, std::back_inserter(gone));
+  // What became of each file, read on the pool as the scan reads them.
+  std::vector<std::optional<lsp::FileChangeType>> now(files.size());
+  shared.taskScheduler->parallelFor(
+      kNoCancel, std::views::iota(std::size_t{0}, files.size()),
+      [&](std::size_t i) {
+        const std::string& uri = files[i];
+        const std::shared_ptr<Document> held =
+            shared.documents->getDocument(uri);
+        // A language may scan only a part of the folder.
+        if (held == nullptr &&
+            !shared.workspaceManager->isIncluded({true, false, uri}))
+          return;
+        try {
+          const std::string text = shared.fileSystemProvider->readFile(uri);
+          if (held == nullptr)
+            now[i] = lsp::FileChangeType::Created;
+          else if (text != held->textDocument().getText())
+            now[i] = lsp::FileChangeType::Changed;
+        } catch (const FileSystemError&) {  // NOLINT(bugprone-empty-catch)
+          // A file that cannot be read changes nothing.
+        }
+      });
+  lsp::DidChangeWatchedFilesParams changed;
+  for (const std::string& uri : gone)
+    changed.changes.push_back({uri, lsp::FileChangeType::Deleted});
+  for (std::size_t i = 0; i < files.size(); ++i)
+    if (now[i].has_value()) changed.changes.push_back({files[i], *now[i]});
+  known = std::move(files);
+  if (!changed.changes.empty())
+    shared.languageServer->didChangeWatchedFiles(changed);
 }
 
-// Drives content assist by hand through an editor's container: a folder is
-// scanned for the index, the one given or else the file's own.
-int run_completion(const CompletionQuery& query,
-                   std::optional<std::string_view> folderPath,
-                   SharedLspServices& shared) {
-  const std::filesystem::path file =
-      std::filesystem::absolute(std::filesystem::path(query.path));
-  const std::filesystem::path folder =
-      folderPath.has_value()
-          ? std::filesystem::absolute(std::filesystem::path(*folderPath))
-          : file.parent_path();
-  const std::vector<WorkspaceFolder> folders{
-      {pathToFileUri(detail::utf8_text(folder.u8string())), {}}};
-  shared.workspaceManager->initializeWorkspace(folders, kNoCancel);
-
-  const std::string uri = pathToFileUri(detail::utf8_text(file.u8string()));
-  const std::shared_ptr<Document> document = shared.documents->getDocument(uri);
-  if (document == nullptr) {
-    put("no such document in the workspace: " + uri + '\n', stderr);
-    return 1;
-  }
-  const auto* services = dynamic_cast<const LspServices*>(document->language);
-  const CompletionProvider* const provider =
-      services == nullptr ? nullptr : services->completionProvider.get();
-  if (provider == nullptr) {
-    std::fputs("this language installs no completion provider\n", stderr);
-    return 1;
-  }
-
-  lsp::CompletionParams params;
-  params.textDocument.uri = lsp::Uri::parse(uri);
-  params.position.line = query.line;
-  params.position.character = query.character;
-  const lsp::CompletionList list =
-      provider->getCompletion(*document, params, cursiv::kNoCancel);
-  std::string out = file.filename().string() + ':' +
-                    std::to_string(query.line) + ':' +
-                    std::to_string(query.character) + "  " +
-                    std::to_string(list.items.size()) + " item(s)" +
-                    (list.isIncomplete ? " (incomplete)" : "") + '\n';
-  for (const lsp::CompletionItem& item : list.items) {
-    out += "  " + item.label;
-    if (item.detail.has_value()) out += "  [" + *item.detail + ']';
-    if (item.documentation.has_value())
-      if (const auto* markup =
-              std::get_if<lsp::MarkupContent>(&*item.documentation))
-        out += "  -- " + markup->value;
-    out += '\n';
-  }
-  put(out, stdout);
-  return 0;
-}
-
-// The MCP session over stdio: one JSON message per line in, one per
-// answer out. Saved files only -- the workspace is scanned from the
-// folder, with no editor buffer involved.
-int run_mcp(std::string_view folderPath, SharedLspServices& shared) {
-  const McpService* const service = shared.mcpService.get();
-  if (service == nullptr) {
-    std::fputs("no MCP service is installed\n", stderr);
-    return 1;
-  }
+// The MCP session over stdio: one JSON message per line in, one per answer out.
+// The workspace is the saved files of the folder, as they are at each call.
+int run_mcp(std::string_view folderPath, SharedLspServices& shared,
+            StdioStream& stream) {
   const std::filesystem::path folder =
       std::filesystem::absolute(std::filesystem::path(folderPath));
   const std::vector<WorkspaceFolder> folders{
       {pathToFileUri(detail::utf8_text(folder.u8string())), {}}};
+  std::vector<std::string> known = files_in(shared, folders.front().uri);
+  // No one is typing: the slow checks run too, as `validate` runs them.
+  shared.workspaceManager->initialBuildOptions().validationCategories.clear();
+  shared.documentBuilder->updateBuildOptions().validationCategories.clear();
   shared.workspaceManager->initializeWorkspace(folders, kNoCancel);
-  const std::unique_ptr<const McpServer> server = service->createServer();
-  if (!server->serveStdio(stdin, stdout)) {
-    std::fputs("cannot write the MCP answer\n", stderr);
-    return 1;
-  }
-  // Only the end of the input ends cleanly.
-  if (std::ferror(stdin) != 0 || std::feof(stdin) == 0) {
-    std::fputs("cannot read the MCP input\n", stderr);
-    return 1;
-  }
-  return 0;
+  const std::unique_ptr<McpServer> server = shared.mcpService->createServer();
+  if (server->serve(stream,
+                    [&] { follow_disk(shared, folders.front().uri, known); }))
+    return 0;
+  std::fputs("cannot write the MCP answer\n", stderr);
+  return 1;
 }
 
 }  // namespace
@@ -152,6 +121,10 @@ int run_language_server_main_on(
     int argc, char** argv, std::string_view serverName,
     const std::function<void(SharedLspServices&)>& registerLanguageServices,
     SharedLspServices& sharedServices) {
+#if defined(SIGPIPE)
+  // Writing to a pipe the client closed, its log for instance, only fails.
+  (void)std::signal(SIGPIPE, SIG_IGN);
+#endif
   // A language server reads the disk, and says so: without this, the shared
   // default would be the empty provider.
   if (sharedServices.fileSystemProvider == nullptr)
@@ -159,49 +132,37 @@ int run_language_server_main_on(
         std::make_unique<LocalFileSystemProvider>();
   installDefaultSharedLspServices(sharedServices);
   try {
+    StdioStream stream;
     if (registerLanguageServices) registerLanguageServices(sharedServices);
+    if (sharedServices.mcpService == nullptr)
+      sharedServices.mcpService = std::make_unique<LspMcpService>(
+          sharedServices, McpServiceOptions{std::string(serverName), "0.1.0"});
+
+    bool mcp = false;
+    const char* unknown = nullptr;
+    std::string_view folder = ".";
+    for (int i = 1; i < argc; ++i) {
+      const std::string_view arg = argv[i];
+      if (arg == "--mcp")
+        mcp = true;
+      else if (arg == "--folder" && i + 1 < argc)
+        folder = argv[++i];
+      else if (arg.starts_with("--folder="))
+        folder = arg.substr(9);
+      else
+        unknown = argv[i];
+    }
+    // An editor adds arguments of its own to the server it starts.
+    if (mcp && unknown != nullptr)
+      throw std::invalid_argument(std::string("unknown argument '") + unknown +
+                                  "', expected --mcp [--folder <dir>]");
+    if (mcp) return run_mcp(folder, sharedServices, stream);
+    return startLanguageServer(sharedServices, stream);
   } catch (const std::exception& error) {
-    put(std::string(serverName) + ": " + error.what() + '\n', stderr);
+    std::fputs((std::string(serverName) + ": " + error.what() + '\n').c_str(),
+               stderr);
     return 1;
   }
-  if (sharedServices.mcpService == nullptr)
-    sharedServices.mcpService = std::make_unique<LspMcpService>(
-        sharedServices, McpServiceOptions{std::string(serverName), "0.1.0"});
-
-  bool mcp = false;
-  std::optional<std::string_view> folder;
-  for (int i = 1; i < argc; ++i) {
-    const std::string_view arg = argv[i];
-    if (arg == "--mcp")
-      mcp = true;
-    else if (arg == "--folder" && i + 1 < argc)
-      folder = argv[++i];
-    else if (arg.starts_with("--folder="))
-      folder = arg.substr(9);
-  }
-  if (mcp) return run_mcp(folder.value_or("."), sharedServices);
-
-  constexpr std::string_view kFlag = "--complete-at";
-  for (int i = 1; i < argc; ++i) {
-    const std::string_view arg = argv[i];
-    std::string_view spec;
-    if (arg == kFlag && i + 1 < argc)
-      spec = argv[++i];
-    else if (arg.starts_with(kFlag) && arg.size() > kFlag.size() &&
-             arg[kFlag.size()] == '=')
-      spec = arg.substr(kFlag.size() + 1);
-    else
-      continue;
-    const std::optional<CompletionQuery> query = parse_complete_at(spec);
-    if (!query.has_value()) {
-      put(std::string(serverName) + ' ' + std::string(kFlag) +
-              " FILE:LINE:CHARACTER   (line and character are 0-based)\n",
-          stderr);
-      return 2;
-    }
-    return run_completion(*query, folder, sharedServices);
-  }
-  return run_language_server_stdio(sharedServices);
 }
 
 }  // namespace cursiv::detail

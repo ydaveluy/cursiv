@@ -1,0 +1,27 @@
+00_valid.trt	acc=1 cov=1 rec=0 tok=45/45 inv=0
+01_through_unclosed_eof.trt	acc=1 cov=1 rec=1 tok=7/45 inv=4 rep:RAW@21<Expecting RAW but found '<<<     never closes'.> ins:}@41<Expecting '}'.>
+02_through_unclosed_then_faults.trt	acc=1 cov=1 rec=1 tok=20/45 inv=6 rep:RAW@21<Expecting RAW but found '<<<   raw content, no cl...'.>
+03_through_near_miss_closer.trt	acc=1 cov=1 rec=1 tok=7/45 inv=3 rep:RAW@21<Expecting RAW but found '<<<   content here   >> ...'.>
+04_tight_region_leading_space.trt	acc=1 cov=1 rec=1 tok=12/45 inv=2 [10,11) del:ID@10<Expecting ID.>
+05_tight_region_trailing_space.trt	acc=1 cov=1 rec=1 tok=12/45 inv=2 [13,14) del:]@13<Expecting ']'.>
+06_deep_nest_unclosed.trt	acc=1 cov=1 rec=1 tok=25/45 inv=14 ins:)@35<Expecting ')'.>
+07_mismatched_closers.trt	acc=1 cov=1 rec=1 tok=16/45 inv=2 [20,21) del:,@20<Unexpected ']', expecting ','.>
+08_orphan_closer.trt	acc=1 cov=1 rec=1 tok=11/45 inv=3 ins:(@17<Expecting '('.>
+09_first_byte_fault.trt	acc=1 cov=1 rec=1 tok=9/45 inv=2 [0,1) del:go@0<Unexpected '@', expecting 'go'.>
+10_single_byte_doc.trt	acc=1 cov=1 rec=1 tok=4/45 inv=4 [0,1) rep:go@0<Expecting 'go' but found '@'.>
+11_last_byte_fault.trt	acc=1 cov=1 rec=1 tok=9/45 inv=3 [21,22) rep:}@21<Expecting '}' but found '@'.>
+12_last_byte_extra.trt	acc=1 cov=1 rec=1 tok=9/45 inv=2 [23,24) del:end of input@23<Unexpected '@', expecting end of input.>
+13_burst_tight.trt	acc=1 cov=1 rec=1 tok=9/45 inv=3 [3,4) [4,5) ins:go@0<Expecting 'go'.> del:{@3<Unexpected '@2', expecting '{'.>
+14_burst_spread.trt	acc=1 cov=1 rec=1 tok=34/45 inv=4 [116,117) rep:kind@14<Expecting 'kind' but found 'knd'.> rep:}@116<Expecting '}' but found ')'.>
+15_typo_short_kw_del.trt	acc=1 cov=1 rec=1 tok=9/45 inv=3 rep:go@0<Expecting 'go' but found 'g'.>
+16_typo_short_kw_transpose.trt	acc=1 cov=1 rec=1 tok=9/45 inv=3 rep:go@0<Expecting 'go' but found 'og'.>
+17_typo_long_kw_transpose.trt	acc=1 cov=1 rec=1 tok=7/45 inv=4 rep:blueprint@9<Expecting 'blueprint' but found 'bluepirnt'.>
+18_typo_long_kw_headchar.trt	acc=1 cov=1 rec=1 tok=7/45 inv=4 rep:blueprint@9<Expecting 'blueprint' but found 'lueprint'.>
+19_choice_del_vs_ins_op.trt	acc=1 cov=1 rec=1 tok=11/45 inv=3 ins:NUM@21<Expecting NUM.>
+20_choice_del_vs_ins_comma.trt	acc=1 cov=1 rec=1 tok=14/45 inv=3 ins:NUM@17<Expecting NUM.>
+21_choice_missing_comma.trt	acc=1 cov=1 rec=1 tok=12/45 inv=3 ins:,@16<Expecting ','.>
+22_control_plain_closer_eof.trt	acc=1 cov=1 rec=1 tok=9/45 inv=3 ins:}@20<Expecting '}'.>
+23_control_typo_then_eof.trt	acc=1 cov=1 rec=1 tok=9/45 inv=4 rep:kind@9<Expecting 'kind' but found 'knd'.> ins:}@19<Expecting '}'.>
+24_recycled_decl.trt	acc=1 cov=1 rec=1 tok=14/45 inv=4 ins:NUM@17<Expecting NUM.>
+recycled_neighbour	acc=1 cov=1 rec=1 tok=11/11 inv=0 ins:ID@15<Expecting ID.>
+recycled_neighbour_twin	acc=1 cov=1 rec=1 tok=11/11 inv=0 ins:ID@15<Expecting ID.> ins:ID@25<Expecting ID.>

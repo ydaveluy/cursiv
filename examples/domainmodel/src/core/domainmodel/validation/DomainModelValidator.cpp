@@ -47,8 +47,9 @@ void DomainModelValidator::checkEntityDoesNotExtendItself(
     if (std::has_single_bit(++steps)) checkpoint = at;
   }
 
-  // Memoize every other step so a later walk reaches a known answer quickly.
-  constexpr std::size_t kStride = 2;
+  // Memoize every eighth step: a lookup costs several steps, and a later walk
+  // still meets a known answer soon.
+  constexpr std::size_t kStride = 8;
   for (auto* at = &entity; steps >= kStride; at = at->superType.get(), --steps)
     if (steps % kStride == 0) (void)_cycles.get(at, [cycle] { return cycle; });
 

@@ -6,9 +6,9 @@
 #include "cursiv/syntax-tree/CstNode.hpp"
 #include "cursiv/workspace/DocumentId.hpp"
 
-// A symbol's name, type and identity, as an index stores it. The target is
-// `(documentId, symbolId)`, which survives a rebuild; the pointer beside it is
-// valid only while the build that filled it stands.
+// A symbol's name, type and node, as a scope or the index stores it. An entry
+// stands until its document is parsed again or removed; `(documentId,
+// symbolId)` survives a rebuild.
 
 namespace cursiv {
 
@@ -25,13 +25,23 @@ struct AstNodeDescription {
   // nodes built on one record share it; `node` tells them apart.
   NodeId symbolId = kNoNode;
 
-  // Set only while the description's own build stands. Not const: the linker
-  // binds references to it, and a description without one resolves nothing.
+  // Never null in an entry the framework makes. Not const: the linker binds
+  // references to it, and a description without one resolves nothing.
   AstNode* node = nullptr;
-
-  [[nodiscard]] bool valid() const noexcept {
-    return documentId != kNoDocument && symbolId != kNoNode;
-  }
 };
+
+// `node`, of the document `document`, under `name`: a view, so text that lives
+// as long as the tree, such as what `Document::keepText` returns.
+[[nodiscard]] inline AstNodeDescription describe(AstNode& node,
+                                                 std::string_view name,
+                                                 DocumentId document) noexcept {
+  return {name, node.type, document, node.cstNodeId, &node};
+}
+// Refuses a temporary that owns its text.
+template <detail::owning_text_rvalue S>
+AstNodeDescription describe(AstNode&, S&&, DocumentId) {
+  detail::refuse_owning_bind<S>();
+  return {};
+}
 
 }  // namespace cursiv

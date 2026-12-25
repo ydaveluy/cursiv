@@ -9,6 +9,7 @@
 
 #include "cursiv/engine/grammar/StrongComponents.hpp"
 #include "cursiv/engine/grammar/Worklist.hpp"
+#include "cursiv/grammar/word_final_in.hpp"
 #include "cursiv/utils/CaseFold.hpp"
 
 namespace cursiv::engine::gen {
@@ -19,34 +20,26 @@ void GrammarImage::open(const ImageGrammarDesc& g) {
   name = g.name;
   trivia = g.trivia;
   bound = g.bound;
-  plain = g.plain;
   caseInsensitive = g.caseInsensitive;
-  if (g.indentOpen != nullptr)
-    indentOpen = node(*g.indentOpen, caseInsensitive);
-  if (g.indentBlock != nullptr)
-    indentBlock = node(*g.indentBlock, caseInsensitive);
-  if (g.indentClose != nullptr)
-    indentClose = node(*g.indentClose, caseInsensitive);
+  if (g.indentOpen != nullptr) indentOpen = node(*g.indentOpen);
+  if (g.indentBlock != nullptr) indentBlock = node(*g.indentBlock);
+  if (g.indentClose != nullptr) indentClose = node(*g.indentClose);
   if (g.indentNewline != nullptr) indentNewline = rule(*g.indentNewline);
-  if (g.indentNewlineIn != nullptr)
-    indentNewlineIn = node(*g.indentNewlineIn, caseInsensitive);
+  if (g.indentNewlineIn != nullptr) indentNewlineIn = node(*g.indentNewlineIn);
 }
 
-ImageId GrammarImage::node(const ImageDesc& desc, bool folded) {
-  auto& known = folded ? _foldedNodes : _nodes;
-  const auto parts = [](const ImageDesc* d) {
-    return std::span(d->children, d->count);
-  };
+ImageId GrammarImage::node(const ImageDesc& desc) {
+  const auto parts = [](const ImageDesc* d) { return d->children; };
   return postorder(
-      &desc, known, parts, [&](const ImageDesc* current, auto operands) {
+      &desc, _nodes, parts, [&](const ImageDesc* current, auto operands) {
         const auto& d = *current;
-        const bool folds = folded && d.kind == ImageKind::lit &&
+        const bool folds = caseInsensitive && d.kind == ImageKind::lit &&
                            detail::has_cased_letter(d.text);
         ImageNode n{.kind = d.kind,
                     .flags = static_cast<std::uint8_t>(
                         d.flags | (folds ? kLitFolded : 0)),
                     .first = static_cast<ImageId>(children.size()),
-                    .count = d.count,
+                    .count = static_cast<std::uint32_t>(operands.size()),
                     .m = d.m,
                     .n = d.n,
                     .text = d.text,
@@ -56,16 +49,8 @@ ImageId GrammarImage::node(const ImageDesc& desc, bool folded) {
           n.trivia = d.trivia;
         else if (d.rule != nullptr)
           n.a = rule(*d.rule);
-        if (d.kind == ImageKind::lit && (d.flags & kLitKeyword) &&
-            (d.flags & kLitGuardExpr)) {
-          const ImageNode& guard = nodes[known.at(operands.front())];
-          if (bound == nodes[children[guard.first]].characterClass()) {
-            n.flags = (n.flags & ~kLitGuardExpr) | kLitGuardWord;
-            n.count = 0;
-          }
-        }
         for (std::uint32_t i = 0; i < n.count; ++i)
-          children.push_back(known.at(operands[i]));
+          children.push_back(_nodes.at(operands[i]));
         nodes.push_back(n);
         return static_cast<ImageId>(nodes.size() - 1);
       });
@@ -89,12 +74,18 @@ std::uint32_t GrammarImage::rule(const ImageRuleDesc& d) {
   return id;
 }
 
+bool GrammarImage::wordGuarded(const ImageNode& n) const {
+  return (n.flags & kLitGuardWord) != 0 &&
+         detail::word_final_in(n.text, bound.props, bound.complement,
+                               bound.scalars, (n.flags & kLitFolded) != 0);
+}
+
 ImageId GrammarImage::bare(ImageId id) {
   const auto next = [&](ImageId at) {
     const ImageNode& n = nodes[at];
     if (n.kind == ImageKind::doc) return children[n.first];
     if (n.kind == ImageKind::ref && stage(n.a).kind == ImageRuleKind::terminal)
-      return node(*stage(n.a).body, folds(n.a));
+      return node(*stage(n.a).body);
     return at;
   };
   // Only terminal calls can form a cycle. Leave a repeated call for the
@@ -157,9 +148,9 @@ std::array<ImageId, 3> GrammarImage::paths(ImageId body) {
     readAt.push_back(read);
     sides.push_back(starts.back() != edges.size() || n.kind == ImageKind::choice
                         ? 0
-                    : n.kind != ImageKind::lit     ? 4
-                    : (n.flags & kLitKeyword) != 0 ? 1
-                                                   : 2);
+                    : n.kind != ImageKind::lit       ? 4
+                    : (n.flags & kLitGuardWord) != 0 ? 1
+                                                     : 2);
     all |= sides.back();
   }
   const std::size_t count = found.size();
@@ -231,12 +222,6 @@ std::array<ImageId, 3> GrammarImage::paths(ImageId body) {
     }
   });
   return on[0];
-}
-
-bool GrammarImage::folds(std::uint32_t rule) const {
-  const ImageRuleDesc* ownerGrammar = rules[rule]->ownerGrammar;
-  return ownerGrammar != nullptr ? ownerGrammar->caseInsensitive
-                                 : caseInsensitive;
 }
 
 }  // namespace cursiv::engine::gen

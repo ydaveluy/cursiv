@@ -36,8 +36,9 @@ struct Greeting : cursiv::Extends<cursiv::AstNode> {
 };
 ```
 
-By default, a named node is visible inside its container. For packages and
-imports, see [Qualified names and scoping](../recipes/scoping.md).
+By default, a node with a `name` member is visible inside the node that
+contains it, and a top-level one also from the workspace's other files. For
+packages and imports, see [Qualified names and scoping](../recipes/scoping.md).
 
 ## 4. Services are shared or per language
 
@@ -59,6 +60,6 @@ source text → parser → CST + AST → linking → validation
                              CLI and editor features
 ```
 
-The parser alone builds the trees. A document build also resolves references
-and runs validation. [Read the AST from a program](../learn/consume-the-ast.md)
-shows both.
+On its own, the parser only builds the trees. A document build also resolves
+references and runs validation.
+[Read the AST and generate code](../learn/consume-the-ast.md) shows both.

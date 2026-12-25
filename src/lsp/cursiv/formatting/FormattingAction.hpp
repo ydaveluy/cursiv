@@ -1,7 +1,5 @@
 #pragma once
 
-#include <lsp/types.h>
-
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -12,15 +10,15 @@
 #include <vector>
 
 #include "cursiv/grammar/Grammar.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstNode.hpp"
+#include "cursiv/utils/Cancellation.hpp"
 
-// The vocabulary of a rule: where (CST records) and what whitespace, never
-// what the text becomes. The grammar half is in `AbstractFormatter.hpp`.
+// The vocabulary of a rule: where (CST records) and what whitespace. The
+// grammar half is in `AbstractFormatter.hpp`.
 
 namespace cursiv {
-
-enum class FormattingMode : std::uint8_t { Prepend, Append };
 
 struct FormattingActionOptions {
   // Higher priority wins when two rules target the same gap.
@@ -40,33 +38,81 @@ struct FormattingMove {
   std::optional<std::int32_t> lines = std::nullopt;
 };
 
-// A rule attached to one whitespace boundary. Several candidate moves make a
-// `fit(...)`: the engine picks the one closest to the shape already written.
+// A rule attached to one whitespace boundary, usable as it is or with options,
+// as in `oneSpace({.priority = 1})`. Without a move, the gap stays as written.
 struct FormattingAction {
-  FormattingActionOptions options;
-  std::vector<FormattingMove> moves;
+  FormattingActionOptions options = {};
+  std::optional<FormattingMove> move = std::nullopt;
+  // The other moves of a `fit(...)`, from the tightest to the loosest: the
+  // engine picks the one closest to the shape already written.
+  std::vector<FormattingMove> looserMoves = {};
+
+  [[nodiscard]] FormattingAction operator()(
+      const FormattingActionOptions& chosen) const {
+    return {.options = chosen, .move = move, .looserMoves = looserMoves};
+  }
+};
+
+// Javadoc by default. `start` and `end` are the comment's markers, never empty;
+// `newLineStart` opens each line between them.
+struct MultilineCommentFormatOptions {
+  std::string start = "/**";
+  std::string end = "*/";
+  std::string newLineStart = " *";
 };
 
 template <class NodeT>
 class NodeFormatter;
 
-class FormattingCollector {
+namespace detail {
+
+enum class FormattingMode : std::uint8_t { Prepend, Append };
+
+// The rules of one request, keyed by (record, side). A later rule of equal or
+// higher priority replaces an earlier one on the same boundary, so a general
+// rule declared first is refined by a specific one declared after it.
+class FormattingActions {
  public:
-  virtual ~FormattingCollector() noexcept = default;
-  virtual void collect(NodeId node, FormattingMode mode,
-                       const FormattingAction& action) = 0;
-  // The full replacement text of one hidden record -- a reformatted comment.
-  virtual void replaceHidden(NodeId node, std::string text) = 0;
+  // Two slots per record, so a rule is found by indexing rather than by
+  // hashing: the walk asks about every record it visits.
+  explicit FormattingActions(NodeCount records, const CancellationToken& token);
+
+  [[nodiscard]] const CancellationToken& cancelToken() const noexcept {
+    return _cancelToken;
+  }
+
+  void collect(std::span<const NodeId> nodes, FormattingMode mode,
+               const FormattingAction& action);
+
+  [[nodiscard]] const FormattingAction* find(NodeId node,
+                                             FormattingMode mode) const {
+    const std::size_t k = key(node, mode);
+    if (k >= _at.size()) return nullptr;
+    const std::uint32_t slot = _at[k];
+    return slot == kNoAction ? nullptr : &_pool[slot];
+  }
+
+ private:
+  static constexpr std::uint32_t kNoAction = 0xFFFFFFFFU;
+
+  [[nodiscard]] static constexpr std::size_t key(NodeId node,
+                                                 FormattingMode mode) {
+    return (std::size_t{node} << 1U) |
+           static_cast<std::size_t>(mode == FormattingMode::Append);
+  }
+
+  CancellationToken _cancelToken;
+  std::vector<std::uint32_t> _at;
+  std::vector<FormattingAction> _pool;
 };
+
+}  // namespace detail
 
 // A selection of CST records whitespace rules attach to, obtained from
 // `NodeFormatter`.
 class FormattingRegion {
  public:
   FormattingRegion() = default;
-  FormattingRegion(const Cst* cst, std::vector<NodeId> nodes,
-                   FormattingCollector* collector)
-      : _cst(cst), _nodes(std::move(nodes)), _collector(collector) {}
 
   [[nodiscard]] bool empty() const noexcept { return nodes().empty(); }
   // The selected records, in document order.
@@ -74,7 +120,6 @@ class FormattingRegion {
     if (_one != kNoNode) return {&_one, 1};
     return _nodes;
   }
-  [[nodiscard]] const Cst* cst() const noexcept { return _cst; }
 
   // The whitespace before each selected record.
   FormattingRegion& prepend(const FormattingAction& action);
@@ -92,37 +137,33 @@ class FormattingRegion {
   friend class NodeFormatter;
 
   // One record, held in place: what most rules select, at no allocation.
-  // `kNoNode` selects nothing. The record comes first so a `{}` meant for the
-  // list never reads as a record.
-  FormattingRegion(NodeId node, const Cst* cst,
-                   FormattingCollector* collector) noexcept
-      : _cst(cst), _one(node), _collector(collector) {}
+  // `kNoNode` selects nothing.
+  FormattingRegion(NodeId node, detail::FormattingActions* actions) noexcept
+      : _one(node), _actions(actions) {}
+  FormattingRegion(std::vector<NodeId> nodes,
+                   detail::FormattingActions* actions)
+      : _nodes(std::move(nodes)), _actions(actions) {}
 
   [[nodiscard]] std::size_t normalizeIndex(std::ptrdiff_t index) const noexcept;
 
-  const Cst* _cst = nullptr;
   // The selection: one record in `_one`, or a list in `_nodes`.
   std::vector<NodeId> _nodes;
   NodeId _one = kNoNode;
-  FormattingCollector* _collector = nullptr;
+  detail::FormattingActions* _actions = nullptr;
 };
 
 // The formatter of one hidden record, such as a comment, reached by the
 // terminal rule that produced it: `ruleName()` is its name in the grammar.
 class HiddenNodeFormatter {
  public:
-  HiddenNodeFormatter(const Cst& cst, NodeId node, std::int32_t baseIndentation,
+  HiddenNodeFormatter(const Cst& cst, NodeId node,
                       const lsp::FormattingOptions& options,
-                      std::string_view newlineStyle,
-                      FormattingCollector& collector) noexcept
+                      std::string_view newlineStyle) noexcept
       : _cst(&cst),
         _node(node),
-        _baseIndentation(baseIndentation),
         _options(&options),
-        _newlineStyle(newlineStyle),
-        _collector(&collector) {}
+        _newlineStyle(newlineStyle) {}
 
-  [[nodiscard]] NodeId node() const noexcept { return _node; }
   [[nodiscard]] std::string_view ruleName() const noexcept {
     const Grammar* const grammar = _cst->grammar();
     return grammar != nullptr ? grammar->recordRule((*_cst)[_node])
@@ -135,31 +176,26 @@ class HiddenNodeFormatter {
   [[nodiscard]] std::string_view newlineStyle() const noexcept {
     return _newlineStyle;
   }
-  // The indentation this record sits at, in indentation units.
-  [[nodiscard]] std::int32_t baseIndentation() const noexcept {
-    return _baseIndentation;
+  [[nodiscard]] const lsp::FormattingOptions& options() const noexcept {
+    return *_options;
   }
-  // The whitespace prefix for `baseIndentation() + delta`.
-  [[nodiscard]] std::string indentation(std::int32_t delta = 0) const;
 
-  // Replace the record's text wholesale. Each of its lines that starts a line
-  // gets the record's margin, `baseIndentation()` unless this formatter sets a
-  // rule on it. A rewriter writes the comment and not its margin.
-  void replace(std::string text) const;
-
-  // A rule on a hidden record sets its margin only, from its move's `tabs`: the
-  // whitespace before a comment stays as written.
-  HiddenNodeFormatter& prepend(const FormattingAction& action);
-  HiddenNodeFormatter& append(const FormattingAction& action);
-  HiddenNodeFormatter& surround(const FormattingAction& action);
+  // Replaces the record's text; an empty text changes nothing. `text` is
+  // written as if the comment started at column 0: each of its lines gets the
+  // record's margin, so never hand back `text()`, whose lines carry theirs.
+  void replace(std::string text) {
+    if (!text.empty()) _replacement = std::move(text);
+  }
+  [[nodiscard]] const std::string& replacement() const noexcept {
+    return _replacement;
+  }
 
  private:
   const Cst* _cst;
   NodeId _node;
-  std::int32_t _baseIndentation;
   const lsp::FormattingOptions* _options;
   std::string_view _newlineStyle;
-  FormattingCollector* _collector;
+  std::string _replacement;
 };
 
 }  // namespace cursiv

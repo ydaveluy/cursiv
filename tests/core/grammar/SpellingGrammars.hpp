@@ -1,8 +1,8 @@
 #pragma once
 
 // The grammars the spelling tests parse: one `kw<>` under three declared word
-// boundaries, an infix chain whose operators go through the same resolution,
-// and one keyword in both cases against a class not closed under case.
+// boundaries, and an infix chain whose operators go through the same
+// resolution.
 
 #include <string_view>
 
@@ -72,37 +72,6 @@ struct Calc : cursiv::GrammarSpec {
   struct Prim : rule<assign<&Num::text>(ref<INT>)> {};
   struct E : infix<Prim, Bin, levels(left(kw<"*">), left(kw<"+">))> {};
   using entry = E;
-  using ignored = WS;
-};
-
-// The asymmetric class the divergence needs, spelled once per case.
-struct ILower : cursiv::GrammarSpec {
-  static constexpr auto word_boundary = cr<"a-z">;
-  struct WS : terminal<some(s)> {};
-  struct NAME : terminal<some(cr<"a-z">)> {};
-  struct Doc : rule<ikw<"if"> + many(ref<NAME>)> {};
-  struct Root : rule<create<ast::Node>(ref<Doc>)> {};
-  using entry = Root;
-  using ignored = WS;
-};
-struct IUpper : cursiv::GrammarSpec {
-  static constexpr auto word_boundary = cr<"a-z">;
-  struct WS : terminal<some(s)> {};
-  struct NAME : terminal<some(cr<"a-z">)> {};
-  struct Doc : rule<ikw<"IF"> + many(ref<NAME>)> {};
-  struct Root : rule<create<ast::Node>(ref<Doc>)> {};
-  using entry = Root;
-  using ignored = WS;
-};
-// ...and the mirror class: `A-Z` holds `F` and not `f`, so the lowercase
-// spelling needs the guard too.
-struct IUpperClass : cursiv::GrammarSpec {
-  static constexpr auto word_boundary = cr<"A-Z">;
-  struct WS : terminal<some(s)> {};
-  struct NAME : terminal<some(cr<"A-Z">)> {};
-  struct Doc : rule<ikw<"if"> + many(ref<NAME>)> {};
-  struct Root : rule<create<ast::Node>(ref<Doc>)> {};
-  using entry = Root;
   using ignored = WS;
 };
 

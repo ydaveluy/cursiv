@@ -7,32 +7,20 @@
 #include <cstdint>
 #include <string_view>
 
-#include "cursiv/grammar/expr.hpp"
-#include "cursiv/text/ClassItem.hpp"
+#include "cursiv/text/ClassRanges.hpp"
 #include "cursiv/text/scalar_at.hpp"
 #include "cursiv/text/unicode/UnicodeProperty.hpp"
 #include "cursiv/text/unicode/UnicodeRange.hpp"
 #include "cursiv/text/unicode/UnicodeRanges.hpp"
 #include "cursiv/utils/CaseFold.hpp"
-#include "cursiv/utils/ctstring.hpp"
 
 namespace cursiv::detail {
 
-// The spelled scalars of a class, walked as `cr<>` reads them.
-constexpr bool spec_holds(std::string_view spec, char32_t cp) {
-  bool in = false;
-  const ClassFault fault =
-      for_class_ranges(spec, [&in, cp](char32_t lo, char32_t hi) {
-        in = in || (lo <= cp && cp <= hi);
-      });
-  return fault == ClassFault::none && in;
-}
-
-// Whether the class of properties `m` and scalars `spec`, complemented where
+// Whether the class of properties `m` and scalars `spelled`, complemented where
 // `n`, holds `cp`.
-constexpr bool class_holds(std::uint64_t m, bool n, std::string_view spec,
+constexpr bool class_holds(std::uint64_t m, bool n, const ClassRanges& spelled,
                            char32_t cp) {
-  bool in = spec_holds(spec, cp);
+  bool in = unicode::within(spelled.r.data(), spelled.r.size(), cp);
   for (unsigned i = 0;
        !in && i < static_cast<unsigned>(unicode::Property::Count); ++i)
     if ((m >> i) & 1)
@@ -48,31 +36,14 @@ constexpr bool word_final_in(std::string_view s, std::uint64_t m, bool n,
   if (s.empty()) return false;
   const char32_t u = last_scalar(s);
   if (u == kNoScalar) return false;
-  if (class_holds(m, n, spec, u)) return true;
+  const auto spelled = ClassRanges::of(spec);
+  if (class_holds(m, n, spelled, u)) return true;
   bool held = false;
   if (ci)
     for_each_other_case(u, [&](char32_t other) {
-      held = held || class_holds(m, n, spec, other);
+      held = held || class_holds(m, n, spelled, other);
     });
   return held;
-}
-
-// Test a scalar or the end of a spelling against a character class.
-template <class Bound>
-struct word_class;
-template <std::uint64_t M, bool N, str Sp>
-struct word_class<CpSet<M, N, Sp>> {
-  static constexpr bool has(char32_t cp) {
-    return class_holds(M, N, Sp.view(), cp);
-  }
-  static constexpr bool final_in(std::string_view s, bool ci) {
-    return word_final_in(s, M, N, Sp.view(), ci);
-  }
-};
-
-template <str S, class Bound, bool CI = false>
-consteval bool word_final_in() {
-  return word_class<Bound>::final_in(S.view(), CI);
 }
 
 }  // namespace cursiv::detail

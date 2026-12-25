@@ -1,9 +1,9 @@
 #pragma once
 
-#include <lsp/types.h>
-
 #include <vector>
 
+#include "cursiv/protocol/Types.hpp"
+#include "cursiv/text/Position.hpp"
 #include "cursiv/utils/Cancellation.hpp"
 #include "cursiv/workspace/Document.hpp"
 
@@ -19,7 +19,7 @@ class CallHierarchyProvider {
 
   // Precondition: called under the workspace read lock.
   [[nodiscard]] virtual std::vector<lsp::CallHierarchyItem>
-  prepareCallHierarchy(const Document& document, lsp::Position position,
+  prepareCallHierarchy(const Document& document, Position position,
                        const CancellationToken&) const = 0;
 
   // `item` must be one this provider returned: it carries a URI and a range,

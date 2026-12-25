@@ -9,6 +9,7 @@
 #include "cursiv/actions/CodeActionProvider.hpp"
 #include "cursiv/actions/CodeLensProvider.hpp"
 #include "cursiv/actions/DocumentLinkProvider.hpp"
+#include "cursiv/actions/LspDiagnostic.hpp"
 #include "cursiv/completion/CompletionProvider.hpp"
 #include "cursiv/formatting/Formatter.hpp"
 #include "cursiv/hierarchy/CallHierarchyProvider.hpp"
@@ -21,8 +22,10 @@
 #include "cursiv/navigation/ReferencesProvider.hpp"
 #include "cursiv/navigation/RenameProvider.hpp"
 #include "cursiv/navigation/TypeDefinitionProvider.hpp"
+#include "cursiv/protocol/Types.hpp"
 #include "cursiv/ranges/FoldingRangeProvider.hpp"
 #include "cursiv/ranges/SelectionRangeProvider.hpp"
+#include "cursiv/rpc/RequestError.hpp"
 #include "cursiv/semantic/InlayHintProvider.hpp"
 #include "cursiv/semantic/SemanticTokenProvider.hpp"
 #include "cursiv/semantic/SignatureHelpProvider.hpp"
@@ -30,7 +33,8 @@
 #include "cursiv/symbols/WorkspaceSymbolProvider.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
 #include "cursiv/syntax-tree/CstLeaf.hpp"
-#include "cursiv/text/LspPosition.hpp"
+#include "cursiv/text/Position.hpp"
+#include "cursiv/text/Range.hpp"
 
 namespace cursiv::bench::detail {
 namespace {
@@ -79,24 +83,24 @@ void measure(Row& row, const char* name, bool installed, int iterations,
 
 // Up to nine evenly spaced token starts, then the end of the document for
 // completion. Conversion to UTF-16 is outside the clock.
-std::vector<lsp::Position> positions(const Document& document,
-                                     std::size_t tokens) {
+std::vector<Position> positions(const Document& document, std::size_t tokens) {
   const Cst& cst = document.parseResult.cst();
   const auto count = std::min<std::size_t>(tokens, 9);
   const auto rank_of = [&](std::size_t i) {
     return count == 1 ? 0 : i * (tokens - 1) / (count - 1);
   };
-  std::vector<lsp::Position> result;
+  std::vector<Position> result;
   std::size_t rank = 0;
   cst.visitLeaves([&](const CstLeaf& leaf) {
     if (!is_token(leaf)) return;
     if (result.size() < count && rank_of(result.size()) == rank)
-      result.push_back(toLsp(document.textDocument().positionAt(leaf.begin)));
+      result.push_back(
+          document.textDocument().positionAt(leaf.begin, cursiv::kNoCancel));
     ++rank;
   });
   const auto text = document.textDocument().getText();
-  result.push_back(toLsp(document.textDocument().positionAt(
-      static_cast<TextOffset>(text.size()))));
+  result.push_back(document.textDocument().positionAt(
+      static_cast<TextOffset>(text.size()), cursiv::kNoCancel));
   return result;
 }
 
@@ -108,10 +112,10 @@ void lsp_stages(int iterations, SharedLspServices& shared,
   const auto carets = positions(document, row.tokens);
   // What an editor asks a range request for: the lines a screen shows, here
   // eighty from the middle of the document.
-  const std::uint32_t lines = document.textDocument().lineCount();
+  const std::uint32_t lines =
+      document.textDocument().lineCount(cursiv::kNoCancel);
   const std::uint32_t top = lines > 80 ? (lines - 80) / 2 : 0;
-  const lsp::Range range{lsp::Position{top, 0},
-                         lsp::Position{std::min(lines, top + 80), 0}};
+  const Range range{Position{top, 0}, Position{std::min(lines, top + 80), 0}};
   const auto n = carets.size();
   const auto once = [&](const char* name, bool installed, auto action) {
     measure(row, name, installed, iterations, 1, action);
@@ -141,7 +145,7 @@ void lsp_stages(int iterations, SharedLspServices& shared,
              document, carets, cursiv::kNoCancel);
        });
   lsp::SemanticTokensParams colours;
-  colours.textDocument.uri = lsp::Uri::parse(document.uri);
+  colours.textDocument.uri = document.uri;
   lsp::SemanticTokensRangeParams coloursRange;
   coloursRange.textDocument = colours.textDocument;
   coloursRange.range = range;
@@ -233,12 +237,18 @@ void lsp_stages(int iterations, SharedLspServices& shared,
           return services.renameProvider->prepareRename(document, carets[i],
                                                         cursiv::kNoCancel);
         });
-  sweep("rename", services.renameProvider != nullptr, [&](std::size_t i) {
-    return services.renameProvider->rename(document, carets[i], "benchRenamed",
-                                           cursiv::kNoCancel);
-  });
+  // Some languages refuse the name, which is measured as well.
+  sweep("rename", services.renameProvider != nullptr,
+        [&](std::size_t i) -> std::optional<lsp::WorkspaceEdit> {
+          try {
+            return services.renameProvider->rename(
+                document, carets[i], "benchRenamed", cursiv::kNoCancel);
+          } catch (const RequestError&) {
+            return std::nullopt;
+          }
+        });
   lsp::SignatureHelpParams signature;
-  signature.textDocument.uri = lsp::Uri::parse(document.uri);
+  signature.textDocument.uri = document.uri;
   sweep("signatureHelp", services.signatureHelpProvider != nullptr,
         [&](std::size_t i) {
           signature.position = carets[i];
@@ -259,15 +269,11 @@ void lsp_stages(int iterations, SharedLspServices& shared,
              document, cursiv::kNoCancel);
        });
   lsp::CodeActionParams actions;
-  actions.textDocument.uri = lsp::Uri::parse(document.uri);
-  actions.range = lsp::Range{lsp::Position{0, 0}, carets.back()};
-  for (const Diagnostic& diagnostic : document.diagnostics) {
-    lsp::Diagnostic converted;
-    converted.range = toLsp(document.textDocument().rangeAt(
-        diagnostic.range.begin, diagnostic.range.end));
-    converted.message = diagnostic.message;
-    actions.context.diagnostics.push_back(std::move(converted));
-  }
+  actions.textDocument.uri = document.uri;
+  actions.range = Range{Position{0, 0}, carets.back()};
+  for (const Diagnostic& diagnostic : document.diagnostics)
+    actions.context.diagnostics.push_back(
+        toLsp(diagnostic, document, *shared.documents));
   once("codeAction", services.codeActionProvider != nullptr, [&](std::size_t) {
     return services.codeActionProvider->getCodeActions(document, actions,
                                                        cursiv::kNoCancel);
