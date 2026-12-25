@@ -2603,9 +2603,10 @@ class Emitter {
           _words.push_back(tied.terminals.front());
           _words.push_back(static_cast<std::uint16_t>(tied.row));
         }
-      values.push_back(
-          initializer(_p.solo[terminal], _matchTied.contains(terminal),
-                      _p.mixed[terminal], (_words.size() - at) / 2, at));
+      const bool mixed = _p.mixed[terminal];
+      values.push_back(initializer(_p.solo[terminal],
+                                   _matchTied.contains(terminal), mixed,
+                                   (_words.size() - at) / 2, at));
     }
     table(engine("TiedTerminal"), "kLrTied", values, 6);
     table("::std::uint16_t", "kLrWords", _words);

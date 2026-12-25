@@ -71,13 +71,15 @@ void register_workspace(cursiv::SharedLspServices& shared) {
 }
 
 // How many descriptors a program started now would hold, past the standard
-// ones.
+// ones; none is counted on Windows.
 [[nodiscard]] int inherited() {
   int count = 0;
+#ifndef _WIN32
   for (int fd = 3; fd < 64; ++fd)
     if (const int flags = fcntl(fd, F_GETFD);
         flags != -1 && (flags & FD_CLOEXEC) == 0)
       ++count;
+#endif
   return count;
 }
 
@@ -289,11 +291,14 @@ void what_a_language_prints_stays_out_of_the_protocol() {
   CHECK(framed.find("ing\n") == std::string::npos);
 }
 
-// A client that no longer reads the log does not kill the server.
+// A client that no longer reads the log does not kill the server. Windows has
+// no such signal.
 void a_closed_pipe_does_not_kill_the_server() {
+#ifndef _WIN32
   (void)std::signal(SIGPIPE, SIG_DFL);
   CHECK(ran({"--mcp", "--folder=" + scratch().string()}).empty());
   CHECK(std::signal(SIGPIPE, SIG_DFL) == SIG_IGN);
+#endif
 }
 
 }  // namespace
