@@ -530,7 +530,7 @@ void a_large_reduction_stops_between_values() {
   const ElementFacts word{.folds = true, .doc = {}};
   const std::uint16_t row = 0;
   const GrammarFacts grammar{
-      .elements = &word, .elementOf = &row, .elementCount = 1, .words = {}};
+      .elements = &word, .elementOf = &row, .elementCount = 1};
   AstTables tables{};
   tables.grammar = &grammar;
   tables.meta = tab::generated::All::kAst.meta;

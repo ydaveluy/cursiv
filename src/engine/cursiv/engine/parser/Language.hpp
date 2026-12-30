@@ -48,9 +48,8 @@ struct GrammarFacts {
   const std::uint16_t* members = nullptr;
   // Every name an element gives, the empty one first.
   const std::string_view* names = nullptr;
-  const TerminalFacts* terminals = nullptr;
-  std::uint16_t terminalCount = 0;
-  std::span<const GrammarWord> words;
+  std::span<const TerminalFacts> terminals = {};
+  std::span<const GrammarWord> words = {};
   // What element `e` says, null past the last.
   [[nodiscard]] const ElementFacts* element(std::uint32_t e) const noexcept {
     return e < elementCount ? &elements[elementOf[e]] : nullptr;

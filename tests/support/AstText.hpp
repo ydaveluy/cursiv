@@ -1,5 +1,4 @@
-// Compare CST records by span, size and flags, and AST nodes by class and
-// member or span.
+// AST nodes by class and member or by span, as a text to compare.
 #pragma once
 
 #include <cstdint>
@@ -11,17 +10,6 @@
 #include "cursiv/syntax-tree/Cst.hpp"
 
 namespace support {
-
-inline std::string records(const cursiv::Cst& cst) {
-  std::string out;
-  for (cursiv::NodeId i = 0; i < cst.size(); ++i) {
-    const cursiv::CstNode& n = cst[i];
-    out += std::to_string(n.begin) + ',' + std::to_string(n.end) + ',' +
-           std::to_string(n.subtreeSize) + ',' + (n.isHidden() ? 'h' : '.') +
-           (n.isRecovered() ? 'r' : '.') + ';';
-  }
-  return out;
-}
 
 inline void ast_of(const cursiv::AstReflection& r, const cursiv::AstNode& n,
                    std::string& out) {

@@ -38,6 +38,90 @@ struct Overtake : cursiv::GrammarSpec {
             (kw<"pair"> + append<&Links::links>(ref<Step>) + lit<";">))> {};
 };
 
+// One text read as several terminals, some only where another does not follow:
+// after the same name, each place tries its own first.
+struct Tied : cursiv::GrammarSpec {
+  struct NAME : terminal<some(cr<"a-z">)> {};
+  struct From
+      : rule<create<Link>(assign<&Link::from>(ref<NAME>) + option(lit<"!">))> {
+  };
+  struct To : rule<create<Link>(assign<&Link::to>(ref<NAME>))> {};
+  struct Asked : rule<ref<From> + option(lit<"?">)> {};
+  struct LOW : terminal<cr<"1-6">> {};
+  struct MID : terminal<cr<"0-7">> {};
+  struct HIGH : terminal<cr<"0-8">> {};
+  struct FEW : terminal<cr<"A-F">> {};
+  struct MORE : terminal<cr<"A-G">> {};
+  struct MOST : terminal<cr<"A-H">> {};
+  struct Run : rule<create<Links>(
+                   append<&Links::links>(ref<To>) +
+                   option((ref<FEW> + append<&Links::links>(ref<To>)) |
+                          (ref<MORE> + append<&Links::links>(ref<From>))))> {};
+  struct Dot : rule<create<Link>(assign<&Link::from>(ref<NAME>) + lit<".">)> {};
+  static constexpr auto Plain = lit<"|"> + append<&Links::links>(ref<From>);
+  static constexpr auto Guarded =
+      lit<"|", !cr<"=">> + append<&Links::links>(ref<To>);
+  static constexpr auto High = ref<HIGH> + append<&Links::links>(ref<To>);
+  static constexpr auto Mid = ref<MID> + append<&Links::links>(ref<Dot>);
+  struct Root
+      : rule<create<Links>(
+                 (kw<"plain"> + append<&Links::links>(ref<From>) +
+                  (Plain | Guarded)) |
+                 (kw<"guarded"> + append<&Links::links>(ref<From>) +
+                  (Guarded | Plain)) |
+                 (kw<"single"> + append<&Links::links>(ref<From>) + Plain) |
+                 (kw<"first"> + append<&Links::links>(ref<From>) +
+                  lit<"/", !cr<"&=">> + append<&Links::links>(ref<From>)) |
+                 (kw<"asked"> + append<&Links::links>(ref<Asked>) +
+                  ((lit<"/", !cr<"=">> + append<&Links::links>(ref<To>)) |
+                   (lit<"/", !cr<"|=">> + append<&Links::links>(ref<From>)))) |
+                 (kw<"high"> + append<&Links::links>(ref<From>) +
+                  (High | Mid)) |
+                 (kw<"low"> + append<&Links::links>(ref<From>) +
+                  (High | Mid |
+                   (ref<LOW> + append<&Links::links>(ref<From>))))) |
+             (kw<"run"> + ref<Run>) |
+             (kw<"run"> + create<Links>(append<&Links::links>(ref<Dot>))) |
+             (kw<"runs"> + ref<Run> + ref<MOST> +
+              append<&Links::links>(ref<Dot>))> {};
+};
+
+// One letter read as several terminals after `e` or `t`, which end alike in
+// every place: only the place after them tells the terminal.
+struct Kept : cursiv::GrammarSpec {
+  struct A : terminal<cr<"a">> {};
+  struct AD : terminal<cr<"ad">> {};
+  struct ACD : terminal<cr<"acd">> {};
+  struct ABCD : terminal<cr<"a-d">> {};
+  struct X : terminal<cr<"x">> {};
+  struct XY : terminal<cr<"xy">> {};
+  struct XZ : terminal<cr<"xz">> {};
+  struct XYZ : terminal<cr<"x-z">> {};
+  struct Short : rule<create<Link>(assign<&Link::from>(lit<"e">))> {};
+  struct Long : rule<create<Link>(assign<&Link::from>(lit<"e">) + lit<"w">)> {};
+  struct Both : rule<lit<"b"> + (ref<Short> | ref<Long>)> {};
+  struct End : rule<lit<"t">> {};
+  struct Part
+      : rule<create<Link>(ref<End> + option(assign<&Link::to>(ref<XYZ>)))> {};
+  struct Root
+      : rule<create<Links>(
+            (kw<"one"> + ((ref<A> + lit<"!">) | (ref<ABCD> + lit<"?">) |
+                          (ref<ACD> + lit<".">))) |
+            (kw<"two"> + ((append<&Links::links>(ref<Short>) + ref<A>) |
+                          append<&Links::links>(ref<Long>))) |
+            (kw<"three"> + ((append<&Links::links>(ref<Short>) +
+                             ((ref<ACD> + lit<"!">) | (ref<AD> + lit<".">))) |
+                            append<&Links::links>(ref<Long>))) |
+            (kw<"four"> + ref<X>) | (kw<"five"> + ref<XYZ>) |
+            (kw<"six"> + ((append<&Links::links>(ref<Part>) +
+                           (ref<XY> | (ref<XZ> + lit<".">))) |
+                          (lit<"t"> + lit<"w">))) |
+            (kw<"seven"> + append<&Links::links>(ref<Part>) + ref<X>) |
+            (kw<"eight"> + append<&Links::links>(ref<Both>) + ref<A>) |
+            (kw<"nine"> + append<&Links::links>(ref<Both>) +
+             ((ref<ACD> + lit<"!">) | (ref<AD> + lit<".">))))> {};
+};
+
 struct Main : cursiv::GrammarSpec {
   // Every character but a blank or `;` continues a word.
   static constexpr auto word_boundary = ~cr<" ;">;
@@ -78,7 +162,9 @@ struct Main : cursiv::GrammarSpec {
   struct Root : rule<create<Doc>(many(append<&Doc::items>(
                     ref<Ended> | ref<Running> | ref<WORD> | ref<TAIL> |
                     ref<CHOSEN> | ref<UNCHOSEN> | ref<UNWORDED>)))> {};
-  struct Case : rule<ref<Root> | (lit<"overtake:"> + ref<Overtake::Root>)> {};
+  struct Case : rule<ref<Root> | (lit<"overtake:"> + ref<Overtake::Root>) |
+                     (lit<"tied:"> + ref<Tied::Root>) |
+                     (lit<"kept:"> + ref<Kept::Root>)> {};
   using entry = Case;
   using ignored = WS;
 };

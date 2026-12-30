@@ -1,6 +1,6 @@
 // What the generator writes beside a language's code and the runtime reads: its
-// lexer and matcher, its steps and reductions, and what predictions, repairs
-// and elections ask of its grammar.
+// lexer and matcher, its steps and reductions, and what splits and repairs ask
+// of its grammar.
 #pragma once
 
 #include <algorithm>
@@ -19,12 +19,11 @@ namespace cursiv::engine {
 
 inline constexpr std::uint16_t kNoToken = 0xFFFF;
 inline constexpr std::uint32_t kNoStack = 0xFFFFFFFFu;
+inline constexpr std::uint32_t kNoProduction = 0xFFFFFFFFu;
 // As the state a shift is written for: its token ends a turn of a list.
 inline constexpr std::uint32_t kInPlace = kNoStack - 1;
 // The terminal that stands for the end of input.
 inline constexpr std::uint16_t kEndOfInput = 0;
-// No production: what a token is derived by.
-inline constexpr std::uint32_t kNoProduction = 0xFFFFFFFFu;
 
 // What must hold for a terminal to have read a token: `word`, no word goes on
 // past it; `eof`, the input ends there; `match`, the matcher reads it from its
@@ -37,10 +36,10 @@ struct LexAccept {
   // Bytes the walk read past the token's end to know it ended.
   std::uint8_t back = 0;
   LexTest guard = LexTest::none;
-  // The entry the matcher reads from.
+  // The state the matcher reads from.
   std::uint16_t entry = 0;
-  // For the generator: it ends a branch of its terminal that reads one literal,
-  // and whether that literal is a keyword.
+  // Whether it ends a branch of its terminal that reads one literal, and for
+  // the generator, whether that literal is a keyword.
   bool literal = false;
   bool keyword = false;
   friend auto operator<=>(const LexAccept&, const LexAccept&) = default;
@@ -66,7 +65,7 @@ struct LexResolution {
   bool keyword : 1 = false;
   bool named : 1 = false;
   bool literal : 1 = false;  // The literal branch of a mixed terminal.
-  // The entry the matcher reads from.
+  // The state the matcher reads from.
   std::uint16_t entry = 0;
   friend auto operator<=>(const LexResolution&, const LexResolution&) = default;
 };
@@ -115,12 +114,14 @@ enum : unsigned { kRecordEmpty = 1, kRecordLone = 2, kRecordSeveral = 4 };
 inline constexpr std::uint32_t kMatchTags = 4;
 
 struct Machine;
+
+// What the tokens that come tell of a split: the only arm that reads them on.
 struct Prediction {
   std::uint32_t arm = kNoStack;
-  // End of the prefix examined across all readers, or zero for a choice
-  // on the held token alone. Only a prefix covers its nested splits.
+  // The end of the text examined: the token in hand and those past it.
   TextOffset through = 0;
 };
+
 // What a plan does with its code: nothing, names the arm, follows that way or
 // takes that look.
 enum : std::uint32_t { kPlanNone, kPlanArm, kPlanWay, kPlanLook };
@@ -132,6 +133,7 @@ struct PrefixPlan {
 
 // An arm of mode kSameMode takes the token of the arm before it.
 // Its row of shifts refuses (0), defers (1), or admits the reader's outer arm.
+// One of tied terminals is told by `terminal`.
 inline constexpr std::uint16_t kSameMode = 0xFFFF;
 struct PrefixArm {
   std::uint16_t shifts, mode, arm, terminal = kNoToken;
@@ -170,6 +172,7 @@ struct PrefixTable {
   const PrefixLook* looks;
   const PrefixStep* steps;
 };
+
 struct Explorer;
 struct Repairer;
 struct Token;
@@ -177,6 +180,19 @@ struct Token;
 // An explorer also stops after a shift or when another reading already
 // follows its continuation. A split supplies the actions to resume from.
 enum class Exit : std::uint8_t { accepted, refused, shifted, split, joined };
+
+// The resume points a split gives: `count` from `first` on, the last `rereads`
+// of which are its fallbacks.
+struct Arms {
+  std::uint32_t first = 0, count = 0, rereads = 0;
+  [[nodiscard]] constexpr std::uint32_t end() const { return first + count; }
+  [[nodiscard]] constexpr std::uint32_t fallbacks() const {
+    return end() - rereads;
+  }
+  [[nodiscard]] constexpr bool has(std::uint32_t arm) const {
+    return arm - first < count;
+  }
+};
 
 // The token a state of `mode` reads at `p` past the trivia; none gives
 // `kLexStop` at a watched stop, or `kLexWalk` where the walk reads on over the
@@ -203,6 +219,48 @@ inline constexpr std::uint64_t kLexOn = ~std::uint64_t{0};
 #define CURSIV_READ_ON(end) CURSIV_MUSTTAIL return lex(m, end, mode)
 #define CURSIV_READ_WORD(word) CURSIV_MUSTTAIL return word(m, p, mode)
 #endif
+
+// The first bytes of a word that its reader looks up; a keyword that fills
+// them is the walk's.
+inline constexpr std::size_t kKeywordBytes = 15;
+
+// The bytes of a keyword, zero past its end, and its length in the last.
+struct KeywordText {
+  std::array<char, kKeywordBytes + 1> bytes{};
+
+  constexpr KeywordText() = default;
+  constexpr explicit(false) KeywordText(std::string_view text) {
+    std::ranges::copy(text, bytes.begin());
+    bytes.back() = static_cast<char>(text.size());
+  }
+
+  // The bytes of a half as a number, the first lowest.
+  [[nodiscard]] constexpr std::uint64_t half(std::size_t at) const {
+    std::uint64_t value = 0;
+    for (std::size_t i = 8; i-- > 0;)
+      value = value << 8 | static_cast<unsigned char>(bytes[at * 8 + i]);
+    return value;
+  }
+};
+
+// The keywords of a run, from 1 on, each alone in the slot its hash names; in
+// an empty slot, zero. A letter read in either case is in lower case, its bit
+// in `folds`, which is null where no keyword has one.
+struct KeywordTable {
+  const KeywordText* texts = nullptr;
+  const KeywordText* folds = nullptr;
+  const std::uint16_t* slots = nullptr;
+  std::uint64_t multiplier = 1;
+  unsigned shift = 0;
+
+  // The slot of the two halves of a text.
+  [[nodiscard]] constexpr std::size_t slot(std::uint64_t low,
+                                           std::uint64_t high) const {
+    constexpr std::uint64_t kCase = 0x2020202020202020ull;
+    if (folds != nullptr) low |= kCase, high |= kCase;
+    return ((low + high * 0x9E3779B97F4A7C15ull) * multiplier) >> shift;
+  }
+};
 
 // Rows of an automaton in blocks, each written once: per row, the numbers of
 // its blocks.
@@ -243,7 +301,7 @@ inline bool lex_continues(const std::uint8_t* onward, std::uint32_t state) {
 using RunScanner = const char* (*)(const std::uint8_t* in, const char* p,
                                    const char* end);
 
-// How a thread of the matcher goes on from an exit: its operand is an entry,
+// How a thread of the matcher goes on from an exit: its operand is a state,
 // a mark or a scanner.
 enum class MatchAction : std::uint8_t {
   end,
@@ -257,7 +315,7 @@ enum class MatchAction : std::uint8_t {
   scan
 };
 
-// An exit of the matcher's automaton: its thread goes on at entry `to`, and
+// An exit of the matcher's automaton: its thread goes on at state `to`, and
 // only ends with `ends`. One more than a set of `MatchTables::sets`, 0 for
 // none: `first`, the bytes it can begin with; `suffix`, a byte past a call.
 struct MatchExit {
@@ -295,15 +353,13 @@ struct MatchState {
 // The length a scanner reads at the head of a text, 0 for none.
 using MatchScan = std::size_t (*)(std::string_view);
 
-// The matcher's automaton: state 0 is dead, and an entry names the state its
-// threads start in. A set of bytes is four words.
+// The matcher's automaton: state 0 is dead. A set of bytes is four words.
 struct MatchTables {
   const std::uint8_t* byteClass = nullptr;
   LexBlocks next;
   const MatchState* states = nullptr;
   const MatchEnd* ends = nullptr;
   const MatchExit* exits = nullptr;
-  const std::uint16_t* entries = nullptr;
   const std::uint64_t* sets = nullptr;
   const MatchScan* scans = nullptr;
 };
@@ -364,10 +420,9 @@ struct Take {
   std::uint32_t row;
 };
 
-// Reducing `production` pops `size` stack frames and uses goto column `column`.
-// With `bySite`, `records` indexes the records and fuse rows by call site.
+// A reduction pops `size` stack frames and uses goto column `column`. With
+// `bySite`, `records` indexes the records and fuse rows by call site.
 struct Reduction {
-  std::uint32_t production;
   std::uint32_t column;
   std::uint32_t size;
   std::uint32_t records;
@@ -423,40 +478,27 @@ struct KernelCost {
   }
 };
 
-// Whether the token in hand is one several terminals read: then the run
-// stops on the `count` arms from `first` on. By `kind`, tie row `test`, the
-// `n` terminals of `tiedWords` from `test` on, or the matcher's rank `test`.
+// Where the text of the token in hand reads as another terminal too, the run
+// stops on the `count` arms from `first` on. At word `others` of the tie sets
+// stand the bytes that begin the texts it shares with those terminals, the
+// bytes they have second, the set of those terminals the automaton reads, then
+// of those the matcher does.
 struct TieCheck {
-  enum Kind : std::uint16_t { row, alike, grouped, ranked };
   std::uint32_t first;
   std::uint16_t count;
   std::uint16_t rereads;
-  std::uint32_t test;
-  Kind kind;
-  std::uint16_t n;
+  std::uint32_t others;
+  static constexpr std::size_t kByteWords = 256 / 64;
   auto operator<=>(const TieCheck&) const = default;
 };
 
-// How an arm of tied terminals reads the token as a terminal: in its own
-// mode `solo` if any; else, with `matched`, as the matcher read it or as one
-// of its `n` ties of `tiedWords` from `ties` on: a first terminal and a row.
-struct TiedTerminal {
-  std::uint16_t solo;
-  bool matched;
-  bool mixed;
-  std::uint16_t n;
-  std::uint32_t ties;
-};
-
-// A state whose tested reductions may refuse the token in hand: the text is
-// then read again in `mode` and dispatched in `row`, where the token is one
-// of the `n` terminals of `tiedWords` from `tested` on.
-struct ReadAgain {
-  std::uint32_t state;
-  std::uint32_t row;
-  std::uint32_t tested;
-  std::uint16_t n;
-  std::uint16_t mode;
+// How a terminal is read: `matched`, the matcher entries that read its pattern
+// and its literals, 0 for none; `walked`, whether the automaton alone reads one
+// of them, told `late` bytes at most past its end.
+struct TerminalForm {
+  std::array<std::uint16_t, 3> matched{};
+  std::uint8_t late = 0;
+  bool walked = false;
 };
 
 struct Tables {
@@ -468,6 +510,9 @@ struct Tables {
   Exit (*explore)(Explorer&) = nullptr;
   Exit (*repair)(Repairer&) = nullptr;
   const RunScanner* runScanners = nullptr;
+  // The arm proved ahead at the split the machine stopped at, null where the
+  // language has none.
+  Prediction (*predict)(Machine&) = nullptr;
 
   // The lexer's automaton. State 0 is dead and state 1 the start.
   const std::uint8_t* byteClass = nullptr;
@@ -499,11 +544,10 @@ struct Tables {
   const std::uint8_t* lexOpeners = nullptr;
   // The grammar's word class. Per byte: 0 where no word goes on with it, 1
   // where one does, 2 where the scalar it leads is to be read; then the
-  // class's scalars past ASCII, and whether it holds a byte that starts none.
+  // class's scalars past ASCII.
   const std::uint8_t* wordBytes = nullptr;
   const unicode::Range* wordRanges = nullptr;
   std::uint32_t wordRangeCount = 0;
-  bool wordInvalid = false;
   // The width of the next word character, zero outside the word class.
   CURSIV_ALWAYS_INLINE std::size_t word_width(const char* p,
                                               const char* limit) const {
@@ -533,6 +577,70 @@ struct Tables {
   // Per byte, nonzero where trivia or the line's terminal may read it first
   // past a line's blanks; null where the language reads no indentation.
   const std::uint8_t* lineLeads = nullptr;
+  // For elections, null where no text has several readings. Per reduction, its
+  // production.
+  const std::uint32_t* productions = nullptr;
+  // Production `p` reads the symbols from `symbolAt[p]` on: a terminal, or a
+  // nonterminal numbered past them over the production it takes where nothing
+  // is read, else `kNoProduction`. Per state, the symbol read, where some
+  // production may leave one out.
+  const std::uint32_t* symbolAt = nullptr;
+  const std::uint64_t* symbolWord = nullptr;
+  const std::uint32_t* enteredBy = nullptr;
+  [[nodiscard]] std::uint32_t productionSize(std::uint32_t p) const {
+    return symbolAt[p + 1] - symbolAt[p];
+  }
+  // Each production's rank << `kOrderShift`, with marks: a turn over a
+  // left-recursive or folded prefix, a member of a left recursion, the turn
+  // that reads that prefix, the base of its fold, and a symbol a turn may read
+  // another nonterminal after.
+  static constexpr std::uint32_t kTurn = 1, kLeftRecursive = 2,
+                                 kReadsPrefix = 4, kBeforeRule = 8;
+  static constexpr unsigned kOrderShift = 4;
+  const std::uint32_t* productionOrder = nullptr;
+  // Lists begin with their length. Each block holds up to 16 productions
+  // or child block offsets; word 0 gives the shift for the outermost block.
+  static constexpr unsigned unitBits = 4;
+  const std::uint32_t* unitWord = nullptr;
+  std::uint32_t unitProduction(std::uint32_t list, std::uint32_t level) const {
+    constexpr auto mask = (1u << unitBits) - 1;
+    auto block = list + 1;
+    for (auto shift = unitWord[0]; shift; shift -= unitBits)
+      block = unitWord[block + ((level >> shift) & mask)];
+    return unitWord[block + (level & mask)];
+  }
+  // Per production, the symbol it reduces to.
+  const std::uint32_t* productionSymbol = nullptr;
+  // Per state, its sorted (symbol, unit production list) pairs, those of number
+  // zero being none. Cache a row and symbol together, including searches that
+  // found no list.
+  const std::uint32_t* derivationOf = nullptr;
+  const std::uint32_t* derivationAt = nullptr;
+  const std::uint64_t* derivationWord = nullptr;
+  struct Hop {
+    std::uint32_t row, symbol, list;
+  };
+  using HopCache = std::array<Hop, 64>;
+  std::uint32_t derivation(HopCache& hops, std::uint32_t from,
+                           std::uint32_t production,
+                           std::uint16_t terminal) const {
+    if (!derivationOf || !derivationOf[from]) return 0;
+    const auto row = derivationOf[from];
+    const auto symbol =
+        production == kNoProduction ? terminal : productionSymbol[production];
+    auto& hit = hops[(row + symbol) % hops.size()];
+    if (hit.row == row && hit.symbol == symbol) return hit.list;
+    const auto* end = derivationWord + derivationAt[row + 1];
+    const auto* begin = derivationWord + derivationAt[row];
+    const auto* at = std::lower_bound(begin, end, std::uint64_t{symbol} << 32);
+    hit = {row, symbol,
+           at != end && (*at >> 32) == symbol ? static_cast<std::uint32_t>(*at)
+                                              : 0};
+    return hit.list;
+  }
+  // Per state, the one production that reduces the symbol read into it;
+  // `kNoProduction` where several may.
+  const std::uint32_t* soleOf = nullptr;
   // The set of `terminalSets` of the trivia whose line ends end a line.
   std::uint16_t newlineIn = 0;
   // Per terminal, its place where terminals are listed for a reader: the
@@ -546,15 +654,12 @@ struct Tables {
   const std::uint64_t* terminalSets = nullptr;
   const std::uint16_t* followOf = nullptr;
   std::uint32_t followWords = 0;
-  // Per state, one more than its list of `insertWord` (0 for none): list `k`
-  // runs from `insertAt[k]` to `insertAt[k + 1]`. A repair inserts the
-  // terminals of `followOf` but the end of input in that order, else by number.
+  // Per state, its list of `insertWord`: list `k` runs from `insertAt[k]` to
+  // `insertAt[k + 1]`. A repair inserts the terminals of `followOf` but the end
+  // of input in that order.
   const std::uint32_t* insertOf = nullptr;
   const std::uint32_t* insertAt = nullptr;
   const std::uint16_t* insertWord = nullptr;
-  // Per state, the keyword it acts on where it acts on nothing else and the
-  // keyword is spelled as a word; `kNoToken` for none.
-  const std::uint16_t* forced = nullptr;
   // What the fewest tokens that complete a stack are read from: per state, its
   // kernel's `KernelCost` items; per nonterminal a kernel item reads, those it
   // begins with that complete it (`nonterminal | tokens << 16`); its `yields`.
@@ -576,74 +681,7 @@ struct Tables {
   const TextMonitor* monitors = nullptr;
   // The matcher's automaton: null where no terminal needs it.
   const MatchTables* match = nullptr;
-  // Per tie of terminals that read one text where a state expects them, a
-  // bit a set of terminals ending together that such a text leads to: a row
-  // is `tieWords` words.
-  const std::uint64_t* lexTies = nullptr;
-  std::uint32_t tieWords = 0;
-  // For elections. Production `p` reads the symbols from `symbolAt[p]` on: a
-  // terminal, or a nonterminal numbered past them over the production it takes
-  // where nothing is read, else `kNoProduction`. Per state, the symbol read.
-  const std::uint32_t* symbolAt = nullptr;
-  const std::uint64_t* symbolWord = nullptr;
-  const std::uint32_t* enteredBy = nullptr;
-  [[nodiscard]] std::uint32_t productionSize(std::uint32_t p) const {
-    return symbolAt[p + 1] - symbolAt[p];
-  }
-  // Each production's rank << 4. Bit 1 marks left recursion, bit 0 a turn
-  // over a left-recursive or folded prefix, and bit 2 with it the turn that
-  // reads that prefix, the base of its fold. Bit 3 marks a symbol a turn may
-  // read another nonterminal after.
-  const std::uint32_t* productionOrder = nullptr;
-  // Lists begin with their length. Each block holds up to 16 productions
-  // or child block offsets; word 0 gives the shift for the outermost block.
-  static constexpr unsigned unitBits = 4;
-  const std::uint32_t* unitWord = nullptr;
-  std::uint32_t unitProduction(std::uint32_t list, std::uint32_t level) const {
-    constexpr auto mask = (1u << unitBits) - 1;
-    auto block = list + 1;
-    for (auto shift = unitWord[0]; shift; shift -= unitBits)
-      block = unitWord[block + ((level >> shift) & mask)];
-    return unitWord[block + (level & mask)];
-  }
-  // Per production, the symbol it reduces to.
-  const std::uint32_t* productionSymbol = nullptr;
-  // Nonempty rows share sorted (symbol, unit production list) pairs.
-  // Cache a row and symbol together, including searches that found no list.
-  const std::uint32_t* derivationOf = nullptr;
-  const std::uint32_t* derivationAt = nullptr;
-  const std::uint64_t* derivationWord = nullptr;
-  struct Hop {
-    std::uint32_t row, symbol, list;
-  };
-  using HopCache = std::array<Hop, 64>;
-  std::uint32_t derivation(HopCache& hops, std::uint32_t from,
-                           std::uint32_t production,
-                           std::uint16_t terminal) const {
-    if (!derivationOf || !derivationOf[from]) return 0;
-    const auto row = derivationOf[from];
-    const auto symbol =
-        production == kNoProduction ? terminal : productionSymbol[production];
-    auto& hit = hops[(row + symbol) % hops.size()];
-    if (hit.row == row && hit.symbol == symbol) return hit.list;
-    const auto* end = derivationWord + derivationAt[row];
-    const auto* begin = derivationWord + derivationAt[row - 1];
-    const auto* at = std::lower_bound(begin, end, std::uint64_t{symbol} << 32);
-    hit = {row, symbol,
-           at != end && (*at >> 32) == symbol ? static_cast<std::uint32_t>(*at)
-                                              : 0};
-    return hit.list;
-  }
-  // Per state, the one production that reduces the symbol read into it;
-  // `kNoProduction` where several may.
-  const std::uint32_t* soleOf = nullptr;
-
-  // The arm a short prefix proves, kNoStack where none is proved.
-  Prediction (*predict)(Machine&) = nullptr;
-  // Per terminal, how an arm of tied terminals reads the token as it; the
-  // lists of terminals that ties and reads again name.
-  const TiedTerminal* tied = nullptr;
-  const std::uint16_t* tiedWords = nullptr;
+  const TerminalForm* forms = nullptr;
 
   // The words of set `set` of `terminalSets`, and whether it holds `terminal`.
   [[nodiscard]] const std::uint64_t* setOf(std::uint32_t set) const {

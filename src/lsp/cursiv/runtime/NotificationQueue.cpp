@@ -117,10 +117,9 @@ bool NotificationQueue::superseded() const {
   return next == _tasks.end() ? _stopped : next->kind == Update;
 }
 
-bool NotificationQueue::leavesUnfinishedBuild() const {
+bool NotificationQueue::builtNothing() const {
   const std::scoped_lock lock(_mutex);
-  return _running == Update && !superseded() &&
-         _lock.publishedState() < DocumentState::Validated;
+  return _running == Update && !superseded();
 }
 
 void NotificationQueue::run() {
@@ -147,10 +146,12 @@ void NotificationQueue::run() {
       }
     };
     attempt(task.run);
-    if (leavesUnfinishedBuild())
+    // The state is read in the write, behind the one the update cut.
+    if (builtNothing())
       attempt([this] {
         _lock.write([this](const CancellationToken& token) {
-          _shared.documentBuilder->update({}, {}, token);
+          if (_lock.publishedState() < DocumentState::Validated)
+            _shared.documentBuilder->update({}, {}, token);
         });
       });
     {

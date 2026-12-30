@@ -350,6 +350,7 @@ struct World {
         ask<lsp::DefinitionRequest>(on<lsp::DefinitionParams>(uri, at)));
   }
 
+  // How many symbols stand at the top of the outline.
   [[nodiscard]] std::size_t outlined(std::string_view uri = kUri) const {
     return std::visit(
         [](const auto& symbols) { return symbols.size(); },
@@ -357,8 +358,7 @@ struct World {
             .value());
   }
 
-  // The actions of a client that reads literals, none where the server answers
-  // null.
+  // The actions, none where the server answers null.
   [[nodiscard]] std::vector<lsp::CodeAction> actions(
       const lsp::CodeActionParams& params) const {
     std::vector<lsp::CodeAction> actions;
@@ -428,15 +428,6 @@ struct World {
     return params;
   }
 };
-
-// A client that reads code action literals.
-[[nodiscard]] lsp::InitializeParams literal_client() {
-  lsp::InitializeParams params;
-  params.capabilities.textDocument.emplace()
-      .codeAction.emplace()
-      .codeActionLiteralSupport.emplace();
-  return params;
-}
 
 void the_installed_defaults_leave_no_slot_missing() {
   const World world;
@@ -1329,14 +1320,24 @@ void a_notebook_syncs_its_cells_as_documents() {
   CHECK(relabelled.has_value() && relabelled->version == 3 &&
         relabelled->metadata.has_value() && relabelled->cells.size() == 2);
 
-  support::change(world.server(), kThird, 5, "datatype Text\n");
-  for (const int stale : {3, 2}) {
-    change.notebookDocument.version = stale;
-    world.server().didChangeNotebookDocument(change);
-    const auto held = model.getNotebookDocument(kNotebook);
-    const auto cell = documents.getDocument(kThird);
-    CHECK(held && held->version == 3);
-    CHECK(cell && cell->textDocument().version() == 5);
+  // Editors send changes under the version already held: each is applied. A
+  // cell's own version still refuses an older text.
+  for (const std::string_view text : {"datatype Word\n", "datatype Late\n"}) {
+    lsp::DidChangeNotebookDocumentParams typed;
+    typed.notebookDocument = relabel.notebookDocument;
+    typed.change.cells.emplace().textContent = {cell_change(kThird, text)};
+    world.server().didChangeNotebookDocument(typed);
+    CHECK(documents.getDocument(kThird)->textDocument().getText() ==
+          "datatype Word\n");
+  }
+  auto closed = replacing(kNotebook, 0, {kThird}, {});
+  auto reopened =
+      replacing(kNotebook, 0, {}, {cell_text(kThird, "datatype Text\n")});
+  for (auto* const step : {&closed, &reopened}) {
+    step->notebookDocument = relabel.notebookDocument;
+    world.server().didChangeNotebookDocument(*step);
+    CHECK((documents.getDocument(kThird) != nullptr) == (step == &reopened));
+    CHECK(model.getNotebookCell(kThird).has_value() == (step == &reopened));
   }
 
   world.tell<lsp::DidSaveNotebookDocumentNotification>(
@@ -1352,8 +1353,6 @@ void a_notebook_syncs_its_cells_as_documents() {
         documents.getDocument(kThird) == nullptr);
   CHECK(!model.getNotebookDocument(kNotebook).has_value() &&
         !model.findNotebookDocumentForCell(kSecond).has_value());
-  world.server().didChangeNotebookDocument(change);
-  CHECK(documents.getDocument(kThird) == nullptr);
 }
 
 // When the notebook store throws on a change, the cells still get their new
@@ -1363,7 +1362,7 @@ void a_failing_notebook_still_moves_its_cells() {
   constexpr std::string_view kCell = "vscode-notebook-cell:/w/book.wsnb#a";
   struct Deaf final : cursiv::DefaultNotebookDocuments {
     using DefaultNotebookDocuments::DefaultNotebookDocuments;
-    bool didChange(const lsp::DidChangeNotebookDocumentParams&) override {
+    void didChange(const lsp::DidChangeNotebookDocumentParams&) override {
       throw std::runtime_error("deaf");
     }
   };
@@ -1508,7 +1507,6 @@ void a_refused_allocation_leaves_the_notebook_index_whole() {
             changed->kind == (refused ? lsp::NotebookCellKind::Code
                                       : lsp::NotebookCellKind::Markup));
       if (!refused) {
-        CHECK(!store.didChange(change));
         const auto inserted = store.getNotebookCell(cellUris[3]);
         CHECK(structural
                   ? inserted && inserted->kind == lsp::NotebookCellKind::Markup
@@ -1785,7 +1783,7 @@ void opening_parses_once_and_unchanged_edits_keep_the_tree() {
   auto parser = std::make_unique<CountingParser>(std::move(world.ws->parser));
   const auto* count = parser.get();
   world.ws->parser = std::move(parser);
-  (void)world.handshake(literal_client());
+  (void)world.handshake();
   constexpr std::string_view broken =
       "datatype String\nentity A { x  String }\n";
   world.open(broken);
@@ -1843,7 +1841,7 @@ void a_code_action_keeps_the_document_changes_it_wrote() {
   World world(true);
   world.disk->addFile(kUri, std::string(kRepaired));
   world.ws->codeActionProvider = std::make_unique<const ShapedActions>();
-  lsp::InitializeParams params = literal_client();
+  lsp::InitializeParams params;
   params.capabilities.workspace.emplace()
       .workspaceEdit.emplace()
       .documentChanges = true;
@@ -1968,9 +1966,9 @@ struct Deferring : World {
 // cannot resolve, or does not give `data` back, gets them filled in at once.
 void deferred_actions_and_lenses_resolve_on_their_document() {
   const Deferring world;
-  lsp::InitializeParams lazy = literal_client();
-  auto& text = *lazy.capabilities.textDocument;
-  auto& actionsClient = *text.codeAction;
+  lsp::InitializeParams lazy;
+  auto& text = lazy.capabilities.textDocument.emplace();
+  auto& actionsClient = text.codeAction.emplace();
   actionsClient.dataSupport = true;
   actionsClient.resolveSupport.emplace().properties = {"edit"};
   text.codeLens.emplace().resolveSupport.emplace().properties = {"command"};
@@ -2022,7 +2020,7 @@ void deferred_actions_and_lenses_resolve_on_their_document() {
         owns(kept.front().data));
 
   const Deferring filling;
-  (void)filling.handshake(literal_client());
+  (void)filling.handshake();
   filling.open(kBroken);
   const auto eager = filling.actions(actionsAsked);
   CHECK(eager.size() == 2 && edited_text(eager.front()) == kBroken &&
@@ -2032,11 +2030,6 @@ void deferred_actions_and_lenses_resolve_on_their_document() {
       filling.ask<lsp::CodeLensRequest>(lensesAsked).value();
   CHECK(shown.size() == 1 && shown.front().command.has_value() &&
         shown.front().command->title == kBroken);
-
-  // Without literal support, only the bare form may be announced.
-  const lsp::InitializeResult bare = Deferring().handshake();
-  CHECK(bare.capabilities.codeActionProvider.has_value() &&
-        std::holds_alternative<bool>(*bare.capabilities.codeActionProvider));
 }
 
 void a_rename_versions_each_open_document() {
@@ -2156,7 +2149,7 @@ void a_ready_outline_needs_only_one_read() {
   (void)world.handshake();
   world.open(kRepaired);
   const int before = world.lock->reads.load();
-  CHECK(world.outlined() == 3);
+  CHECK(world.outlined() == 2);
   CHECK(world.lock->reads == before + 1);
 }
 
@@ -2508,12 +2501,15 @@ void only_the_validation_setting_validates_again() {
   CHECK(answered(R"({"validation":["built-in"]})") == 2);
   CHECK(answered(R"({"validation":["built-in"],"server":{}})") == 2);
   CHECK(answered("null") == 3);
+  CHECK(answered(R"({"validation":{"level":1}})") == 4);
+  CHECK(answered(R"({"validation":{"level":2}})") == 5);
+  CHECK(answered("null") == 6);
 
   // A build cut short has already dropped the results of the former setting.
   CutBuild cut(world.shared);
-  CHECK(answered(R"({"validation":["built-in"]})") == 3);
+  CHECK(answered(R"({"validation":["built-in"]})") == 6);
   CHECK(cut.cut);
-  CHECK(answered("null") == 4);
+  CHECK(answered("null") == 7);
 }
 
 // The write of a setting resumes the build cut before it, with no document of

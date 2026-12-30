@@ -20,22 +20,16 @@ InsertOrder::InsertOrder(const Cfg& cfg, const LrAutomaton& automaton,
     : _cfg(cfg),
       _lr(automaton),
       _needs(needs),
+      _entered(automaton.entered()),
       _returnsOf(automaton.states.size(), kNoList),
       _read(cfg.terminals.size()) {
   const std::vector<Production>& prods = cfg.productions;
   for (const Production& p : prods) {
     for (const Symbol y : p.rhs)
       if (is_terminal(y)) _read.set(y);
-    _nullFrom.push_back(p.nullableSuffix(_needs.nullable));
+    _nullFrom.push_back(p.nullableSuffix(_lr.nullable));
     _base.push_back(_base.back() + static_cast<std::uint32_t>(p.rhs.size()) +
                     1);
-  }
-  _preds.resize(automaton.states.size());
-  for (std::uint32_t s = 0; s < automaton.states.size(); ++s) {
-    for (const auto& [terminal, to] : automaton.states[s].shifts)
-      _preds[to].push_back(s);
-    for (const auto& [nt, to] : automaton.states[s].gotos)
-      _preds[to].push_back(s);
   }
   rank_productions();
 }
@@ -111,13 +105,13 @@ void InsertOrder::read(const Bits& row, std::size_t want,
       }
       const std::uint32_t b = index_of(y);
       if (_seen.first(b)) {
-        if (_needs.nullable[b]) _todo.emplace_back(p, j + 1, begun);
+        if (_lr.nullable[b]) _todo.emplace_back(p, j + 1, begun);
         for (const std::uint32_t arm :
              std::views::reverse(_cfg.productionsOf[b]))
           _todo.emplace_back(arm, 0, false);
         break;
       }
-      if (!_needs.nullable[b]) break;
+      if (!_lr.nullable[b]) break;
     }
   }
 }
@@ -139,7 +133,7 @@ std::uint32_t InsertOrder::returns(std::uint32_t state) {
       next.clear();
       _under.next();
       for (const std::uint32_t x : here)
-        for (const std::uint32_t y : _preds[x])
+        for (const std::uint32_t y : _entered[x])
           if (_under.first(y)) next.push_back(y);
       here.swap(next);
     }

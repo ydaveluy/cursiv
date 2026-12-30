@@ -12,7 +12,8 @@ foreach(_test
     parser/Closers
     parser/EmitDrive
     parser/Lr1
-    parser/Pack)
+    parser/Pack
+    parser/Prefixes)
   get_filename_component(_name ${_test} NAME)
   cursiv_test(${_name}_test engine/${_test}_test.cpp cursiv::gen)
 endforeach()

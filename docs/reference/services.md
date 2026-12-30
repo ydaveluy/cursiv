@@ -121,7 +121,7 @@ framework, the module generated from your grammar, or nothing.
 |---|---|---|
 | `languageServer` | Handle the handshake and the client's notifications | Framework |
 | `languageClient` | Send messages to the client | Set during a session |
-| `configurationProvider` | Read the client's settings: `getConfiguration("mylang", "level")` gives `mylang.level` | Framework |
+| `configurationProvider` | Read the client's settings: `getConfiguration("mylang", "server")` gives `mylang.server`; a check reads [`mylang.validation`](../recipes/validation.md#read-a-setting) | Framework |
 | `workspaceSymbolProvider` | Search symbols across the workspace | Framework |
 | `nodeKindProvider` | Give the symbol and completion kind of a node | Framework |
 | `fuzzyMatcher` | Rank names by how near they are to typed text; a reference and a symbol search offer the 1,000 nearest | Framework |
@@ -238,6 +238,10 @@ By default, a document exports its root and the named nodes directly below it,
 and a named node is visible inside its container. A reference searches the
 enclosing containers from the inside out, then the exports of all documents.
 
+A language without references builds faster without local symbols. Set
+`services.scopeComputation` to a `cursiv::EmptyScopeComputation` in its module:
+the exports stay the same, and a `{@link name}` finds exported names only.
+
 | Derive from | Override | To choose |
 |---|---|---|
 | `DefaultScopeComputation` | `collectExportedSymbols` | What a document exports |
@@ -278,7 +282,7 @@ Pass each item to `accept(context, value)` with a `label`, a `node` or a
 not match what is typed.
 
 A terminal such as `ID` recognizes a name but suggests nothing. To suggest
-fixed words, use keywords: `rule<kw<"public"> | kw<"private">>`.
+fixed words, use keywords: `rule<kw<"public", "private">>`.
 
 ## Customize semantic tokens
 
@@ -487,8 +491,7 @@ shared.notebookDocuments =
 Each cell is then a document of its language. Read the current state with
 `getNotebookDocument`, `getNotebookCell` or `findNotebookDocumentForCell`. To
 react to a change, override `didOpen`, `didChange`, `didSave` or `didClose` on
-`DefaultNotebookDocuments` and call the base method first; `didChange` returns
-the base result.
+`DefaultNotebookDocuments` and call the base method first.
 
 ## Translate the text before parsing
 

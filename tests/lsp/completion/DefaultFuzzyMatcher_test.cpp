@@ -40,11 +40,20 @@ void a_distance_tells_how_near_a_name_is() {
   }
 }
 
-void an_underscore_opens_a_word() {
+void a_separator_opens_a_word() {
   const cursiv::DefaultFuzzyMatcher matcher;
   CHECK(matcher.match("sp", "symbol_provider"));
   CHECK(matcher.match("p", "symbol_provider"));
   CHECK(!matcher.match("rov", "symbol_provider"));
+  CHECK(matcher.match("invoice", "shop.orders.Invoice"));
+  CHECK(matcher.match("orders", "shop::orders"));
+  CHECK(matcher.match("name", "first-name"));
+  CHECK(!matcher.match("rders", "shop.orders"));
+  // A repeated separator is one.
+  CHECK(!matcher.match(":", "shop::orders"));
+  // A simple name is nearer than a qualified one.
+  CHECK(matcher.match("invoice", "Invoice") <
+        matcher.match("invoice", "shop.Invoice"));
 }
 
 void unicode_characters_are_not_matched_in_separate_byte_fragments() {
@@ -65,7 +74,7 @@ int main() {
   cursiv::test::countExpectations();
   a_query_anchors_on_a_word_boundary();
   a_distance_tells_how_near_a_name_is();
-  an_underscore_opens_a_word();
+  a_separator_opens_a_word();
   unicode_characters_are_not_matched_in_separate_byte_fragments();
   return cursiv::test::report("DefaultFuzzyMatcher_test");
 }

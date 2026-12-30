@@ -505,6 +505,14 @@ void a_node_finishes_where_the_gap_of_its_operator_fails(
   check(parser, "a-~<b -~c", "(a-~<b) (-~c)", "reread:");
 }
 
+void an_operator_that_begins_a_quote_keeps_its_level(
+    const cursiv::Parser& parser) {
+  check(parser, "a -~ b %~ c %~ d;", "(a-~((b%~c)%~d))", "quoting:");
+  check(parser, "a -~ b %~ c %~ d", "(a-~((b%~c)%~d))", "quoting:");
+  check(parser, "a %~ b %~ c", "((a%~b)%~c)", "quoting:");
+  check(parser, "a -~ b\n%~ c %~", "(a-~b) %~ c %~", "quoting:");
+}
+
 void two_rules_with_the_same_operators_group_alike(
     const cursiv::Parser& parser) {
   for (const std::string rule : {"", "@~ "}) {
@@ -563,6 +571,7 @@ void a_caret_in_dropped_text_reads_from_before_it(
 
 void run() {
   const auto suite = toperators::generated::Suite::createParser();
+  an_operator_that_begins_a_quote_keeps_its_level(*suite);
   two_rules_with_the_same_operators_group_alike(*suite);
   const cursiv::Parser& parser = *suite;
   one_operator_of_the_level_reads(parser);
@@ -926,6 +935,10 @@ void levels_that_open_a_line_group(const cursiv::Parser& p) {
   // A comment's line end is a line end: to the operators too.
   check(p, "logic:", "a /* c\n */ && b", "(a && b)");
   check(p, "logic:", "a /* c\n */ b", "a ; b");
+  // Inside a bracket, the line end is a blank to each level.
+  check(p, "muted:", "a\n&& b\n|| c", "((a && b) || c)");
+  check(p, "muted:", "[a || b]", "a ; b");
+  check(p, "muted:", "[a\n|| b]", "a ; b");
 }
 
 // An operator that opens or closes an indentation keeps its level.
@@ -967,6 +980,24 @@ void an_operator_guarded_twice_ends_where_one_fails(const cursiv::Parser& p) {
   check(p, "spaced:", "a * b \n -c", "(a * b) ; (-c)");
   check(p, "spaced:", "a * b\n-c", "(a * b) ; (-c)");
   check(p, "spaced:", "a * b-c", "<refused>");
+}
+
+// A sign between blanks goes on with the statement, which has one operator at
+// most; any other sign begins the next statement.
+void an_operator_between_blanks_reads_on(const cursiv::Parser& p) {
+  check(p, "between:", "a + b", "(a + b)");
+  check(p, "between:", "a\n + b", "(a + b)");
+  check(p, "between:", "a\n+b", "a ; (+b)");
+  check(p, "between:", "a\n + b\n + c\nd", "(a + b) ; (+c) ; d");
+}
+
+// The order of a statement's rules and the order inside brackets each hold
+// where they are written, for the same tokens.
+void each_place_keeps_the_order_of_its_rules(const cursiv::Parser& p) {
+  check(p, "declared:", "a<b> c;", "[[a b] c]");
+  check(p, "declared:", "(a<b> c);", "((a < b) > c)");
+  check(p, "declared:", "a<b; (a<b> c); a<b> c;",
+        "(a < b) ; ((a < b) > c) ; [[a b] c]");
 }
 
 // A token that only follows an implied `;` is read where the text may leave the
@@ -1078,13 +1109,14 @@ void an_end_test_costs_no_token(const cursiv::Parser& p) {
   }
 }
 
-// `source` reads whole within a second.
-void reads_in_time(const cursiv::Parser& p, std::string_view source) {
+// `source` reads within a second, whole unless `faulty`.
+void reads_in_time(const cursiv::Parser& p, std::string_view source,
+                   bool faulty = false) {
   const auto begin = std::chrono::steady_clock::now();
   const cursiv::ParseResult r = p.parse(source, cursiv::kNoCancel);
   CHECK(std::chrono::steady_clock::now() - begin <
         std::chrono::seconds(support::kSlowdown));
-  CHECK(clean(r) && !r.cst().recovered());
+  CHECK(clean(r) != faulty && r.cst().recovered() == faulty);
 }
 
 // Blocks nested as deep as a program nests its own cost what they read: sixteen
@@ -1119,6 +1151,7 @@ void the_token_behind_rules_that_read_nothing_is_offered(
   CHECK(parsed.accepted && parsed.diagnostics.empty());
   CHECK(caret_offers::offered(p, many, 10) ==
         (std::vector<std::string>{"!", "(", ";", "a"}));
+  reads_in_time(p, "empties: :a ;", true);
 }
 
 }  // namespace
@@ -1141,6 +1174,8 @@ void run() {
   indented_operators_keep_their_level(p);
   a_line_ends_what_its_operators_leave(p);
   an_operator_guarded_twice_ends_where_one_fails(p);
+  an_operator_between_blanks_reads_on(p);
+  each_place_keeps_the_order_of_its_rules(p);
   a_token_behind_an_implied_one_leaves_the_operator(p);
   a_word_refused_is_not_read_again(p);
   a_comment_a_label_could_begin_ends_a_statement(p);

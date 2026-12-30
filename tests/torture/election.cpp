@@ -12,6 +12,7 @@
 #include "cursiv/Check.hpp"
 #include "cursiv/engine/parser/Explorer.hpp"
 #include "cursiv/engine/parser/Parse.hpp"
+#include "cursiv/engine/parser/Split.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
 #include "cursiv/syntax-tree/Cst.hpp"
@@ -19,6 +20,7 @@
 #include "election/generated/Election/Module.hpp"
 #include "election/generated/Election/Table.hpp"
 #include "support/Checks.hpp"
+#include "support/HandTables.hpp"
 #include "torture/DeepIfGrammar.hpp"
 #include "torture/ElectionGrammar.hpp"
 
@@ -267,6 +269,19 @@ void election_stable_in_depth(const Dangling& g, unsigned maxDepth) {
   }
 }
 
+// Each else may close any of the ifs still open. Read ahead, a text that ends
+// wrong costs a step for each: twice as deep, four times the steps.
+void a_refused_text_costs_the_ifs_each_else_may_close(const Dangling& g) {
+  const auto steps = [&](unsigned depth) {
+    const std::string text = nested(g.opener, depth, depth / 2) + "!";
+    support::hand::Reading reading(e::kTables, text, cursiv::kNoCancel);
+    CHECK(cursiv::engine::run(reading.machine) !=
+          cursiv::engine::Exit::accepted);
+    return reading.machine.explored;
+  };
+  CHECK(steps(64) < 5 * steps(32));
+}
+
 const ast::List* groups_of(const cursiv::ParseResult& r) {
   const ast::Case* c = case_of(r);
   return c != nullptr ? c->list : nullptr;
@@ -352,6 +367,9 @@ void torture_election() {
   // provable.
   depth_probe(kDeepIf, 30);
   depth_probe(kDeepIfRev, 30);
+
+  a_refused_text_costs_the_ifs_each_else_may_close(kDeepIf);
+  a_refused_text_costs_the_ifs_each_else_may_close(kDeepIfRev);
 
   overlap();
 }

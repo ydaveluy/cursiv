@@ -18,9 +18,8 @@ struct Closers {
   std::vector<std::vector<std::uint64_t>> kernels;
   std::vector<std::vector<std::pair<std::uint32_t, std::uint64_t>>> begins;
   std::vector<std::uint16_t> yields;
-  // Per nonterminal, whether it may read nothing; per production, whether it
-  // goes on from a left operand of its own recursion.
-  std::vector<bool> nullable;
+  // Per production, whether it goes on from a left operand of its own
+  // recursion.
   std::vector<bool> turns;
 
   // Of each nonterminal `asked` names, the nonterminals its derivations begin

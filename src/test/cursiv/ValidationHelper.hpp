@@ -13,7 +13,9 @@ struct CoreServices;
 
 namespace cursiv::test {
 
-struct ValidationHelperOptions : ParseHelperOptions {
+struct ValidationHelperOptions {
+  ParseHelperOptions parseOptions{};
+
   // Whether a syntax error is a failure of the helper rather than a finding.
   bool failOnParsingErrors = false;
 };

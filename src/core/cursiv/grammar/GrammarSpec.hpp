@@ -1432,13 +1432,16 @@ struct GrammarSpec {
   // `kw<S>` is `lit<S, !boundary>` when S ends in the grammar's
   // `word_boundary` class, else plain `lit<S>`: `kw<"if">` refuses `iffy`,
   // `kw<"[">` accepts `[abc`. `lit<S, G>` applies the guard `G` as written.
+  // `kw<A, B>` is `kw<A> | kw<B>`, and so is `ikw`.
   template <str S, auto G = detail::no_guard>
   static constexpr auto lit =
       detail::make_lit<S, false, std::remove_cvref_t<decltype(G)>>();
-  template <str S>
-  static constexpr detail::Lit<S, false, detail::WordBound> kw{};
-  template <str S>
-  static constexpr auto ikw = detail::make_ikw<S>();
+  template <str S, str... More>
+  static constexpr auto kw = (detail::Lit<S, false, detail::WordBound>{} | ... |
+                              detail::Lit<More, false, detail::WordBound>{});
+  template <str S, str... More>
+  static constexpr auto ikw =
+      (detail::make_ikw<S>() | ... | detail::make_ikw<More>());
   // A class of characters: a bracket expression of std::regex (ECMAScript), its
   // brackets left out, spelling scalars -- `\xHH`, `\uHHHH` and `\u{H...}` are
   // scalars too. A leading `^` complements among all characters.
@@ -1552,6 +1555,8 @@ struct GrammarSpec {
   static constexpr detail::HideTag<Rs...> hide{};
   static constexpr detail::SomeFn some{};
   static constexpr detail::ManyFn many{};
+  static constexpr detail::Leading leading{};
+  static constexpr detail::Trailing trailing{};
   static constexpr detail::OptionFn option{};
   static constexpr detail::UnorderedFn unordered{};
   template <std::size_t Min, std::size_t Max = Min>

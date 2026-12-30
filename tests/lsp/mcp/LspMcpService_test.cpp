@@ -23,6 +23,7 @@
 #include "cursiv/navigation/RenameProvider.hpp"
 #include "cursiv/protocol/Types.hpp"
 #include "cursiv/rpc/RequestError.hpp"
+#include "cursiv/runtime/RequestStates.hpp"
 #include "cursiv/services/CoreServices.hpp"
 #include "cursiv/symbols/DocumentSymbolProvider.hpp"
 #include "cursiv/text/Position.hpp"
@@ -379,6 +380,38 @@ void document_symbols_answer_the_language_outline() {
               "installs no document symbol provider"));
 }
 
+// The tools read a document where the language's `requestStates` say, as the
+// editor's requests do: at `Validated`, one that is only linked is refused.
+void the_tools_read_at_the_requested_state() {
+  World own;
+  auto& shared = *own.services.shared;
+  shared.workspaceLock->write([&](const cursiv::CancellationToken&) {
+    shared.documentBuilder->resetToState(
+        *shared.documents->getDocument(kUri),
+        cursiv::DocumentState::IndexedReferences);
+  });
+  const auto server = own.server();
+  const auto refused = [&server] {
+    std::string tools;
+    for (const auto& [tool, more] :
+         {std::pair<std::string, std::string>{"document-symbols", ""},
+          {"references", R"(,"line":1,"column":10)"},
+          {"hover", R"(,"line":1,"column":10)"},
+          {"rename", R"(,"line":1,"column":10,"newName":"Someone")"},
+          {"format", ""}})
+      if (fails(call_tool(server, tool,
+                          R"({"file":"file:///w/messy.ws")" + more + "}"),
+                "never reached the state"))
+        tools += tool + ' ';
+    return tools;
+  };
+  CHECK(refused().empty());
+  cursiv::RequestStates& states = shared.requestStates;
+  states.documentSymbol = states.references = states.hover = states.rename =
+      states.formatting = cursiv::DocumentState::Validated;
+  CHECK(refused() == "document-symbols references hover rename format ");
+}
+
 // The outline nests each name under its nearest named ancestor, through
 // containers that have none.
 void document_symbols_nest_through_unnamed_containers() {
@@ -503,6 +536,7 @@ int main() {
   references_answer_the_language_references_provider();
   hover_answers_the_language_hover_and_definition();
   document_symbols_answer_the_language_outline();
+  the_tools_read_at_the_requested_state();
   document_symbols_nest_through_unnamed_containers();
   the_default_providers_answer_as_the_editor();
   a_language_extends_and_prunes_the_set();

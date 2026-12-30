@@ -280,7 +280,7 @@ void a_refused_gap_is_deleted_alone(const cursiv::Parser& parser) {
 void each_refused_blank_goes_alone_and_the_closers_stay(
     const cursiv::Parser& parser) {
   std::string many = "called-many:[x";
-  for (int i = 0; i < 10000; ++i) many += " !";
+  for (int i = 0; i < 1000; ++i) many += " !";
   many += "].";
   for (const std::string_view text :
        {std::string_view("called-many:[x ! ! !]."),
@@ -297,6 +297,21 @@ void each_refused_blank_goes_alone_and_the_closers_stay(
           gaps + closing == result.diagnostics.size());
   }
   check_offers(parser, "called-many:[x ! ! !]<|>", {"."});
+}
+
+// Past the work a parse may spend on repairs, the text is marked as such and
+// each fault is still reported.
+void a_spent_budget_still_reports_each_fault(const cursiv::Parser& parser) {
+  std::string text = "called-many:[x";
+  for (int i = 0; i < 10000; ++i) text += " !";
+  text += "].";
+  const auto result = parser.parse(text, cursiv::kNoCancel);
+  const auto count = [&](cursiv::DiagnosticKind kind) {
+    return std::ranges::count(result.diagnostics, kind,
+                              &cursiv::ParseDiagnostic::kind);
+  };
+  CHECK(result.accepted && count(cursiv::DiagnosticKind::Bounded) > 0 &&
+        count(cursiv::DiagnosticKind::Deleted) == 10000);
 }
 
 // A comment only another region reads is no comment here: the item in it
@@ -555,6 +570,7 @@ int main() {
   required_tail_keeps_the_callers_boundary(*parser);
   a_refused_gap_is_deleted_alone(*parser);
   each_refused_blank_goes_alone_and_the_closers_stay(*parser);
+  a_spent_budget_still_reports_each_fault(*parser);
   a_refused_comment_goes_whole_where_the_caller_hides_it(*parser);
   a_refused_blank_leaves_the_words_around_it(*parser);
   an_open_quote_is_closed_at_its_line_end(*parser);

@@ -31,6 +31,18 @@ struct ByteSet {
   friend constexpr bool operator==(const ByteSet&, const ByteSet&) = default;
   friend constexpr auto operator<=>(const ByteSet&, const ByteSet&) = default;
 
+  // Calls `visit(byte, fold)` for each byte. The two cases of a letter come
+  // once, in lower case with the bit that tells them apart, zero otherwise.
+  template <class Visit>
+  constexpr void eachLetter(Visit visit) const {
+    for (unsigned b = 0; b < 256; ++b) {
+      if (!has(b)) continue;
+      const bool both = (b | 0x20) - 'a' < 26 && has(b ^ 0x20);
+      if (!both || (b & 0x20) != 0)
+        visit(static_cast<char>(b), static_cast<char>(both ? 0x20 : 0));
+    }
+  }
+
   [[nodiscard]] static constexpr ByteSet of(unsigned b) {
     ByteSet out;
     out.add(b);

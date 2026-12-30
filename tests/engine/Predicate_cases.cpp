@@ -167,12 +167,10 @@ void run() {
                                     cursiv::kNoCancel);
     CHECK(cursiv::engine::run(machine) == cursiv::engine::Exit::refused);
     const std::uint32_t state = machine.under(), list = t.insertOf[state];
-    CHECK(list != 0);
-    if (list != 0)
-      for (std::uint32_t at = t.insertAt[list - 1]; at != t.insertAt[list];
-           ++at)
-        CHECK(t.insertWord[at] != cursiv::engine::kEndOfInput &&
-              t.inSet(t.followOf[state], t.insertWord[at]));
+    CHECK(t.insertAt[list] != t.insertAt[list + 1]);
+    for (std::uint32_t at = t.insertAt[list]; at != t.insertAt[list + 1]; ++at)
+      CHECK(t.insertWord[at] != cursiv::engine::kEndOfInput &&
+            t.inSet(t.followOf[state], t.insertWord[at]));
   }
   // Each word opens a condition left to the caret, or none.
   {

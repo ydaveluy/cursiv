@@ -92,7 +92,8 @@ void a_relinked_document_keeps_its_own_languages_validation() {
 // A setting that names no category leaves the checks that keep up with typing.
 void a_setting_that_names_no_category_is_not_one() {
   for (const std::string_view validation :
-       {"[]", "null", "false", R"(["slwo"])", R"({"categories":[]})"}) {
+       {"[]", "null", "false", R"(["slwo"])", R"({"categories":[]})",
+        R"({"level":1})"}) {
     World world;
     world.shared.configurationProvider->updateConfiguration(
         {.settings = cursiv::JsonValue::parse(R"({"wsb":{"validation":)" +

@@ -32,8 +32,8 @@ int generated(bool& wrote) {
   std::string directory = folder.string();
   char* arguments[] = {name.data(), directory.data()};
   auto image = gen::grammar_image<gen::View<G>>();
-  const int status = gen::generate(image, gen::kLowerDesc<G>,
-                                   {"t", "", "T", "t", "", ""}, 2, arguments);
+  const int status =
+      gen::generate(image, {"t", "", "T", "t", "", ""}, 2, arguments);
   wrote = std::filesystem::exists(folder / "Ast.cpp");
   return status;
 }

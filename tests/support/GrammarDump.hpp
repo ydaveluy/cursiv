@@ -1,8 +1,6 @@
 // A grammar as reviewable text, as the engine reads it: `dump_declared<G>()`
-// and `dump_compiled<G>()` print the whole grammar, `dump_closure<G, R>()` a
-// rule and what it reaches, `dump_expr<E>()` one expression,
-// `dump_indexed<G>()` the grammar with its rule dependencies. Safe on several
-// threads at once.
+// prints it, `dump_expr<E>()` one expression, `dump_indexed<G>()` the grammar
+// with its rule dependencies. Safe on several threads at once.
 #pragma once
 
 #include <string>
@@ -37,23 +35,6 @@ cursiv::engine::gen::GrammarDump dump_indexed() {
 template <class G>
 std::string dump_declared() {
   return dump_indexed<G>().text;
-}
-
-// Rule `R` of grammar `G` and everything it reaches, one per line, in order of
-// first appearance.
-template <class G, class R>
-std::string dump_closure() {
-  using namespace cursiv::engine::gen;
-  GrammarImage image = grammar_image<View<G>>();
-  return GrammarPrinter(image)
-      .dump(image.rule(kRule<View<G>, cursiv::detail::declared_of_t<R>>))
-      .text;
-}
-
-// The engine reads one form of a grammar: its overrides are resolved.
-template <class G>
-std::string dump_compiled() {
-  return dump_declared<G>();
 }
 
 }  // namespace support

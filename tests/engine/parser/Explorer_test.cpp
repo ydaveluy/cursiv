@@ -211,7 +211,7 @@ void settling_one_node_preserves_the_other_nodes_ways() {
 void unit_productions_are_read_from_each_nodes_parent() {
   const std::array<Frame, 3> frames{{{0, 0}, {1, 0}, {2, 0}}};
   const std::uint32_t at[] = {0, 0}, symbols[] = {91};
-  const std::uint32_t rows[] = {1, 2, 3}, offsets[] = {0, 2, 4, 7};
+  const std::uint32_t rows[] = {1, 2, 3}, offsets[] = {0, 0, 2, 4, 7};
   const auto entry = [](unsigned symbol, unsigned hops) {
     return std::uint64_t{symbol} << 32 | hops;
   };

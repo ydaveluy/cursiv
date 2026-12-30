@@ -26,7 +26,6 @@
 #include "cursiv/formatting/Formatter.hpp"
 #include "cursiv/protocol/Messages.hpp"
 #include "cursiv/protocol/Types.hpp"
-#include "cursiv/runtime/ClientSupport.hpp"
 #include "cursiv/runtime/LanguageClient.hpp"
 #include "cursiv/semantic/SemanticTokenProvider.hpp"
 #include "cursiv/semantic/SignatureHelpProvider.hpp"
@@ -133,37 +132,33 @@ void add_missing(std::optional<std::vector<std::string>>& into,
 // At `initialize`, not construction: a host may replace the services until the
 // session starts.
 void DefaultLanguageServer::hookServices() {
-  _subscriptions.clear();
-  if (DocumentBuilder* const builder = _shared.documentBuilder.get()) {
-    const auto announce = [this](const Document& document) {
-      if (!isolatedBuild()) announceDocument(document);
-    };
-    _subscriptions = {
-        builder->onUpdate([this](std::span<const std::string_view>,
-                                 std::span<const std::string_view> deleted) {
-          onDeleted(deleted);
-        }),
-        builder->onBuildPhase(
-            DocumentState::Validated,
-            [this](std::span<Document* const>, const CancellationToken&) {
-              if (!isolatedBuild()) onWorkspaceValidated();
-            }),
-        // Announces each validated document on the worker that validated it:
-        // its diagnostics leave before the others are ready, even if the build
-        // is cut.
-        builder->onDocumentPhase(
-            DocumentState::Validated,
-            [announce](const Document& document, const CancellationToken&) {
-              announce(document);
-            }),
-        builder->onDocumentBuildFailed(announce)};
-  }
-  if (ConfigurationProvider* const configuration =
-          _shared.configurationProvider.get())
-    _subscriptions.push_back(configuration->onConfigurationSectionUpdate(
-        [this](std::string_view section, const JsonValue&) {
-          applyValidationSetting(section);
-        }));
+  DocumentBuilder& builder = *_shared.documentBuilder;
+  const auto announce = [this](const Document& document) {
+    if (!isolatedBuild()) announceDocument(document);
+  };
+  _subscriptions = {
+      builder.onUpdate([this](std::span<const std::string_view>,
+                              std::span<const std::string_view> deleted) {
+        onDeleted(deleted);
+      }),
+      builder.onBuildPhase(
+          DocumentState::Validated,
+          [this](std::span<Document* const>, const CancellationToken&) {
+            if (!isolatedBuild()) onWorkspaceValidated();
+          }),
+      // Announces each validated document on the worker that validated it:
+      // its diagnostics leave before the others are ready, even if the build
+      // is cut.
+      builder.onDocumentPhase(
+          DocumentState::Validated,
+          [announce](const Document& document, const CancellationToken&) {
+            announce(document);
+          }),
+      builder.onDocumentBuildFailed(announce),
+      _shared.configurationProvider->onConfigurationSectionUpdate(
+          [this](std::string_view section, const JsonValue&) {
+            applyValidationSetting(section);
+          })};
 }
 
 // Capabilities come from the installed languages' services: a missing
@@ -187,9 +182,7 @@ lsp::InitializeResult DefaultLanguageServer::initialize(
       params.capabilities.workspace->didChangeWatchedFiles.has_value() &&
       params.capabilities.workspace->didChangeWatchedFiles->dynamicRegistration
           .value_or(false);
-  if (ConfigurationProvider* configuration =
-          _shared.configurationProvider.get())
-    configuration->initialize(params);
+  _shared.configurationProvider->initialize(params);
   for (const auto& callback : _onInitialize) callback(params);
 
   lsp::InitializeResult result;
@@ -205,9 +198,6 @@ lsp::InitializeResult DefaultLanguageServer::initialize(
     result.capabilities.notebookDocumentSync =
         notebooks->notebookDocumentSyncOptions();
   result.serverInfo.emplace().name = "cursiv";
-  // `CodeActionOptions` is only for a client that reads code action literals.
-  const bool codeActionLiterals =
-      detail::client_support(params).codeActionLiterals;
   // Announced once for every language: the trigger characters are their union,
   // and a resolve step is announced when one provider has it.
   std::optional<lsp::SemanticTokensOptions> semanticTokens;
@@ -293,7 +283,7 @@ lsp::InitializeResult DefaultLanguageServer::initialize(
     if (const CodeActionProvider* actions =
             services->codeActionProvider.get()) {
       auto& all = result.capabilities.codeActionProvider;
-      if (codeActionLiterals && actions->resolvesCodeActions()) {
+      if (actions->resolvesCodeActions()) {
         lsp::CodeActionOptions options;
         options.resolveProvider = true;
         all = options;
@@ -326,12 +316,8 @@ lsp::InitializeResult DefaultLanguageServer::initialize(
     result.capabilities.semanticTokensProvider = std::move(*semanticTokens);
   // Workspace-wide, and asked of the container rather than of a language: one
   // query crosses every language of the session.
-  if (const WorkspaceSymbolProvider* symbols =
-          _shared.workspaceSymbolProvider.get()) {
-    lsp::WorkspaceSymbolOptions options;
-    options.resolveProvider = symbols->resolvesSymbols();
-    result.capabilities.workspaceSymbolProvider = options;
-  }
+  result.capabilities.workspaceSymbolProvider = lsp::WorkspaceSymbolOptions{
+      .resolveProvider = _shared.workspaceSymbolProvider->resolvesSymbols()};
   // The names are asked once, here: a command the handshake never
   // announced is one no client will ever send.
   if (const ExecuteCommandHandler* commands =
@@ -370,9 +356,7 @@ void DefaultLanguageServer::onInitialize(
 // Configuration first, then the scan; neither is waited for: the settings
 // answer runs on this same queue.
 void DefaultLanguageServer::initialized() {
-  if (ConfigurationProvider* configuration =
-          _shared.configurationProvider.get())
-    configuration->initialized();
+  _shared.configurationProvider->initialized();
   registerFileWatcher();
   scanFolders();
 }
@@ -544,11 +528,10 @@ void DefaultLanguageServer::didChangeNotebookDocument(
   NotebookDocuments* notebooks = _shared.notebookDocuments.get();
   const std::optional<lsp::NotebookDocumentCellChanges>& cells =
       params.change.cells;
-  bool accepted = true;
   deliverThenWrite(
-      notebooks, [&] { accepted = notebooks->didChange(params); },
+      notebooks, [&] { notebooks->didChange(params); },
       [&](TextChanges& changes) {
-        if (!accepted || !cells.has_value()) return;
+        if (!cells.has_value()) return;
         if (cells->structure.has_value()) {
           if (cells->structure->didOpen.has_value())
             for (const lsp::TextDocumentItem& cell : *cells->structure->didOpen)

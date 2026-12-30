@@ -70,6 +70,16 @@ void a_query_that_matches_nothing_answers_nothing() {
   expect_found(world, "zzz-nothing-declares-this", {});
 }
 
+void a_qualified_name_is_found_by_its_simple_name() {
+  const support::ModuleWorld world;
+  (void)world.built({{"file:///w/a.ws",
+                      "package shop.orders {\n  entity Invoice {\n  }\n}\n"}});
+  ct::expectWorkspaceSymbols(
+      world.shared,
+      ct::ExpectedWorkspaceSymbolsList{
+          .query = "Invoice", .expectedSymbols = {"shop.orders.Invoice"}});
+}
+
 // The matcher reads the query in lower case, and the name as written.
 void the_matcher_reads_a_folded_query() {
   struct Matcher final : cursiv::DefaultFuzzyMatcher {
@@ -275,6 +285,7 @@ void a_workspace_symbol_ranges_over_its_name() {
 int main() {
   cursiv::test::countExpectations();
   a_query_that_matches_nothing_answers_nothing();
+  a_qualified_name_is_found_by_its_simple_name();
   the_matcher_reads_a_folded_query();
   a_wide_query_is_cut();
   the_nearest_symbols_are_kept();

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -66,6 +67,12 @@ struct LrState {
   // The terminals it reduces on only for a token in hand that a gate let
   // through: its lexer reads none of them. Ascending.
   std::vector<std::uint16_t> through;
+  // The symbol read into it, none into the start.
+  [[nodiscard]] std::optional<Symbol> read(const Cfg& cfg) const {
+    const auto& item = kernel.front();
+    if (item.dot == 0) return std::nullopt;
+    return cfg.productions[item.production].rhs[item.dot - 1];
+  }
 };
 
 struct LrAutomaton {
@@ -73,6 +80,10 @@ struct LrAutomaton {
   std::vector<LrState> states;
   // Per condition of the grammar, the state what it reads is read from.
   std::vector<std::uint32_t> conditions;
+  // Per nonterminal, whether it may read nothing.
+  std::vector<bool> nullable;
+  // Per state, those it is entered from.
+  [[nodiscard]] std::vector<std::vector<std::uint32_t>> entered() const;
 };
 
 // The left-corner component of each nonterminal, past the `nullable` ones.

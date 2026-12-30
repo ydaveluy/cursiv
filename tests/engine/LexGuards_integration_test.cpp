@@ -101,6 +101,67 @@ void an_assertion_decides_no_unexpected_token(const cursiv::Parser& p) {
   CHECK(links(p, "arrow a->b->c") == (Items{"a", "b>c"}));
 }
 
+// The end of a name keeps an operator of two terminals for the place after it,
+// which tries them in the order it writes them.
+void a_place_orders_the_terminals_of_one_text(const cursiv::Parser& p) {
+  CHECK(links(p, "plain a|b") == (Items{"a", "b"}));
+  CHECK(links(p, "guarded a|b") == (Items{"a", ">b"}));
+  CHECK(links(p, "guarded a!|b") == (Items{"a", ">b"}));
+  CHECK(links(p, "single a|b") == (Items{"a", "b"}));
+  CHECK(links(p, "asked a/b") == (Items{"a", ">b"}));
+  CHECK(links(p, "asked a/b!") == (Items{"a", "b"}));
+  CHECK(links(p, "high a5b") == (Items{"a", ">b"}));
+  CHECK(links(p, "low a5b") == (Items{"a", ">b"}));
+  CHECK(links(p, "low a5b.") == (Items{"a", "b"}));
+  CHECK(links(p, "low a5b!") == (Items{"a", "b"}));
+  CHECK(links(p, "run aEb") == (Items{">a", ">b"}));
+  CHECK(links(p, "run aEb!") == (Items{">a", "b"}));
+  CHECK(links(p, "runs aEb!Ec.") == (Items{">a", "b", "c"}));
+}
+
+// A token kept for the next place is read there as each terminal of its text,
+// whichever the place it comes from names first.
+void a_kept_token_is_read_as_each_terminal(const cursiv::Parser& p) {
+  for (const std::string_view text :
+       {"one a!", "one b?", "one c.", "four x", "five y", "five z"})
+    CHECK(links(p, text) == Items{});
+  CHECK(links(p, "two ea") == Items{"e"});
+  CHECK(links(p, "two ew") == Items{"e"});
+  CHECK(links(p, "three ea!") == Items{"e"});
+  CHECK(links(p, "three ea.") == Items{"e"});
+  CHECK(links(p, "three ec!") == Items{"e"});
+  CHECK(links(p, "three ed.") == Items{"e"});
+  CHECK(links(p, "three ew") == Items{"e"});
+  CHECK(links(p, "six tx") == Items{""});
+  CHECK(links(p, "six tx.") == Items{""});
+  CHECK(links(p, "six ty") == Items{""});
+  CHECK(links(p, "six tz.") == Items{""});
+  CHECK(links(p, "six txy") == Items{">x"});
+  CHECK(links(p, "six tzz.") == Items{">z"});
+  CHECK(links(p, "six tw") == Items{});
+  CHECK(links(p, "seven tx") == Items{""});
+  CHECK(links(p, "seven tyx") == Items{">y"});
+  CHECK(links(p, "eight bea") == Items{"e"});
+  CHECK(links(p, "nine bea!") == Items{"e"});
+  CHECK(links(p, "nine bea.") == Items{"e"});
+  CHECK(links(p, "nine bewd.") == Items{"e"});
+}
+
+// Past the text a repair skips, a second fault leaves the reading that goes
+// furthest.
+void a_second_fault_changes_no_choice_before_it(const cursiv::Parser& p) {
+  const auto dropped = [&](std::string_view text) {
+    const auto r = p.parse(text, cursiv::kNoCancel);
+    Items out;
+    for (const auto& d : r.diagnostics)
+      out.emplace_back(r.cst().text().substr(d.begin, d.end - d.begin));
+    return out;
+  };
+  CHECK(dropped("low a~5b!!") == (Items{"~", "!"}));
+  CHECK(dropped("high a~5b.x") == (Items{"~", "x"}));
+  CHECK(dropped("guarded a~|b!x") == (Items{"~", "x"}));
+}
+
 // A token behind an assertion takes the blanks it starts with: no ignored
 // run is crossed ahead of the walk that launches the assertion.
 void an_asserted_token_keeps_its_leading_blanks(const cursiv::Parser& p) {
@@ -149,6 +210,12 @@ int main() {
   an_assertion_reads_a_run_of_many_refusals(*parser);
   an_assertion_decides_no_unexpected_token(*support::case_parser(
       tlexguards::generated::Main::createParser(), "overtake:"));
+  const auto tied = support::case_parser(
+      tlexguards::generated::Main::createParser(), "tied:");
+  a_place_orders_the_terminals_of_one_text(*tied);
+  a_second_fault_changes_no_choice_before_it(*tied);
+  a_kept_token_is_read_as_each_terminal(*support::case_parser(
+      tlexguards::generated::Main::createParser(), "kept:"));
   const auto blank = tlexguards::generated::BlankHead::createParser();
   a_caret_is_offered_what_the_guards_let_start(*blank);
   an_asserted_token_keeps_its_leading_blanks(*blank);

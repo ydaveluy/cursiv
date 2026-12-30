@@ -63,9 +63,9 @@ class NotificationQueue {
   // Whether the running task's build is wanted by nobody: an update comes
   // next, or the end of the queue. Called under the mutex.
   [[nodiscard]] bool superseded() const;
-  // Whether the running task was an update that built nothing, leaves an
-  // unfinished build, and has no other update behind it.
-  [[nodiscard]] bool leavesUnfinishedBuild() const;
+  // Whether the running task was an update that built nothing, and has no other
+  // update behind it.
+  [[nodiscard]] bool builtNothing() const;
   void run();
   // A task has no reply to carry its failure: the sink is told.
   void reportFailure(std::string_view method) const noexcept;

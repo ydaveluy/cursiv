@@ -12,10 +12,11 @@ Link your test target to `cursiv::test`, and to `cursiv::lsp` for editor checks.
 | `parseDocument(services, text, options)` | `cursiv/ParseHelper.hpp` | The same; throws `ExpectationError` if no AST was built |
 | `validationHelper(services, text, options)` | `cursiv/ValidationHelper.hpp` | A `ValidationResult` with the document and its diagnostics |
 
-These helpers resolve references and run validation by default. Set
-`options.validation = false` to skip validation. With `validationHelper`, set
-`failOnParsingErrors = true` to fail the test when the text does not parse
-cleanly.
+These helpers resolve references and run validation by default. `parseHelper`
+and `parseDocument` take `{.build = {.validation = false}}` to skip validation,
+and `{.documentUri = "file:///a.dsl"}` to name the document. `validationHelper`
+takes the same options in `parseOptions`, and `{.failOnParsingErrors = true}` to
+fail the test when the text does not parse cleanly.
 
 To parse only, use `expectCleanParse(parser, text, message)`, from
 `cursiv/ParseHelper.hpp`. It fails when the text gives a diagnostic or no AST, and

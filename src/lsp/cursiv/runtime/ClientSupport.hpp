@@ -10,8 +10,6 @@ struct ClientSupport {
   bool declarationLinks = false;
   bool typeDefinitionLinks = false;
   bool implementationLinks = false;
-  bool hierarchicalSymbols = false;
-  bool codeActionLiterals = false;
   bool markdownHover = false;
   bool markdownCompletion = false;
   // Edits name the version of the open document they were computed from.

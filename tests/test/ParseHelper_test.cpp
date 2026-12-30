@@ -46,8 +46,7 @@ void a_parsed_document_joins_and_leaves_the_workspace() {
   CHECK(world.shared.documents->all().size() == 2);
 
   // ...and a named URI is honoured.
-  ct::ParseHelperOptions named;
-  named.documentUri = "file:///w/named.ws";
+  const ct::ParseHelperOptions named{.documentUri = "file:///w/named.ws"};
   const std::shared_ptr<cursiv::Document> third =
       ct::parseHelper(world.language, "datatype Bool\n", named);
   CHECK(third->uri == "file:///w/named.ws");
@@ -64,9 +63,8 @@ void a_parsed_document_joins_and_leaves_the_workspace() {
   ct::clearDocuments(world.language);
   CHECK(world.shared.documents->all().empty());
 
-  ct::ValidationHelperOptions reused;
-  reused.documentUri = named.documentUri;
-  auto old = ct::validationHelper(world.language, "datatype Old\n", reused);
+  auto old = ct::validationHelper(world.language, "datatype Old\n",
+                                  {.parseOptions = named});
   ct::clearDocuments(world.shared);
   auto current = ct::parseDocument(world.language, "datatype New\n", named);
   old.dispose();

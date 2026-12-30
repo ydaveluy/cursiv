@@ -244,15 +244,6 @@ class EditSink {
                          static_cast<std::size_t>(std::max(spaces, 0)), ' ')};
 }
 
-[[nodiscard]] std::string repeat_newlines(std::int32_t count,
-                                          std::string_view newlineStyle) {
-  count = std::max(count, 0);
-  std::string result;
-  result.reserve(static_cast<std::size_t>(count) * newlineStyle.size());
-  for (std::int32_t index = 0; index < count; ++index) result += newlineStyle;
-  return result;
-}
-
 // After a leading comment, a rule adds no break to those already there: it
 // never parts the comment from its token.
 [[nodiscard]] PendingEdit create_line_edit(
@@ -261,17 +252,8 @@ class EditSink {
   if (options.allowMore || options.allowLess)
     lines = fit_into_options(lines, line_count(gap.range()), options);
   if (leading) lines = std::max(1, std::min(lines, line_count(gap.range())));
-  std::string newText = repeat_newlines(lines, context.newlineStyle);
-  newText += indentation_text(context);
-  return PendingEdit{
-      .begin = gap.begin, .end = gap.end, .newText = std::move(newText)};
-}
-
-[[nodiscard]] PendingEdit create_tab_edit(const TextSpan& gap, bool hasPrevious,
-                                          const FormatContext& context) {
-  const std::int32_t lines =
-      std::max(line_count(gap.range()), hasPrevious ? 1 : 0);
-  std::string newText = repeat_newlines(lines, context.newlineStyle);
+  std::string newText;
+  for (; lines > 0; --lines) newText += context.newlineStyle;
   newText += indentation_text(context);
   return PendingEdit{
       .begin = gap.begin, .end = gap.end, .newText = std::move(newText)};
@@ -376,7 +358,10 @@ void emit_gap_edits(NodeId previous, NodeId node, NodeId source, bool leading,
   } else if (move->lines.has_value()) {
     push(create_line_edit(gap, leading, *move->lines, context, action.options));
   } else if (move->tabs.has_value()) {
-    push(create_tab_edit(gap, previous != kNoNode, context));
+    push(create_line_edit(
+        gap, leading,
+        std::max(line_count(gap.range()), previous != kNoNode ? 1 : 0), context,
+        {}));
   }
 }
 

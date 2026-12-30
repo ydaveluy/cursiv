@@ -204,8 +204,8 @@ void trivia_read_again_past_an_insertion_is_written_once() {
   engine::Machine& m = run.machine;
   auto& records = run.builder.stream();
   m.hide(0, m.src + 2, cursiv::kNoElement);
-  const auto inserted = engine::token(0, m.src, 0);
-  run.machine.repairs = true;
+  auto inserted = engine::token(0, m.src, 0);
+  inserted.head |= engine::kReplaced;
   run.machine.shift(0, cursiv::kNoElement, inserted);
   CHECK(m.at == m.src + 2);
   m.hide(0, m.src + 2, cursiv::kNoElement);
@@ -225,7 +225,6 @@ void trivia_read_again_past_an_insertion_is_written_once() {
   m.rewind({});
   m.hide(0, m.src + 2, cursiv::kSkippedElement);
   const auto layout = engine::token(2, m.src + 2, 0);
-  run.machine.repairs = false;
   run.machine.shift(0, cursiv::kNoElement, layout);
   CHECK(m.pending.empty() && records.records() == 2);
   CHECK(records.at(0).element() == cursiv::kSkippedElement);
@@ -353,6 +352,16 @@ void the_same_choice_is_made_as_its_place_tells() {
   tree<ast::Wons>(ways, "(a)2 [a)2 (a)1", items("/a a/ a/ "));
 }
 
+// Whichever terminal reads the end of the clause, the word before it goes to
+// the first option that reads it.
+void a_word_joins_the_mark_before_it() {
+  for (const std::string_view text : {"a! a a", "a! a a !"})
+    tree<ast::Stated>({"markedword:"}, text, [](const ast::Stated& n) {
+      const auto& held = *n.body.front()->body.front();
+      return held.body.size() == 1 && held.body.front()->body.size() == 1;
+    });
+}
+
 // The last word of a list chooses its branch, and each item keeps its own
 // derivation.
 void a_shared_list_is_read_by_the_branch_its_last_word_ends() {
@@ -377,6 +386,26 @@ void a_shared_list_is_read_by_the_branch_its_last_word_ends() {
                       items("a/ / " + read));
   repaired<ast::Wons>(list, "a !" + names + " late", {{Inserted, 1, 1}},
                       items("/a / " + read));
+}
+
+// Where a text refuses every reading of a choice, a repair reads on past the
+// one that went furthest.
+void a_repair_passes_every_reading_of_a_choice() {
+  const Entry calls{"callorlabel:"};
+  repaired<ast::Program>(calls, "a,ab;", {{Inserted, 3, 3}, {Replaced, 4, 5}});
+  repaired<ast::Program>(calls, "a,a@b;", {{Replaced, 3, 4}, {Replaced, 5, 6}});
+}
+
+// A fault leaves the choice made before it, though the other reading cuts the
+// text into more tokens.
+void a_fault_leaves_the_choice_before_it() {
+  const auto called = [](const ast::Program& n) {
+    return std::ranges::all_of(n.statements, [](const auto& item) {
+      return cursiv::ast_cast<ast::Call>(&*item) != nullptr;
+    });
+  };
+  tree<ast::Program>({"cutmark:"}, "a>>b;", called);
+  repaired<ast::Program>({"cutmark:"}, "a>>b@;", {{Deleted, 4, 5}}, called);
 }
 
 // A repair that goes back before a word reads what stands before it as the
@@ -532,19 +561,20 @@ void a_chain_costs_its_length() {
     CHECK(steps(chain(1024, last)) < 3 * steps(chain(512, last)));
 }
 
-// One long group behind the fault wins over several, however the readings that
-// part at each letter meet on the way.
-void the_longest_group_is_read_behind_a_fault() {
-  for (const int letters : {5, 9, 40})
-    repaired<ast::Program>(
-        {"regrouped:"}, "aa~" + std::string(letters, 'a') + ";",
-        {{Deleted, 2, 3}}, [](const ast::Program& n) {
-          const auto* pair =
-              n.statements.size() == 1
-                  ? cursiv::ast_cast<ast::Binary>(n.statements[0])
-                  : nullptr;
-          return pair != nullptr && !cursiv::ast_cast<ast::Binary>(pair->left);
-        });
+// Behind a group or a fault one long group wins over several, however the
+// readings that part at each letter meet on the way.
+void the_longest_group_is_read() {
+  const auto one = [](const ast::Program& n) {
+    const auto* pair = n.statements.size() == 1
+                           ? cursiv::ast_cast<ast::Binary>(n.statements[0])
+                           : nullptr;
+    return pair != nullptr && !cursiv::ast_cast<ast::Binary>(pair->left);
+  };
+  for (const int letters : {5, 9, 40}) {
+    const std::string run = std::string(letters, 'a') + ";";
+    tree<ast::Program>({"regrouped:"}, "b" + run, one);
+    repaired<ast::Program>({"regrouped:"}, "aa~" + run, {{Deleted, 2, 3}}, one);
+  }
 }
 
 // The search for a fault among readings that stay apart leaves work for the
@@ -659,6 +689,78 @@ void a_condition_before_a_name_reads_all_of_it() {
     expect(name, text, false);
 }
 
+// Each word's condition reads to the end of the text, which a parse reads once.
+void a_condition_that_reads_far_costs_its_length() {
+  const Entry ended{"endedahead:"};
+  const auto words = [&](int count) {
+    std::string text;
+    for (int i = 0; i < count; ++i) text += "a ";
+    return text + ";";
+  };
+  tree<ast::List>(ended, words(64),
+                  [](const ast::List& n) { return n.items.size() == 64; });
+  CHECK(steps(ended.source(words(2048))) <
+        3 * steps(ended.source(words(1024))));
+}
+
+// A fault behind many choices has little of the text read again, and no choice
+// read ahead twice.
+void a_fault_behind_choices_costs_a_few_parses() {
+  std::string text = "blocks:a { ";
+  for (int choice = 0; choice < 24; ++choice) {
+    for (int word = 0; word < 400; ++word) text += "b ";
+    text += "? a { } { } ";
+  }
+  const auto cost = [](const std::string& read, engine::Exit end) {
+    auto least = std::chrono::steady_clock::duration::max();
+    for (int turn = 0; turn < 3; ++turn) {
+      Run run{cursiv::Cst(read)};
+      engine::reserve_for(run.builder.stream(), read.size());
+      const auto begin = std::chrono::steady_clock::now();
+      CHECK(engine::run(run.machine, true) == end);
+      least = std::min(least, std::chrono::steady_clock::now() - begin);
+    }
+    return least;
+  };
+  CHECK(cost(text + "} }", engine::Exit::refused) <
+        3 * cost(text + "}", engine::Exit::accepted));
+
+  const std::string stars = "stars:a" + std::string(80, '*') + " a ~ ;";
+  Run whole{cursiv::Cst(stars)}, ahead{cursiv::Cst(stars)};
+  CHECK(engine::run(whole.machine, true) == engine::Exit::refused &&
+        engine::run(ahead.machine) == engine::Exit::refused &&
+        whole.machine.explored <= ahead.machine.explored);
+}
+
+// An arm whose own test fails is left out with no reading ahead.
+void a_test_tells_the_arms_apart() {
+  constexpr std::string_view kText = "braced:go go";
+  Run run{cursiv::Cst(kText)};
+  engine::reserve_for(run.builder.stream(), kText.size());
+  CHECK(engine::run(run.machine, true) == engine::Exit::accepted);
+  CHECK(run.machine.explored == 0);
+}
+
+// Each block is first read as its name's, which the end of the outer one
+// refuses: a level costs no more than the levels it holds.
+void nested_blocks_cost_their_depth() {
+  constexpr int kDepth = 24;
+  std::string text;
+  for (int i = 0; i < kDepth; ++i) text += "? a { ";
+  for (int i = 0; i < kDepth; ++i) text += "} ";
+  const auto begin = std::chrono::steady_clock::now();
+  tree<ast::Stated>({"blocks:"}, text, [](const ast::Stated& n) {
+    int levels = 0;
+    for (const ast::Stated* at = &n; at != nullptr; ++levels) {
+      if (at->body.size() != 2 || !at->body[0]->body.empty()) return false;
+      at = at->body[1]->body.empty() ? nullptr : at->body[1]->body[0];
+    }
+    return levels == kDepth;
+  });
+  CHECK(std::chrono::steady_clock::now() - begin <
+        std::chrono::milliseconds(500 * support::kSlowdown));
+}
+
 // A keyword with a letter left out or written wrong is read as itself, though
 // other keywords of the same first letter come before it.
 void a_misspelt_keyword_is_found_among_its_neighbours() {
@@ -675,6 +777,19 @@ void a_misspelt_keyword_is_found_among_its_neighbours() {
     repaired<ast::Second>(faultEdges, text, {{Replaced, 0, 6}});
   repaired<ast::Second>(faultEdges, "d字but", {{Replaced, 0, 7}});
   CHECK(recovered(faultEdges, "dΩbux") == recovered(faultEdges, "døbux"));
+}
+
+// The mark is read again as two where no arm takes it whole, however much text
+// was read twice before it.
+void a_mark_is_read_as_its_arm_reads_it_whatever_stands_before() {
+  for (const std::size_t names : {0, 3, 1100, 5000}) {
+    std::string text = "{";
+    for (std::size_t i = 0; i < names; ++i) text += " a";
+    tree<ast::Wons>({"sharedmark:"}, text + " ? P b >>Z",
+                    [](const ast::Wons& n) {
+                      return n.all.size() == 2 && n.all[1]->name == "P";
+                    });
+  }
 }
 
 // A block that lost its heading gets one whole, and loses none of its tokens.
@@ -697,6 +812,8 @@ void a_stray_brace_leaves_the_statements_after_it() {
 void one_edit_mends_the_token_a_test_names() {
   tree<ast::Doc>({"namedahead:"}, "a then b");
   repaired<ast::Doc>({"namedahead:"}, "a thn b", {{Replaced, 2, 5}});
+  tree<ast::Doc>({"namedahead:"}, "@ on b");
+  repaired<ast::Doc>({"namedahead:"}, "@ zzz b", {{Replaced, 2, 5}});
   tree<ast::Doc>({"insertedahead:"}, "a . b;");
   repaired<ast::Doc>({"insertedahead:"}, "a b;", {{Inserted, 1, 1, "."}});
 }
@@ -871,6 +988,25 @@ void a_line_break_starts_at_its_first_byte() {
   }
 }
 
+// A string left open ends before the one behind it on the line, a quote too
+// many goes alone, and one left open does not take the lines up to the next.
+void a_faulty_quote_costs_one_repair() {
+  repaired<ast::Doc>({"linebreaks:"}, "x = \"ab; y = \"cd\";\nz = \"ef\";",
+                     {{Replaced, 4, 7}});
+  repaired<ast::Doc>({"linebreaks:"}, "x\" = \"ab\";\ny = d;",
+                     {{Deleted, 1, 2}});
+  repaired<ast::Doc>({"longtexts:"}, "x = ab';\ny = c;\nz = 'd';\nw = e;",
+                     {{Replaced, 6, 7}});
+}
+
+// The words of a long line leave the search enough to end the comment there.
+void a_comment_left_open_ends_with_its_long_line() {
+  std::string line = "a=/* ";
+  for (int i = 0; i < 6000; ++i) line += "b c ";
+  repaired<ast::Doc>({"linebreaks:"}, line + "\nc=d;e=f;",
+                     {{Replaced, 2, line.size()}});
+}
+
 // A gap beside a token a repair invents holds: the names `go` takes are
 // inserted at the end of the text.
 void a_gap_beside_an_inserted_token_holds() {
@@ -890,7 +1026,7 @@ void an_election_reads_the_condition_of_each_arm() {
   tree<ast::Tally>(elected, "4 if if", [](const ast::Tally& n) {
     return n.turns.size() == 2 && !n.tail;
   });
-  // A prediction keeps the reading whose condition gives the token back to the
+  // A split keeps the reading whose condition gives the token back to the
   // text, or fails and reads it otherwise, however far the others part.
   won(elected, "7 if . . . ?", "", "if");
   won(elected, "7 if . . . !", "if", "");
@@ -1139,9 +1275,26 @@ void a_separator_stands_between_two_items() {
   expect(separated, ",", false);
   expect(separated, "a ,", false);
   const Entry trailing{"trailing:"};
+  tree<ast::List>(trailing, "", count(0));
+  tree<ast::List>(trailing, "a", count(1));
   tree<ast::List>(trailing, "a,", count(1));
   tree<ast::List>(trailing, "a , a ,", count(2));
   expect(trailing, ",", false);
+  expect(trailing, "a,,", false);
+  expect(trailing, ",a", false);
+  const Entry leading{"leading:"};
+  tree<ast::List>(leading, "", count(0));
+  tree<ast::List>(leading, "a , a", count(2));
+  tree<ast::List>(leading, ", a , a", count(2));
+  expect(leading, ",", false);
+  expect(leading, ",,a", false);
+  expect(leading, "a,", false);
+  const Entry both{"both ends:"};
+  tree<ast::List>(both, "", count(0));
+  tree<ast::List>(both, "a", count(1));
+  tree<ast::List>(both, ", a , a ,", count(2));
+  expect(both, ",", false);
+  expect(both, ",,", false);
 }
 
 void a_shared_first_rule_is_read_as_its_arm_reads_it() {
@@ -1324,6 +1477,10 @@ void a_line_end_is_tested_beside_the_token_after_it() {
   expect(tiedFallback, "x:\nb c d", true);
   expect(tiedFallback, "x:\nB c x", true);
   expect(tiedFallback, "x:\nb c x", false);
+  const Entry tiedNext{"tiednext:"};
+  expect(tiedNext, "x:\nb 1", true);
+  expect(tiedNext, "x:\nB 2", true);
+  expect(tiedNext, "x:\nb 2", false);
 }
 
 void each_turn_takes_the_first_arm_written() {
@@ -1433,9 +1590,36 @@ void the_choice_of_the_lexer_elects_between_parses() {
   tree<ast::Second>({"twotokensswapped:"}, "x q ab");
   tree<ast::First>({"keywordorname:"}, "x q if");
   tree<ast::Second>({"keywordorname:"}, "x q of");
+  tree<ast::List>({"partsorname:"}, "ababbbabaa",
+                  [](const ast::List& n) { return n.items[0] == "bbabaa"; });
+  tree<ast::Binary>({"oneortwo:"}, "exjk;", [](const ast::Binary& n) {
+    return n.left != nullptr &&
+           cursiv::ast_cast<ast::OtherName>(n.left) == nullptr;
+  });
   // Tokens that begin apart are no choice of the lexer: the grammar's order
   // elects.
   tree<ast::First>({"lineend:"}, "x q\na");
+}
+
+// A sign read as one terminal as a statement ends is read as another by the
+// next statement, which still takes its first kind.
+void a_token_in_hand_leaves_the_next_choice_open() {
+  const auto second = [](bool other) {
+    return [other](const ast::Program& n) {
+      return n.statements.size() == 2 &&
+             (cursiv::ast_cast<ast::OtherName>(n.statements[1]) != nullptr) ==
+                 other;
+    };
+  };
+  tree<ast::Program>({"signbetween:"}, "b==a", second(false));
+  tree<ast::Program>({"signbetween:"}, "b.a", second(true));
+}
+
+void a_test_reads_the_text_of_the_token_in_hand() {
+  tree<ast::Program>({"signtested:"}, "a=!:b", [](const ast::Program& n) {
+    return n.statements.size() == 1;
+  });
+  expect({"signtested:"}, "a=.:b", false);
 }
 
 // Two lists that end apart are told by their first item that differs.
@@ -1526,14 +1710,19 @@ void run() {
   a_token_only_one_reading_takes_is_no_choice();
   a_repair_reads_ahead_once_at_each_split();
   a_chain_costs_its_length();
-  the_longest_group_is_read_behind_a_fault();
+  the_longest_group_is_read();
   a_costly_fault_keeps_the_text_behind_it();
   readings_that_part_at_each_level_meet_again();
   a_token_refused_below_the_levels_costs_their_number();
   a_rule_that_only_tests_the_gap_builds_a_node();
   a_text_behind_a_many_closes_the_levels_it_opens();
   a_condition_before_a_name_reads_all_of_it();
+  a_condition_that_reads_far_costs_its_length();
+  a_fault_behind_choices_costs_a_few_parses();
+  a_test_tells_the_arms_apart();
+  nested_blocks_cost_their_depth();
   a_misspelt_keyword_is_found_among_its_neighbours();
+  a_mark_is_read_as_its_arm_reads_it_whatever_stands_before();
   a_missing_heading_is_inserted();
   a_stray_brace_leaves_the_statements_after_it();
   one_edit_mends_the_token_a_test_names();
@@ -1549,6 +1738,8 @@ void run() {
   a_repair_out_of_work_follows_the_furthest_reading();
   a_run_of_insertions_costs_one_edit();
   a_line_break_starts_at_its_first_byte();
+  a_faulty_quote_costs_one_repair();
+  a_comment_left_open_ends_with_its_long_line();
   a_gap_beside_an_inserted_token_holds();
   an_election_reads_the_condition_of_each_arm();
   an_election_is_made_before_repairs_and_conversions();
@@ -1581,12 +1772,17 @@ void run() {
   a_longer_token_is_read_where_its_caller_takes_it();
   parses_that_part_read_their_own_tokens();
   the_choice_of_the_lexer_elects_between_parses();
+  a_token_in_hand_leaves_the_next_choice_open();
+  a_test_reads_the_text_of_the_token_in_hand();
   a_list_is_chosen_by_its_first_item_that_differs();
   a_call_goes_on_over_a_line_end_and_after_a_member();
   every_repair_leaves_a_valid_tree();
   a_statement_reads_alike_wherever_it_stands();
   a_faulty_quote_leaves_the_next_declaration();
   a_test_of_the_token_in_hand_reads_no_text_ahead();
+  a_word_joins_the_mark_before_it();
+  a_repair_passes_every_reading_of_a_choice();
+  a_fault_leaves_the_choice_before_it();
 }
 
 }  // namespace

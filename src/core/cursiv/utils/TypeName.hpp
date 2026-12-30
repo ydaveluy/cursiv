@@ -104,15 +104,11 @@ constexpr std::string_view raw_enum_name() {
 }
 
 // A byte past ASCII belongs to a letter of the name, as `Été` spells one.
-constexpr bool is_identifier(std::string_view s) {
-  const auto letter = [](char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
-           static_cast<unsigned char>(c) >= 0x80;
-  };
-  if (s.empty() || !letter(s[0])) return false;
-  return std::ranges::all_of(
-      s, [&](char c) { return letter(c) || (c >= '0' && c <= '9'); });
+constexpr bool is_letter(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
+         static_cast<unsigned char>(c) >= 0x80;
 }
+constexpr bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
 // The values probed for an enumerator's name: a few negatives, and enough
 // positives for the single-bit flags. Of two enumerators with one value, only
@@ -159,12 +155,14 @@ constexpr std::string_view without_decorations(std::string_view name) {
   return name;
 }
 
-// An enumerator renders as its name, a value without one as a cast --
-// `(Mode)7`, or `((anonymous namespace)::Mode)7`. Only a plain identifier is a
-// name.
+// An enumerator renders as its name, a value without one as a cast, `(Mode)7`:
+// only a name ends with a word that follows no `)`.
 template <auto E>
 constexpr bool is_enumerator() {
-  return is_identifier(without_decorations(last_component(raw_enum_name<E>())));
+  const std::string_view pretty = __PRETTY_FUNCTION__;
+  std::size_t at = pretty.size() - 1;  // the closing ']'
+  while (is_letter(pretty[at - 1]) || is_digit(pretty[at - 1])) --at;
+  return is_letter(pretty[at]) && pretty[at - 1] != ')';
 }
 
 // The identifier copied into storage of its own length: a view into the

@@ -47,7 +47,8 @@ void a_group_only_replays_members_with_a_different_goto_state() {
   const auto other = graph.push(7, first, {1}, 0, Cactus::kNoHeldEnd, {}).node;
   const auto upper = graph.push(6, other, {1}, 0, Cactus::kNoHeldEnd, {}).node;
   Explorer x(text, graph, {.node = top, .at = text.end}, {.routes = &routes});
-  x.push(3, x.pop(3, 0));
+  x.pop(3);
+  x.push(3, 0);
   CHECK(graph.size() == 2 * frames.size() + 3);
   graph.others(x.node, [&](auto sibling) {
     const auto kids = graph.kids(graph.way(sibling, graph.ways(sibling)));
@@ -65,7 +66,8 @@ void a_group_only_replays_members_with_a_different_goto_state() {
     graph.pinned(true);
     x.node = top;
     x.arm = graph.choose(1, kNoStack);
-    x.push(4, x.pop(3, 0));
+    x.pop(3);
+    x.push(4, 0);
     CHECK(graph.parent(x.node) == frames.size() - 1);
     const auto kids = graph.kids(graph.way(x.node, graph.ways(x.node)));
     CHECK(kids[0] == top && kids[1] == middle && kids[2] == pin.node);
@@ -75,7 +77,8 @@ void a_group_only_replays_members_with_a_different_goto_state() {
     routes.forks.clear();
     graph.pinned(true);
     x.node = top;
-    x.push(9, x.pop(3, 0));
+    x.pop(3);
+    x.push(9, 0);
     CHECK(routes.forks.size() == frames.size() - 1);
     const auto path = graph.kids(graph.way(x.node, graph.ways(x.node)));
     CHECK(path[0] == upper && path[1] == other && path[2] == first);
@@ -97,7 +100,8 @@ void a_group_replays_only_the_parents_it_added_in_order() {
   CstRun tape;
   Machine text(tables, "a", tape, kNoCancel);
   Explorer x(text, graph, {.node = top, .at = text.end}, {.routes = &routes});
-  x.push(2, x.pop(1, 0));
+  x.pop(1);
+  x.push(2, 0);
   CHECK(x.parted(nullptr, text.end, 0, nullptr, 0));
   std::vector<std::uint32_t> parents;
   for (const auto& entry : routes.entries) {
@@ -130,7 +134,8 @@ void repeated_reductions_register_each_stack_path_once() {
   Machine text(tables, "ab", tape, kNoCancel);
   routes.propagates = true;
   Explorer x(text, graph, {.node = 1, .at = text.src + 1}, {.routes = &routes});
-  x.push(1, x.here(0));
+  x.here();
+  x.push(1, 0);
   CHECK(x.parted(nullptr, x.at, 0, nullptr, 0));
   CHECK(routes.entries.size() == 3);
   if (routes.entries.size() == 3) {
@@ -167,21 +172,40 @@ void repeated_reductions_register_each_stack_path_once() {
   routes.entries.clear();
   x.node = 1;
   x.at = text.end;
-  x.push(2, x.here(0));
+  x.here();
+  x.push(2, 0);
   const auto member = x.node;
   const auto pins = routes.pins.size();
   CHECK(!x.parted(nullptr, text.end, 0, nullptr, 0));
   CHECK(x.node == a && routes.entries.empty());
-  x.push(4, x.pop(1, 1));
+  x.pop(1);
+  x.push(4, 1);
   CHECK(x.events == 0 && routes.head == kNoStack && routes.pins.size() == pins);
   CHECK(graph.parent(x.node) == 1 && !graph.parts());
   CHECK(graph.kids(graph.way(x.node, graph.ways(x.node))).front() == member);
 
   x.node = 0;
-  x.push(2, x.here(0));
+  x.here();
+  x.push(2, 0);
   CHECK(!x.parted(nullptr, text.end, 0, nullptr, 0));
-  x.pop(1, 1);
+  x.pop(1);
   CHECK(x.node == 0 && routes.pins.size() == pins);
+}
+
+void the_way_followed_links_its_pins_forward() {
+  Routes routes;
+  const auto first = routes.pin(4, 3, kNoStack);
+  const auto second = routes.pin(6, 5, first), other = routes.pin(7, 5, first);
+  for (const auto last : {second, other}) {
+    routes.follow(last);
+    CHECK(routes.head == first && routes.tail == last &&
+          routes.pins[first].next == last &&
+          routes.pins[last].next == kNoStack);
+  }
+  routes.follow(first);
+  CHECK(routes.tail == first && routes.pins[first].next == kNoStack);
+  routes.follow(kNoStack);
+  CHECK(routes.head == kNoStack && routes.tail == kNoStack);
 }
 
 }  // namespace
@@ -190,5 +214,6 @@ int main() {
   a_group_only_replays_members_with_a_different_goto_state();
   a_group_replays_only_the_parents_it_added_in_order();
   repeated_reductions_register_each_stack_path_once();
+  the_way_followed_links_its_pins_forward();
   return cursiv::test::report("Routes_test");
 }

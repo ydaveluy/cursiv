@@ -20,6 +20,8 @@ using support::stages::lowered;
 void folding_wrappers_preserves_the_entries_already_on_operands() {
   Cfg cfg;
   cfg.nonterminals = 3;
+  const cursiv::engine::RowDesc row;
+  cfg.rows.assign(3, &row);
   const auto inner = cfg.extended(kNone, 1), outer = cfg.extended(kNone, 2);
   const auto item = nonterminal(0), wrapper = nonterminal(1);
   const auto add = [&](std::uint32_t lhs, std::vector<Symbol> rhs,
@@ -50,6 +52,8 @@ void scoped_wrappers_keep_foreign_gaps() {
   cfg.nonterminals = 4;
   cfg.terminals.resize(4);
   cfg.regions.resize(2);
+  const cursiv::engine::RowDesc row;
+  cfg.rows.assign(4, &row);
   const auto base = cfg.extended(kNone, 1);
   const auto turn = cfg.extended(kNone, 2);
   const auto wrap = cfg.extended(kNone, 3);
@@ -110,7 +114,11 @@ void alike_productions_become_one() {
   add(6, {}, 1);
   add(7, {}, 2);
   cfg.index_productions();
-  const auto condition = cfg.addCondition(8, 0);
+  add(cfg.nonterminals++, {nonterminal(8)});
+  cfg.productions.back().start = true;
+  cfg.conditions.push_back(
+      static_cast<std::uint32_t>(cfg.productions.size() - 1));
+  const auto condition = cfg.conditions.size();
   add(8, {3});
   cfg.index_productions();
   optimize(cfg);

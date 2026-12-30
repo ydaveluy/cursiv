@@ -45,7 +45,7 @@ endforeach()
 target_compile_options(typelist_test PRIVATE -ftemplate-depth=100)
 set_tests_properties(ReferenceResolution_test PROPERTIES TIMEOUT 30 PROCESSORS 4)
 
-cursiv_test(DefaultGrammarSource_test core/grammar/DefaultGrammarSource_test.cpp cursiv::gen)
+cursiv_test(GrammarSource_test core/grammar/GrammarSource_test.cpp cursiv::gen)
 cursiv_test(Grammar_test core/grammar/Grammar_test.cpp cursiv::gen docswideGenerated duallrGenerated)
 cursiv_test(GrammarSpec_test core/grammar/GrammarSpec_test.cpp cursiv::lsp cursiv::gen
     spellplainGenerated spelldashedGenerated)
@@ -64,7 +64,7 @@ cursiv_grammar(duallr core/syntax-tree/DualGrammar.hpp tdual::D2)
 # defines: the two do not link.
 if(NOT CMAKE_CXX_FLAGS MATCHES "sanitize=thread")
   cursiv_test(AllocationFailure_integration_test core/AllocationFailure_integration_test.cpp wsCore
-      convGenerated)
+      convGenerated conformancelrGenerated)
   cursiv_timeout(AllocationFailure_integration_test 30)
   cursiv_own_allocator(AllocationFailure_integration_test)
 endif()

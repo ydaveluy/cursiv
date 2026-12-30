@@ -30,7 +30,7 @@ class Keywords {
  public:
   explicit Keywords(const Language& language);
 
-  // Those of `set`, null for all, that `word` misspells, the cheapest first.
+  // Those of `set` that `word` misspells, the cheapest first.
   [[nodiscard]] std::vector<Typo> near(std::string_view word,
                                        const std::uint64_t* set) const;
   // Whether `word` misspells one and is none itself.
@@ -43,6 +43,11 @@ class Keywords {
     std::string_view spelling;
     std::uint32_t letters;
     std::uint16_t terminal;
+
+    // What reading `word`, in lower case and made of `held`, as this one costs,
+    // up to `kReplaceCost`.
+    [[nodiscard]] std::uint32_t cost(std::u32string_view word,
+                                     std::uint32_t held) const;
   };
   std::vector<Keyword> _all;
 };

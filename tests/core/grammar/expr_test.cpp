@@ -435,6 +435,42 @@ static_assert(
 static_assert(std::is_same_v<std::remove_cv_t<decltype(GrammarSpec::kw<".">)>,
                              detail::Lit<".", false, detail::WordBound>>);
 
+// `leading` and `trailing` spell one more optional separator at that end,
+// inside the optional list; a committed list commits on its first prefix.
+template <class A, class B>
+constexpr bool alike(A, B) {
+  return std::is_same_v<A, B>;
+}
+struct ListEnds : GrammarSpec {
+  static constexpr auto sep = lit<",">;
+  static constexpr auto end = option(sep);
+  static constexpr auto list = some(ref<R1>, sep);
+  static_assert(alike(some(ref<R1>, sep, leading), end + list));
+  static_assert(alike(some(ref<R1>, sep, trailing), list + end));
+  static_assert(alike(some(ref<R1>, sep, leading, trailing), end + list + end));
+  static_assert(alike(many(ref<R1>, sep, leading), option(end + list)));
+  static_assert(alike(many(ref<R1>, sep, trailing), option(list + end)));
+  static_assert(alike(many(ref<R1>, sep, leading, trailing),
+                      option(end + list + end)));
+
+  static constexpr auto a = lit<"a">;
+  static constexpr auto b = lit<"b">;
+  static constexpr auto item = commit(a, b);
+  static constexpr auto rest = many(commit(sep + a, b));
+  static_assert(alike(some(item, sep, leading), end + a + b + rest));
+  static_assert(alike(some(item, sep, trailing), a + b + rest + end));
+  static_assert(alike(many(item, sep, leading),
+                      option(commit(end + a, b + rest))));
+  static_assert(alike(many(item, sep, trailing),
+                      option(commit(a, b + rest + end))));
+};
+
+// Several words are the alternatives they spell.
+struct SeveralWords : GrammarSpec {
+  static_assert(alike(kw<"a", "b", "[">, kw<"a"> | kw<"b"> | kw<"[">));
+  static_assert(alike(ikw<"a", "b", "[">, ikw<"a"> | ikw<"b"> | ikw<"[">));
+};
+
 // `lit<S, G>` is the custom path: the guard is an expression the lexer runs
 // right after the text, held in the type exactly as spelled. Unlike `kw<>`,
 // nothing checks whether it can fire.

@@ -21,6 +21,7 @@ void GrammarImage::open(const ImageGrammarDesc& g) {
   trivia = g.trivia;
   bound = g.bound;
   caseInsensitive = g.caseInsensitive;
+  rows = g.rows;
   if (g.indentOpen != nullptr) indentOpen = node(*g.indentOpen);
   if (g.indentBlock != nullptr) indentBlock = node(*g.indentBlock);
   if (g.indentClose != nullptr) indentClose = node(*g.indentClose);

@@ -118,11 +118,9 @@ void a_failed_check_leaves_no_document() {
   }));
   CHECK(world.shared.documents->all().empty());
 
-  ct::ValidationHelperOptions strict;
-  strict.failOnParsingErrors = true;
   CHECK(!passes([&] {
     (void)ct::validationHelper(world.language, "entity A { x  String }\n",
-                               strict);
+                               {.failOnParsingErrors = true});
   }));
   CHECK(world.shared.documents->all().empty());
 

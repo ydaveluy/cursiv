@@ -3,7 +3,7 @@
 // descriptors.
 #pragma once
 
-#include <cstdint>
+#include <array>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -11,15 +11,23 @@
 #include "cursiv/engine/grammar/Distribute.hpp"
 #include "cursiv/engine/grammar/Facts.hpp"
 #include "cursiv/engine/grammar/ImageOf.hpp"
-#include "cursiv/engine/grammar/LowerDesc.hpp"
 #include "cursiv/engine/grammar/Row.hpp"
+#include "cursiv/engine/grammar/RowDesc.hpp"
 
 namespace cursiv::engine::gen {
+
+template <class Rows>
+inline constexpr std::array<const RowDesc*, 0> kRows{};
+template <class... Rs>
+inline constexpr std::array<const RowDesc*, sizeof...(Rs)>
+    kRows<TypeList<Rs...>>{&kRow<Rs>...};
 
 template <class G>
 struct View {
   using grammar = G;
   using stage = typename Facts<G>::stage;
+  static constexpr std::span<const RowDesc* const> rows =
+      kRows<typename Facts<G>::rows>;
 };
 
 template <class V, class Op, class RR>
@@ -59,7 +67,7 @@ struct StageLevelsOf<V, RR, Lvls, std::index_sequence<Is...>> {
 };
 
 // A rule as the stage reads it: its kind, its body with one write per
-// alternative, and the rows it closes with.
+// alternative, and the row it closes with.
 template <class V, class D>
 consteval ImageStageDesc stage_desc() {
   using St = typename V::stage;
@@ -84,28 +92,12 @@ consteval ImageStageDesc stage_desc() {
     if constexpr (is_node_rule<RR> ||
                   !std::is_same_v<rule_type_t<RR>, std::string_view>)
       s.returns = dump_type_name<rule_type_t<RR>>();
-    s.convertRow = &kRow<typename ConvertOf<RR>::row>;
-    if constexpr (is_node_rule<RR>) s.closeRow = &kRow<close_row_t<RR>>;
+    s.closeRow = &kRow<close_row_t<RR>>;
   }
   return s;
 }
 template <class V, class D>
 inline constexpr ImageStageDesc kStage = stage_desc<V, D>();
-
-template <class... Rs>
-inline constexpr const RowDesc* kRows[1 + sizeof...(Rs)] = {nullptr,
-                                                            &kRow<Rs>...};
-
-template <class G>
-consteval LowerDesc lower_desc() {
-  LowerDesc d;
-  d.rows = []<class... Rs>(TypeList<Rs...>) {
-    return std::span<const RowDesc* const>(kRows<Rs...> + 1, sizeof...(Rs));
-  }(typename Facts<G>::rows{});
-  return d;
-}
-template <class G>
-inline constexpr LowerDesc kLowerDesc = lower_desc<G>();
 
 template <class G, class D>
 inline constexpr const RowDesc* kRowOf<View<G>, D> =

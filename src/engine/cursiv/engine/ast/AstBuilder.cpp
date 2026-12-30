@@ -247,7 +247,6 @@ bool AstBuilder::value(NodeId id, const char* type, void* out) {
 }
 
 bool AstBuilder::folds(NodeId id) {
-  if (tables.grammar == nullptr) return false;
   bool read = false;
   for (NodeId at = cst.subtreeBegin(id); at <= id; ++at) {
     poll(at);
@@ -348,9 +347,8 @@ AstNode* AstBuilder::adopt(const AstTypeTag* type, Pending* first, Pending* top,
       claim(std::span(first, top), id,
             [type](const AstTypeTag* t) { return t->derivesFrom(type); });
   // The node spans what its rule read.
-  const auto element = cst[owner->cstNodeId].element();
   const ElementFacts* const facts =
-      tables.grammar ? tables.grammar->element(element) : nullptr;
+      tables.grammar->element(cst[owner->cstNodeId].element());
   const bool filled = facts && facts->fills != facts->end;
   out.moveNode(*owner, id, filled);
   return owner;

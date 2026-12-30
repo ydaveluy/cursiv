@@ -756,18 +756,40 @@ constexpr auto operator|(Byte, CpSet<M, N, S>) {
 // would hoist a create over the whole list, folding the separator into each
 // item's region, and a nest would absorb the repetition after it.
 template <class... Es>
-inline constexpr bool list_item_stands =
-    !(is_create<Es> || ...) && !(is_nest<Es> || ...);
+constexpr void check_list_item() {
+  static_assert(!(is_create<Es> || ...) && !(is_nest<Es> || ...),
+                "a create<> or nest<> cannot be the item of a separated "
+                "list, since it would take in the whole list: declare the "
+                "item as a rule and use ref<> to it");
+}
 
 // A committed list: each item after the first opens with `sep + prefix`.
 template <class P, class B, class Sep>
 using committed_tail =
     Repeat<0, kUnbounded,
            Commit<std::remove_cvref_t<decltype(Sep{} + P{})>, B>>;
-// The whole list, when it may be absent, commits on the first prefix.
-template <class P, class B, class Sep>
-using committed_list =
-    Commit<P, std::remove_cvref_t<decltype(B{} + committed_tail<P, B, Sep>{})>>;
+
+// The options of a list: one more separator may stand at that end.
+struct Leading {};
+struct Trailing {};
+template <class T>
+concept ListEnd = std::same_as<T, Leading> || std::same_as<T, Trailing>;
+
+// `e`, after or before the optional separator that `Ends` asks for.
+template <class Sep, class... Ends, class E>
+constexpr auto list_start(E e) {
+  if constexpr ((std::same_as<Ends, Leading> || ...))
+    return Repeat<0, 1, Sep>{} + e;
+  else
+    return e;
+}
+template <class Sep, class... Ends, class E>
+constexpr auto list_stop(E e) {
+  if constexpr ((std::same_as<Ends, Trailing> || ...))
+    return e + Repeat<0, 1, Sep>{};
+  else
+    return e;
+}
 
 // Function objects, which `GrammarSpec` holds as members. The separated forms
 // spell `a (sep a)*`; no dedicated node comes of them.
@@ -777,22 +799,18 @@ struct SomeFn {
   constexpr auto operator()(E) const {
     return Repeat<1, kUnbounded, std::remove_cvref_t<E>>{};
   }
-  template <Expr E, Expr Sep>
-  constexpr auto operator()(E e, Sep sep) const {
-    static_assert(
-        list_item_stands<std::remove_cvref_t<E>, std::remove_cvref_t<Sep>>,
-        "a create<> or nest<> cannot be the item of a separated "
-        "list, since it would take in the whole list: declare the "
-        "item as a rule and use ref<> to it");
-    return e + Repeat<0, kUnbounded, std::remove_cvref_t<decltype(sep + e)>>{};
+  template <Expr E, Expr Sep, ListEnd... Ends>
+  constexpr auto operator()(E e, Sep sep, Ends...) const {
+    check_list_item<E, Sep>();
+    return list_stop<Sep, Ends...>(
+        list_start<Sep, Ends...>(e) +
+        Repeat<0, kUnbounded, std::remove_cvref_t<decltype(sep + e)>>{});
   }
-  template <class P, class B, Expr Sep>
-  constexpr auto operator()(Commit<P, B>, Sep) const {
-    static_assert(list_item_stands<P, B, std::remove_cvref_t<Sep>>,
-                  "a create<> or nest<> cannot be the item of a separated "
-                  "list, since it would take in the whole list: declare the "
-                  "item as a rule and use ref<> to it");
-    return P{} + B{} + committed_tail<P, B, std::remove_cvref_t<Sep>>{};
+  template <class P, class B, Expr Sep, ListEnd... Ends>
+  constexpr auto operator()(Commit<P, B>, Sep, Ends...) const {
+    check_list_item<P, B, Sep>();
+    return list_start<Sep, Ends...>(P{}) +
+           list_stop<Sep, Ends...>(B{} + committed_tail<P, B, Sep>{});
   }
 };
 
@@ -801,17 +819,18 @@ struct ManyFn {
   constexpr auto operator()(E) const {
     return Repeat<0, kUnbounded, std::remove_cvref_t<E>>{};
   }
-  template <Expr E, Expr Sep>
-  constexpr auto operator()(E e, Sep sep) const {
-    return Repeat<0, 1, std::remove_cvref_t<decltype(SomeFn{}(e, sep))>>{};
+  template <Expr E, Expr Sep, ListEnd... Ends>
+  constexpr auto operator()(E e, Sep sep, Ends... ends) const {
+    return Repeat<0, 1, decltype(SomeFn{}(e, sep, ends...))>{};
   }
-  template <class P, class B, Expr Sep>
-  constexpr auto operator()(Commit<P, B>, Sep) const {
-    static_assert(list_item_stands<P, B, std::remove_cvref_t<Sep>>,
-                  "a create<> or nest<> cannot be the item of a separated "
-                  "list, since it would take in the whole list: declare the "
-                  "item as a rule and use ref<> to it");
-    return Repeat<0, 1, committed_list<P, B, std::remove_cvref_t<Sep>>>{};
+  // The whole list, when it may be absent, commits on the first prefix.
+  template <class P, class B, Expr Sep, ListEnd... Ends>
+  constexpr auto operator()(Commit<P, B>, Sep, Ends...) const {
+    check_list_item<P, B, Sep>();
+    return Repeat<0, 1,
+                  Commit<decltype(list_start<Sep, Ends...>(P{})),
+                         decltype(list_stop<Sep, Ends...>(
+                             B{} + committed_tail<P, B, Sep>{}))>>{};
   }
 };
 

@@ -5,7 +5,6 @@
 
 #include "cursiv/documentation/DefaultCommentProvider.hpp"
 #include "cursiv/documentation/DefaultDocumentationProvider.hpp"
-#include "cursiv/grammar/GrammarSource.hpp"  // NOLINT(misc-include-cleaner)
 #include "cursiv/parser/DefaultParserErrorMessageProvider.hpp"
 #include "cursiv/parser/Parser.hpp"
 #include "cursiv/references/DefaultLinker.hpp"

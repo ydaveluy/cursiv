@@ -17,8 +17,9 @@
 namespace cursiv::detail {
 
 // What a notification is to the requests behind it: a `Write` is waited for to
-// its end, an `Update` (a document update, or the scan) until it announces its
-// changes, and an `Answer` (a client's reply, or its settings) not at all.
+// its end, an `Update` (a document update, the scan, or the settings asked of
+// the client) until it announces its changes, and an `Answer` (another reply,
+// or a change of settings) not at all.
 enum class NotificationKind : std::uint8_t { Write, Update, Answer };
 
 // What answers each request and receives each notification, by method.

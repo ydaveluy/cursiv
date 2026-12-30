@@ -33,6 +33,13 @@ inline std::string cpp_literal(std::string_view text) {
   return out;
 }
 
+// `text` as a `string_view` of its own length: a NUL inside it does not end it.
+inline std::string quoted_view(std::string_view text) {
+  if (text.find('\0') == std::string_view::npos) return cpp_literal(text);
+  return "::std::string_view(" + cpp_literal(text) + ", " +
+         std::to_string(text.size()) + ")";
+}
+
 // Appends `constexpr type name[] = {...};` to `out`, `perLine` values a
 // line: numbers, or the text of expressions. A table of nothing holds
 // `filler`: no array holds nothing.

@@ -837,6 +837,7 @@ void a_data_rule_is_completed_from_its_start() {
   CHECK(labels_at(*world.lr, names + "John.Smith.Jun<|>ior;") ==
         Labels{"John.Smith.Junior"});
   CHECK(labels_at(*world.lr, names + "John.<|>") == john);
+  CHECK(labels_at(*world.lr, names + "Smi<|>") == smith);
   CHECK(labels_at(*world.lr, names + "<|>John.// c\nMiller;") == all);
   CHECK(labels_at(*world.lr, names + "John.// c\n<|>Miller;") == Labels{"in"});
 }
@@ -925,6 +926,31 @@ void a_candidate_keeps_the_trivia_before_it() {
   CHECK(labels_at(*world.lr, "spaced: <|>").empty());
 }
 
+// What is typed of the symbol that opens a keyword is not written again.
+void an_opening_symbol_is_written_once() {
+  const World world;
+  const auto written = [&world](const std::string& typed) {
+    Labels out;
+    for (const lsp::CompletionItem& item :
+         support::offered(*world.lr, "symbol: " + typed + "<|>").items)
+      out.push_back(item.label + ' ' +
+                    std::get<cursiv::TextEdit>(*item.textEdit).newText + ' ' +
+                    item.filterText.value_or(item.label));
+    std::ranges::sort(out);
+    return out;
+  };
+  const std::string dollar = "$done $done $done";
+  const std::string at = "@-done @-done @-done";
+  CHECK(written("") == (Labels{dollar, at}));
+  CHECK(written("d") == (Labels{dollar, at}));
+  CHECK(written("$") == (Labels{"$done done done", at}));
+  CHECK(written("$d") == (Labels{"$done done done", at}));
+  CHECK(written("@") == (Labels{dollar, "@-done -done -done"}));
+  CHECK(written("@-d") == (Labels{dollar, "@-done done done"}));
+  // This one ends another token.
+  CHECK(written("~~$d") == (Labels{dollar, at}));
+}
+
 // The repair skips the quote alone, and `do` would complete to a keyword.
 void a_word_in_an_open_string_is_offered_nothing() {
   const World world;
@@ -942,8 +968,16 @@ void a_word_in_an_open_string_is_offered_nothing() {
   CHECK(offered("quoted:\"do ", 11) == 0);
   CHECK(offered("quoted:\"do \ndone;", 11) == 0);
   // A quote above tokens the parse reads opens no string at the caret.
-  CHECK(labels_at(*world.lr, "quoted:done\";dne<|>;") == Labels{"done"});
+  CHECK(labels_at(*world.lr, "quoted:done\";\ndne<|>;") == Labels{"done"});
   CHECK(labels_at(*world.lr, "quoted:dne<|> ;") == Labels{"done"});
+}
+
+// The state that ends a rule reads a word as another token than the state
+// after it does.
+void a_word_the_state_before_reads_otherwise_is_offered() {
+  const World world;
+  CHECK(labels_at(*world.lr, "kind:- int <|>") == (Labels{"FALSE", "TRUE"}));
+  CHECK(labels_at(*world.lr, "kind:- int[] <|>") == (Labels{"FALSE", "TRUE"}));
 }
 
 // Without its `{` the text up to the caret reads as a name no word goes on.
@@ -1136,7 +1170,9 @@ void run() {
   the_hooks_shape_what_is_offered();
   a_word_terminal_offers_its_property_if_any_spelling_fits();
   a_candidate_keeps_the_trivia_before_it();
+  an_opening_symbol_is_written_once();
   a_word_in_an_open_string_is_offered_nothing();
+  a_word_the_state_before_reads_otherwise_is_offered();
   a_word_behind_a_forgotten_brace_is_completed();
   a_token_the_end_of_the_text_ends_is_offered_there();
   held_tokens_share_their_lexical_suffixes();

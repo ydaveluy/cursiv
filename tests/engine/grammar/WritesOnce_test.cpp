@@ -7,8 +7,8 @@
 
 #include "cursiv/Check.hpp"
 #include "cursiv/engine/grammar/GrammarImage.hpp"
-#include "cursiv/engine/grammar/LowerDesc.hpp"
 #include "cursiv/engine/grammar/Refused.hpp"
+#include "cursiv/engine/grammar/RowDesc.hpp"
 #include "cursiv/engine/grammar/View.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
 #include "support/Stages.hpp"
@@ -38,7 +38,7 @@ template <class G>
 void rejects_second_write(std::string_view message) {
   auto image = grammar_image<View<G>>();
   try {
-    check_writes_once(image, kLowerDesc<G>);
+    check_writes_once(image);
     CHECK(false);
   } catch (const Refused& error) {
     CHECK(std::string_view(error.what()).find(message) !=
@@ -74,19 +74,20 @@ void a_chain_of_rules_inherits_its_writes() {
     rules[i].stage = &stages[i];
   }
   // The first rule of an image is its entry.
-  const auto entered = [](const ImageRuleDesc& entry) {
+  const auto entered = [&](const ImageRuleDesc& entry) {
     GrammarImage image;
+    image.rows = rowList;
     image.rule(entry);
     return image;
   };
   auto image = entered(rules.back());
-  check_writes_once(image, {rowList});
+  check_writes_once(image);
 
   flags.back().row = flags[1].row;
   members[997].name = "repeated";
   auto repeated = entered(rules.back());
   try {
-    check_writes_once(repeated, {rowList});
+    check_writes_once(repeated);
     CHECK(false);
   } catch (const Refused& error) {
     CHECK(std::string_view(error.what()).find("'repeated' twice") !=

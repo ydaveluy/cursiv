@@ -1,5 +1,5 @@
 
-#include "cursiv/grammar/DefaultGrammarSource.hpp"
+#include "cursiv/grammar/GrammarSource.hpp"
 
 #include <algorithm>
 #include <string>
@@ -43,11 +43,12 @@ struct Overridden : extends<G> {
   using overrides = list<replace<left::ID, terminal<ref<right::ID>>>>;
 };
 
-// The same data layout as emitted source, with storage owned by this fixture.
+// What the generator emits, with the text of the rules not wrapped and storage
+// owned by this fixture.
 struct Source {
   GrammarDump dump;
   std::string wrapped;
-  std::vector<cursiv::detail::GrammarSourceRule> rules;
+  std::vector<GrammarSource::Rule> rules;
   explicit Source(GrammarDump value)
       : dump(std::move(value)), wrapped(dump_wrapped(dump.text)) {
     for (const auto& rule : dump.rules)
@@ -55,21 +56,17 @@ struct Source {
           {rule.name, std::string_view(dump.text).substr(rule.begin, rule.size),
            rule.dependencies});
   }
-  DefaultGrammarSource service() const {
-    return DefaultGrammarSource({wrapped, rules});
-  }
+  GrammarSource service() const { return {wrapped, rules}; }
   std::string_view ruleText(std::string_view name) const {
-    return std::ranges::find(rules, name,
-                             &cursiv::detail::GrammarSourceRule::name)
-        ->text;
+    return std::ranges::find(rules, name, &GrammarSource::Rule::name)->text;
   }
 };
 
 void exact_dependencies_and_cycles() {
   Source fixture(support::dump_indexed<G>());
   const auto source = fixture.service();
-  CHECK(source.grammarText() == dump_wrapped(support::dump_compiled<G>()));
-  CHECK(source.ruleNames().front() == "Root");
+  CHECK(source.text == dump_wrapped(support::dump_declared<G>()));
+  CHECK(source.rules.front().name == "Root");
   CHECK(source.ruleClosure("missing", cursiv::kNoCancel).empty());
 
   // Neither the member ID, the quoted ID nor the charset z calls a rule.
@@ -104,5 +101,5 @@ void overrides_change_the_graph() {
 int main() {
   source_test::exact_dependencies_and_cycles();
   source_test::overrides_change_the_graph();
-  return cursiv::test::report("DefaultGrammarSource_test");
+  return cursiv::test::report("GrammarSource_test");
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -9,6 +10,7 @@
 
 #include "cursiv/Check.hpp"
 #include "cursiv/engine/grammar/GrammarImage.hpp"
+#include "cursiv/engine/grammar/Refused.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
 #include "engine/ConformanceGrammars.hpp"
 #include "support/Stages.hpp"
@@ -78,8 +80,8 @@ std::pair<std::string, std::size_t> cells_and_ties() {
   const std::string& code = units.at("Transitions.cpp");
   const auto cells = table.find("cellCount = ");
   std::size_t ties = 0;
-  for (auto at = code.find("TieCheck::"); at != code.npos;
-       at = code.find("TieCheck::", at + 1))
+  for (auto at = code.find("TieCheck{"); at != code.npos;
+       at = code.find("TieCheck{", at + 1))
     ++ties;
   return {table.substr(cells, table.find(';', cells) - cells), ties};
 }
@@ -89,7 +91,7 @@ void cells_and_arms_alike_are_written_once() {
   CHECK(cells_and_ties<SharedCells<false>>() ==
         cells_and_ties<SharedCells<true>>());
   const auto arms = step_table<SharedCells<false>>("arms");
-  CHECK(arms.size() > 2 && arms == step_table<SharedCells<true>>("arms"));
+  CHECK(arms.size() == 2 && arms == step_table<SharedCells<true>>("arms"));
 }
 
 struct SmallMatcherTie : cursiv::GrammarSpec {
@@ -120,24 +122,14 @@ void ties_alike_are_written_once() {
   CHECK(ties != 0 && ties == cells_and_ties<TiedItems<true>>().second);
 }
 
-void first_bytes_prune_small_matcher_ties() {
+// A tie names only the terminals that may read one text: Any, which ties with
+// all six others, and one of them.
+void a_tie_names_what_may_read_one_text() {
   auto [image, cfg] = lowered<SmallMatcherTie>();
-  auto tables = plain_tables(image, cfg);
-  const auto checks = [&] {
-    return emitted(cfg, tables).at("Transitions.cpp");
-  };
-  const auto pruned = checks();
-  // Only Nest needs the matcher. B through E have no matcher peer and
-  // take their DFA cells directly. Any can meet all seven terminals.
-  const auto has = [](const std::string& code, unsigned width) {
-    return code.find("," + std::to_string(width) +
-                     ",0,0,::cursiv::engine::TieCheck::grouped") !=
-           std::string::npos;
-  };
-  CHECK(has(pruned, 5) && !has(pruned, 4) && has(pruned, 7));
-  for (auto& starts : tables.firstClasses) starts.set(0);
-  const auto shared = checks();
-  CHECK(has(shared, 7) && !has(shared, 4) && !has(shared, 5));
+  const auto tables = plain_tables(image, cfg);
+  std::set<std::size_t> sizes;
+  for (const auto& tie : tables.ties) sizes.insert(tie.size());
+  CHECK(sizes == (std::set<std::size_t>{2, 7}));
 }
 
 struct WordPrefixes : cursiv::GrammarSpec {
@@ -174,9 +166,8 @@ std::string written_steps() {
   const auto tables = plain_tables(image, cfg);
   const auto units = emitted(cfg, tables);
   std::string written;
-  for (const std::string_view step :
-       {"newline", "dedent_at_end", "tie", "split", "pass", "reread",
-        "retry_tie", "tied_arm", "rival_arm"})
+  for (const std::string_view step : {"newline", "dedent_at_end", "tie",
+                                      "split", "pass", "reread", "tied_arm"})
     if (std::ranges::any_of(units, [&](const auto& unit) {
           return unit.second.find("::template " + std::string(step) + "<M>") !=
                  std::string::npos;
@@ -204,14 +195,39 @@ void the_lexer_writes_nothing_read_as_a_constant() {
         std::string::npos);
 }
 
+// Words of three bytes, beside a run of the same bytes.
+struct ShortWords : cursiv::GrammarSpec {
+  struct Run : terminal<some(cr<"!-`{-~">)> {};
+  struct Digits : terminal<cr<"!-`{-~"> + cr<"0-?"> + cr<"0-?">> {};
+  struct Early : terminal<cr<"!-`{-~"> + cr<"@-O"> + cr<"@-O">> {};
+  struct Late : terminal<cr<"!-`{-~"> + cr<"P-_"> + cr<"P-_">> {};
+  struct Marks : terminal<cr<"!-`{-~"> + cr<"!-/"> + cr<"!-/">> {};
+  struct Root : rule<ref<Digits> | ref<Early> | ref<Late> | ref<Marks> |
+                     (ref<Run> + lit<" ">)> {};
+  using entry = Root;
+};
+
+void a_run_with_too_many_keywords_is_refused() {
+  auto [image, cfg] = lowered<ShortWords>();
+  const auto tables = plain_tables(image, cfg);
+  try {
+    (void)emitted(cfg, tables);
+    CHECK(false);
+  } catch (const Refused& error) {
+    CHECK(std::string_view(error.what()) ==
+          "the terminals start in too many ways for one lexer");
+  }
+}
+
 }  // namespace
 
 int main() {
   cells_and_arms_alike_are_written_once();
   ties_alike_are_written_once();
-  first_bytes_prune_small_matcher_ties();
+  a_tie_names_what_may_read_one_text();
   repeated_prefixes_add_code_linearly();
   only_the_steps_a_grammar_takes_are_written();
   the_lexer_writes_nothing_read_as_a_constant();
+  a_run_with_too_many_keywords_is_refused();
   return cursiv::test::report("EmitDrive_test");
 }

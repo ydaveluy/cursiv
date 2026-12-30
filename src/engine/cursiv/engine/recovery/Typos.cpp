@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstddef>
+#include <utility>
 
 #include "cursiv/engine/parser/Language.hpp"
 #include "cursiv/utils/edit_distance.hpp"
@@ -15,17 +16,6 @@ constexpr std::size_t kFaults = 3;
 // The letters each fault needs read right, and those each past the first takes.
 constexpr std::size_t kFaultValid = 2;
 constexpr std::size_t kFaultLetters = 5;
-
-// What reading a word of `length` letters with `faults` faults costs, up to
-// `kReplaceCost`: one fault up to 5 letters, two from 6, three from 10.
-std::uint32_t typo_cost(std::size_t faults, std::size_t length) {
-  const auto extra = (std::max<std::size_t>(faults, 1) - 1) * kFaultLetters;
-  if (faults > kFaults || extra >= length + 1 ||
-      length < faults * (kFaultValid + 1))
-    return kReplaceCost;
-  return static_cast<std::uint32_t>(kRereadCost + (kReplaceCost - kRereadCost) *
-                                                      extra / (length + 1));
-}
 
 // The letters of a word in lower case, one past ASCII as all its bytes.
 std::u32string lowered(std::string_view word) {
@@ -48,13 +38,33 @@ std::uint32_t letters_of(std::u32string_view word) {
 
 }  // namespace
 
+// One fault up to 5 letters, two from 6, three from 10. A letter one alone
+// holds is a fault at least.
+std::uint32_t Keywords::Keyword::cost(std::u32string_view word,
+                                      std::uint32_t held) const {
+  if (std::popcount(held & ~letters) > static_cast<int>(kFaults) ||
+      std::popcount(letters & ~held) > static_cast<int>(kFaults))
+    return kReplaceCost;
+  const auto faults = detail::edit_distance<char32_t>(word, text, kFaults);
+  const auto length = std::max(word.size(), text.size());
+  const auto extra = (std::max<std::size_t>(faults, 1) - 1) * kFaultLetters;
+  if (faults > kFaults || extra >= length + 1 ||
+      length < faults * (kFaultValid + 1))
+    return kReplaceCost;
+  return static_cast<std::uint32_t>(kRereadCost + (kReplaceCost - kRereadCost) *
+                                                      extra / (length + 1));
+}
+
 Keywords::Keywords(const Language& language) {
   const Tables& t = language.tables;
   for (std::uint16_t term = 1; term < t.terminalCount; ++term) {
     if ((t.terminalRank[term] & 1) != 0) continue;
     for (const std::string_view word :
-         language.grammar.terminals[term].spellings)
-      _all.push_back({lowered(word), word, letters_of(lowered(word)), term});
+         language.grammar.terminals[term].spellings) {
+      auto text = lowered(word);
+      const auto letters = letters_of(text);
+      _all.push_back({std::move(text), word, letters, term});
+    }
   }
 }
 
@@ -65,17 +75,11 @@ std::vector<Typo> Keywords::near(std::string_view word,
   const std::u32string text = lowered(word);
   const std::uint32_t letters = letters_of(text);
   for (const Keyword& k : _all) {
-    // Spelled right, the lexer refused it there. A letter one alone holds is a
-    // fault at least.
+    // Spelled right, the lexer refused it there.
     if (k.spelling == word ||
-        std::popcount(letters & ~k.letters) > static_cast<int>(kFaults) ||
-        std::popcount(k.letters & ~letters) > static_cast<int>(kFaults) ||
-        (set != nullptr &&
-         (set[k.terminal / 64] >> (k.terminal % 64) & 1) == 0))
+        (set[k.terminal / 64] >> (k.terminal % 64) & 1) == 0)
       continue;
-    const auto cost =
-        typo_cost(detail::edit_distance<char32_t>(text, k.text, kFaults),
-                  std::max(text.size(), k.text.size()));
+    const auto cost = k.cost(text, letters);
     if (cost < kReplaceCost)
       found.push_back(
           {static_cast<std::uint32_t>(word.size()), k.terminal, cost});
@@ -85,8 +89,15 @@ std::vector<Typo> Keywords::near(std::string_view word,
 }
 
 bool Keywords::misspelt(std::string_view word) const {
-  return !near(word, nullptr).empty() &&
-         std::ranges::find(_all, lowered(word), &Keyword::text) == _all.end();
+  if (word.size() < kFaultValid) return false;
+  const std::u32string text = lowered(word);
+  const std::uint32_t letters = letters_of(text);
+  bool found = false;
+  for (const Keyword& k : _all) {
+    if (k.text == text) return false;
+    found = found || k.cost(text, letters) < kReplaceCost;
+  }
+  return found;
 }
 
 }  // namespace cursiv::engine

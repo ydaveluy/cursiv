@@ -226,7 +226,7 @@ void a_folder_update_obeys_the_scan_read_policy() {
   const std::string_view folder[] = {"file:///w"};
   struct CustomFolders final : Manager {
     using Manager::Manager;
-    cursiv::WorkspaceFolder root{"file:///w/sub", "sub"};
+    cursiv::WorkspaceFolder root{"file:///w/sub/", "sub"};
     std::span<const cursiv::WorkspaceFolder> workspaceFolders()
         const noexcept override {
       return {&root, 1};
@@ -396,6 +396,30 @@ void a_document_read_from_another_root_goes_with_its_folder() {
   CHECK(!world.shared.documents->hasDocument("file:///p/a.ws"));
   manager.initializeWorkspace({}, cursiv::kNoCancel);
   CHECK(!world.shared.documents->hasDocument("file:///p/shared/s.ws"));
+}
+
+// What a former folder shares with a given one stays only if the scan of that
+// one reaches it. A folder still given loses nothing.
+void a_former_folder_goes_with_what_the_others_exclude() {
+  const World world;
+  world.disk.addFile("file:///p/use.ws", "entity E { f : S }\n");
+  world.disk.addFile("file:///p/lib/l.ws", "datatype L\n");
+  world.disk.addFile("file:///p/out/s.ws", "datatype S\n");
+  auto& manager = *world.shared.workspaceManager;
+  const cursiv::WorkspaceFolder former[] = {
+      {"file:///p", "p"}, {"file:///p/lib", "lib"}, {"file:///p/out", "out"}};
+  manager.initializeWorkspace(former, cursiv::kNoCancel);
+  const cursiv::Documents& store = *world.shared.documents;
+  CHECK(!store.getDocument("file:///p/use.ws")->hasLinkingErrors());
+
+  manager.initializeWorkspace({former, 1}, cursiv::kNoCancel);
+  CHECK(store.hasDocument("file:///p/lib/l.ws"));
+  CHECK(!store.hasDocument("file:///p/out/s.ws"));
+  CHECK(store.getDocument("file:///p/use.ws")->hasLinkingErrors());
+
+  world.add("file:///p/out/s.ws", "datatype S\n");
+  manager.initializeWorkspace({former, 1}, cursiv::kNoCancel);
+  CHECK(store.hasDocument("file:///p/out/s.ws"));
 }
 
 void the_scan_relinks_an_open_document_built_before_startup() {
@@ -618,6 +642,59 @@ void ready_resolves_when_the_scan_throws() {
   CHECK(world.shared.workspaceManager->isReady());
 }
 
+// A stop asked while a folder is filtered ends the scan at the next entry.
+void a_stop_during_the_filter_ends_the_scan() {
+  struct Stopping final : cursiv::DefaultWorkspaceManager {
+    using DefaultWorkspaceManager::DefaultWorkspaceManager;
+    mutable cursiv::CancellationTokenSource stop;
+    mutable int asked = 0;
+    bool shouldIncludeEntry(
+        const cursiv::FileSystemNode& entry) const override {
+      ++asked;
+      stop.request_stop();
+      return DefaultWorkspaceManager::shouldIncludeEntry(entry);
+    }
+  };
+  World world;
+  auto& manager =
+      install<Stopping>(world.shared.workspaceManager, world.shared);
+  for (const char* const name : {"a", "b", "c"})
+    world.disk.addFile("file:///w/" + std::string(name) + ".ws", "");
+  CHECK(support::throws<cursiv::OperationCancelled>([&] {
+    (void)manager.searchFolder("file:///w", manager.stop.get_token());
+  }));
+  CHECK(manager.asked == 1);
+}
+
+// The folders of a level are listed on the pool, and their files come in the
+// order of the folders, whichever is listed first.
+void the_scan_lists_the_folders_of_a_level_on_the_pool() {
+  struct Together final : RefusingFiles {
+    mutable Meeting meeting;
+    std::vector<cursiv::FileSystemNode> readDirectory(
+        std::string_view uri) const override {
+      if (uri == "file:///w/a") meeting.join();
+      auto entries = RefusingFiles::readDirectory(uri);
+      if (uri == "file:///w/b") meeting.join();
+      return entries;
+    }
+  };
+  World world;
+  world.shared.taskScheduler = std::make_unique<cursiv::TaskScheduler>(2);
+  const auto& log = support::capture_observations(world.shared);
+  auto& disk = install<Together>(world.shared.fileSystemProvider);
+  disk.refused = "file:///w/c";
+  disk.addFile("file:///w/a/1.ws", "");
+  disk.addFile("file:///w/b/2.ws", "");
+  disk.addFile("file:///w/c/3.ws", "");
+
+  CHECK(world.shared.workspaceManager->searchFolder("file:///w",
+                                                    cursiv::kNoCancel) ==
+        std::vector<std::string>{"file:///w/a/1.ws", "file:///w/b/2.ws"});
+  CHECK(disk.meeting.overlapped);
+  CHECK(log.seen.size() == 1 && log.seen[0].uri == "file:///w/c");
+}
+
 // A folder's files are read and parsed on the pool, and still enter the store
 // in the order of the walk: the ids a scan reading them one by one gives.
 void the_scan_parses_a_folder_on_the_pool() {
@@ -735,6 +812,7 @@ int main() {
   an_unclaimed_file_kept_by_a_custom_filter_is_skipped();
   additional_documents_load_even_without_folders();
   a_document_read_from_another_root_goes_with_its_folder();
+  a_former_folder_goes_with_what_the_others_exclude();
   the_scan_relinks_an_open_document_built_before_startup();
   a_later_scan_updates_existing_links_with_the_update_options();
   a_later_scan_reads_each_new_file_once();
@@ -744,6 +822,8 @@ int main() {
   the_build_after_a_cancelled_scan_keeps_the_initial_options();
   the_scan_asks_what_an_update_asks();
   ready_resolves_when_the_scan_throws();
+  a_stop_during_the_filter_ends_the_scan();
+  the_scan_lists_the_folders_of_a_level_on_the_pool();
   the_scan_parses_a_folder_on_the_pool();
   a_parser_failure_is_local_to_its_document();
   return cursiv::test::report("DefaultWorkspaceManager_test");

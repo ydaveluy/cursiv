@@ -382,6 +382,159 @@ struct Spaced : cursiv::GrammarSpec {
                                    lit<";">)> {};
 };
 
+// `ab` stands before a `c`, unless both are one word a `c` follows.
+struct Halved : cursiv::GrammarSpec {
+  struct AB : terminal<cr<"a"> + cr<"b">> {};
+  struct MARKED : terminal<cr<"a"> + cr<"b"> + option(lit<"!">)> {};
+  struct ABC : terminal<cr<"a"> + cr<"b"> + cr<"c">> {};
+  struct C : terminal<cr<"c">> {};
+  struct Item : rule<create<Holder>(&(!(ref<ABC> + ref<C>)+ref<MARKED> +
+                                      ref<C>)+assign<&Holder::name>(ref<AB>)) |
+                     create<Sum>(assign<&Sum::name>(ref<C>))> {};
+  struct Root : rule<create<Names>(many(append<&Names::of>(ref<Item>)))> {};
+};
+
+// The word in front of a mark is read by three terminals, one of which may take
+// the mark.
+struct Fronted : cursiv::GrammarSpec {
+  struct WORD : terminal<some(w)> {};
+  struct NAME : terminal<some(cr<"ab">)> {};
+  struct MARKED : terminal<some(cr<"ab">) + option(lit<"!">)> {};
+  struct Word : rule<create<Holder>(assign<&Holder::name>(ref<WORD>))> {};
+  struct Item
+      : rule<create<Holder>(assign<&Holder::name>(ref<NAME>)) |
+             create<Sum>(!ref<MARKED> + assign<&Sum::name>(ref<WORD>))> {};
+  struct Root
+      : rule<create<Names>(&ref<MARKED> + append<&Names::of>(ref<Word>) +
+                           (lit<"?"> | lit<"!">)) |
+             (gap::none + ref<Item> + lit<"{">)> {};
+};
+
+// A clause begins with a name that three terminals read: a call, a name on its
+// own or a label.
+struct Clauses : cursiv::GrammarSpec {
+  struct LABEL : terminal<lit<"a"> + many(cr<"ab">)> {};
+  struct NAME : terminal<some(cr<"ab">)> {};
+  struct KEY : terminal<some(cr<"a-c">)> {};
+  struct Clause
+      : rule<create<Holder>(assign<&Holder::name>(ref<KEY>) + lit<"("> +
+                            lit<")">) |
+             create<Sum>(!kw<"b"> +
+                         &(ref<NAME> + lit<";">)+assign<&Sum::name>(ref<KEY>)) |
+             create<Holder>(ref<LABEL> + lit<":"> +
+                            assign<&Holder::name>(ref<LABEL>))> {};
+  struct Root
+      : rule<create<Names>(some(append<&Names::of>(ref<Clause>) + lit<";">))> {
+  };
+};
+
+// A text of names and blanks may stand before a name, but not where a key
+// begins it.
+struct KeyedText : cursiv::GrammarSpec {
+  struct KEY : terminal<some(cr<"b">)> {};
+  struct TEXT : terminal<some(cr<" ab">)> {};
+  struct NAME : terminal<some(cr<"ab">)> {};
+  struct Root
+      : rule<create<Holder>(!(ref<KEY> + ref<TEXT>)+option(ref<TEXT>) +
+                            assign<&Holder::name>(ref<NAME>) + lit<";">)> {};
+};
+
+// A key is the start of a word: the condition before it reads the whole word.
+struct KeyAhead : cursiv::GrammarSpec {
+  struct KEY : terminal<some(cr<"b">)> {};
+  struct WORD : terminal<some(cr<"bc">)> {};
+  struct TAIL : terminal<some(cr<"ac">)> {};
+  static constexpr auto end =
+      append<&Names::of>(create<Holder>(assign<&Holder::name>(lit<"d">)));
+  struct Root : rule<create<Names>(
+                    some((end + option(&(ref<WORD> + ref<TAIL>)+ref<KEY>)) |
+                         (option(&ref<TAIL> + ref<WORD>) + end)))> {};
+};
+
+// A word stands behind its first letter, which is no word of its own.
+struct KeyedWord : cursiv::GrammarSpec {
+  struct WORD : terminal<some(cr<"abc">)> {};
+  struct OTHER : terminal<some(cr<"ac">)> {};
+  struct Root : rule<create<Holder>(option(&lit<"b"> + ref<WORD>) +
+                                    assign<&Holder::name>(lit<"d">)) |
+                     create<Sum>(option(!ref<WORD> + ref<OTHER>) +
+                                 assign<&Sum::name>(lit<"d">))> {};
+};
+struct AskedWord : cursiv::GrammarSpec {
+  struct WORD : terminal<some(cr<"ab">)> {};
+  struct START : terminal<some(cr<"ac">)> {};
+  struct END : terminal<some(cr<"b">)> {};
+  struct Root : rule<create<Holder>(!(ref<WORD> + lit<"b">)+ref<START> +
+                                    assign<&Holder::name>(ref<END>)) |
+                     create<Sum>(&(lit<"a"> +
+                                   lit<"d">)+assign<&Sum::name>(ref<WORD>))> {};
+};
+struct WordAgain : cursiv::GrammarSpec {
+  struct LEAD : terminal<some(cr<"ab">)> {};
+  struct WORD : terminal<some(cr<"a">)> {};
+  struct START : terminal<some(cr<"b">)> {};
+  struct One : rule<create<Holder>(
+                        &ref<LEAD> + ref<START> +
+                        option(&ref<WORD> + assign<&Holder::name>(ref<WORD>))) |
+                    create<Sum>(lit<"d"> + assign<&Sum::name>(ref<LEAD>))> {};
+  struct Root : rule<create<Names>(some(append<&Names::of>(ref<One>)))> {};
+};
+
+// A block that never closes is no token: the condition that reads one holds.
+struct Unclosed : cursiv::GrammarSpec {
+  struct BLOCK : terminal<lit<"{"> + many(ref<BLOCK> | cr<"^{}">) + lit<"}">> {
+  };
+  struct TAG : terminal<lit<"{"> + some(cr<"a-z">)> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct Root
+      : rule<create<Sum>(&lit<"{x"> + assign<&Sum::name>(ref<TAG>) + lit<".">) |
+             create<Holder>(!(ref<BLOCK> + lit<".">)+lit<"{"> +
+                            assign<&Holder::name>(ref<ID>) + lit<";">)> {};
+};
+
+// Dashes stand apart from the name before them, as an item of their own, or
+// else join it: two terminals read them.
+struct Dashed : cursiv::GrammarSpec {
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct APART : terminal<some(cr<"-+">)> {};
+  struct JOINED : terminal<lit<"-"> + many(lit<"-">)> {};
+  struct Name : rule<create<Holder>(assign<&Holder::name>(ref<ID>))> {};
+  struct Dash : rule<create<Holder>(assign<&Holder::name>(ref<APART>))> {};
+  struct Left : rule<ref<Name> + !gap::none> {};
+  struct Root
+      : rule<create<Names>(
+            ((append<&Names::of>(ref<Left>) + append<&Names::of>(ref<Dash>)) |
+             (append<&Names::of>(ref<Name>) + ref<JOINED>)) +
+            append<&Names::of>(ref<Name>) + lit<";">)> {};
+};
+
+// The first alternative tests a word as one terminal and reads it as another,
+// which the others read too.
+struct Sided : cursiv::GrammarSpec {
+  struct WORD : terminal<some(cr<"a-z">)> {};
+  struct DASHED : terminal<some(cr<"a-z-">)> {};
+  struct ASKED : terminal<some(cr<"a-z">) + option(lit<"?">)> {};
+  struct Marked
+      : rule<create<Names>(&ref<WORD> + ref<DASHED> + lit<"!">) |
+             create<Holder>(assign<&Holder::name>(ref<WORD>)) |
+             create<Sum>(assign<&Sum::name>(ref<DASHED>) + lit<"!">)> {};
+  struct Bare : rule<create<Names>(&ref<ASKED> + ref<WORD>) |
+                     create<Holder>(assign<&Holder::name>(ref<ASKED>))> {};
+};
+
+// An item asks that the whole word is lower case, and the name beside it reads
+// the start of any word.
+struct Asked : cursiv::GrammarSpec {
+  struct NAME : terminal<some(cr<"a-z">)> {};
+  struct LOWER : terminal<some(cr<"a-z">)> {};
+  struct WORD : terminal<some(cr<"a-zA-Z">)> {};
+  struct DASHED : terminal<some(cr<"a-z-">)> {};
+  struct Item : rule<create<Names>(&ref<LOWER> + ref<WORD> + lit<"!">) |
+                     create<Holder>(assign<&Holder::name>(ref<DASHED>))> {};
+  struct Root : rule<create<Holder>(assign<&Holder::name>(ref<NAME>)) |
+                     create<Names>(append<&Names::of>(ref<Item>))> {};
+};
+
 // The words of a pair may be read past the blank after them, and the `a` that
 // ends the pair starts where a word would.
 struct Stretched : cursiv::GrammarSpec {
@@ -483,6 +636,19 @@ struct Suite : Main {
              (lit<"lettered:"> + ref<Lettered::Root>) |
              (lit<"starred:"> + ref<Starred::Root>) |
              (lit<"spaced:"> + ref<Spaced::Root>) |
+             (lit<"halved:"> + ref<Halved::Root>) |
+             (lit<"fronted:"> + ref<Fronted::Root>) |
+             (lit<"clauses:"> + ref<Clauses::Root>) |
+             (lit<"keyedtext:"> + ref<KeyedText::Root>) |
+             (lit<"keyahead:"> + ref<KeyAhead::Root>) |
+             (lit<"keyedword:"> + ref<KeyedWord::Root>) |
+             (lit<"askedword:"> + ref<AskedWord::Root>) |
+             (lit<"unclosed:"> + ref<Unclosed::Root>) |
+             (lit<"wordagain:"> + ref<WordAgain::Root>) |
+             (lit<"dashed:"> + ref<Dashed::Root>) |
+             (lit<"sided:"> + ref<Sided::Marked>) |
+             (lit<"bare:"> + ref<Sided::Bare>) |
+             (lit<"asked:"> + ref<Asked::Root>) |
              (lit<"stretched:"> + ref<Stretched::Root>) |
              (lit<"flagged:"> + ref<Flagged::Root>) |
              (lit<"lined:"> + ref<Lined::Root>) |

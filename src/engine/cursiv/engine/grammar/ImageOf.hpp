@@ -288,6 +288,7 @@ consteval ImageGrammarDesc grammar_of() {
   g.bound =
       class_of_bound<std::remove_cvref_t<decltype(St::word_boundary)>>::value;
   g.caseInsensitive = St::case_insensitive;
+  g.rows = V::rows;
   using Open = std::remove_cvref_t<decltype(G::indent_open)>;
   using Block = std::remove_cvref_t<decltype(G::indent_block)>;
   using Close = std::remove_cvref_t<decltype(G::indent_close)>;

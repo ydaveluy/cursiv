@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "cursiv/Check.hpp"
 #include "cursiv/engine/parser/Language.hpp"
@@ -30,9 +31,10 @@ std::size_t said(std::string_view text, cursiv::DiagnosticKind kind) {
 
 void a_word_is_told_by_its_distance_to_the_keywords() {
   const cursiv::engine::Keywords keywords({g::kTables, g::kAst, g::kGrammar});
+  const std::vector<std::uint64_t> all(g::kTables.followWords, ~0ull);
   // What the nearest keyword costs, 0 where there is none.
   const auto cost = [&](std::string_view word) {
-    const auto found = keywords.near(word, nullptr);
+    const auto found = keywords.near(word, all.data());
     return found.empty() ? 0u : found.front().cost;
   };
   for (const auto word : {"hllo", "hell", "xello", "helllo", "ehllo", "HELLO"})

@@ -170,15 +170,15 @@ struct FixedAnswers final : cursiv::DocumentSymbolProvider,
     return top;
   }
   // A quick fix with an edit, a bare command, and a disabled command. Asked
-  // on line 1, only the quick fix.
+  // on line 1, nothing.
   [[nodiscard]] std::vector<lsp::CodeAction> getCodeActions(
       const Document&, const lsp::CodeActionParams& params,
       const Token&) const override {
+    if (params.range.start.line == 1) return {};
     lsp::CodeAction fix;
     fix.title = "Fix";
     fix.kind = lsp::CodeActionKind::QuickFix;
     fix.edit = lsp::WorkspaceEdit{};
-    if (params.range.start.line == 1) return {fix};
     lsp::CodeAction run;
     run.title = "Run";
     run.command = lsp::Command{.title = "Run it", .command = "cursiv.run"};
@@ -621,22 +621,22 @@ void a_failure_of_any_kind_is_answered() {
 }
 
 // Answer shapes follow the accepted `initialize`: a failed attempt that asked
-// for a symbol tree does not affect a retry that did not.
+// for links does not affect a retry that did not.
 void a_retried_initialize_keeps_only_its_own_shapes() {
   Session s([](Server& server) {
     server.refuseFirstInitialize = true;
     serve_fixed_answers(server);
   });
-  s.askInitialize(
-      1,
-      R"({"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}})");
+  s.askInitialize(1, R"({"textDocument":{"definition":{"linkSupport":true}}})");
   CHECK(s.answer().get().error.has_value());
   s.initialize();
-  s.request(2, "textDocument/documentSymbol",
-            R"({"textDocument":{"uri":"file:///source.ws"}})");
-  const auto outline = s.answer().get();
-  CHECK(outline.result.has_value() && outline.result->isArray() &&
-        outline.result->array().size() == 4);
+  s.request(
+      2, "textDocument/definition",
+      R"({"textDocument":{"uri":"file:///source.ws"},"position":{"line":0,"character":0}})");
+  const auto found = s.answer().get();
+  CHECK(found.result.has_value() && found.result->isArray() &&
+        found.result->array().size() == 1 &&
+        found.result->array().front().object().contains("uri"));
   CHECK(s.shutDown() == 0);
 }
 
@@ -653,8 +653,7 @@ void an_answer_computing_as_the_stream_dies_reads_a_live_session() {
       ++outlines;
     });
   });
-  s.initialize(
-      R"({"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}})");
+  s.initialize();
   s.request(2, "textDocument/documentSymbol",
             R"({"textDocument":{"uri":"file:///source.ws"}})");
   held.wait();
@@ -706,104 +705,62 @@ void shutdown_obeys_the_handshake() {
   }
 }
 
-// The outline and code actions take the shapes the client reads: the symbol
-// tree and action literals, or the flat list with parent names and bare
-// commands.
-void answers_take_the_shapes_the_client_reads() {
-  const std::string_view capabilities[] = {
-      "{}",
-      R"({"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":false},"codeAction":{"dynamicRegistration":true}}})",
-      R"({"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true},"codeAction":{"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["quickfix"]}}}}})"};
-  for (unsigned mode = 0; mode != 3; ++mode) {
-    const bool rich = mode == 2;
-    Session s([](Server& server) { serve_fixed_answers(server); });
-    s.initialize(capabilities[mode]);
+// The outline is a tree, a code action comes whole, and null when there is
+// none, whatever the client says it reads.
+void the_outline_is_a_tree_and_code_actions_are_whole() {
+  Session s([](Server& server) { serve_fixed_answers(server); });
+  s.initialize();
 
-    s.request(2, "textDocument/documentSymbol",
-              R"({"textDocument":{"uri":"file:///source.ws"}})");
-    const auto outline = s.answer().get();
-    CHECK(outline.result.has_value() && outline.result->isArray());
-    if (outline.result.has_value() && outline.result->isArray()) {
-      const auto& symbols = outline.result->array();
-      const auto name = [&](std::size_t i) {
-        return symbols[i].object().at("name").string();
-      };
-      if (rich) {
-        CHECK(symbols.size() == 2 && name(0) == "Outer" && name(1) == "Next");
-        CHECK(symbols.front().object().contains("children"));
-      } else {
-        CHECK(symbols.size() == 4);
-        const char* const names[] = {"Outer", "Inner", "Deep", "Next"};
-        const char* const containers[] = {nullptr, "Outer", "Inner", nullptr};
-        for (std::size_t i = 0; i != symbols.size() && i != 4; ++i) {
-          const auto& symbol = symbols[i].object();
-          CHECK(name(i) == names[i]);
-          CHECK(!symbol.contains("children"));
-          const auto* container = symbol.find("containerName");
-          CHECK((container != nullptr) == (containers[i] != nullptr));
-          if (container != nullptr && containers[i] != nullptr)
-            CHECK(container->string() == containers[i]);
-          const auto* location = symbol.find("location");
-          CHECK(location != nullptr);
-          if (location == nullptr || i != 2) continue;
-          CHECK(location->object().at("uri").string() == "file:///source.ws");
-          const auto& range = location->object().at("range").object();
-          CHECK(range.at("end").object().at("character").integer() == 8);
-        }
-      }
+  s.request(2, "textDocument/documentSymbol",
+            R"({"textDocument":{"uri":"file:///source.ws"}})");
+  const auto outline = s.answer().get();
+  CHECK(outline.result.has_value() && outline.result->isArray());
+  if (outline.result.has_value() && outline.result->isArray()) {
+    const auto& symbols = outline.result->array();
+    CHECK(symbols.size() == 2);
+    if (symbols.size() == 2) {
+      const auto& outer = symbols.front().object();
+      CHECK(outer.at("name").string() == "Outer");
+      CHECK(outer.contains("children") &&
+            outer.at("children").array().size() == 1);
+      CHECK(symbols.back().object().at("name").string() == "Next");
     }
-
-    s.request(
-        3, "textDocument/codeAction",
-        R"({"textDocument":{"uri":"file:///source.ws"},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"context":{"diagnostics":[]}})");
-    const auto actions = s.answer().get();
-    CHECK(actions.result.has_value() && actions.result->isArray());
-    if (actions.result.has_value() && actions.result->isArray()) {
-      const auto& offered = actions.result->array();
-      if (rich) {
-        CHECK(offered.size() == 3 && offered.front().object().contains("edit"));
-        for (const auto& action : offered) {
-          const auto* command = action.object().find("command");
-          CHECK(command == nullptr || command->isObject());
-        }
-      } else {
-        CHECK(offered.size() == 1);
-        if (offered.size() == 1) {
-          CHECK(offered.front().object().at("title").string() == "Run it");
-          CHECK(offered.front().object().at("command").string() ==
-                "cursiv.run");
-        }
-      }
-    }
-
-    // Line 1 offers only the quick fix with an edit, which a bare command
-    // cannot carry: such a client gets null.
-    s.request(
-        4, "textDocument/codeAction",
-        R"({"textDocument":{"uri":"file:///source.ws"},"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":0}},"context":{"diagnostics":[]}})");
-    const auto editsOnly = s.answer().get();
-    CHECK(editsOnly.result.has_value());
-    if (editsOnly.result.has_value())
-      CHECK(rich ? editsOnly.result->isArray() &&
-                       editsOnly.result->array().size() == 1
-                 : editsOnly.result->isNull());
-
-    // Both resolves are routed; an item no provider deferred comes back as
-    // it went.
-    s.request(5, "codeAction/resolve", R"({"title":"Fix"})");
-    const auto action = s.answer().get();
-    CHECK(action.result.has_value() && action.result->isObject() &&
-          action.result->object().at("title").string() == "Fix");
-    s.request(
-        6, "codeLens/resolve",
-        R"({"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":1}}})");
-    const auto lens = s.answer().get();
-    CHECK(lens.result.has_value() && lens.result->isObject() &&
-          lens.result->object().contains("range") &&
-          !lens.result->object().contains("command"));
-
-    CHECK(s.shutDown() == 0);
   }
+
+  s.request(
+      3, "textDocument/codeAction",
+      R"({"textDocument":{"uri":"file:///source.ws"},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"context":{"diagnostics":[]}})");
+  const auto actions = s.answer().get();
+  CHECK(actions.result.has_value() && actions.result->isArray());
+  if (actions.result.has_value() && actions.result->isArray()) {
+    const auto& offered = actions.result->array();
+    CHECK(offered.size() == 3 && offered.front().object().contains("edit"));
+    for (const auto& action : offered) {
+      const auto* command = action.object().find("command");
+      CHECK(command == nullptr || command->isObject());
+    }
+  }
+  s.request(
+      4, "textDocument/codeAction",
+      R"({"textDocument":{"uri":"file:///source.ws"},"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":0}},"context":{"diagnostics":[]}})");
+  const auto nothing = s.answer().get();
+  CHECK(nothing.result.has_value() && nothing.result->isNull());
+
+  // Both resolves are routed; an item no provider deferred comes back as it
+  // went.
+  s.request(5, "codeAction/resolve", R"({"title":"Fix"})");
+  const auto action = s.answer().get();
+  CHECK(action.result.has_value() && action.result->isObject() &&
+        action.result->object().at("title").string() == "Fix");
+  s.request(
+      6, "codeLens/resolve",
+      R"({"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":1}}})");
+  const auto lens = s.answer().get();
+  CHECK(lens.result.has_value() && lens.result->isObject() &&
+        lens.result->object().contains("range") &&
+        !lens.result->object().contains("command"));
+
+  CHECK(s.shutDown() == 0);
 }
 
 // Sets `CURSIV_WORKERS` for the sessions started in its scope, then gives the
@@ -1374,21 +1331,30 @@ void an_edit_cuts_the_content_phase_in_flight() {
 }
 
 // An update that ends before its write, or throws, still has the build it cut
-// brought to its end.
+// brought to its end. So does a reply with the client's settings, which cuts
+// the build that would validate without them.
 void a_build_cut_for_nothing_is_finished() {
-  for (const bool throws : {false, true}) {
+  enum class Cut : std::uint8_t { Folder, Throw, Settings };
+  for (const Cut by : {Cut::Folder, Cut::Throw, Cut::Settings}) {
     HeldIndex* index = nullptr;
     Session s([&](Server& server) { index = HeldIndex::install(server); });
     s.initialize();
     s.prepareEditWorkspace(false);
     // The server reads one folder, writes nothing, and throws at the next.
-    if (throws) s.server->foldersAdded.set_value("read");
+    if (by == Cut::Throw) s.server->foldersAdded.set_value("read");
     index->armed = true;
     s.edit(2, "y");
     index->indexing.wait();
-    s.notify(
-        "workspace/didChangeWorkspaceFolders",
-        R"({"event":{"added":[{"uri":"file:///a","name":"a"}],"removed":[]}})");
+    if (by == Cut::Settings) {
+      s.shared.languageClient->sendRequest("workspace/configuration",
+                                           cursiv::JsonValue::Object{},
+                                           [](const cursiv::JsonValue&) {});
+      s.reply(s.sent(), "none");
+    } else {
+      s.notify(
+          "workspace/didChangeWorkspaceFolders",
+          R"({"event":{"added":[{"uri":"file:///a","name":"a"}],"removed":[]}})");
+    }
     CHECK(support::reaches(s.shared, cursiv::DocumentState::Validated));
     CHECK(index->cut);
     const auto document = s.shared.documents->getDocument("untitled:one");
@@ -1396,6 +1362,44 @@ void a_build_cut_for_nothing_is_finished() {
           document->state.load() == cursiv::DocumentState::Validated);
     CHECK(s.shutDown() == 0);
   }
+}
+
+// The client's settings cut a language's command too. When they write nothing,
+// its build is finished even if it had not started.
+void a_command_cut_for_nothing_is_finished() {
+  std::latch writing{1};
+  std::latch replied{1};
+  Session s([&](Server& server) {
+    serve_fixed_answers(server);
+    server.onNotification("x/last", [](const cursiv::JsonValue&) {});
+    server.onRequest("x/write", [&, &shared = server.shared](
+                                    const cursiv::JsonValue& value,
+                                    const cursiv::CancellationToken&) {
+      shared.workspaceLock->write([&](const cursiv::CancellationToken& token) {
+        writing.count_down();
+        replied.wait();
+        shared.documentBuilder->resetToState(
+            *shared.documents->getDocument("file:///source.ws"),
+            cursiv::DocumentState::Parsed);
+        shared.documentBuilder->update({}, {}, token);
+      });
+      return value;
+    });
+  });
+  s.initialize();
+  s.request(2, "x/write");
+  writing.wait();
+  s.shared.languageClient->sendRequest(
+      "workspace/configuration", cursiv::JsonValue::Object{},
+      [&replied](const cursiv::JsonValue&) { replied.count_down(); });
+  s.reply(s.sent(), "none");
+  CHECK(!s.answer().get().error.has_value());
+  // `shutdown` is answered behind this notification, so behind the reply.
+  s.notify("x/last");
+  s.request(3, "shutdown");
+  CHECK(!s.answer().get().error.has_value());
+  CHECK(s.lock->publishedState() == cursiv::DocumentState::Validated);
+  CHECK(s.exit() == 0);
 }
 
 // An outline needs its own document only: it is answered while the same build
@@ -1687,6 +1691,7 @@ int main() {
   a_malformed_message_does_not_end_the_session();
   an_edit_cuts_the_content_phase_in_flight();
   a_build_cut_for_nothing_is_finished();
+  a_command_cut_for_nothing_is_finished();
   an_outline_does_not_wait_for_the_other_documents();
   a_ready_answer_passes_the_ones_that_wait();
   a_failure_of_any_kind_is_answered();
@@ -1699,7 +1704,7 @@ int main() {
   shutdown_cuts_a_write_that_starts_after_it();
   shutdown_does_not_wait_for_a_build();
   shutdown_finishes_the_languages_notifications();
-  answers_take_the_shapes_the_client_reads();
+  the_outline_is_a_tree_and_code_actions_are_whole();
   cancellation_does_not_wait_for_an_earlier_notification();
   exit_cancels_a_request_behind_a_dropped_notification();
   a_client_gone_mid_request_ends_the_session();

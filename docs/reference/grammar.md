@@ -142,6 +142,7 @@ escapes and Unicode.
 | `lit<"…", G>` | the literal, only if the guard `G` holds right after it: `lit<"=", !lit<"=">>` |
 | `kw<"…">` | a literal with a word-boundary test when its last character belongs to `word_boundary` |
 | `ikw<"…">` | the same, ignoring letter case: `ikw<"if">` also matches `IF` (see [Case-insensitive languages](../recipes/case-insensitive.md)) |
+| `kw<"a", "b">`, `ikw<"a", "b">` | any one of these keywords: `kw<"a"> | kw<"b">` |
 | `eol` | one physical line ending (CRLF, LF or CR). Use `eol | eof` to also accept the end of input |
 | `eof` | the end of input, after any trailing trivia |
 
@@ -188,7 +189,8 @@ closing delimiter, write `close | eof`. In a rule, `through` reads one token.
 
 ```cpp
 kw<"let"> + ref<ID>                         // a keyword followed by a name
-kw<"public"> | kw<"private">                // either keyword
+kw<"public", "private">                     // either keyword
+kw<"end"> | lit<"}">                        // a keyword or a symbol
 many(append<&Block::statements>(ref<Statement>)) // zero or more statements
 ```
 
@@ -209,13 +211,15 @@ many(append<&Block::statements>(ref<Statement>)) // zero or more statements
 |---|---|
 | `option(e)`, `many(e)`, `some(e)` | Zero or one, zero or more, one or more |
 | `many(e, sep)`, `some(e, sep)` | Zero or more, one or more, with separators between items |
+| `many(e, sep, leading)`, `some(e, sep, leading)` | The same, with an optional separator before the first item |
+| `many(e, sep, trailing)`, `some(e, sep, trailing)` | The same, with an optional separator after the last item |
 | `repeat<N>(e)` | Exactly N, with N ≥ 1 |
 | `repeat<Min, Max>(e)` | Min to Max; Min ≤ Max and Max ≥ 1; `kUnbounded` means no upper bound |
 
 Put `append` inside the repetition to collect one child per item, as in
-`many(append<&Block::statements>(ref<Statement>))`. A trailing separator must be
-written out: `option(some(e, sep) + option(sep))`. In a rule, a repeated item
-must consume input on each turn: write `many(x)`, not `many(option(x))`.
+`many(append<&Block::statements>(ref<Statement>))`. `leading` and `trailing` can
+be combined; the separator they add still needs an item. In a rule, a repeated
+item must consume input on each turn: write `many(x)`, not `many(option(x))`.
 Large counted repetitions increase parser size.
 
 ### Unordered groups

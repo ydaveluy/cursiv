@@ -49,8 +49,8 @@ class GrammarPrinter {
  public:
   explicit GrammarPrinter(GrammarImage& image) : _image(image) {}
 
-  // The whole grammar, or `rule` and every rule it reaches, one per line.
-  [[nodiscard]] GrammarDump dump(std::uint32_t rule = kNoImage) &&;
+  // The whole grammar, a rule per line.
+  [[nodiscard]] GrammarDump dump() &&;
   std::string spell(ImageId node);
 
  private:

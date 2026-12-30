@@ -24,8 +24,7 @@ void a_clean_document_answers_no_issue() {
       ct::validationHelper(world.language, std::string(kModel));
   CHECK(passes([&] { ct::expectNoIssues(clean); }));
 
-  ct::ValidationHelperOptions strict;
-  strict.failOnParsingErrors = true;
+  ct::ValidationHelperOptions strict{.failOnParsingErrors = true};
   CHECK(passes([&] {
     (void)ct::validationHelper(world.language, std::string(kModel), strict);
   }));
@@ -33,7 +32,7 @@ void a_clean_document_answers_no_issue() {
     (void)ct::validationHelper(world.language, "entity A { x  String }\n",
                                strict);
   }));
-  strict.validation = false;
+  strict.parseOptions.build.validation = false;
   CHECK(!passes([&] {
     (void)ct::validationHelper(world.language, "entity A { x  String }\n",
                                strict);

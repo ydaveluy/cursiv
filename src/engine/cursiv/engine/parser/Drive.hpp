@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <span>
 #include <type_traits>
 
 #include "cursiv/engine/parser/Explorer.hpp"
@@ -84,24 +83,38 @@ struct Drive {
                                                    tokenHead);
     }
   }
-  // A mode that reads nothing at the first byte leaves a nonempty held token
-  // intact.
+  // Whether the tokens from `tok` on read as a condition asks, or do not with
+  // `Unless`: neither holds of the start of a longer token. A nonempty token
+  // stays as it is where the state's mode reads nothing at its first byte.
+  template <bool Unless>
   CURSIV_NOINLINE static bool condition(Machine& m, std::uint32_t state,
                                         const char* p, Token tok,
                                         Indented indent) {
-    const std::uint32_t next = cell(state, tok.terminal());
-    if (next <= L::lastAccept) {
-      const auto mode = m.t.stateMode[state];
-      const char* const begin = m.src + tok.begin();
-      if (mode == kNoToken || (begin < tok.end && begin < m.mark &&
-                               !L::starts(mode, byte_at(begin)))) {
-        throwIfCancelled(m.stop);
-        m.observed(tok);
-        return next != 0;
-      }
+    if ((tok.head & kReread) != 0 && cuts(m, tok, state)) return false;
+    std::uint32_t next = cell(state, tok.terminal());
+    const auto mode = m.t.stateMode[state];
+    const char* const begin = m.src + tok.begin();
+    const bool stays = mode != kNoToken && begin < tok.end && begin < m.mark &&
+                       !L::starts(mode, byte_at(begin));
+    if (stays && !indent.muted())
+      while (next - L::lone < L::asks) next = L::cells[next].value;
+    if (next <= L::lastAccept && (stays || mode == kNoToken)) {
+      throwIfCancelled(m.stop);
+      m.observed(tok);
+      return (next != 0) != Unless;
     }
-    return m.reads(state, p, tok, indent);
+    return m.reads(state, p, tok, indent) != Unless;
   }
+  // The token `mode` reads from `p`, told to the memory of an exploration.
+  template <class M>
+  CURSIV_ALWAYS_INLINE static Token read_in(M& m, const char* p,
+                                            std::uint16_t mode) {
+    Machine& x = m.lexing();
+    const Token tok = x.t.modes[mode].read(x, p, mode);
+    if (Memo* const memo = memo_of(m)) memo->lexed(x, p, mode, tok);
+    return tok;
+  }
+
   // `tok` where the text before it reads as the gap of cell `at`; else the
   // first token the gap reads there, text no terminal reads where it has no
   // trivia. A line end that a bracket mutes is a blank.
@@ -114,10 +127,11 @@ struct Drive {
     if (gap == kAnyGap || p == x.src + tok.begin()) return tok;
     if (gap == kNoGap)
       return token(static_cast<TextOffset>(p - x.src), p, x.t.terminalCount);
-    if (Memo* const memo = memo_of(m)) memo->lose();
+    if constexpr (L::mutedLines)
+      if (Memo* const memo = memo_of(m)) memo->lose();
     const Token read = L::mutedLines
                            ? x.next_token(p, gap, m.indented, tok.begin())
-                           : x.t.modes[gap].read(x, p, gap);
+                           : read_in(m, p, gap);
     return read.begin() == tok.begin() ? tok : read;
   }
 
@@ -177,8 +191,30 @@ struct Drive {
                                        std::uint32_t operand = 0) {
     const bool told = Asks(m, p, tok, operand);
     if constexpr (std::is_same_v<M, Explorer> && L::splits)
-      if (Memo* const memo = memo_of(m)) memo->asked(Asks, operand, tok, told);
+      if (Memo* const memo = memo_of(m)) {
+        // The question is put again in the brackets the split stands in.
+        if (m.indented.bracket != m.lexing().indented.bracket) memo->lose();
+        memo->asked(m.lexing(), p, Asks, operand, tok, told);
+      }
     return told;
+  }
+  template <class M, auto Holds>
+  static bool holds(M& m, const char* p, Token tok, std::uint32_t) {
+    return Holds(m, p, tok);
+  }
+  // Whether another terminal the tie check of cell `at` names reads `tok`.
+  static bool read_by_another(Machine& x, Token tok, std::uint32_t at) {
+    return (tok.head & kTold) == 0 &&
+           x.reads_as_any(tok, tie_set(at) + 2 * TieCheck::kByteWords);
+  }
+  template <class M>
+  static bool ties(M& m, const char*, Token tok, std::uint32_t at) {
+    return m.lexing().begins(tok, tie_set(at)) &&
+           read_by_another(m.lexing(), tok, at);
+  }
+  template <class M>
+  static bool takes_tied(M& m, const char*, Token tok, std::uint32_t terminal) {
+    return m.lexing().takes(tok, static_cast<std::uint16_t>(terminal));
   }
 
   // The token at `p` as `mode` reads it: by the reader that keeps what it
@@ -187,24 +223,20 @@ struct Drive {
   CURSIV_ALWAYS_INLINE static Token lexed(M& m, const char* p,
                                           std::uint16_t mode) {
     if constexpr (M::kSteps) {
-      Machine& x = m.lexing();
-      const Token tok = x.t.modes[mode].read(x, p, mode);
-      if (Memo* const memo = memo_of(m)) memo->lexed(x, p, mode, tok);
-      return tok;
+      return read_in(m, p, mode);
     } else {
       return L::keep(m.lexing(), p, mode);
     }
   }
 
   // Finish the token of state `state` and apply its row.
-  template <class M>
   CURSIV_COLD CURSIV_NOINLINE CURSIV_PRESERVE_NONE static Exit read_slow(
-      M& m, const char* p, NodeCount state, const char* tokenEnd,
+      Machine& m, const char* p, NodeCount state, const char* tokenEnd,
       std::uint64_t tokenHead) {
     const Token tok = m.read_slow({tokenEnd, tokenHead}, m.t.stateMode[state],
                                   true, L::template lexMode<>);
     const std::uint32_t next = cell(state, tok.terminal());
-    CURSIV_MUSTTAIL return step<M>(next)(m, p, next, tok.end, tok.head);
+    CURSIV_MUSTTAIL return step<Machine>(next)(m, p, next, tok.end, tok.head);
   }
 
   // A step as the language writes it, with all it knows of its state: the
@@ -251,6 +283,8 @@ struct Drive {
     // The token is read into the registers it is handed on in.
     Token tok{tokenEnd, tokenHead};
     bool indented = false;
+    if constexpr (Indents || L::linesIn || L::mutedLines)
+      if (Memo* const memo = memo_of(m)) memo->lose();
     if constexpr (Indents) {
       if (m.indented.bracket == 0 && m.lexing().line_start(p)) [[unlikely]] {
         const Token made = m.lexing().indentation(p, m.indented);
@@ -262,7 +296,7 @@ struct Drive {
     if constexpr (!M::kSteps && !Indents && !L::linesIn && Mode != kNoStack) {
       tok = L::template lexMode<Mode>(m, p, Mode);
       if (tok.terminal() >= kLexTrivia) [[unlikely]]
-        CURSIV_MUSTTAIL return read_slow<M>(m, p, state, tok.end, tok.head);
+        CURSIV_MUSTTAIL return read_slow(m, p, state, tok.end, tok.head);
     } else if (!indented) {
       tok = lexed(m, p,
                   Mode == kNoStack ? m.lexing().t.stateMode[state]
@@ -349,19 +383,14 @@ struct Drive {
     CURSIV_MUSTTAIL return step<M>(at)(m, p, at, tokenEnd, tokenHead);
   }
 
-  // An action one test alone may refuse: `Next` where `Holds`, or else the
-  // cell's gap, lets the token in hand through, else cell `Otherwise`.
-  template <class M, auto Next, std::uint32_t Otherwise, auto Holds>
+  // An action its gap alone may refuse: `Next` where the text before the token
+  // in hand reads as the cell's gap, else cell `Otherwise`.
+  template <class M, auto Next, std::uint32_t Otherwise>
   CURSIV_PRESERVE_NONE static Exit guarded(M& m, const char* p, NodeCount at,
                                            const char* tokenEnd,
                                            std::uint64_t tokenHead) {
-    const Token tok{tokenEnd, tokenHead};
-    bool held = false;
-    if constexpr (std::is_null_pointer_v<decltype(Holds)>)
-      held = gapped(m, p, at, tok).head == tokenHead;
-    else
-      held = ask<&holds<M, Holds>>(m, p, tok);
-    if (held) CURSIV_MUSTTAIL return Next(m, p, at, tokenEnd, tokenHead);
+    if (gapped(m, p, at, {tokenEnd, tokenHead}).head == tokenHead)
+      CURSIV_MUSTTAIL return Next(m, p, at, tokenEnd, tokenHead);
     CURSIV_MUSTTAIL return retake<M>(m, p, Otherwise, tokenEnd, tokenHead);
   }
 
@@ -373,20 +402,20 @@ struct Drive {
                                          std::uint64_t tokenHead) {
     if constexpr (!L::mutedLines) m.at = p;
     const ActionCell arms = L::cells[at];
-    return split_on(m, {tokenEnd, tokenHead}, arms.value, arms.element(),
-                    arms.extra());
+    return split_on(m, {tokenEnd, tokenHead},
+                    Arms{arms.value, arms.element(), arms.extra()});
   }
 
   // Whether the text of the token in hand, read again as cell `at` tells, is a
   // token the state acts on.
   template <class M>
-  static bool reads_other(M& m, const char*, Token tok, std::uint32_t at) {
-    Machine& x = m.lexing();
-    const char* const begin = x.src + tok.begin();
+  static bool reads_other(M& m, Token tok, std::uint32_t at) {
+    const char* const begin = m.lexing().src + tok.begin();
     if (tok.end == begin) return false;
     const ActionCell c = L::cells[at];
-    const Token read = x.t.modes[c.element()].read(x, begin, c.element());
-    return read.begin() != tok.begin() || cell(c.value, read.terminal()) != 0;
+    const Token read = read_in(m, begin, c.element());
+    return read.begin() != tok.begin() ||
+           cell(row_of(m, c), read.terminal()) != 0;
   }
 
   // A token the stack may refuse after the one action the state has for it: the
@@ -397,7 +426,7 @@ struct Drive {
                                          const char* tokenEnd,
                                          std::uint64_t tokenHead) {
     const auto* const arms = L::arms + (L::cells[at].value - 2 * L::states);
-    if (ask<&reads_other<M>>(m, p, {tokenEnd, tokenHead}, arms[1]))
+    if (reads_other<M>(m, {tokenEnd, tokenHead}, arms[1]))
       CURSIV_MUSTTAIL return split<M>(m, p, at, tokenEnd, tokenHead);
     CURSIV_MUSTTAIL return retake<M>(m, p, arms[0], tokenEnd, tokenHead);
   }
@@ -435,40 +464,50 @@ struct Drive {
     CURSIV_MUSTTAIL return retake<M>(m, p, next, tok.end, tok.head);
   }
 
-  // Whether the token in hand is one several terminals of the state read, as
-  // check `at` tells it.
-  template <class M>
-  static bool ties(M& m, const char*, Token tok, std::uint32_t at) {
-    const TieCheck& check = L::ties[at];
-    switch (check.kind) {
-      case TieCheck::row:
-        return m.lexing().tied(tok, check.test);
-      case TieCheck::alike:
-        return (tok.head & kTold) == 0 &&
-               m.lexing().reads_as(
-                   tok, {m.lexing().t.tiedWords + check.test, check.n});
-      case TieCheck::grouped:
-        return tok.hasGroup();
-      case TieCheck::ranked:
-        return tok.hasGroup() && m.lexing().rank(tok) == check.test;
-    }
-    return false;
+  // The bytes and the terminals the tie check of cell `at` asks of.
+  static const std::uint64_t* tie_set(NodeCount at) {
+    return L::tieSets + L::ties[L::cells[at].operands].others;
   }
 
   // A token several terminals of the state read: the run stops, and goes on
-  // from an action of any.
+  // from an action of any. Most often its bytes alone tell that none does.
   template <class M>
   CURSIV_PRESERVE_NONE static Exit tie(M& m, const char* p, NodeCount at,
                                        const char* tokenEnd,
                                        std::uint64_t tokenHead) {
+    if constexpr (std::is_same_v<M, Explorer>)
+      if (memo_of(m) != nullptr &&
+          !ask<&ties<M>>(m, p, {tokenEnd, tokenHead},
+                         static_cast<std::uint32_t>(at)))
+        CURSIV_MUSTTAIL return retake<M>(m, p, L::cells[at].value, tokenEnd,
+                                         tokenHead);
+    if (m.lexing().begins({tokenEnd, tokenHead}, tie_set(at)))
+      CURSIV_MUSTTAIL return tied<M>(m, p, at, tokenEnd, tokenHead);
+    const std::uint32_t next = L::cells[at].value;
+    CURSIV_MUSTTAIL return retake<M>(m, p, next, tokenEnd, tokenHead);
+  }
+  template <class M>
+  CURSIV_NOINLINE CURSIV_PRESERVE_NONE static Exit tied(
+      M& m, const char* p, NodeCount at, const char* tokenEnd,
+      std::uint64_t tokenHead) {
     const Token tok{tokenEnd, tokenHead};
-    const TieCheck& check = L::ties[L::cells[at].operands];
-    if (ask<&ties<M>>(m, p, tok, L::cells[at].operands)) {
+    if (read_by_another(m.lexing(), tok, static_cast<std::uint32_t>(at))) {
+      const TieCheck& check = L::ties[L::cells[at].operands];
       if constexpr (!L::mutedLines) m.at = p;
-      return split_on(m, tok, check.first, check.count, check.rereads);
+      return split_on(m, tok, Arms{check.first, check.count, check.rereads});
     }
     const std::uint32_t next = L::cells[at].value;
     CURSIV_MUSTTAIL return retake<M>(m, p, next, tokenEnd, tokenHead);
+  }
+
+  // Whether state `state` reads a longer token where `tok` begins.
+  template <class M>
+  static bool cuts(M& m, Token tok, NodeCount state) {
+    const auto mode = m.lexing().t.stateMode[state];
+    if (mode == kNoToken) return false;
+    const Token read = read_in(m, m.lexing().src + tok.begin(), mode);
+    return read.terminal() != m.lexing().t.terminalCount &&
+           read.begin() == tok.begin() && read.end > tok.end;
   }
 
   // The token in hand goes back to the text with the trivia before it: state
@@ -494,67 +533,38 @@ struct Drive {
     CURSIV_MUSTTAIL return refuse<M>(m, p, at, tokenEnd, tokenHead);
   }
 
-  // Reads the text of the token in hand again in `mode` and lets row `row` act
-  // on it. Past a trivia that reads the whole text, the state on top reads on
-  // as its own.
+  // The row that acts on a text cell `c` reads again: the one it names, or the
+  // first or the second of the state on top.
   template <class M>
-  CURSIV_ALWAYS_INLINE static std::uint32_t read_again(M& m, std::uint16_t mode,
-                                                       std::uint32_t row,
-                                                       Token& tok) {
-    const auto refused = tok.begin();
-    const char* const p = m.lexing().src + refused;
-    m.forget(p);
-    tok = lexed(m, p, mode);
-    if (const auto begin = tok.begin(); begin != refused) {
-      row = m.under();
-      tok = lexed(m, m.lexing().src + begin, m.lexing().t.stateMode[row]);
-    }
-    return cell(row, tok.terminal());
+  static std::uint32_t row_of(const M& m, const ActionCell& c) {
+    const std::uint32_t second = ~c.value;
+    return second > 1 ? c.value : m.under() + second * L::states;
   }
 
-  // An arm that reads the token's text again: in the mode its first operand
-  // names, for row `value`.
+  // The text of the token in hand read again in the mode the cell names, for
+  // its row to act on. Past a trivia that reads the whole text, the state on
+  // top reads on as its own.
   template <class M>
   CURSIV_PRESERVE_NONE static Exit reread(M& m, const char* p, NodeCount at,
                                           const char* tokenEnd,
                                           std::uint64_t tokenHead) {
     Token tok{tokenEnd, tokenHead};
-    if (tok.end == m.lexing().src + tok.begin())
+    const auto refused = tok.begin();
+    const char* const src = m.lexing().src;
+    if (tok.end == src + refused)
       CURSIV_MUSTTAIL return refuse<M>(m, p, at, tokenEnd, tokenHead);
-    const std::uint32_t next =
-        read_again(m, L::cells[at].element(), L::cells[at].value, tok);
-    CURSIV_MUSTTAIL return retake<M>(m, p, next, tok.end, tok.head);
-  }
-
-  // Retry the row with the held terminal or the first matching fallback
-  // in the cell's list. Skip the tests that selected this arm.
-  template <class M>
-  CURSIV_PRESERVE_NONE static Exit retry_tie(M& m, const char* p, NodeCount at,
-                                             const char* tokenEnd,
-                                             std::uint64_t tokenHead) {
-    Token tok{tokenEnd, tokenHead};
     const ActionCell c = L::cells[at];
-    auto terminal = tok.terminal();
-    bool mixed = (tok.head & kLiteralBranch) != 0;
-    if (c.operands != 0) {
-      const std::uint16_t* const words = m.lexing().t.tiedWords + c.operands;
-      const auto list = std::span{words, words[-1]};
-      const auto pick = std::ranges::find_if(
-          list, [&](auto t) { return ask<&takes_tied<M>>(m, p, tok, t); });
-      if (pick == list.end())
-        CURSIV_MUSTTAIL return refuse<M>(m, p, at, tokenEnd, tokenHead);
-      terminal = *pick;
-      mixed = m.lexing().t.tied[terminal].mixed;
+    std::uint32_t row = row_of(m, c);
+    m.forget(src + refused);
+    tok = lexed(m, src + refused, c.element());
+    if (const auto begin = tok.begin(); begin != refused) {
+      row = m.under();
+      tok = lexed(m, src + begin, m.lexing().t.stateMode[row]);
+    } else {
+      tok.head |= kReread;
     }
-    tok = m.lexing().as_tied(tok, terminal, mixed);
-    std::uint32_t next = cell(c.value, terminal);
-    while (next - L::lone < L::asks) next = L::cells[next].value;
+    const std::uint32_t next = cell(row, tok.terminal());
     CURSIV_MUSTTAIL return retake<M>(m, p, next, tok.end, tok.head);
-  }
-
-  template <class M>
-  static bool takes_tied(M& m, const char*, Token tok, std::uint32_t terminal) {
-    return m.lexing().takes_tied(tok, static_cast<std::uint16_t>(terminal));
   }
 
   // An arm of tied terminals: the token read as the cell's terminal where
@@ -565,56 +575,24 @@ struct Drive {
                                             std::uint64_t tokenHead) {
     Token tok{tokenEnd, tokenHead};
     const ActionCell c = L::cells[at];
-    if (!ask<&takes_tied<M>>(m, p, tok, c.operands))
+    if (!ask<&takes_tied<M>>(m, p, tok, c.element()))
       CURSIV_MUSTTAIL return refuse<M>(m, p, at, tokenEnd, tokenHead);
-    tok = m.lexing().as_tied(tok, c.element(),
-                             m.lexing().t.tied[c.element()].mixed);
+    tok = m.lexing().as_tied(tok, c.element());
     CURSIV_MUSTTAIL return retake<M>(m, p, c.value, tok.end, tok.head);
   }
 
-  // An arm of a terminal the fallback lexer left out: the text read again in
-  // the terminal's own mode, then cell `value` acts.
+  // A reduction's tests refuse the token in hand: the cell that reads its text
+  // again goes on, or else what the gap reads first is refused.
   template <class M>
-  CURSIV_PRESERVE_NONE static Exit rival_arm(M& m, const char* p, NodeCount at,
-                                             const char* tokenEnd,
-                                             std::uint64_t tokenHead) {
-    Token tok{tokenEnd, tokenHead};
-    const ActionCell c = L::cells[at];
-    const std::uint16_t solo = m.lexing().t.tied[c.element()].solo;
-    if (Memo* const memo = memo_of(m)) memo->lose();
-    if (tok.head & (Token::kCR | Token::kLF))
-      tok = m.lexing().solo_token(tok, solo);
-    else
-      tok = m.lexing().t.modes[solo].read(m.lexing(),
-                                          m.lexing().src + tok.begin(), solo);
-    if (tok.terminal() != c.element())
-      CURSIV_MUSTTAIL return refuse<M>(m, p, at, tokenEnd, tokenHead);
-    CURSIV_MUSTTAIL return retake<M>(m, p, c.value, tok.end, tok.head);
-  }
-
-  // Where a reduction's tests refuse the token in hand, the state on top reads
-  // its text again without the terminals it reads only for them. Else, or for
-  // a token of no width, what the cell's gap reads first is refused.
-  template <class M>
-  CURSIV_PRESERVE_NONE static Exit again(M& m, const char* p, NodeCount at,
-                                         const char* tokenEnd,
-                                         std::uint64_t tokenHead) {
-    Token tok{tokenEnd, tokenHead};
-    if (tok.end != m.lexing().src + tok.begin()) {
-      const std::uint32_t state = m.under();
-      const ReadAgain* const end = L::agains + L::againCount;
-      const ReadAgain* const reads = std::lower_bound(
-          L::agains, end, state,
-          [](const ReadAgain& r, std::uint32_t s) { return r.state < s; });
-      const std::uint16_t* const words = m.lexing().t.tiedWords;
-      if (reads != end && reads->state == state &&
-          std::find(words + reads->tested, words + reads->tested + reads->n,
-                    tok.terminal()) != words + reads->tested + reads->n) {
-        const std::uint32_t next = read_again(m, reads->mode, reads->row, tok);
-        CURSIV_MUSTTAIL return retake<M>(m, p, next, tok.end, tok.head);
-      }
-    }
-    const Token read = gapped(m, p, at, tok);
+  CURSIV_PRESERVE_NONE static Exit refused_by_tests(M& m, const char* p,
+                                                    NodeCount at,
+                                                    const char* tokenEnd,
+                                                    std::uint64_t tokenHead) {
+    if constexpr (L::rereads != L::cellCount)
+      if (const std::uint32_t other = L::cells[at].element(); other != 0)
+        CURSIV_MUSTTAIL return retake<M>(m, p, L::rereads + other - 1, tokenEnd,
+                                         tokenHead);
+    const Token read = gapped(m, p, at, {tokenEnd, tokenHead});
     CURSIV_MUSTTAIL return refuse<M>(m, p, at, read.end, read.head);
   }
 
@@ -627,11 +605,6 @@ struct Drive {
       if (at >= L::fuseSlots) __builtin_unreachable();
       return L::fuseMap[at];
     };
-  }
-
-  template <class M, auto Holds>
-  static bool holds(M& m, const char* p, Token tok, std::uint32_t) {
-    return Holds(m, p, tok);
   }
 
   // Reduce the production given by a cell or, with no token, a state.
@@ -652,14 +625,14 @@ struct Drive {
     const Reduction& r = L::reductions[!M::kSteps ? R
                                        : Held     ? L::cells[at].value
                                                   : L::reductionOf[at]];
-    // A reading with no forest ends at an empty reduction it took before from
-    // the same node, place and token.
+    // A reading that keeps its closure ends at an empty reduction it took
+    // before from the same node, place and token.
     if constexpr (std::is_same_v<M, Explorer> && nothing)
-      if (m.options.closure && m.visited(r.production, p, tok))
-        return Exit::joined;
+      if (m.options.closure && m.visited(at, p, tok)) return Exit::joined;
     if constexpr (!std::is_null_pointer_v<decltype(Holds)>)
       if (!ask<&holds<M, Holds>>(m, p, tok))
-        CURSIV_MUSTTAIL return again<M>(m, p, at, tokenEnd, tokenHead);
+        CURSIV_MUSTTAIL return refused_by_tests<M>(m, p, at, tokenEnd,
+                                                   tokenHead);
     if constexpr ((Form & kSettlesEnd) != 0)
       if (tok.terminal() == kEndOfInput) tok.head |= kTold;
     if (!m.roomy(nothing, (Shapes & (kRecordEmpty | kRecordSeveral)) != 0))
@@ -667,8 +640,13 @@ struct Drive {
       CURSIV_MUSTTAIL return room_then<
           M, false, &reduce<M, Held, Form, Shapes, Holds, R>>(
           m, p, at, tokenEnd, tokenHead);
-    NodeCount open =
-        nothing ? m.here(r.production) : m.pop(r.size, r.production);
+    NodeCount open;
+    if constexpr (std::is_same_v<M, Explorer>) {
+      nothing ? m.here() : m.pop(r.size);
+      open = m.reduced(Held ? L::cells[at].value : L::reductionOf[at]);
+    } else {
+      open = nothing ? m.here() : m.pop(r.size);
+    }
     if constexpr ((Form & kTakes) != 0) {
 #pragma GCC unroll 4
       for (auto k = r.first; k != r.last; ++k) {
@@ -732,7 +710,7 @@ struct Drive {
           next = cell_at(to.row, tok.terminal());
           if (L::cells[next].extra() != kUnitGap) break;
           const Reduction& unit = L::reductions[L::cells[next].value];
-          m.climb(unit.production);
+          m.climb(L::cells[next].value);
           to = goto_of(unit.to.target != 0, unit);
           gives = gives_back();
         }
@@ -765,6 +743,10 @@ struct Drive {
       }
     }
     if (gives) {
+      // A condition that held on the start of the next token does not hold.
+      if constexpr (Held && (Form & kGivesBack) != 0)
+        if ((tok.head & kReread) != 0 && cuts(m, tok, to.target)) [[unlikely]]
+          CURSIV_MUSTTAIL return refuse<M>(m, p, at, tok.end, tok.head);
       if constexpr (Held)
         CURSIV_MUSTTAIL return give_back<M>(m, p, to.target, tok.end, tok.head);
       else

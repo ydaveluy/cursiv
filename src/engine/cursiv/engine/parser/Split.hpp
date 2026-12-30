@@ -3,7 +3,6 @@
 // as one; the tokens they read, then the grammar's order, elect among them.
 #pragma once
 
-#include <algorithm>
 #include <cstdint>
 #include <set>
 #include <span>
@@ -16,18 +15,18 @@
 
 namespace cursiv::engine {
 
-// The actions a split reads on with: of the `count` from `first`, its
-// ordinary ones where one `takes` the token in hand, else the last
-// `rereads`, its fallbacks: its implied tokens, then its lexical ones.
+// The actions a split reads on with: its ordinary ones where one `takes` the
+// token in hand, else its fallbacks: its implied tokens, then its lexical
+// ones.
 struct Followed {
   std::uint32_t begin, end;
   bool fallback;
+  [[nodiscard]] constexpr bool single() const { return end - begin == 1; }
 };
-constexpr Followed followed(std::uint32_t first, std::uint32_t count,
-                            std::uint32_t rereads, bool takes) {
-  const std::uint32_t fallbacks = first + count - rereads;
-  return takes || rereads == 0 ? Followed{first, fallbacks, false}
-                               : Followed{fallbacks, first + count, true};
+constexpr Followed followed(Arms arms, bool takes) {
+  return takes || arms.rereads == 0
+             ? Followed{arms.first, arms.fallbacks(), false}
+             : Followed{arms.fallbacks(), arms.end(), true};
 }
 
 // Readings read depth first, the one opened last first, each with its
@@ -47,7 +46,7 @@ struct Walk {
   }
   // Whether split `x` is met at its place under `key` for the first time.
   bool first(const Explorer& x, std::uint64_t key = 0) {
-    return _seen.emplace(x.site(x.arms), key).second;
+    return _seen.emplace(x.site(x.arms.first), key).second;
   }
   // Opens the actions of a split `at` stands at from `arms.begin` to
   // `arms.end`, the first to be read first.
@@ -63,11 +62,11 @@ struct Walk {
   std::set<std::pair<SplitSite, std::uint64_t>> _seen;
 };
 
-// The steps readings with no forest took: the empty reductions, and those down
+// The steps readings took before: the empty reductions, and those down
 // one way of a shared stack.
 struct Explorer::Closure {
   struct Step {
-    std::uint32_t node, fresh, production, guards;
+    std::uint32_t node, fresh, reduction, guards;
     TextOffset at, end;
     std::uint64_t token, context;
     Indented indent;
@@ -75,69 +74,29 @@ struct Explorer::Closure {
     struct Hash {
       std::size_t operator()(const Step& s) const {
         return (std::uint64_t{s.node} * 0x9E3779B97F4A7C15ull) ^ s.token ^
-               (std::uint64_t{s.production} << 32) ^ s.at ^
+               (std::uint64_t{s.reduction} << 32) ^ s.at ^
                (std::uint64_t{s.fresh} << 48) ^ s.indent.level ^
                s.indent.bracket ^ s.end ^ s.context ^
                (std::uint64_t{s.guards} * 0xC2B2AE3D27D4EB4Full);
       }
     };
   };
+  // The tests the reading has met.
   const std::uint32_t& guards;
   std::unordered_set<Step, Step::Hash> seen{};
   std::uint64_t context = 0;
 };
 
-struct ResolveOptions {
-  // One past the offset where the choices taken unproven start to need
-  // `kValidateShifts` real tokens, zero for none.
-  TextOffset* owed = nullptr;
-  // The steps the readings may take before they give up unelected.
-  std::uint64_t work = ~std::uint64_t{0};
-};
-
-// Appends the elected split actions, stopping at the shared prefix on refusal.
-// A machine can owe validation shifts. A repair can abandon the election
-// without a plan once its work is spent.
-void resolve(Machine& text, std::span<const Frame> stack,
-             std::span<const std::uint32_t> above, const char* at, Token tok,
-             Indented indented, std::uint32_t first, std::uint32_t count,
-             std::uint32_t rereads, std::vector<std::uint32_t>& plan,
-             ResolveOptions options = {});
-
-// The only arm eligible for the tokens the readers of `look` and of the steps
-// past it see.
-Prediction predict_prefix(Machine& m, const PrefixTable& table,
-                          std::uint32_t look);
-
-// The arm selected by way `way` less one, zero for none, and the stack.
-template <const PrefixTable& table>
-Prediction predict_cell(Machine& m, std::uint32_t way) {
-  if (way == 0) return {};
-  PrefixPlan plan{way - 1, kPlanWay};
-  while (plan.kind == kPlanWay) {
-    const PrefixWay& way = table.ways[plan.code];
-    if (static_cast<std::size_t>(m.top - m.frames) <= way.depth) return {};
-    plan = way.fallback;
-    if (table.states && way.count) {
-      const std::span states{table.states + way.contexts, way.count};
-      const std::uint32_t state =
-          m.top[-static_cast<std::ptrdiff_t>(way.depth) - 1].state;
-      const auto found = std::ranges::lower_bound(states, state);
-      if (found != states.end() && *found == state)
-        plan = table.plans[way.contexts + (found - states.begin())];
-    }
-  }
-  switch (plan.kind) {
-    case kPlanArm:
-      // The other arms are refused for the one terminal it names.
-      if (m.tok.hasGroup()) return {};
-      return {m.arms + plan.code};
-    case kPlanLook:
-      return predict_prefix(m, table, plan.code);
-    default:
-      return {};
-  }
-}
+// Reads every action of a split ahead and appends to `plan` the actions of the
+// elected reading, there and at the splits it meets: those they share where the
+// text refuses them all, none past `work` steps. A `brief` one ends once one
+// reading is left, and returns where it stands, null where the others fell long
+// enough before.
+const char* resolve(Machine& text, std::span<const Frame> stack,
+                    std::span<const std::uint32_t> above, const char* at,
+                    Token tok, Indented indented, Arms arms,
+                    std::vector<std::uint32_t>& plan,
+                    std::uint64_t work = ~std::uint64_t{0}, bool brief = false);
 
 // Whether an arm takes the held token or, given `terminal`, shifts a token of
 // it there, the longest of which `shifted` then holds. `plan` receives the arm
@@ -150,32 +109,34 @@ bool takes(Machine& text, Cactus& stacks, const Reading& from,
 // The actions a split of `from` reads on with, its ordinary ones asked of
 // `takes`.
 inline Followed followed(Machine& text, Cactus& stacks, const Reading& from,
-                         std::uint32_t first, std::uint32_t count,
-                         std::uint32_t rereads,
+                         Arms arms,
                          std::vector<std::uint32_t>* plan = nullptr) {
-  const bool taken =
-      rereads == 0 || takes(text, stacks, from, first, count - rereads,
-                            kNoToken, nullptr, plan);
+  const bool taken = arms.rereads == 0 ||
+                     takes(text, stacks, from, arms.first,
+                           arms.count - arms.rereads, kNoToken, nullptr, plan);
   if (!taken) stacks.asked(from.node);
-  return followed(first, count, rereads, taken);
+  return followed(arms, taken);
 }
+
+// The arm proved at the split the machine stopped at: the only one of `alive`,
+// or the only one that reads the tokens that come, as way `way` of `table` less
+// one tells it, zero for none.
+Prediction predict_arm(Machine& m, const PrefixTable& table, std::uint32_t way,
+                       std::uint32_t alive = 0);
 
 // The action the machine goes on from where a split stopped it: the next of its
 // plan, else the text read ahead; none where the text refuses every reading.
-// `prediction` receives its evidence if given; `owed` is `resolve`'s.
-std::uint32_t arm(Machine& m, Prediction* prediction = nullptr,
-                  TextOffset* owed = nullptr);
+std::uint32_t arm(Machine& m);
 
 // Where every reading of the machine's last window at its place fell, and the
 // one that read furthest took enough real tokens to hold, the machine takes its
 // plan.
 bool follow_furthest(Machine& m);
 
-// Runs to the next stop, a split where `stops` holds included. With `retry`, it
-// predicts where it can and tells a split once one reading is left, and sets
-// `retry` for a refused text to read again with full elections first.
+// Runs to the next stop, a split where `stops` holds included. A `whole` text
+// is read to its end.
 Exit run(
-    Machine& m, bool* retry = nullptr,
+    Machine& m, bool whole = false,
     FunctionRef<bool()> stops = [] { return false; });
 
 }  // namespace cursiv::engine

@@ -56,7 +56,7 @@ void repeated_lexical_leads_match_a_token_once() {
   const std::uint8_t bodies[5]{};
   const std::uint16_t initial = 0;
   const LexResolution resolution{
-      .token = 1, .otherwise = kWinNone, .test = LexTest::match};
+      .token = 1, .otherwise = kWinNone, .test = LexTest::match, .entry = 1};
   lexer.tables.lexOpeners = openers.data();
   lexer.tables.lexBodies = bodies;
   lexer.tables.followOf = lexer.tables.stateMode = &initial;
@@ -72,19 +72,16 @@ void repeated_lexical_leads_match_a_token_once() {
   CHECK(token.terminal == kNoToken && !work.cut);
   CHECK(scanned == 1);
 
-  // With only the first lead, the scanner still decides the entire span.
-  const std::uint64_t reachable = 1u << 1;
-  lexer.tables.terminalSets = &reachable;
-  lexer.onward[0] = 1u << 1;
+  // Asked whether a terminal reads a text, the scanner is run once too.
+  static constexpr TerminalForm forms[3]{{}, {.matched = {1}}, {}};
+  lexer.tables.forms = forms;
   Machine& m = input.machine;
-  // Terminal 1 reads alone in mode 0.
-  static constexpr TiedTerminal tied[3]{};
-  lexer.tables.tied = tied;
-  constexpr std::uint16_t id[]{1};
-  CHECK(m.reads_as({m.end, 2}, id));
-  CHECK(!m.reads_as({m.end - 1, 2}, id));
+  scanned = 0;
+  CHECK(m.takes({m.end, 2}, 1));
+  CHECK(scanned == 1);
+  CHECK(!m.takes({m.end - 1, 2}, 1));
   lexer.ranks[2] = 1;
-  CHECK(!m.reads_as({m.end, 2}, id));
+  CHECK(!m.takes({m.end, 2}, 1));
 }
 
 }  // namespace

@@ -473,6 +473,34 @@ struct Paired : cursiv::GrammarSpec {
   using hidden = REMARK;
 };
 
+// An operator may read both the sign of an assignment and the start of a note.
+// Only an expression takes one after a name: a statement reads the sign.
+struct Assigned : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct NOTE : terminal<lit<"--"> + many(!eol + any)> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct OPERATOR : terminal<some(cr<":=.@-">)> {};
+  struct Variable : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>))> {
+  };
+  struct Call : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>))> {};
+  struct Term : rule<ref<Call> | (lit<"$"> + ref<Variable>)> {};
+  struct Sum : rule<ref<Term> |
+                    create<ast::Node>(append<&ast::Node::body>(ref<Sum>) +
+                                      ref<OPERATOR> +
+                                      append<&ast::Node::body>(ref<Term>))> {};
+  struct Statement
+      : rule<create<ast::Node>(append<&ast::Node::body>(ref<Variable>) +
+                               lit<":="> + option(lit<".">) +
+                               append<&ast::Node::body>(ref<Sum>)) |
+             create<ast::Node>(option(&lit<"@"> + ref<OPERATOR>) +
+                               append<&ast::Node::body>(ref<Call>))> {};
+  struct Root : rule<create<ast::Node>(
+                    many(append<&ast::Node::body>(ref<Statement>)))> {};
+  using entry = Root;
+  using ignored = WS;
+  using hidden = NOTE;
+};
+
 struct Suite : cursiv::GrammarSpec {
   struct Entry
       : rule<(lit<"both:"> +
@@ -500,6 +528,9 @@ struct Suite : cursiv::GrammarSpec {
               skip(ignore<Ending::WS>, hide<>, ref<Ending::Root> + eof)) |
              (lit<"nullabletrivia:"> + skip(ignore<>, hide<NullableTrivia::WS>,
                                             ref<NullableTrivia::Root> + eof)) |
+             (lit<"assigned:"> + skip(ignore<Assigned::WS>,
+                                      hide<Assigned::NOTE>,
+                                      ref<Assigned::Root> + eof)) |
              (lit<"refusing:"> +
               skip(ignore<Refusing::WS>, hide<>, ref<Refusing::Root> + eof)) |
              (lit<"implied:"> + skip(ignore<timpliedtag::Spelled::WS>, hide<>,

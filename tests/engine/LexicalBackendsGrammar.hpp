@@ -396,6 +396,7 @@ struct Scanners : cursiv::GrammarSpec {
   struct Suffix : terminal<ref<Data<'D'>> + lit<";">> {};
   struct ID : terminal<some(cr<"A-Za-z0-9">)> {};
   struct Delimited : terminal<through(lit<"[">, scan<read_counted<'D'>>)> {};
+  struct Ended : terminal<ref<Data<'D'>> + option(lit<";">)> {};
   struct Run : terminal<some(scan<read_counted<'D'>>) + lit<";">> {};
   struct PrefixedRun : terminal<some(lit<"D0">) + scan<read_counted<'A'>>> {};
   struct OptionalRun : terminal<many(scan<read_counted<'D'>>) + lit<";">> {};
@@ -502,6 +503,8 @@ struct Scanners : cursiv::GrammarSpec {
             (lit<"delimited:"> + item<Delimited>) |
             (lit<"tie:"> +
              ((item<Data<'D'>> + lit<"!">) | (item<ID> + lit<"?">))) |
+            (lit<"scanned:"> +
+             ((item<Data<'D'>> + lit<"!">) | (item<Ended> + lit<"?">))) |
             (lit<"held:"> +
              ((item<terminal<ref<Data<'D'>> + &lit<"!">>> + lit<"!!">) |
               (item<terminal<ref<Data<'D'>> + !lit<"!">>> + lit<";">))) |

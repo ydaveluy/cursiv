@@ -26,8 +26,7 @@ class DefaultDocumentHighlightProvider : public DocumentHighlightProvider,
       const CancellationToken& token) const override;
 
  protected:
-  // One highlight per site, using the first target's row. Workers may call
-  // this concurrently for different sites in the same document.
+  // One highlight per site, using the first target's row.
   [[nodiscard]] virtual lsp::DocumentHighlight createDocumentHighlight(
       const Document& document, const ReferenceDescription& reference,
       const CancellationToken& token) const;

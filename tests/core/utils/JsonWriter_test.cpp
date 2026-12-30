@@ -3,6 +3,7 @@
 
 #include "cursiv/utils/JsonWriter.hpp"
 
+#include <cfenv>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -130,6 +131,19 @@ void numbers_read_back_as_written() {
     CHECK(JsonValue::parse(written(value)).number() == value);
 }
 
+// The digits do not depend on how the program rounds.
+void numbers_ignore_the_rounding_mode() {
+  constexpr double kValue = -1.0302929910412761e+85;
+  const std::string nearest = written(kValue);
+#ifdef FE_UPWARD
+  std::fesetround(FE_UPWARD);
+  const std::string upward = written(kValue);
+  std::fesetround(FE_TONEAREST);
+  CHECK(upward == nearest);
+#endif
+  CHECK(JsonValue::parse(nearest).number() == kValue);
+}
+
 void a_number_json_cannot_spell_is_null() {
   CHECK(written(std::numeric_limits<double>::quiet_NaN()) == "null");
   CHECK(written(-std::numeric_limits<double>::infinity()) == "null");
@@ -146,6 +160,7 @@ int main() {
   a_text_that_grows_is_kept();
   integers_have_all_their_digits();
   numbers_read_back_as_written();
+  numbers_ignore_the_rounding_mode();
   a_number_json_cannot_spell_is_null();
   return cursiv::test::report("JsonWriter_test");
 }

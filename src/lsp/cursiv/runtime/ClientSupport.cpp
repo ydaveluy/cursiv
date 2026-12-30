@@ -49,22 +49,15 @@ ClientSupport client_support(const lsp::InitializeParams& params) {
   client.declarationLinks = links(text.declaration);
   client.typeDefinitionLinks = links(text.typeDefinition);
   client.implementationLinks = links(text.implementation);
-  client.hierarchicalSymbols =
-      text.documentSymbol &&
-      text.documentSymbol->hierarchicalDocumentSymbolSupport.value_or(false);
   client.markdownHover =
       text.hover && prefers_markdown(text.hover->contentFormat);
   client.markdownCompletion =
       text.completion && text.completion->completionItem &&
       prefers_markdown(text.completion->completionItem->documentationFormat);
-  if (text.codeAction) {
-    client.codeActionLiterals =
-        text.codeAction->codeActionLiteralSupport.has_value();
-    // An edit is deferred only to a client that gives `data` back.
-    client.resolvesActionEdits =
-        text.codeAction->dataSupport.value_or(false) &&
-        resolves_later(text.codeAction->resolveSupport, "edit");
-  }
+  // An edit is deferred only to a client that gives `data` back.
+  client.resolvesActionEdits =
+      text.codeAction && text.codeAction->dataSupport.value_or(false) &&
+      resolves_later(text.codeAction->resolveSupport, "edit");
   client.resolvesLensCommands =
       text.codeLens && resolves_later(text.codeLens->resolveSupport, "command");
   return client;

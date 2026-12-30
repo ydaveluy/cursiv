@@ -1,7 +1,6 @@
 #include "cursiv/engine/grammar/Lower.hpp"
 
 #include <algorithm>
-#include <array>
 #include <initializer_list>
 #include <iterator>
 #include <map>
@@ -24,18 +23,18 @@ namespace {
 
 class Lowering {
  public:
-  Lowering(GrammarImage& image, const LowerDesc& desc) : _image(image) {
-    if (desc.rows.size() > kActionLimit)
+  explicit Lowering(GrammarImage& image) : _image(image) {
+    if (image.rows.size() > kActionLimit)
       throw Refused("the grammar publishes too many actions");
-    for (std::size_t i = 0; i < desc.rows.size(); ++i)
-      _action.emplace(desc.rows[i], static_cast<std::uint16_t>(i));
-    _cfg.rows.assign(desc.rows.begin(), desc.rows.end());
+    for (std::size_t i = 0; i < image.rows.size(); ++i)
+      _action.emplace(image.rows[i], static_cast<std::uint16_t>(i));
+    _cfg.rows.assign(image.rows.begin(), image.rows.end());
   }
 
   Cfg run() {
     add_terminal({.name = "end of input"});
     _cfg.nonterminals = 1;
-    inspect_rules(0);
+    inspect_rules();
     for (auto rule : _image.trivia.ignored)
       _cfg.terminals[terminal_of(_image.rule(*rule))].trivia = Trivia::ignored;
     for (auto rule : _image.trivia.hidden)
@@ -71,17 +70,15 @@ class Lowering {
         infix(nt, stage);
         continue;
       }
-      const RowDesc* const closing =
-          stage.kind == ImageRuleKind::node ? stage.closeRow : stage.convertRow;
       // No action is published for a data rule only conditions read: its
       // record writes nothing.
-      const auto action = _action.find(closing);
+      const auto action = _action.find(stage.closeRow);
       const bool silent =
           stage.kind == ImageRuleKind::data && action == _action.end();
       if (stage.kind == ImageRuleKind::data && !silent)
         _cfg.dataRules.emplace_back(action->second, nt);
-      detail::descend(alternatives(body_of(rule), nt,
-                                   silent ? kNone : entry_of(closing), {}));
+      detail::descend(alternatives(
+          body_of(rule), nt, silent ? kNone : entry_of(stage.closeRow), {}));
     }
     _cfg.index_productions();
     operator_copies();
@@ -201,9 +198,9 @@ class Lowering {
       if (!fresh) return known->second;
       const Production& first =
           _cfg.productions[_cfg.productionsOf[nt].front()];
-      const std::uint32_t rule = first.rule;
-      known->second = _cfg.addCondition(nt, first.region);
-      _cfg.productions.back().rule = rule;
+      _region = first.region;
+      _rule = first.rule;
+      known->second = condition_of({nonterminal(nt)});
       _cfg.productionsOf.emplace_back(1, _cfg.conditions.back());
       return known->second;
     };
@@ -437,7 +434,7 @@ class Lowering {
   }
 
   // Collects documented spellings and flag operands from the reachable rules.
-  void inspect_rules(std::uint32_t entry) {
+  void inspect_rules() {
     std::vector<std::uint32_t> rules;
     std::vector<bool> seen, visited;
     const auto reach = [&](std::uint32_t rule) {
@@ -453,7 +450,7 @@ class Lowering {
       auto& docs = word.folded ? group.folded : _exactDocs[word.text];
       docs = GrammarWord::shared_doc(docs, word.doc);
     };
-    reach(entry);
+    reach(0);
     for (std::size_t at = 0; at < rules.size(); ++at) {
       const std::uint32_t rule = rules[at];
       const ImageStageDesc& stage = _image.stage(rule);
@@ -625,10 +622,10 @@ class Lowering {
     // A named terminal's leaf carries its conversion, an indentation token's
     // only where it converts. No action is published for one that only
     // conditions name: it writes no leaf.
-    if (const auto action = _action.find(stage.convertRow);
+    if (const auto action = _action.find(stage.closeRow);
         action != _action.end() &&
         (!made || _cfg.rows[action->second]->converts != Converts::nothing))
-      t.entry = entry_of(stage.convertRow);
+      t.entry = entry_of(stage.closeRow);
     if (folds) t.entry = _cfg.fuse(marked(WriteKind::fold), t.entry);
     return static_cast<std::uint16_t>(known);
   }
@@ -1120,12 +1117,18 @@ class Lowering {
     test.ahead.clear();
     Alternative read;
     co_await emit(body, read);
+    test.condition = condition_of(std::move(read));
+    co_return test;
+  }
+
+  // A start production for a condition that reads `read`; its number, as a
+  // test names it.
+  std::uint32_t condition_of(Alternative read) {
     produce(_cfg.nonterminals++, std::move(read));
     _cfg.productions.back().start = true;
     _cfg.conditions.push_back(
         static_cast<std::uint32_t>(_cfg.productions.size()) - 1);
-    test.condition = static_cast<std::uint32_t>(_cfg.conditions.size());
-    co_return test;
+    return static_cast<std::uint32_t>(_cfg.conditions.size());
   }
 
   // The tests of a condition or gap. A choice needs one, a sequence all.
@@ -1620,8 +1623,6 @@ class Lowering {
 
 }  // namespace
 
-Cfg lower(GrammarImage& image, const LowerDesc& desc) {
-  return Lowering(image, desc).run();
-}
+Cfg lower(GrammarImage& image) { return Lowering(image).run(); }
 
 }  // namespace cursiv::engine::gen

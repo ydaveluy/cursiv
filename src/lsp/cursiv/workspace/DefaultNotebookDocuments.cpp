@@ -87,18 +87,16 @@ void DefaultNotebookDocuments::didOpen(
   indexCells(uri, previous, std::move(cells));
 }
 
-bool DefaultNotebookDocuments::didChange(
+void DefaultNotebookDocuments::didChange(
     const lsp::DidChangeNotebookDocumentParams& params) {
   const std::string uri = normalizeUri(params.notebookDocument.uri);
   const lsp::NotebookDocumentChangeEvent& change = params.change;
   const std::scoped_lock lock(_mutex);
   const auto at = _notebooks.find(uri);
-  if (at == _notebooks.end() ||
-      params.notebookDocument.version <= at->second.version)
-    return false;
+  if (at == _notebooks.end()) return;
   lsp::NotebookDocument& notebook = at->second;
 
-  // Prepare all copies before committing the new notebook version.
+  // Prepare all copies before changing the notebook.
   auto metadata = change.metadata;
   std::optional<std::vector<lsp::NotebookCell>> cells;
   std::vector<std::string> previous;
@@ -141,7 +139,6 @@ bool DefaultNotebookDocuments::didChange(
     indexCells(uri, previous, std::move(index));
   }
   notebook.version = params.notebookDocument.version;
-  return true;
 }
 
 void DefaultNotebookDocuments::didSave(

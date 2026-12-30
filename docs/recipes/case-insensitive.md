@@ -25,7 +25,7 @@ A derived grammar inherits the setting and may declare its own.
 In a case-sensitive grammar, `ikw<>` makes one keyword case-insensitive:
 
 ```cpp
-static constexpr auto keywords = ikw<"SELECT"> | ikw<"FROM">;
+static constexpr auto keywords = ikw<"SELECT", "FROM">;
 ```
 
 ## Names that match regardless of case

@@ -54,6 +54,7 @@
 #include "cursiv/workspace/Documents.hpp"
 #include "support/Slowdown.hpp"
 #include "support/Throws.hpp"
+#include "support/UnicodeEscapeTranslator.hpp"
 #include "support/WorkspaceWorld.hpp"
 #include "workspace/core/ast.hpp"
 #include "ws/generated/Workspace/Table.hpp"
@@ -1075,6 +1076,22 @@ void a_quoted_reference_keeps_its_quotes() {
   }
 }
 
+// A name that the source spells otherwise, with an escape here, gets no fix:
+// what to write around the new name is unknown.
+void a_name_spelt_otherwise_in_the_source_has_no_fix() {
+  World world;
+  world.language->sourceTranslator =
+      std::make_unique<support::UnicodeEscapeTranslator>();
+  const cursiv::Document* const document = world.build(
+      "file:///a.ws", "datatype String\nentity A { x : Str\\u006Eg }\n");
+  const cursiv::Diagnostic* const error =
+      find_code(document->diagnostics, cursiv::kLinkingError);
+  CHECK(error != nullptr);
+  if (error == nullptr) return;
+  CHECK(error->message.find("'Strng'") != std::string::npos);
+  CHECK(fixes_of(*document, *error).empty());
+}
+
 // The lookup stops after the first sites: a document every reference of
 // which is broken is not misspelt.
 void a_document_broken_everywhere_stops_being_spelt() {
@@ -1535,6 +1552,7 @@ int main() {
   the_validation_looks_up_no_neighbour();
   a_name_is_not_offered_for_itself();
   a_quoted_reference_keeps_its_quotes();
+  a_name_spelt_otherwise_in_the_source_has_no_fix();
   a_document_broken_everywhere_stops_being_spelt();
   a_stopped_request_stops_the_spelling();
   a_stop_during_the_scope_walk_ends_it();

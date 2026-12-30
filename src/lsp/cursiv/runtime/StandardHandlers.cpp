@@ -1,7 +1,6 @@
 #include "cursiv/runtime/StandardHandlers.hpp"
 
 #include <algorithm>
-#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -143,48 +142,6 @@ lsp::DefinitionRequest::Result navigation_result(
     locations.push_back({std::move(link.targetUri), link.targetSelectionRange});
   }
   return locations;
-}
-
-// The outline as a flat list, each parent before its children. A symbol keeps
-// its whole range and names its parent in `containerName`. A stack, not
-// recursion: an outline is as deep as the document nests.
-std::vector<lsp::SymbolInformation> flat_symbols(
-    const std::string& uri, std::vector<lsp::DocumentSymbol> symbols,
-    const CancellationToken& token) {
-  constexpr auto kTopLevel = static_cast<std::size_t>(-1);
-  struct Pending {
-    lsp::DocumentSymbol* symbol;
-    std::size_t parent;
-  };
-  std::vector<Pending> pending;
-  pending.reserve(symbols.size());
-  for (auto it = symbols.rbegin(); it != symbols.rend(); ++it) {
-    throwIfCancelled(token);
-    pending.push_back({std::to_address(it), kTopLevel});
-  }
-  std::vector<lsp::SymbolInformation> flat;
-  flat.reserve(symbols.size());
-  while (!pending.empty()) {
-    throwIfCancelled(token);
-    const Pending next = pending.back();
-    pending.pop_back();
-    lsp::DocumentSymbol& symbol = *next.symbol;
-    lsp::SymbolInformation info;
-    info.name = std::move(symbol.name);
-    info.kind = symbol.kind;
-    info.tags = std::move(symbol.tags);
-    info.deprecated = symbol.deprecated;
-    if (next.parent != kTopLevel) info.containerName = flat[next.parent].name;
-    info.location = {uri, symbol.range};
-    flat.push_back(std::move(info));
-    if (symbol.children.has_value())
-      for (auto it = symbol.children->rbegin(); it != symbol.children->rend();
-           ++it) {
-        throwIfCancelled(token);
-        pending.push_back({std::to_address(it), flat.size() - 1});
-      }
-  }
-  return flat;
 }
 
 // Registers a request answered by links, for a client that reads them, or by
@@ -389,23 +346,9 @@ void add_notifications(MessageHandlers& handlers, const Context& context) {
 void add_document_requests(MessageHandlers& handlers, const Context& context) {
   const RequestStates& states = context.shared.requestStates;
 
-  // The tree for a client that reads it; any other client gets the flat list.
-  handlers.onRequest<lsp::DocumentSymbolRequest>(
-      [context, state = states.documentSymbol](
-          const lsp::DocumentSymbolParams& params,
-          const CancellationToken& token) {
-        lsp::DocumentSymbolRequest::Result result;
-        std::vector<lsp::DocumentSymbol> symbols = ask(
-            context, params, token, state, &LspServices::documentSymbolProvider,
-            &DocumentSymbolProvider::getSymbols);
-        if (context.client.hierarchicalSymbols)
-          result = std::move(symbols);
-        else
-          result =
-              flat_symbols(params.textDocument.uri, std::move(symbols), token);
-        return result;
-      });
-
+  provide<lsp::DocumentSymbolRequest>(handlers, context, states.documentSymbol,
+                                      &LspServices::documentSymbolProvider,
+                                      &DocumentSymbolProvider::getSymbols);
   navigate<lsp::DefinitionRequest>(
       handlers, context, states.definition, &LspServices::definitionProvider,
       &DefinitionProvider::getDefinition, &ClientSupport::definitionLinks);
@@ -516,18 +459,18 @@ void add_document_requests(MessageHandlers& handlers, const Context& context) {
       });
 
   // Null when there is nothing to offer: an empty array still draws a lightbulb
-  // on some clients. A client without code action literals gets the actions
-  // that are a bare command, as commands.
+  // on some clients.
   handlers.onRequest<lsp::CodeActionRequest>(
       [context, state = states.codeAction](const lsp::CodeActionParams& params,
                                            const CancellationToken& token) {
-        auto actions = with_provider<std::vector<lsp::CodeAction>>(
+        return with_provider<lsp::CodeActionRequest::Result>(
             context, uri_of(params), state, token,
             &LspServices::codeActionProvider,
             [&](const CodeActionProvider& provider, const Document& document) {
-              auto actions = provider.getCodeActions(document, params, token);
+              lsp::CodeActionRequest::Result result;
               const bool resolves = provider.resolvesCodeActions();
-              for (lsp::CodeAction& action : actions) {
+              for (lsp::CodeAction& action :
+                   provider.getCodeActions(document, params, token)) {
                 throwIfCancelled(token);
                 if (resolves && !action.edit.has_value() &&
                     !action.disabled.has_value()) {
@@ -538,21 +481,11 @@ void add_document_requests(MessageHandlers& handlers, const Context& context) {
                         document, std::move(action), token);
                 }
                 add_document_versions(context, action.edit, token);
+                if (!result.has_value()) result.emplace();
+                result->emplace_back(std::move(action));
               }
-              return actions;
+              return result;
             });
-        lsp::CodeActionRequest::Result result;
-        std::vector<std::variant<lsp::Command, lsp::CodeAction>> encoded;
-        encoded.reserve(actions.size());
-        for (lsp::CodeAction& action : actions) {
-          throwIfCancelled(token);
-          if (context.client.codeActionLiterals)
-            encoded.emplace_back(std::move(action));
-          else if (action.command && !action.edit && !action.disabled)
-            encoded.emplace_back(std::move(*action.command));
-        }
-        if (!encoded.empty()) result = std::move(encoded);
-        return result;
       });
   resolve<lsp::CodeActionResolveRequest>(
       handlers, context, states.codeAction, &LspServices::codeActionProvider,

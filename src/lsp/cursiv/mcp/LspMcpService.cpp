@@ -20,6 +20,7 @@
 #include "cursiv/navigation/ReferencesProvider.hpp"
 #include "cursiv/navigation/RenameProvider.hpp"
 #include "cursiv/protocol/Types.hpp"
+#include "cursiv/runtime/RequestStates.hpp"
 #include "cursiv/services/LspServices.hpp"
 #include "cursiv/services/SharedLspServices.hpp"
 #include "cursiv/symbols/DocumentSymbolProvider.hpp"
@@ -30,7 +31,6 @@
 #include "cursiv/utils/JsonValue.hpp"
 #include "cursiv/utils/UriUtils.hpp"
 #include "cursiv/workspace/Document.hpp"
-#include "cursiv/workspace/DocumentState.hpp"
 #include "cursiv/workspace/ServiceRequirement.hpp"
 #include "cursiv/workspace/TextDocument.hpp"
 
@@ -94,7 +94,7 @@ void append_symbol(std::string& out, std::size_t depth,
 template <class Provider, class Body>
 [[nodiscard]] McpToolResult route_provider_tool(
     SharedCoreServices& shared, const std::string& uri,
-    ServiceRequirement requirement, const CancellationToken& token,
+    ServiceRequirement RequestStates::* state, const CancellationToken& token,
     std::unique_ptr<const Provider> LspServices::* slot,
     std::string_view missing, Body body) {
   const auto text = [&](const Document& document) {
@@ -107,7 +107,9 @@ template <class Provider, class Body>
     body(document, *language, *provider, out);
     return out;
   };
-  return routeDocumentTool(shared, uri, requirement, text, token);
+  const RequestStates& states =
+      dynamic_cast<const SharedLspServices&>(shared).requestStates;
+  return routeDocumentTool(shared, uri, states.*state, text, token);
 }
 
 }  // namespace
@@ -144,7 +146,8 @@ void LspMcpService::registerDocumentSymbolsTool(McpServer& server) const {
                                  const CancellationToken& token) {
         return route_provider_tool(
             shared, toolFileUri(arguments.object().at("file").string()),
-            DocumentState::Parsed, token, &LspServices::documentSymbolProvider,
+            &RequestStates::documentSymbol, token,
+            &LspServices::documentSymbolProvider,
             "this language installs no document symbol provider",
             [&](const Document& document, const LspServices&,
                 const DocumentSymbolProvider& provider, std::string& out) {
@@ -184,8 +187,8 @@ void LspMcpService::registerReferencesTool(McpServer& server) const {
                                  const CancellationToken& token) {
         const McpToolPosition at = toolPosition(arguments);
         return route_provider_tool(
-            shared, at.uri, wholeWorkspace(DocumentState::IndexedReferences),
-            token, &LspServices::referencesProvider,
+            shared, at.uri, &RequestStates::references, token,
+            &LspServices::referencesProvider,
             "this language installs no references provider",
             [&](const Document& document, const LspServices&,
                 const ReferencesProvider& provider, std::string& out) {
@@ -223,7 +226,7 @@ void LspMcpService::registerHoverTool(McpServer& server) const {
                                  const CancellationToken& token) {
         const McpToolPosition at = toolPosition(arguments);
         return route_provider_tool(
-            shared, at.uri, DocumentState::Linked, token,
+            shared, at.uri, &RequestStates::hover, token,
             &LspServices::hoverProvider,
             "this language installs no hover provider",
             [&](const Document& document, const LspServices& language,
@@ -274,8 +277,8 @@ void LspMcpService::registerRenameTool(McpServer& server) const {
         const McpToolPosition at = toolPosition(arguments);
         const std::string& newName = arguments.object().at("newName").string();
         return route_provider_tool(
-            shared, at.uri, wholeWorkspace(DocumentState::IndexedReferences),
-            token, &LspServices::renameProvider,
+            shared, at.uri, &RequestStates::rename, token,
+            &LspServices::renameProvider,
             "this language installs no rename provider",
             [&](const Document& document, const LspServices&,
                 const RenameProvider& provider, std::string& out) {
@@ -308,9 +311,10 @@ void LspMcpService::registerFormatTool(McpServer& server) const {
       {.name = "format",
        .title = "Format Document",
        .description =
-           "The whole document reformatted to the language's shape, answered "
-           "as the FULL new text -- nothing is applied to the workspace. "
-           "A language without a formatter refuses.",
+           "The whole document reformatted to the language's shape, or as it "
+           "is when it has a syntax error, answered as the FULL new text -- "
+           "nothing is applied to the workspace. A language without a "
+           "formatter refuses.",
        .inputSchema = toolObjectSchema(
            {{"file", "string", "absolute path or uri of the document"},
             {"tabSize", "integer", "spaces per level (default 2)", false, 1},
@@ -322,7 +326,7 @@ void LspMcpService::registerFormatTool(McpServer& server) const {
         const JsonValue* const spaces = arguments.field("insertSpaces");
         return route_provider_tool(
             shared, toolFileUri(arguments.object().at("file").string()),
-            DocumentState::Parsed, token, &LspServices::formatter,
+            &RequestStates::formatting, token, &LspServices::formatter,
             "this language installs no formatter",
             [&](const Document& document, const LspServices&,
                 const Formatter& formatter, std::string& out) {

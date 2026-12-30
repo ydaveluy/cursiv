@@ -16,6 +16,11 @@ constexpr char32_t upper(char32_t c) noexcept {
   return c >= 'a' && c <= 'z' ? c - 32 : c;
 }
 
+// An ASCII character that is neither a letter nor a digit.
+constexpr bool separates(char32_t c) noexcept {
+  return c < 0x80 && (c < '0' || c > '9') && (upper(c) < 'A' || upper(c) > 'Z');
+}
+
 // Takes the first character off `text`. A byte that starts no well-formed
 // sequence reads as U+FFFD.
 char32_t take(std::string_view& text) noexcept {
@@ -31,7 +36,7 @@ bool DefaultFuzzyMatcher::isWordTransition(char32_t previous,
                                            char32_t current) const noexcept {
   const bool lowerToUpper =
       previous >= 'a' && previous <= 'z' && current >= 'A' && current <= 'Z';
-  return lowerToUpper || (previous == '_' && current != '_');
+  return lowerToUpper || (separates(previous) && current != previous);
 }
 
 std::optional<std::uint64_t> DefaultFuzzyMatcher::match(

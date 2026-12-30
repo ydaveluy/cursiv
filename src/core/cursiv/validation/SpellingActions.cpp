@@ -39,15 +39,15 @@ std::vector<detail::QuickFix> near_names(const Document& document,
   const std::string_view text = site.referenceText;
   // Under three bytes every name is a neighbour.
   if (text.size() < 3) return fixes;
-  // Only the name is written again: the quotes or the escape around it stay.
-  if (const auto at = document.textDocument()
-                          .getText()
-                          .substr(range.begin, range.end - range.begin)
-                          .rfind(text);
-      at != std::string_view::npos) {
-    range.begin += static_cast<TextOffset>(at);
-    range.end = range.begin + static_cast<TextOffset>(text.size());
-  }
+  // Only the name is written again: the quotes or the escape around it stay. A
+  // source that spells it otherwise tells no place to write one.
+  const auto at = document.textDocument()
+                      .getText()
+                      .substr(range.begin, range.end - range.begin)
+                      .rfind(text);
+  if (at == std::string_view::npos) return fixes;
+  range.begin += static_cast<TextOffset>(at);
+  range.end = range.begin + static_cast<TextOffset>(text.size());
   const std::size_t limit = text.size() < 4 ? 1 : text.size() < 8 ? 2 : 3;
   // Only the best are kept: a scope may hold thousands of near names.
   detail::Nearest<std::string_view> nearest(kMaxSuggestions);

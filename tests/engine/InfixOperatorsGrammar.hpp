@@ -560,13 +560,28 @@ struct Reread : Base {
   struct Operand
       : rule<create<ast::Atom>(assign<&ast::Atom::name>(ref<ID>)) |
              create<ast::Unary>(assign<&ast::Unary::op>(ref<Dash>) +
-                                assign<&ast::Unary::operand>(ref<Operand>))> {
-  };
+                                assign<&ast::Unary::operand>(ref<Operand>))> {};
   struct E : infix<Operand, ast::Binary,
                    levels(left(gap::none + ref<Dash>),
                           left(lit<"-~"> + lit<"<">), left(lit<"+~">))> {};
   struct Root : rule<create<ast::Document>(
                          assign<&ast::Document::value>(ref<E>) +
+                         option(assign<&ast::Document::next>(ref<E>))) +
+                     eof> {};
+  using entry = Root;
+};
+
+// A quote, which may only begin a line, begins with an operator.
+struct Quoting : Base {
+  struct QUOTE : terminal<lit<"%~"> + some(cr<"a-z ">) + lit<"%~">> {};
+  struct Operand : rule<create<ast::Atom>(
+                       assign<&ast::Atom::name>(ref<ID> | ref<QUOTE>))> {};
+  struct E
+      : infix<Operand, ast::Binary, levels(left(lit<"%~">), left(lit<"-~">))> {
+  };
+  struct Root : rule<create<ast::Document>(
+                         assign<&ast::Document::value>(ref<E>) +
+                         implied(lit<";">, gap::line | eof) +
                          option(assign<&ast::Document::next>(ref<E>))) +
                      eof> {};
   using entry = Root;
@@ -778,6 +793,7 @@ struct Suite : tinfixop::Base {
              (lit<"eithergap:"> + ref<tnonassoc::Dashes::EitherGap::Root>) |
              (lit<"touching:"> + ref<tnonassoc::Dashes::Touching::Root>) |
              (lit<"reread:"> + ref<tnonassoc::Reread::Root>) |
+             (lit<"quoting:"> + ref<tnonassoc::Quoting::Root>) |
              (lit<"doubled:"> + ref<tnonassoc::Doubled::Root>) |
              (lit<"election:"> + ref<telectionloop::Suite::Root>)> {};
   using entry = Root;

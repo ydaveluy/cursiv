@@ -60,6 +60,16 @@ namespace {
   return unicode::within(unicode::kL, std::size(unicode::kL), scalar);
 }
 
+// Where the first character that `is` accepts starts, or the end of `text`.
+[[nodiscard]] std::size_t find_scalar(std::string_view text,
+                                      bool (*is)(char32_t)) {
+  std::size_t at = 0;
+  for (std::size_t len = 0; at < text.size();
+       at += std::max<std::size_t>(len, 1))
+    if (is(scalarAt(text.data() + at, text.size() - at, len))) break;
+  return at;
+}
+
 // An answer is full at this many items. A reference still offers this many
 // names, the nearest to what is typed, and keywords always come. `isIncomplete`
 // is always true, so what the author types next asks again.
@@ -194,7 +204,8 @@ void DefaultCompletionProvider::buildContexts(
   if (tokens.previousTokenEnd == offset) {
     const TextOffset start = *tokens.previousTokenStart;
     const std::string_view token = detail::read_text(cst, start, offset);
-    if (performCurrentTokenCompletion(document, token, start, offset) &&
+    // What may replace the token is asked only where it spells a word.
+    if (find_scalar(token, detail::word_scalar) != token.size() &&
         !ask(start, offset, nodeOffset, typed_from(start)))
       return;
     performNext = performNextTokenCompletion(document, token, start, offset);
@@ -214,17 +225,6 @@ void DefaultCompletionProvider::findFeaturesAt(
     const CancellationToken& cancelToken) const {
   services.parser->nextFeaturesAt(document.parseResult.cst(), offset, end,
                                   features, cancelToken);
-}
-
-bool DefaultCompletionProvider::performCurrentTokenCompletion(
-    const Document&, std::string_view text, TextOffset, TextOffset) const {
-  for (std::size_t at = 0; at < text.size();) {
-    std::size_t len = 0;
-    if (detail::word_scalar(scalarAt(text.data() + at, text.size() - at, len)))
-      return true;
-    at += std::max<std::size_t>(len, 1);
-  }
-  return false;
 }
 
 bool DefaultCompletionProvider::performNextTokenCompletion(
@@ -320,7 +320,8 @@ void DefaultCompletionProvider::completionFor(const CompletionContext& context,
   // joins the two into the reference the scope answers for.
   AstNodePtr entered;
   if (const std::optional<ReferenceInfo> reference =
-          referenceInfoOf(context, next, entered)) {
+          detail::reference_at_caret(*services.astReflection, context.document,
+                                     context.node(), next, entered)) {
     completionForCrossReference(context, next, *reference, accept);
     return;
   }
@@ -331,14 +332,6 @@ void DefaultCompletionProvider::completionFor(const CompletionContext& context,
   if (!grammar.terminalName(next.feature).empty()) return;
   for (const std::string_view spelled : grammar.terminalSpellings(next.feature))
     completionForKeyword(context, next, spelled, accept);
-}
-
-std::optional<ReferenceInfo> DefaultCompletionProvider::referenceInfoOf(
-    const CompletionContext& context, const NextFeature& next,
-    AstNodePtr& entered) const {
-  // Checked first, so the caret's node is looked up only when needed.
-  return detail::reference_at_caret(*services.astReflection, context.document,
-                                    context.node(), next, entered);
 }
 
 void DefaultCompletionProvider::completionForCrossReference(
@@ -441,6 +434,18 @@ void DefaultCompletionProvider::completionForKeyword(
   if (!filterKeyword(context, keyword)) return;
   CompletionValueItem item;
   item.label = std::string(keyword);
+  // The symbol that opens the keyword may be typed already, in a token of its
+  // own: only the rest is written.
+  const std::string_view before =
+      context.textDocument.getText().substr(0, context.tokenOffset);
+  std::size_t typed = find_scalar(keyword, detail::word_scalar);
+  while (typed != 0 && !(before.ends_with(keyword.substr(0, typed)) &&
+                         findLeafAtOffset(context.document.parseResult.cst(),
+                                          context.tokenOffset - typed)
+                                 .begin == context.tokenOffset - typed))
+    --typed;
+  if (typed != 0 && typed != keyword.size())
+    item.insertText = item.filterText = std::string(keyword.substr(typed));
   item.kind = getKeywordCompletionItemKind(keyword);
   item.detail = std::string("Keyword");
   // After the names, which sort `0`.
@@ -466,13 +471,7 @@ lsp::CompletionItemKind DefaultCompletionProvider::getKeywordCompletionItemKind(
 
 bool DefaultCompletionProvider::filterKeyword(const CompletionContext&,
                                               std::string_view keyword) const {
-  for (std::size_t at = 0; at < keyword.size();) {
-    std::size_t len = 0;
-    if (is_letter(scalarAt(keyword.data() + at, keyword.size() - at, len)))
-      return true;
-    at += std::max<std::size_t>(len, 1);
-  }
-  return false;
+  return find_scalar(keyword, is_letter) != keyword.size();
 }
 
 bool DefaultCompletionProvider::fillCompletionItem(

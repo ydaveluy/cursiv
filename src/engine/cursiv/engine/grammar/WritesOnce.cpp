@@ -1,12 +1,12 @@
 #include "cursiv/engine/grammar/WritesOnce.hpp"
 
-#include <algorithm>
 #include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "cursiv/engine/grammar/Refused.hpp"
+#include "cursiv/engine/grammar/RowDesc.hpp"
 #include "cursiv/engine/grammar/Worklist.hpp"
 #include "cursiv/engine/parser/Bits.hpp"
 
@@ -16,8 +16,8 @@ namespace {
 
 class Check {
  public:
-  Check(GrammarImage& image, const LowerDesc& desc) : _image(image) {
-    for (const RowDesc* row : desc.rows)
+  explicit Check(GrammarImage& image) : _image(image) {
+    for (const RowDesc* row : image.rows)
       if (row->member && row->member->storage != detail::FieldStorage::vector &&
           _number.try_emplace(row->member, _names.size()).second)
         _names.push_back(row->member->name);
@@ -253,8 +253,6 @@ class Check {
 
 }  // namespace
 
-void check_writes_once(GrammarImage& image, const LowerDesc& desc) {
-  Check(image, desc).run();
-}
+void check_writes_once(GrammarImage& image) { Check(image).run(); }
 
 }  // namespace cursiv::engine::gen

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <utility>
 
-#include "cursiv/engine/grammar/LowerDesc.hpp"
+#include "cursiv/engine/grammar/RowDesc.hpp"
 #include "cursiv/grammar/expr.hpp"
 #include "cursiv/text/ClassRanges.hpp"
 #include "cursiv/text/scalar_at.hpp"
@@ -616,21 +616,18 @@ void GrammarPrinter::line(std::string& out, std::uint32_t rule) {
   out += ';';
 }
 
-GrammarDump GrammarPrinter::dump(std::uint32_t root) && {
-  std::string text;
-  index_for(root == kNoImage ? 0 : root);
-  if (root == kNoImage) {
-    text = "grammar ";
-    text += _image.name;
-    trivia(text, _image.trivia);
-    text += " word ";
-    emit_class(text, _image.bound);
-    text += ";\n";
-  }
+GrammarDump GrammarPrinter::dump() && {
+  index_for(0);
+  std::string text = "grammar ";
+  text += _image.name;
+  trivia(text, _image.trivia);
+  text += " word ";
+  emit_class(text, _image.bound);
+  text += ";\n";
   for (std::uint32_t i = 0; i < _entries.size(); ++i) {
     if (i != 0) text += '\n';
     _entries[i].begin = text.size();
-    if (root == kNoImage && i == 0) text += "entry ";
+    if (i == 0) text += "entry ";
     _current = i;
     line(text, _entries[i].imageRule);
     _entries[i].size = text.size() - _entries[i].begin;

@@ -3,11 +3,10 @@
 #pragma once
 
 #include "cursiv/engine/grammar/GrammarImage.hpp"
-#include "cursiv/engine/grammar/LowerDesc.hpp"
 
 namespace cursiv::engine::gen {
 
 // Refuses a second write to a single-valued property of the same node.
-void check_writes_once(GrammarImage& image, const LowerDesc& desc);
+void check_writes_once(GrammarImage& image);
 
 }  // namespace cursiv::engine::gen

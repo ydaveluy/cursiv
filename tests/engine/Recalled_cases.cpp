@@ -47,7 +47,23 @@ void run() {
   reads(times(4, "(a) (a b) (a, b) (a b,)"), times(16, "e"));
   reads(times(5, "(a b)(a b)[a b)[a b)"), times(5, "eell"));
   reads(times(5, "#a b )#a b\n)"), times(5, "el"));
+  reads(times(5, "(a b)<a b)<a b )<a b )"), times(5, "eell"));
   reads(times(5, "{x y a){x y a!)"), times(5, "el"));
+
+  // A tag no `!` ends is the remark the list passes, each time it is met.
+  for (const std::size_t tagged : {0u, 1u, 2u, 3u, 5u})
+    tree<ast::Wons>(
+        {"passedremark:"}, times(tagged, "x #a b ! ") + "x ##a b c d e f ;",
+        [&](const ast::Wons& n) {
+          return n.all.size() == tagged + 6 && n.all[tagged]->token.empty();
+        });
+  // The first arm written passes it too.
+  for (const std::size_t tagged : {0u, 1u, 2u, 3u, 5u})
+    tree<ast::Wons>({"passedremark:"}, times(tagged, "x #a ? ") + "x ##a ? ;",
+                    [&](const ast::Wons& n) {
+                      return n.all.size() == tagged + 1 &&
+                             n.all[tagged]->token.empty();
+                    });
 
   // More different lists than the memory of choices holds.
   std::string text;

@@ -45,15 +45,13 @@ const ct::ExpectedCodeAction kRepair{.text = std::string(kBroken),
 void a_repair_is_offered_and_really_fixes() {
   for (const std::string_view uri : {"", "file:///w/fixed.ws"}) {
     World world;
-    ct::ParseHelperOptions options;
-    options.documentUri = uri;
     bool ran = false;
     try {
-      ct::CodeActionResult result =
-          ct::testCodeAction(world.language, {.text = std::string(kBroken),
-                                              .code = "parse-repaired",
-                                              .after = std::string(kFixed),
-                                              .parseOptions = options});
+      ct::CodeActionResult result = ct::testCodeAction(
+          world.language, {.text = std::string(kBroken),
+                           .code = "parse-repaired",
+                           .after = std::string(kFixed),
+                           .parseOptions = {.documentUri = std::string(uri)}});
       ran = true;
       CHECK(result.action.has_value());
       CHECK(!result.diagnosticsAll.empty());

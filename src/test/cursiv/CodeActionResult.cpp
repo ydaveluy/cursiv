@@ -42,8 +42,7 @@ CodeActionResult testCodeAction(const LspServices& services,
         marked.indices.empty() ? std::nullopt
                                : std::optional(marked.singleCaret());
 
-    ValidationHelperOptions asked;
-    static_cast<ParseHelperOptions&>(asked) = input.parseOptions;
+    ValidationHelperOptions asked{.parseOptions = input.parseOptions};
     // Builds one text, which replaces the document the result holds.
     const auto build = [&](std::string text) {
       result.dispose();
@@ -116,7 +115,7 @@ CodeActionResult testCodeAction(const LspServices& services,
 
     // The edited text is checked under the input's URI, as an editor
     // applies the action; then the input is built again for the caller.
-    asked.documentUri = before.document->uri;
+    asked.parseOptions.documentUri = before.document->uri;
     const ValidationResult after = build(std::move(updated));
     const auto left = std::ranges::count_if(after.diagnostics, hasCode);
     const bool fewer =

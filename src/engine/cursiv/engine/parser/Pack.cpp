@@ -4,18 +4,16 @@
 #include <bit>
 #include <cstddef>
 #include <iterator>
-#include <memory>
 #include <optional>
 #include <ranges>
 #include <set>
 #include <span>
 #include <string>
-#include <string_view>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 
 #include "cursiv/engine/grammar/StatePartition.hpp"
+#include "cursiv/engine/grammar/Worklist.hpp"
 #include "cursiv/engine/lexer/CharClass.hpp"
 #include "cursiv/engine/parser/Closers.hpp"
 #include "cursiv/engine/parser/InsertOrder.hpp"
@@ -83,9 +81,9 @@ void refuse_empty_cycles(const Cfg& cfg, const std::vector<bool>& nullable) {
   if (done != nnts) throw Refused("a cycle of rules reads no input");
 }
 
-void remember_fusion(Cfg& cfg, Packed::Fusions& table, std::uint32_t outer,
+void remember_fusion(Cfg& cfg, Packed& out, std::uint32_t outer,
                      std::uint32_t inner) {
-  const auto [it, fresh] = table.try_emplace({outer, inner});
+  const auto [it, fresh] = out.fused.try_emplace({outer, inner});
   if (fresh) it->second = cfg.fuse(inner, outer);
 }
 
@@ -199,7 +197,7 @@ std::vector<std::set<std::uint32_t>> record_shapes(Cfg& cfg, Packed& out) {
       const std::uint32_t take = prod.takes[at];
       if (take == kNone) continue;
       for (const std::uint32_t child : records[index_of(prod.rhs[at])])
-        remember_fusion(cfg, out.fused, take, child);
+        remember_fusion(cfg, out, take, child);
     }
   return childrenOf;
 }
@@ -217,7 +215,6 @@ void word_class(const cursiv::detail::ClassRanges& word, Packed& out) {
   for (const unicode::Range r : word.r)
     if (r.hi >= 0x80)
       out.wordRanges.push_back({std::max<char32_t>(r.lo, 0x80), r.hi});
-  out.wordInvalid = word.holdsInvalid;
   const bool wide = word.holdsInvalid || !out.wordRanges.empty();
   for (unsigned b = 0; b < 256; ++b)
     out.wordBytes[b] =
@@ -255,9 +252,10 @@ std::vector<std::uint32_t> election_order(const Cfg& cfg,
     const auto turn = cfg.productions[p].prefixTurn;
     const bool led = turn != Production::PrefixTurn::none;
     const auto rank = cfg.productions[p].rank + (led ? nprods : 0);
-    order[p] = static_cast<std::uint32_t>(rank) << 4 |
-               (turn == Production::PrefixTurn::reads ? 4u : 0u) |
-               (led ? 9u : 0u);
+    order[p] =
+        static_cast<std::uint32_t>(rank) << Tables::kOrderShift |
+        (turn == Production::PrefixTurn::reads ? Tables::kReadsPrefix : 0) |
+        (led ? Tables::kTurn | Tables::kBeforeRule : 0);
   }
   std::uint32_t bases = 0, turned = 0;
   std::vector<std::pair<std::uint32_t, std::size_t>> walk;
@@ -282,15 +280,15 @@ std::vector<std::uint32_t> election_order(const Cfg& cfg,
       ++walk.back().second;
       if (cfg.productions[p].prefixTurn == Production::PrefixTurn::none ||
           turns[p])
-        order[p] =
-            (turns[p] ? turned++ : bases++) << 4 | 2u | (turns[p] ? 1u : 0u);
+        order[p] = (turns[p] ? turned++ : bases++) << Tables::kOrderShift |
+                   Tables::kLeftRecursive | (turns[p] ? Tables::kTurn : 0);
     }
   };
   for (const bool called : {true, false})
     for (std::uint32_t nt = 0; nt < nnts; ++nt)
       if (loop[nt] && !seen[nt] && outside[nt] == called) visit(nt);
   for (std::uint32_t p = 0; p < nprods; ++p)
-    if (nested[cfg.productions[p].lhs]) order[p] |= 8u;
+    if (nested[cfg.productions[p].lhs]) order[p] |= Tables::kBeforeRule;
   // A copy of an infix node stands where its node does.
   for (std::uint32_t p = 0; p < nprods; ++p)
     if (const std::uint32_t node = cfg.productions[p].copyOf; node != kNone)
@@ -419,15 +417,14 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
     std::uint32_t entry;
     std::uint32_t hops;
   };
-  // A goto followed by several unit reductions shares its target and outer
-  // chain.
+  // Where the units past a goto lead, and which they are.
   struct Suffix {
     std::uint32_t target = kNone, chain = 0;
   };
   std::vector<std::vector<Suffix>> suffixes(nstates);
   std::vector<std::pair<std::uint32_t, Suffix*>> taken;
-  std::vector<std::uint32_t> first(cfg.productions.size()), stamped{0};
-  std::unordered_map<std::uint64_t, std::uint32_t> alternatives;
+  // The number of each unit under each outer chain.
+  std::unordered_map<std::uint64_t, std::uint32_t> numbers;
   const auto hop = [&](std::uint32_t from, std::uint32_t to,
                        std::uint32_t entry) {
     if (unit[to] == kNone) return Hop{to, entry, 0};
@@ -454,18 +451,13 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
     }
     for (const auto& [p, tail] : std::views::reverse(taken)) {
       if (tail) *tail = {to, chain};
-      auto& id = !first[p] || out.hops[first[p]].outer == chain
-                     ? first[p]
-                     : alternatives[std::uint64_t{chain} << 32 | p];
-      if (!id) {
-        id = static_cast<std::uint32_t>(out.hops.size());
-        out.hops.push_back({chain, p});
-        stamped.push_back(cfg.productions[p].entry == kNone ? stamped[chain]
-                                                            : id);
-      }
-      chain = id;
+      const auto [known, fresh] =
+          numbers.try_emplace(std::uint64_t{chain} << 32 | p,
+                              static_cast<std::uint32_t>(out.hops.size()));
+      if (fresh) out.hops.push_back({chain, p});
+      chain = known->second;
     }
-    for (auto at = stamped[chain]; at; at = stamped[out.hops[at].outer])
+    for (auto at = chain; at != 0; at = out.hops[at].outer)
       entry = cfg.fuse(entry, cfg.productions[out.hops[at].production].entry);
     return Hop{to, entry, chain};
   };
@@ -522,18 +514,14 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
     for (const Bits& mask : scopes) passed.push_back(trivia_of(cfg, mask));
   }
   Closers needs = closers(cfg, automaton);
-  refuse_empty_cycles(cfg, needs.nullable);
+  refuse_empty_cycles(cfg, automaton.nullable);
   out.yields = std::move(needs.yields);
   for (std::size_t s = 0; s < nstates; ++s) {
     states[s].kernel = std::move(needs.kernels[s]);
-    for (const auto& [terminal, target] : automaton.states[s].shifts)
-      states[target].symbol = terminal;
-    for (const auto& [nt, target] : automaton.states[s].gotos)
-      states[target].symbol = nonterminal(nt);
   }
   InsertOrder order(cfg, automaton, needs);
+  out.order = election_order(cfg, needs.turns);
   Bits acted(cfg.terminals.size());
-  std::vector<std::uint16_t> inserts, terminals;
   out.gotos.resize(nnts);
   std::vector<bool> reached(nstates, false);
   std::vector<bool> reduced(cfg.productions.size(), false);
@@ -566,12 +554,7 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
       work.pop_back();
       const LrState& from = automaton.states[s];
       PackedState& state = states[s];
-      state.named = from.named;
-      state.follow = from.follow;
-      state.doubted = from.doubted;
-      state.settled = from.settled;
-      state.through = from.through;
-      state.scopes = from.scopes;
+      state.lr = &from;
       // A token or the end of the text read under scopes that pass less than
       // some lexer does stands after their trivia alone: its gap is read again
       // with that trivia and with a token it may spell.
@@ -631,8 +614,7 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
       }
       if (!shared.empty()) refuse_either_way(cfg, shared, from, state);
       const auto leaves_out = [&](const PackedAction& a) {
-        return a.kind == PackedAction::Kind::reduce &&
-               cfg.productions[a.value].implied;
+        return a.implies(cfg);
       };
       // A terminal with several actions is a cell the text decides: its shift
       // first, then its reductions in the order of their productions, those of
@@ -692,27 +674,19 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
                     !cfg.productions[from.reduces.front().first].tested();
       // The terminals a repair may insert, those of `followOf` but the end of
       // input: in the order the grammar reaches them, then in the grammar's.
-      // Kept where that parts from their numbers'.
       acted.clear();
-      terminals.clear();
       for (const PackedAction& action : state.actions)
-        if (action.terminal != kEndOfInput &&
-            (terminals.empty() || terminals.back() != action.terminal)) {
-          terminals.push_back(action.terminal);
-          acted.set(action.terminal);
-        }
-      if (terminals.size() > 1) {
-        order.of(s, acted, inserts);
-        const auto reached = static_cast<std::ptrdiff_t>(inserts.size());
-        for (const std::uint16_t terminal : inserts) acted.reset(terminal);
-        acted.each([&](std::size_t terminal) {
-          inserts.push_back(static_cast<std::uint16_t>(terminal));
-        });
-        std::ranges::sort(
-            inserts.begin() + reached, inserts.end(), {},
-            [&](std::uint16_t t) { return cfg.terminals[t].place; });
-        if (inserts != terminals) state.inserts = inserts;
-      }
+        if (action.terminal != kEndOfInput) acted.set(action.terminal);
+      std::vector<std::uint16_t>& inserts = state.inserts;
+      if (acted.any()) order.of(s, acted, inserts);
+      const auto reached = static_cast<std::ptrdiff_t>(inserts.size());
+      for (const std::uint16_t terminal : inserts) acted.reset(terminal);
+      acted.each([&](std::size_t terminal) {
+        inserts.push_back(static_cast<std::uint16_t>(terminal));
+      });
+      std::ranges::sort(
+          inserts.begin() + reached, inserts.end(), {},
+          [&](std::uint16_t t) { return cfg.terminals[t].place; });
       for (const auto& [nt, to] : from.gotos) {
         if (closed[nt])
           follow(nt, s, to);
@@ -745,7 +719,6 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
     }
     for (const std::uint32_t reads : automaton.conditions)
       out.conditions.push_back(number[reads]);
-    out.order = election_order(cfg, needs.turns);
   }
   // The left corners a completion looks up: of each nonterminal a kernel item
   // of a state kept reads after its dot, those such an item completes.
@@ -757,7 +730,6 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
       if (item.lhs != KernelCost::kAccept) completed[item.lhs] = true;
     }
   needs.corners(asked, completed, out.cornerAt, out.corners);
-  out.nullable = std::move(needs.nullable);
   gaps.resize(gapOf.size());
   for (auto& [set, at] : gapOf) gaps[at] = set;
   return reduced;
@@ -781,17 +753,17 @@ std::set<std::uint32_t> record_closes(Cfg& cfg,
     if (entries.size() >= GotoCell::kRereads)
       throw Refused("a rule is called from too many kinds of places");
   }
+  out.records.resize(cfg.productions.size());
   for (std::uint32_t p = 1; p < cfg.productions.size(); ++p) {
     if (!reduced[p]) continue;
     const std::uint32_t own = cfg.productions[p].entry;
     for (const std::uint32_t site : out.siteEntries[cfg.productions[p].lhs]) {
-      if (own != kNone && site != kNone)
-        remember_fusion(cfg, out.composed, site, own);
-      const std::uint32_t record = out.closed(own, site);
+      const std::uint32_t record = cfg.fuse(own, site);
+      out.records[p].push_back(record);
       if (record == kNone) continue;
       stamped.insert(record);
       for (const std::uint32_t child : children[p])
-        remember_fusion(cfg, out.fused, record, child);
+        remember_fusion(cfg, out, record, child);
     }
   }
   return stamped;
@@ -815,27 +787,19 @@ void stamped_elements(const Cfg& cfg, std::set<std::uint32_t> stamped,
   }
   if (stamped.size() >= kNoElement)
     throw Refused("the grammar has too many records");
-  // Deferred member writes, other tree actions, then records with no action.
-  enum class Work { none, write, run };
-  std::vector<Work> work;
-  work.reserve(cfg.entries.size());
-  for (const auto& e : cfg.entries) {
-    Work kind = e.before == kNone ? Work::none : work[e.before];
-    const RowDesc& row = *cfg.rows[e.action];
-    if (runs(row.kind)) {
-      kind = kind == Work::none && writes_member(row.kind) && !row.node
-                 ? Work::write
-                 : Work::run;
-    }
-    work.push_back(kind);
-  }
+  // Those that write a member and no more, put off; those with other tree
+  // actions; then those with none.
+  const auto deferred = [&](std::uint32_t e) {
+    const std::uint32_t step = cfg.entries[e].step;
+    return cfg.stepBefore(step) == kNone && !cfg.entries[step].held &&
+           writes_member(cfg.rows[cfg.entries[step].action]->kind);
+  };
   std::vector<std::uint32_t> order(stamped.begin(), stamped.end());
-  const auto end =
-      std::stable_partition(order.begin(), order.end(),
-                            [&](auto e) { return work[e] != Work::none; });
-  const auto writes = std::stable_partition(
-      order.begin(), end, [&](auto e) { return work[e] == Work::write; });
-  out.deferred = static_cast<std::size_t>(writes - order.begin());
+  const auto end = std::stable_partition(
+      order.begin(), order.end(),
+      [&](auto e) { return cfg.entries[e].step != kNone; });
+  out.deferred = static_cast<std::size_t>(
+      std::stable_partition(order.begin(), end, deferred) - order.begin());
   for (const std::uint32_t entry : order) {
     out.elementOf.emplace(entry, static_cast<ElementId>(out.elements.size()));
     out.elements.push_back(entry);
@@ -874,10 +838,65 @@ void terminal_sets(const Cfg& cfg, const LexDfa& dfa, Packed& out) {
   }
 }
 
+// Each end of a terminal that a state tells `back` bytes past it: `visit`
+// reads the states `left` bytes before the token is told, from those that
+// tell it down to those where it ends.
+void each_late_end(const LexDfa& dfa, const auto& visit) {
+  std::map<std::tuple<std::uint16_t, bool, std::uint8_t>,
+           std::vector<std::uint16_t>>
+      sources;
+  for (std::size_t s = 1; s < dfa.nstates(); ++s)
+    for (const LexAccept& a : dfa.endings(s))
+      if (a.back != 0)
+        sources[{a.term, a.literal, a.back}].push_back(
+            static_cast<std::uint16_t>(s));
+  std::vector<std::uint16_t> previous;
+  VisitMarks seen;
+  for (auto& [end, states] : sources) {
+    const auto [term, literal, back] = end;
+    for (unsigned left = back;; --left) {
+      visit(term, literal, left, states);
+      if (left == 0) break;
+      previous.clear();
+      seen.next();
+      for (const auto state : states)
+        for (const auto pred : dfa.predecessors[state])
+          if (seen.first(pred)) previous.push_back(pred);
+      states.swap(previous);
+    }
+  }
+}
+
+// Per state, the terminals that end in it, wherever that is told.
+std::vector<Bits> ends_in(const LexDfa& dfa, std::size_t nterms) {
+  std::vector<Bits> ends(dfa.nstates(), Bits(nterms));
+  for (std::size_t s = 1; s < dfa.nstates(); ++s)
+    for (const LexAccept& a : dfa.endings(s))
+      if (a.back == 0) ends[s].set(a.term);
+  each_late_end(
+      dfa, [&](std::uint16_t term, bool, unsigned left, const auto& states) {
+        if (left != 0) return;
+        for (const auto s : states) ends[s].set(term);
+      });
+  return ends;
+}
+
+// Per state, the terminals `ends` holds there or past it.
+std::vector<Bits> ends_onward(const LexDfa& dfa, std::vector<Bits> ends) {
+  Worklist ended(dfa.nstates());
+  ended.all();
+  while (!ended.empty()) {
+    const auto s = ended.take();
+    for (const auto from : dfa.predecessors[s])
+      if (ends[from].merge(ends[s])) ended.add(from);
+  }
+  return ends;
+}
+
 // Intern the modes for states, lexical retries, gaps and tests.
 void lexer_modes(Cfg& cfg, const LexDfa& dfa,
                  const std::vector<RivalRow>& takes, Packed& out,
-                 const std::vector<Bits>& gaps, const Bits& checked) {
+                 const std::vector<Bits>& gaps) {
   const std::size_t nterms = cfg.terminals.size();
   // Per mode, the terminals whose token may stand where one it reads does,
   // once a doubting state reads in it.
@@ -887,12 +906,9 @@ void lexer_modes(Cfg& cfg, const LexDfa& dfa,
       out.retryTerminals);
   std::vector<std::vector<std::uint16_t>> peers(nterms);
   std::vector<PackedAction> actions;
-  Bits trivia(nterms), passed(nterms);
-  for (std::size_t t = 1; t < nterms; ++t) {
-    const auto& term = cfg.terminals[t];
-    if (!term.twin && term.trivia != Trivia::none) trivia.set(t);
-    if (term.trivia != Trivia::none) passed.set(t);
-  }
+  Bits passed(nterms);
+  for (std::size_t t = 1; t < nterms; ++t)
+    if (cfg.terminals[t].trivia != Trivia::none) passed.set(t);
   // A muted bracket passes the line terminal where ordinary trivia may leave
   // a line ending unread. Name it only as a fallback where trivia can read it.
   bool lines = false, yields = false;
@@ -966,7 +982,7 @@ void lexer_modes(Cfg& cfg, const LexDfa& dfa,
     if (state.reduce != kNone) continue;
     // The end of input is no token of the lexer's: it tells no mode apart.
     // A state passes the trivia of the scopes its tokens are read under.
-    Bits read = cfg.regions.size() > 1 ? trivia_of(cfg, state.scopes) : trivia;
+    Bits read = trivia_of(cfg, state.lr->scopes);
     Bits named(nterms);
     for (std::size_t i = 0; i < state.actions.size(); ++i) {
       const auto& a = state.actions[i];
@@ -975,7 +991,7 @@ void lexer_modes(Cfg& cfg, const LexDfa& dfa,
         named.set(a.terminal);
       else if (a.kind != PackedAction::Kind::reduce ||
                (!cfg.productions[a.value].testedOnly() &&
-                !std::ranges::binary_search(state.through, a.terminal)))
+                !std::ranges::binary_search(state.lr->through, a.terminal)))
         read.set(a.terminal);
       if ((i != 0 && state.actions[i - 1].terminal == a.terminal) ||
           (i + 1 < state.actions.size() &&
@@ -988,14 +1004,17 @@ void lexer_modes(Cfg& cfg, const LexDfa& dfa,
     }
     const bool bracketLine =
         lines && !read.test(cfg.newline) && !named.test(cfg.newline) &&
-        !std::ranges::binary_search(state.named, cfg.newline) &&
-        !std::ranges::binary_search(state.follow, cfg.newline);
-    if (lines && !yields) read.set(cfg.newline);
+        !std::ranges::binary_search(state.lr->named, cfg.newline) &&
+        !std::ranges::binary_search(state.lr->follow, cfg.newline);
+    // A state that reads line ends as an operator's needs no other terminal.
+    const bool ownLine = std::ranges::any_of(
+        cfg.lines, [&](const std::uint16_t t) { return read.test(t); });
+    if (lines && !yields && !ownLine) read.set(cfg.newline);
     // What only its tests name is read too, but the parse reads its own.
-    for (const std::uint16_t terminal : state.named)
+    for (const std::uint16_t terminal : state.lr->named)
       if (!read.test(terminal)) named.set(terminal);
-    if (lines && yields && !read.test(cfg.newline)) named.set(cfg.newline);
-    for (const std::uint16_t terminal : state.follow) {
+    if (lines && yields && !ownLine) named.set(cfg.newline);
+    for (const std::uint16_t terminal : state.lr->follow) {
       read.set(terminal);
       named.reset(terminal);
     }
@@ -1009,7 +1028,7 @@ void lexer_modes(Cfg& cfg, const LexDfa& dfa,
         named.reset(cfg.newline);
       }
     }
-    trivia_shadows(cfg, state.scopes).each([&](std::size_t t) {
+    trivia_shadows(cfg, state.lr->scopes).each([&](std::size_t t) {
       if (!read.test(t) && !std::ranges::binary_search(
                                state.actions, static_cast<std::uint16_t>(t), {},
                                &PackedAction::terminal))
@@ -1039,7 +1058,7 @@ void lexer_modes(Cfg& cfg, const LexDfa& dfa,
           }))
         left.merge(one);
     }
-    if (!state.doubted.empty()) {
+    if (!state.lr->doubted.empty()) {
       if (rivalsOf.size() <= state.mode) rivalsOf.resize(state.mode + 1);
       Bits& rivals = rivalsOf[state.mode];
       if (rivals.words().empty()) {
@@ -1048,7 +1067,7 @@ void lexer_modes(Cfg& cfg, const LexDfa& dfa,
           if (!out.modeNamed[state.mode].test(u)) rivals.merge(takes[u]);
         });
       }
-      for (const std::uint16_t t : state.doubted) {
+      for (const std::uint16_t t : state.lr->doubted) {
         const auto found = state.on(t);
         if (!found.empty() && rivals.test(t) &&
             std::ranges::all_of(found, [](const PackedAction& a) {
@@ -1118,35 +1137,49 @@ void lexer_modes(Cfg& cfg, const LexDfa& dfa,
     state.actions.swap(actions);
   }
   // What a fault is read with: under each scope, its trivia and what the states
-  // that read one text there shift; in a grammar of one scope, every terminal.
-  // `texts` holds those a blank may begin or that go on past one: left out.
+  // that read one text there shift, or every terminal in a grammar of one
+  // scope. Those that hold blanks, `texts`, are left out.
   const std::size_t nregions = cfg.regions.size(), nstates = out.states.size();
+  const std::vector<Bits> ends = ends_in(dfa, nterms);
+  const std::vector<Bits> onward = ends_onward(dfa, ends);
   std::vector<Bits> texts;
   for (const Region& scope : cfg.regions) {
-    Bits trivia(nterms), shadows(nterms), past(nterms);
+    Bits trivia(nterms), shadows(nterms);
     for (const std::uint16_t t : scope.ignored) trivia.set(t);
     for (const std::uint16_t t : scope.hidden) trivia.set(t);
     for (const std::uint16_t t : scope.shadows) shadows.set(t);
     Bits& text = texts.emplace_back(nterms);
-    std::vector<bool> seen(dfa.nclasses);
+    std::vector<std::size_t> blanks;
     for (unsigned b = 0; b < 0x80; ++b) {
       const std::size_t c = dfa.classOf[b];
       const auto begun = dfa.next[dfa.nclasses + c];
-      if (seen[c] ||
+      if (std::ranges::find(blanks, c) != blanks.end() ||
           std::ranges::none_of(dfa.endings(begun), [&](const LexAccept& a) {
             return a.guard == LexTest::none && trivia.test(a.term);
           }))
         continue;
-      seen[c] = true;
+      blanks.push_back(c);
       text.merge(dfa.reach[begun]);
-      for (std::size_t s = 2; s < dfa.nstates(); ++s)
-        for (const LexAccept& a : dfa.endings(s))
-          if (cfg.terminals[a.term].trivia == Trivia::none &&
-              dfa.reach[dfa.next[s * dfa.nclasses + c]].test(a.term))
-            past.set(a.term);
     }
     text &= shadows;
-    text.merge(past);
+    // One that ends again right past a blank, or goes on past one from each of
+    // its ends.
+    Bits again(nterms), past(nterms), whole(nterms);
+    for (std::size_t s = 2; s < dfa.nstates(); ++s)
+      ends[s].each([&](std::size_t t) {
+        bool on = false;
+        for (const std::size_t c : blanks) {
+          const auto to = dfa.next[s * dfa.nclasses + c];
+          if (ends[to].test(t)) again.set(t);
+          on = on || onward[to].test(t);
+        }
+        (on ? past : whole).set(t);
+      });
+    past.each([&](std::size_t t) {
+      if (cfg.terminals[t].trivia == Trivia::none &&
+          (again.test(t) || !whole.test(t)))
+        text.set(t);
+    });
   }
   const std::size_t stateModes = modeTerminals.size();
   if (nregions == 1 && stateModes != 0) {
@@ -1164,8 +1197,8 @@ void lexer_modes(Cfg& cfg, const LexDfa& dfa,
       return state;
     };
     const auto join = [&](std::uint32_t a, std::uint32_t b) {
-      out.states[a].scopes.each([&](std::size_t r) {
-        if (out.states[b].scopes.test(r))
+      out.states[a].lr->scopes.each([&](std::size_t r) {
+        if (out.states[b].lr->scopes.test(r))
           place[r * nstates + place_of(r, a)] = place_of(r, b);
       });
     };
@@ -1182,7 +1215,7 @@ void lexer_modes(Cfg& cfg, const LexDfa& dfa,
       for (std::uint32_t s = 0; s < nstates; ++s) {
         const PackedState& state = out.states[s];
         if (state.reduce != kNone) continue;
-        state.scopes.each([&](std::size_t r) {
+        state.lr->scopes.each([&](std::size_t r) {
           Bits& own =
               shifted.try_emplace({r, place_of(r, s)}, nterms).first->second;
           if (gathered) {
@@ -1212,91 +1245,112 @@ void lexer_modes(Cfg& cfg, const LexDfa& dfa,
         if (t != kEndOfInput) alphabet.set(t);
       test.alphabet = intern(std::move(alphabet), none);
     }
-  checked.each([&](std::uint16_t t) { out.solo[t] = one_mode(t); });
-  out.modeCount = static_cast<std::uint16_t>(modeTerminals.size());
 }
 
-// Each end of a terminal that a state tells `back` bytes past it: `visit`
-// reads the states `left` bytes before the token is told, from those that
-// tell it down to those where it ends.
-void each_late_end(const LexDfa& dfa, const auto& visit) {
-  std::map<std::tuple<std::uint16_t, bool, std::uint8_t>,
-           std::vector<std::uint16_t>>
-      sources;
-  for (std::size_t s = 1; s < dfa.nstates(); ++s)
-    for (const LexAccept& a : dfa.endings(s))
-      if (a.back != 0)
-        sources[{a.term, a.literal, a.back}].push_back(
-            static_cast<std::uint16_t>(s));
-  std::vector<std::uint16_t> previous;
-  VisitMarks seen;
-  for (auto& [end, states] : sources) {
-    const auto [term, literal, back] = end;
-    for (unsigned left = back;; --left) {
-      visit(term, literal, left, states);
-      if (left == 0) break;
-      previous.clear();
-      seen.next();
-      for (const auto state : states)
-        for (const auto pred : dfa.predecessors[state])
-          if (seen.first(pred)) previous.push_back(pred);
-      states.swap(previous);
-    }
-  }
-}
-
-// Terminals that can tie at a guarded end, or where `late` lists, per DFA
-// state, the tokens told past their end that end there.
-std::map<std::uint16_t, Bits> guarded_rivals(
-    const Cfg& cfg, const LexDfa& dfa,
-    std::map<std::uint16_t, std::vector<LexAccept>> late) {
-  std::map<std::uint16_t, Bits> rivals;
-  const auto conditional = [](const auto& ends) {
-    return ends.size() > 1 && std::ranges::any_of(ends, [](const LexAccept& a) {
-             return a.back == 0 && a.guard > LexTest::match;
-           });
-  };
+// Fills `shared`, `alike` and `behind` of `out`. Per DFA state, `late` lists
+// the tokens told past their end that end there, `matching` those the matcher
+// may read.
+void shared_texts(const Cfg& cfg, const LexDfa& dfa,
+                  std::map<std::uint16_t, std::vector<LexAccept>> late,
+                  const std::vector<Bits>& matching, LexRivals& out) {
   const auto n = cfg.terminals.size();
-  const auto group = [&](const auto& ends, bool guarded) {
-    std::array<std::vector<std::uint16_t>, 4> groups;
-    for (const LexAccept& a : ends)
-      if (a.guard != LexTest::match && a.back == 0)
-        groups[lexical_rank(cfg.terminals[a.term].trivia, a.literal)].push_back(
-            a.term);
-    for (auto& terms : groups) {
-      sort_unique(terms);
-      if (terms.size() < 2) continue;
-      Bits members(n);
-      for (const auto t : terms) members.set(t);
-      for (const auto t : terms)
-        if (guarded || rivals.contains(t))
-          rivals.try_emplace(t, n).first->second.merge(members);
-    }
+  std::array<Bits, 4> ranked;
+  ranked.fill(Bits(n));
+  std::map<std::pair<Bits, Bits>, std::uint32_t> numbers;
+  const auto number = [&](const Bits& one, const Bits& other) {
+    const auto [known, fresh] = numbers.try_emplace(
+        {one, other}, static_cast<std::uint32_t>(out.shared.size()));
+    if (fresh) out.shared.push_back({one, other});
+    return known->second;
   };
+  // The numbers of the terminals that rank alike among `ends`.
+  const auto group = [&](const auto& ends) {
+    std::array<Bits, 4> groups;
+    groups.fill(Bits(n));
+    for (const LexAccept& a : ends) {
+      const auto rank = lexical_rank(cfg.terminals[a.term].trivia, a.literal);
+      ranked[rank].set(a.term);
+      if (a.guard != LexTest::match && a.back == 0) groups[rank].set(a.term);
+    }
+    // A lexer tells the first in this order, the ends that ask something first.
+    std::array<Bits, 4> after;
+    after.fill(Bits(n));
+    for (const bool asks : {false, true})
+      for (const LexAccept& a : std::views::reverse(ends)) {
+        if (a.guard == LexTest::match || a.back != 0 ||
+            (a.guard != LexTest::none) != asks)
+          continue;
+        const auto rank = lexical_rank(cfg.terminals[a.term].trivia, a.literal);
+        out.behind[a.term].merge(after[rank]);
+        after[rank].set(a.term);
+      }
+    std::vector<std::uint32_t> made;
+    for (const Bits& terms : groups)
+      if (terms.count() > 1) made.push_back(number(terms, terms));
+    return made;
+  };
+  std::vector<std::vector<std::uint32_t>> ofSet;
+  for (const auto& ends : dfa.acceptSets) ofSet.push_back(group(ends));
+  std::vector<std::vector<std::uint32_t>> at(dfa.nstates());
+  for (std::size_t s = 1; s < dfa.nstates(); ++s)
+    at[s] = ofSet[dfa.acceptSet[s]];
   for (auto& [there, ends] : late) {
     for (const LexAccept& a : dfa.endings(there))
       if (a.back == 0) ends.push_back(a);
-    group(ends, true);
-  }
-  for (const auto& ends : dfa.acceptSets)
-    if (conditional(ends)) group(ends, true);
-  if (rivals.empty()) return rivals;
-  for (const auto& ends : dfa.acceptSets) group(ends, false);
-  if (!dfa.matcher.entries.empty()) {
-    Bits matched(n);
-    for (std::size_t t = 0; t < n; ++t)
-      if (dfa.matcher.matched[t]) matched.set(t);
-    for (unsigned c = 0; c < dfa.nclasses; ++c) {
-      const Bits& opening = dfa.reach[dfa.next[dfa.nclasses + c]];
-      if (!opening.intersects(matched)) continue;
-      Bits possible = matched;
-      possible &= opening;
-      for (auto& [t, peers] : rivals)
-        if (opening.test(t)) peers.merge(possible);
+    for (const std::uint32_t k : group(ends)) {
+      at[there].push_back(k);
+      const Bits& terms = out.shared[k].one;
+      terms.each([&](std::size_t t) { out.behind[t].merge(terms); });
     }
   }
-  for (auto& [t, peers] : rivals) peers.reset(t);
-  return rivals;
+  // Where the matcher may read a terminal, it may end as any that ends there.
+  for (std::uint32_t s = 1; s < dfa.nstates(); ++s) {
+    if (!matching[s].any()) continue;
+    Bits ends = matching[s];
+    for (const LexAccept& a : dfa.endings(s)) ends.set(a.term);
+    for (Bits rivals : ranked) {
+      rivals &= ends;
+      Bits matched = rivals;
+      matched &= matching[s];
+      if (!matched.any() || rivals.count() < 2) continue;
+      at[s].push_back(number(matched, rivals));
+      rivals.each([&](std::size_t t) {
+        out.behind[t].merge(matched.test(t) ? rivals : matched);
+      });
+    }
+  }
+  for (const auto& [one, other, bytes] : out.shared) {
+    one.each([&](std::size_t t) { out.alike[t].merge(other); });
+    other.each([&](std::size_t t) { out.alike[t].merge(one); });
+  }
+  // Two of them begin with one byte. Past a first byte the matcher reads on
+  // from, any may follow.
+  std::vector<Bits> ends(dfa.nstates(), Bits(out.shared.size()));
+  for (std::size_t s = 1; s < dfa.nstates(); ++s)
+    for (const auto k : at[s]) ends[s].set(k);
+  const std::vector<Bits> onward = ends_onward(dfa, ends);
+  std::vector<Bits> first(dfa.nclasses), second(dfa.nclasses, ends[0]);
+  std::vector<Bits> begun(n, Bits(n));
+  for (std::size_t c = 0; c < dfa.nclasses; ++c) {
+    const auto s = dfa.next[dfa.nclasses + c];
+    const Bits& reach = dfa.reach[s];
+    reach.each([&](std::size_t t) { begun[t].merge(reach); });
+    first[c] = onward[s];
+    for (std::size_t d = 0; d < dfa.nclasses; ++d)
+      second[d].merge(matching[s].any()
+                          ? onward[s]
+                          : onward[dfa.next[s * dfa.nclasses + d]]);
+  }
+  for (unsigned b = 0; b < 256; ++b) {
+    const auto c = dfa.classOf[b];
+    first[c].each([&](std::size_t k) { out.shared[k].bytes[0].add(b); });
+    second[c].each([&](std::size_t k) { out.shared[k].bytes[1].add(b); });
+  }
+  for (std::size_t t = 0; t < n; ++t) {
+    out.alike[t] &= begun[t];
+    out.alike[t].reset(t);
+    out.behind[t] &= out.alike[t];
+  }
 }
 
 // The number of the block of an automaton's rows at `offset`.
@@ -1306,10 +1360,92 @@ static std::uint16_t block_number(std::uint32_t offset) {
   return static_cast<std::uint16_t>(offset / LexBlocks::kWidth);
 }
 
+// Follows the tokens in hand from the reductions that leave them to the states
+// their gotos enter, and to those that read what their conditions ask.
+void handed_tokens(const Cfg& cfg, Packed& out) {
+  const Bits none(cfg.terminals.size());
+  for (PackedState& state : out.states) state.handed = none;
+  // Per nonterminal the tokens its reductions leave; those that grew, and the
+  // states whose tokens did.
+  std::vector<Bits> left(out.gotos.size(), none);
+  Worklist grown(left.size()), states(out.states.size());
+  const auto hand = [&](std::uint32_t state, const Bits& tokens) {
+    if (out.states[state].handed.merge(tokens)) states.add(state);
+  };
+  const auto leave = [&](std::uint32_t production, const Bits& tokens) {
+    const Production& made = cfg.productions[production];
+    for (const Test& test : made.tests)
+      if (test.condition != 0) hand(out.conditions[test.condition - 1], tokens);
+    if (production != 0 && !made.start && left[made.lhs].merge(tokens))
+      grown.add(made.lhs);
+  };
+  // A token the state does not act on stays in hand where a terminal tied with
+  // it is reduced on.
+  const auto reduce = [&](const PackedState& state) {
+    if (state.reduce != kNone) return leave(state.reduce, state.handed);
+    Bits idle = state.handed;
+    idle.merge(out.modeNamed[state.mode]);
+    for (const PackedAction& a : state.actions) idle.reset(a.terminal);
+    for (const auto& [production, ahead] : state.lr->reduces) {
+      Bits tokens = ahead;
+      idle.each([&](std::size_t t) {
+        if (out.alike[t].intersects(ahead)) tokens.set(t);
+      });
+      leave(production, tokens);
+    }
+  };
+  states.all();
+  while (!states.empty() || !grown.empty()) {
+    if (!states.empty()) {
+      reduce(out.states[states.take()]);
+      continue;
+    }
+    const std::uint32_t nt = grown.take();
+    for (const PackedGoto& site : out.gotos[nt]) hand(site.target, left[nt]);
+  }
+}
+
+// Ties each terminal with the others a mode reads on some text of it, where
+// one mode reads both.
+void mode_ties(Packed& out) {
+  Interned<std::vector<std::vector<std::uint16_t>>> known(out.ties);
+  std::vector<bool> reads(out.modeCount());
+  std::vector<Bits> met(out.alike.size(), Bits(out.alike.size()));
+  std::vector<Bits> inHand = out.modeTerminals;
+  for (const PackedState& state : out.states)
+    if (state.reduce == kNone) {
+      inHand[state.mode].merge(state.handed);
+      state.eachMode([&](std::uint16_t mode) {
+        if (reads[mode]) return;
+        reads[mode] = true;
+        const Bits& both = out.modeTerminals[mode];
+        both.each([&](std::size_t t) {
+          if (out.alike[t].any()) met[t].merge(both);
+        });
+      });
+    }
+  out.modeTies.resize(out.modeCount());
+  std::vector<std::uint16_t> tied;
+  for (std::uint16_t mode = 0; mode < out.modeCount(); ++mode) {
+    if (!reads[mode]) continue;
+    const Bits& named = out.modeNamed[mode];
+    inHand[mode].each([&](std::uint16_t held) {
+      tied.assign(1, held);
+      out.alike[held].each([&](std::uint16_t t) {
+        if (out.modeTerminals[mode].test(t) && met[held].test(t) &&
+            (named.test(held) || !named.test(t)))
+          tied.push_back(t);
+      });
+      if (tied.size() == 1) return;
+      std::ranges::sort(tied);
+      out.modeTies[mode].emplace_back(held, known.at({tied}));
+    });
+  }
+}
+
 // How each set of terminals ending together reads in each mode: a row per
 // mode, the terminal itself where nothing more is asked.
-void mode_wins(const Cfg& cfg, const LexDfa& dfa,
-               const std::map<std::uint16_t, Bits>& rivals, Packed& out,
+void mode_wins(const Cfg& cfg, const LexDfa& dfa, Packed& out,
                const std::vector<std::vector<std::uint16_t>>& endsOf) {
   const std::size_t nsets = dfa.acceptSets.size();
   // The keywords some trivia reads on past: read, they keep their token.
@@ -1332,88 +1468,18 @@ void mode_wins(const Cfg& cfg, const LexDfa& dfa,
   std::vector<std::uint16_t> block;
   std::vector<std::uint16_t> row;
   Bits active(nsets);
-  out.modeTies.assign(out.modeCount, {});
-  // A common shift consumes the token. A reduction keeps it for a later
-  // state, where two readings of the same spelling may still differ.
-  std::vector<std::vector<std::uint32_t>> statesOf(out.modeCount);
-  for (std::uint32_t s = 0; s < out.states.size(); ++s)
-    if (out.states[s].reduce == kNone)
-      out.states[s].eachMode([&](std::uint16_t mode) {
-        auto& states = statesOf[mode];
-        if (states.empty() || states.back() != s) states.push_back(s);
-      });
-  const auto told_apart = [&](std::uint16_t mode, std::uint16_t a,
-                              std::uint16_t b) {
-    const auto same = [&](const PackedAction& x, const PackedAction& y) {
-      return x.kind == PackedAction::Kind::shift && x.key(cfg) == y.key(cfg);
-    };
-    return std::ranges::any_of(statesOf[mode], [&](std::uint32_t s) {
-      return !std::ranges::equal(out.states[s].on(a), out.states[s].on(b),
-                                 same);
-    });
-  };
   // Longer first; then what the parse reads over what only tests name, a
   // token over trivia, a literal over a pattern.
   const auto rank = [&](std::uint16_t mode, const LexAccept& a) {
     return std::tuple(a.back, out.modeNamed[mode].test(a.term),
                       lexical_rank(cfg.terminals[a.term].trivia, a.literal));
   };
-  // Splits the terminals of `mode` ending together in `set`: `read`, in reading
-  // order by rank, a tested one first among equals, trivia after a keyword that
-  // cuts it; and `matched`, left to the matcher.
+  // The terminals ending together: `read`, in reading order by rank, a tested
+  // one first among equals, trivia after a keyword that cuts it; and `matched`,
+  // left to the matcher.
   std::vector<LexAccept> read, matched;
-  const auto ending = [&](std::uint16_t mode, std::size_t set) {
-    read.clear();
-    matched.clear();
-    std::optional<decltype(rank(mode, LexAccept{}))> cut;
-    for (const LexAccept& a : dfa.acceptSets[set])
-      if (!out.modeTerminals[mode].test(a.term)) {
-        continue;
-      } else if (a.guard == LexTest::match) {
-        matched.push_back(a);
-      } else {
-        read.push_back(a);
-        if (a.keyword && beside[a.term] && !out.modeNamed[mode].test(a.term))
-          cut = std::max(cut.value_or(rank(mode, a)), rank(mode, a));
-      }
-    std::ranges::stable_sort(read, {}, [&](const LexAccept& a) {
-      const bool after = cut && cfg.terminals[a.term].trivia != Trivia::none &&
-                         rank(mode, a) <= *cut;
-      return std::tuple(after ? *cut : rank(mode, a), after,
-                        a.guard == LexTest::none);
-    });
-  };
-  // A tie is the terminal delivered by the lexer followed by its alternatives.
-  std::map<std::pair<std::vector<std::uint16_t>, bool>, std::uint32_t> ties;
-  std::vector<std::uint16_t> lastMode, tied;
-  const auto tie = [&](std::uint16_t mode, std::size_t set, bool checked) {
-    const auto [it, fresh] = ties.try_emplace({tied, checked}, out.ties.size());
-    if (fresh) {
-      const auto row =
-          checked ? kNone : static_cast<std::uint32_t>(out.tieSets.size());
-      out.ties.push_back({tied, row});
-      if (!checked) out.tieSets.emplace_back(nsets);
-      lastMode.push_back(kNoMode);
-    }
-    const auto id = it->second;
-    if (!checked) out.tieSets[out.ties[id].row].set(set);
-    if (std::exchange(lastMode[id], mode) != mode)
-      out.modeTies[mode].push_back(id);
-  };
-  std::vector<std::size_t> tiedIn(cfg.terminals.size());
   std::vector<std::size_t> chain;
-  for (std::uint16_t mode = 0; mode < out.modeCount; ++mode) {
-    for (const auto& [first, peers] : rivals) {
-      if (!out.modeTerminals[mode].test(first)) continue;
-      tied.assign(1, first);
-      peers.each([&](std::uint16_t t) {
-        if (out.modeTerminals[mode].test(t) &&
-            out.modeNamed[mode].test(t) == out.modeNamed[mode].test(first) &&
-            told_apart(mode, first, t))
-          tied.push_back(t);
-      });
-      if (tied.size() > 1) tie(mode, 0, true);
-    }
+  for (std::uint16_t mode = 0; mode < out.modeCount(); ++mode) {
     active.clear();
     out.modeTerminals[mode].each([&](auto t) {
       for (auto s : endsOf[t]) active.set(dfa.acceptSet[s]);
@@ -1434,7 +1500,7 @@ void mode_wins(const Cfg& cfg, const LexDfa& dfa,
       r.test = a.guard;
       r.named = out.modeNamed[mode].test(a.term);
       r.keyword = a.keyword && beside[a.term] && !r.named;
-      r.literal = a.literal && out.mixed[a.term];
+      r.literal = a.literal && (out.terminalRank[a.term] & 1) != 0;
       r.entry = a.entry;
       if (r.test == LexTest::none && !r.back && !r.keyword && !r.named &&
           !r.literal)
@@ -1446,25 +1512,26 @@ void mode_wins(const Cfg& cfg, const LexDfa& dfa,
     };
     block.assign(LexBlocks::kWidth, kWinNone);
     active.each([&](std::size_t set) {
-      ending(mode, set);
-      // Where every state of the mode does the same with all, the first is
-      // read.
-      if (!read.empty() && read[0].back == 0 &&
-          !rivals.contains(read[0].term)) {
-        const auto first = read[0].term;
-        tied.assign(1, first);
-        const auto group = mode * nsets + set;
-        tiedIn[first] = group;
-        for (std::size_t k = 1;
-             k < read.size() && rank(mode, read[k]) == rank(mode, read[0]);
-             ++k) {
-          const auto term = read[k].term;
-          if (std::exchange(tiedIn[term], group) != group &&
-              told_apart(mode, first, term))
-            tied.push_back(term);
+      read.clear();
+      matched.clear();
+      std::optional<decltype(rank(mode, LexAccept{}))> cut;
+      for (const LexAccept& a : dfa.acceptSets[set])
+        if (!out.modeTerminals[mode].test(a.term)) {
+          continue;
+        } else if (a.guard == LexTest::match) {
+          matched.push_back(a);
+        } else {
+          read.push_back(a);
+          if (a.keyword && beside[a.term] && !out.modeNamed[mode].test(a.term))
+            cut = std::max(cut.value_or(rank(mode, a)), rank(mode, a));
         }
-        if (tied.size() > 1) tie(mode, set, false);
-      }
+      std::ranges::stable_sort(read, {}, [&](const LexAccept& a) {
+        const bool after = cut &&
+                           cfg.terminals[a.term].trivia != Trivia::none &&
+                           rank(mode, a) <= *cut;
+        return std::tuple(after ? *cut : rank(mode, a), after,
+                          a.guard == LexTest::none);
+      });
       // Each is read where its test holds, else the next: none past the
       // first that asks nothing, and one alone of those the end of input
       // lets through.
@@ -1486,21 +1553,10 @@ void mode_wins(const Cfg& cfg, const LexDfa& dfa,
     row.push_back(block_number(blocks.at(block)));
     out.winOf.push_back(rows.at(row));
   }
-  // A reduction may hand a token on to a mode that does not read the first
-  // terminal of its tie.
-  std::vector<std::vector<std::uint32_t>> later(cfg.terminals.size());
-  for (std::uint32_t id = 0; id < out.ties.size(); ++id)
-    if (out.ties[id].row != kNone)
-      for (const auto t : std::span(out.ties[id].terminals).subspan(1))
-        later[t].push_back(id);
-  for (std::uint16_t mode = 0; mode < out.modeCount; ++mode)
-    out.modeTerminals[mode].each([&](auto t) {
-      for (const auto id : later[t])
-        if (!out.modeTerminals[mode].test(out.ties[id].terminals.front()) &&
-            std::exchange(lastMode[id], mode) != mode)
-          out.modeTies[mode].push_back(id);
-    });
 }
+
+// The texts a run tells apart by one state, at most.
+constexpr std::size_t kMostTexts = 256;
 
 // Specialise an opening for the reachable terminals and their priorities.
 // Terminals named only in tests have lower priority than those the parser
@@ -1514,24 +1570,22 @@ void first_bytes(const Cfg& cfg, const LexDfa& dfa, RunSets& runs, Packed& out,
   Interned<std::vector<std::vector<std::uint16_t>>> literalLists(
       out.literalPaths);
   std::map<std::tuple<std::uint16_t, Bits, Bits>, std::uint32_t> known;
-  out.lexFirst.assign(std::size_t{out.modeCount} * 256, 0);
-  out.onwardRow = static_cast<std::uint32_t>((nlex + 7) / 8);
-  out.lexOnward.assign(std::size_t{out.modeCount} * out.onwardRow, 0);
+  out.lexFirst.assign(std::size_t{out.modeCount()} * 256, 0);
+  Interned<std::vector<std::uint8_t>> onwardRows(out.lexOnward);
+  std::vector<std::uint8_t> onwardBits;
   Bits ascii(nclasses), all(nclasses);
   for (unsigned c = 0; c < nclasses; ++c) all.set(c);
   for (unsigned b = 0; b < 0x80; ++b) ascii.set(dfa.classOf[b]);
   VisitMarks seen;
   // A positive length is known when every path here follows the same chain
   // of predecessor states from the first byte of the run.
-  std::vector<std::uint16_t> parent(nlex), length(nlex), ending(nlex),
-      uses(nlex);
+  std::vector<std::uint16_t> parent(nlex), length(nlex);
   std::vector<bool> sinks(nlex, false), lives(nlex, false);
   // Each mode reaches its live states backwards from the ends it reads.
   std::vector<std::uint16_t> active;
-  for (std::uint16_t mode = 0; mode < out.modeCount; ++mode) {
+  for (std::uint16_t mode = 0; mode < out.modeCount(); ++mode) {
     const Bits& read = out.modeTerminals[mode];
-    std::uint8_t* const onwardBits =
-        out.lexOnward.data() + std::size_t{mode} * out.onwardRow;
+    onwardBits.assign((nlex + 7) / 8, 0);
     for (auto s : active) lives[s] = sinks[s] = false;
     active.clear();
     const auto add = [&](std::uint16_t s) {
@@ -1547,6 +1601,7 @@ void first_bytes(const Cfg& cfg, const LexDfa& dfa, RunSets& runs, Packed& out,
         onwardBits[s >> 3] |= static_cast<std::uint8_t>(1u << (s & 7));
         add(s);
       }
+    out.onwardOf.push_back(onwardRows.at(onwardBits));
     const auto live = [&](std::uint16_t s) { return lives[s]; };
     const auto win_of = [&](std::uint16_t s) {
       return out.win(mode, dfa.acceptSet[s]);
@@ -1557,7 +1612,7 @@ void first_bytes(const Cfg& cfg, const LexDfa& dfa, RunSets& runs, Packed& out,
       const std::uint16_t w = win_of(s);
       const LexResolution* r =
           w > kWinNone ? &out.resolutions[w & ~kWinResolved] : nullptr;
-      sinks[s] = !lex_continues(onwardBits, s) && r != nullptr &&
+      sinks[s] = !lex_continues(onwardBits.data(), s) && r != nullptr &&
                  r->test == LexTest::none && r->back == 1 && !r->named &&
                  !r->literal;
     }
@@ -1729,42 +1784,29 @@ void first_bytes(const Cfg& cfg, const LexDfa& dfa, RunSets& runs, Packed& out,
       };
       if (pattern == kNoToken || quiet(pattern)) return false;
       for (const std::uint16_t s : order) {
-        ending[s] = kWinNone;
-        uses[s] = 0;
         if (length[s] == 0) continue;
         const auto [atEnd, before, beforeWord] = ends_of(s);
         if (atEnd == pattern && before == pattern && beforeWord == pattern)
           continue;
-        const auto terminal =
-            atEnd == before && beforeWord == (stops[1].any() ? pattern : before)
-                ? before
-                : kNoToken;
+        const auto terminal = atEnd == before ? before : kNoToken;
         if (quiet(terminal)) return false;
-        ending[s] = terminal;
-        // Walk each edge once. A second visit marks a shared prefix.
-        for (auto v = s; v != from; v = parent[v])
-          if (++uses[v] > 1) break;
-      }
-      for (const auto s : order) {
-        if (ending[s] == kWinNone && uses[s] < 2) continue;
-        auto& spelling = path.spelled.emplace_back();
-        spelling.length = length[s];
-        spelling.terminal = ending[s];
-        if (uses[s] > 1) spelling.shared = s;
-        auto v = s;
-        while (v != from) {
-          auto& set = spelling.suffix.emplace_back();
+        // The texts that lead to `s`, from their last byte.
+        std::vector<Spelling> texts{{"", "", terminal}};
+        for (auto v = s; v != from; v = parent[v]) {
+          ByteSet set;
           for (unsigned b = 0; b < limit; ++b)
             if (bytes.has(b) &&
                 dfa.next[parent[v] * nclasses + dfa.classOf[b]] == v)
               set.add(b);
-          v = parent[v];
-          if (v != from && uses[v] > 1) {
-            spelling.prefix = v;
-            break;
-          }
+          std::vector<Spelling> longer;
+          set.eachLetter([&](char c, char fold) {
+            for (const Spelling& x : texts)
+              longer.push_back({c + x.text, fold + x.fold, terminal});
+          });
+          if (longer.size() > kMostTexts) return false;
+          texts = std::move(longer);
         }
-        std::ranges::reverse(spelling.suffix);
+        path.spelled.insert(path.spelled.end(), texts.begin(), texts.end());
       }
       path.terminal = pattern;
       path.run = runs.at({bytes});
@@ -1851,7 +1893,7 @@ std::vector<std::uint32_t> readings(const LexDfa& dfa, const Bits& read) {
 // terminals only, which none of the others goes on. Where a byte goes on what
 // was dropped, the lexer's walk reads again from the first byte dropped.
 void dropped_bytes(const Cfg& cfg, const LexDfa& dfa, Packed& out) {
-  out.skipped.resize(out.modeCount);
+  out.skipped.resize(out.modeCount());
   const std::size_t nterms = cfg.terminals.size();
   const unsigned nclasses = dfa.nclasses;
   const auto begun = [&](unsigned c) { return dfa.next[nclasses + c]; };
@@ -1906,15 +1948,7 @@ void dropped_bytes(const Cfg& cfg, const LexDfa& dfa, Packed& out) {
     }
     return bytes;
   };
-  // A mode that only checks a terminal starts where its token does, with no
-  // byte to drop.
-  std::vector<bool> checks(out.modeCount);
-  for (const auto mode : out.solo)
-    if (mode != kNoMode) checks[mode] = true;
-  for (const PackedState& state : out.states)
-    state.eachMode([&](std::uint16_t mode) { checks[mode] = false; });
-  for (std::uint16_t mode = 0; mode < out.modeCount; ++mode) {
-    if (checks[mode]) continue;
+  for (std::uint16_t mode = 0; mode < out.modeCount(); ++mode) {
     Bits read = out.modeTerminals[mode];
     read &= begins;
     const auto [it, fresh] = known.try_emplace(read);
@@ -1923,43 +1957,17 @@ void dropped_bytes(const Cfg& cfg, const LexDfa& dfa, Packed& out) {
   }
 }
 
-constexpr std::uint32_t kUncertain = kNone - 1;
-
-// The one action `state` takes on each terminal: kNone where it takes none,
-// kUncertain where several, a tie or a token it may read again.
-const PrefixPredictions::Actions& one_actions(PrefixPredictions::Cache& cache,
-                                              const Cfg& cfg, const Packed& p,
-                                              std::uint32_t state) {
-  auto& known = cache.actions[state];
-  auto& [row, doubted] = known;
-  if (!row.empty()) return known;
-  const PackedState& s = p.states[state];
-  row.assign(cfg.terminals.size() + 1, kNone);
-  doubted = Bits(row.size());
-  for (std::size_t i = 0; i < s.actions.size();) {
-    const auto t = s.actions[i].terminal;
-    const auto first = i++;
-    while (i < s.actions.size() && s.actions[i].terminal == t) ++i;
-    row[t] = (i == first + 1 ||
-              s.actions[first + 1].kind == PackedAction::Kind::reread)
-                 ? static_cast<std::uint32_t>(first)
-                 : kUncertain;
-    if (s.doubts(t)) doubted.set(t);
-  }
-  for (const auto t : s.passes) row[t] = kUncertain;
-  cache.tied[s.mode].each([&](std::size_t t) { row[t] = kUncertain; });
-  return known;
-}
-
 }  // namespace
 
 LexRivals lex_rivals(const GrammarImage& image, const Cfg& cfg,
                      const LexDfa& dfa) {
   const std::size_t nterms = cfg.terminals.size();
-  LexRivals out{std::vector<RivalRow>(nterms),
-                std::vector<RivalRow>(nterms),
-                {},
-                word_of(image)};
+  LexRivals out{.reads = std::vector<RivalRow>(nterms),
+                .takes = std::vector<RivalRow>(nterms),
+                .shared = {},
+                .alike = std::vector<Bits>(nterms, Bits(nterms)),
+                .behind = std::vector<Bits>(nterms, Bits(nterms)),
+                .word = word_of(image)};
   const auto rank = [&](const LexAccept& a) {
     return lexical_rank(cfg.terminals[a.term].trivia, a.literal);
   };
@@ -2039,7 +2047,7 @@ LexRivals lex_rivals(const GrammarImage& image, const Cfg& cfg,
       if (left == 0) late[state].push_back({.term = term, .literal = literal});
     }
   });
-  out.guarded = guarded_rivals(cfg, dfa, std::move(late));
+  shared_texts(cfg, dfa, std::move(late), matching, out);
   // A block visits only states where one of its terminals is read or can end.
   std::vector<std::vector<std::uint16_t>> ends(blocks);
   for (std::uint32_t s = 1; s < dfa.nstates(); ++s) {
@@ -2091,753 +2099,6 @@ LexRivals lex_rivals(const GrammarImage& image, const Cfg& cfg,
   return out;
 }
 
-PrefixPredictions::PrefixPredictions(const Cfg& cfg, const Packed& packed)
-    : predecessors(packed.states.size()), givesBack(cfg.productions.size()) {
-  using enum PackedAction::Kind;
-  for (std::uint32_t s = 0; s < packed.states.size(); ++s) {
-    // A state may reduce a single production apart from rereads.
-    std::uint32_t only = kNone;
-    bool alone = true;
-    for (const PackedAction& action : packed.states[s].actions) {
-      if (action.kind == shift) predecessors[action.value].push_back(s);
-      if (action.kind == reread) continue;
-      alone &= action.kind == reduce && (only == kNone || action.value == only);
-      only = action.value;
-    }
-    if (alone && only != kNone) givesBack[only] = true;
-  }
-  std::vector<bool> reduces;
-  for (const auto& gotos : packed.gotos) {
-    bool single = !gotos.empty(), reduced = false;
-    for (const PackedGoto& site : gotos) {
-      predecessors[site.target].push_back(site.from);
-      single &= site.target == gotos.front().target &&
-                site.entry == gotos.front().entry;
-      reduced |= packed.states[site.target].reduce != kNone;
-    }
-    singleGoto.push_back(single);
-    reduces.push_back(reduced);
-  }
-  // A positive test names a token to reread. A condition alone also gives it
-  // back where an immediate reduction may change its context.
-  for (std::size_t p = 0; p < givesBack.size(); ++p) {
-    const Production& rule = cfg.productions[p];
-    givesBack[p] =
-        std::ranges::any_of(rule.tests, &Test::rereads) ||
-        (givesBack[p] && reduces[rule.lhs] && rule.conditionedOnly());
-  }
-}
-
-std::span<const std::uint32_t> PrefixPredictions::ancestors(std::uint32_t state,
-                                                            std::uint32_t depth,
-                                                            std::size_t limit) {
-  std::span<const std::uint32_t> below;
-  for (std::uint32_t d = 0;; ++d) {
-    const auto [at, fresh] =
-        cache.ancestors.try_emplace(std::uint64_t{state} << 32 | d);
-    auto& level = at->second;
-    if (fresh) {
-      if (d == 0) level.push_back(state);
-      for (const auto s : below)
-        level.insert(level.end(), predecessors[s].begin(),
-                     predecessors[s].end());
-      sort_unique(level);
-    }
-    if (level.size() > limit) return {};
-    if (d == depth) return level;
-    below = level;
-  }
-}
-
-void PrefixPredictions::share() {
-  // Split the looks with the same arms until their steps agree too.
-  std::vector<std::uint32_t> classOf(looks.size()), next(looks.size());
-  std::map<std::vector<PrefixArm>, std::uint32_t> armsOf;
-  for (std::size_t i = 0; i < looks.size(); ++i)
-    classOf[i] = armsOf
-                     .try_emplace(looks[i].arms,
-                                  static_cast<std::uint32_t>(armsOf.size()))
-                     .first->second;
-  std::vector<std::size_t> first;
-  for (std::size_t count = armsOf.size();; count = first.size()) {
-    std::map<std::pair<std::uint32_t, Steps>, std::uint32_t> known;
-    first.clear();
-    for (std::size_t i = 0; i < looks.size(); ++i) {
-      auto steps = looks[i].steps;
-      for (auto& step : steps) step.second = classOf[step.second];
-      const auto [at, fresh] =
-          known.try_emplace({classOf[i], std::move(steps)},
-                            static_cast<std::uint32_t>(first.size()));
-      if (fresh) first.push_back(i);
-      next[i] = at->second;
-    }
-    classOf.swap(next);
-    if (first.size() == count) break;
-  }
-  std::vector<Look> kept;
-  for (const auto i : first) {
-    auto& look = kept.emplace_back(std::move(looks[i]));
-    for (auto& step : look.steps) step.second = classOf[step.second];
-  }
-  looks = std::move(kept);
-  // Ways come after those they lead to.
-  std::vector<const Decision*> decisions(ways.size());
-  for (const auto& [decision, way] : ways) decisions[way] = &decision;
-  std::vector<PrefixPlan> planOf;
-  std::map<Decision, std::uint32_t> left;
-  const auto shared = [&](PrefixPlan plan) {
-    if (plan.kind == kPlanWay) return planOf[plan.code];
-    if (plan.kind == kPlanLook) plan.code = classOf[plan.code];
-    return plan;
-  };
-  for (const auto* old : decisions) {
-    Decision decision{old->depth, shared(old->fallback)};
-    for (const auto& [state, plan] : old->contexts)
-      if (const auto now = shared(plan); now != decision.fallback)
-        decision.contexts.emplace_back(state, now);
-    planOf.push_back(
-        decision.contexts.empty()
-            ? decision.fallback
-            : PrefixPlan{left.try_emplace(std::move(decision), left.size())
-                             .first->second,
-                         kPlanWay});
-  }
-  for (auto& [cell, way] : cells) {
-    const auto plan = planOf[way];
-    way = plan.kind == kPlanWay
-              ? plan.code
-              : left.try_emplace({.fallback = plan}, left.size()).first->second;
-  }
-  ways = std::move(left);
-}
-
-// How many contexts one prediction may tell apart past the first state it reads
-// under the cell's.
-static constexpr std::size_t kDeepContexts = 32;
-// How many looks one prediction takes to tell its arms.
-static constexpr std::size_t kPrefixLooks = 32;
-// How many terminals each arm beside one with no stack may take on average.
-static constexpr std::size_t kFewTerminals = 4;
-
-void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
-                        std::uint32_t state, std::uint32_t cell,
-                        std::span<const PackedAction> actions, bool tied) {
-  // Reread arms are decided on the held token. Other arms reach a new reader.
-  const bool rereads = actions.back().kind == PackedAction::Kind::reread;
-  const auto terminal = actions.front().terminal;
-  // The runtime starts a prediction only after a nonempty held token.
-  if (terminal == kEndOfInput || terminal == cfg.dedent) return;
-  if (out.cache.tied.empty()) {
-    out.cache.tied.assign(p.modeCount, Bits(cfg.terminals.size() + 1));
-    for (std::uint16_t mode = 0; mode < p.modeCount; ++mode)
-      for (auto tie : p.modeTies[mode]) {
-        // A mode that does not read the first terminal is only handed it.
-        const auto& terminals = p.ties[tie].terminals;
-        const bool read = p.modeTerminals[mode].test(terminals.front());
-        for (auto t : std::span(terminals).first(read ? terminals.size() : 1))
-          out.cache.tied[mode].set(t);
-      }
-    out.cache.actions.resize(p.states.size());
-    out.cache.rows.resize(p.states.size());
-    for (const PackedState& reader : p.states)
-      // The raw mode cannot reproduce a line synthesized from trivia.
-      out.cache.reads.push_back(
-          (cfg.newlineIn.empty() ||
-           std::ranges::none_of(reader.actions, [&](const PackedAction& a) {
-             return std::ranges::binary_search(cfg.lines, a.terminal);
-           })));
-    // The column for an unknown caller holds the common destination. Two
-    // different states may reach it by the same unconditional reduction.
-    for (std::uint32_t nt = 0; nt < p.gotos.size(); ++nt) {
-      const auto& sites = p.gotos[nt];
-      if (sites.empty()) continue;
-      const auto key = std::uint64_t{nt} << 32;
-      const auto first = sites.front().target;
-      const auto reduce = p.states[first].reduce;
-      bool same = reduce != kNone;
-      for (const PackedGoto& site : sites) {
-        out.cache.sites.emplace(key | site.from, site.target);
-        const auto& next = p.states[site.target];
-        same &= next.reduce == reduce && next.height && !next.rereads();
-      }
-      if (out.singleGoto[nt]) {
-        out.cache.sites.emplace(key | kNone, first);
-      } else if (same) {
-        const auto& rule = cfg.productions[reduce];
-        if (rule.mute() && out.singleGoto[rule.lhs])
-          out.cache.sites.emplace(key | kNone,
-                                  p.gotos[rule.lhs].front().target);
-      }
-    }
-  }
-  const PackedState& from = p.states[state];
-  struct Walk {
-    const Cfg& cfg;
-    const Packed& p;
-    PrefixPredictions& predictions;
-    // The states read under the first of the stack, by their depth.
-    const std::map<std::uint32_t, std::uint32_t>* known = nullptr;
-    // The stack is the frame `head` with the states `pushed` over it. It starts
-    // `below` frames under the cell's state.
-    std::uint32_t head = 0, below = 0;
-    std::vector<std::uint32_t> pushed{};
-    const PrefixPredictions::Frame& base() const {
-      return predictions.cache.frames[head];
-    }
-    std::uint32_t state() const {
-      return pushed.empty() ? base().state : pushed.back();
-    }
-    std::uint32_t size() const {
-      return base().size + static_cast<std::uint32_t>(pushed.size());
-    }
-    void push(std::uint32_t state) { pushed.push_back(state); }
-    void pop(std::uint32_t count) {
-      for (; count && !pushed.empty(); --count) pushed.pop_back();
-      for (; count; --count) head = base().parent;
-    }
-    // The frame of the whole stack, kept for other walks.
-    std::uint32_t stack() {
-      auto& frames = predictions.cache.frames;
-      for (const auto state : pushed) {
-        const auto [at, fresh] = predictions.cache.frameOf.try_emplace(
-            std::uint64_t{head} << 32 | state,
-            static_cast<std::uint32_t>(frames.size()));
-        if (fresh) frames.push_back({state, head, base().size + 1});
-        head = at->second;
-      }
-      pushed.clear();
-      return head;
-    }
-    void restart(std::uint32_t frame, std::uint32_t under) {
-      head = frame;
-      below = under;
-      pushed.clear();
-    }
-    // The depth of the unread state a reduction stopped on, zero for none.
-    std::uint32_t missing = 0;
-    // The last action lookup. kNone refuses the token, kUncertain may be a
-    // split.
-    std::uint32_t column = 0;
-    // The fewest frames of the stack a reduction left.
-    std::uint32_t kept = 0;
-    bool tested = false;   // A condition on the text may still refuse it.
-    bool doubted = false;  // The token may be read again where it is refused.
-
-    void begin(std::uint32_t frame,
-               const std::map<std::uint32_t, std::uint32_t>& under) {
-      known = &under;
-      resume(frame, 0);
-      kept = size();
-    }
-
-    void resume(std::uint32_t frame, std::uint32_t under) {
-      restart(frame, under);
-      missing = 0;
-      predictions.cache.walked.next();
-      column = 0;
-      tested = doubted = false;
-    }
-
-    bool go(std::uint32_t target, bool held) {
-      if (held && p.states[target].rereads()) return false;
-      const auto node =
-          target + (held ? 0 : static_cast<std::uint32_t>(p.states.size()));
-      if (!predictions.cache.walked.first(node)) return false;
-      push(target);
-      return true;
-    }
-
-    // Reduces `production`, which takes `count` frames off. A test may give the
-    // held token back to the text.
-    bool reduce(std::uint32_t production, std::uint32_t count, bool held) {
-      const Production& rule = cfg.productions[production];
-      if (rule.start || rule.implied) return false;
-      tested |= rule.tested();
-      doubted |= held && predictions.givesBack[production];
-      const auto key = std::uint64_t{rule.lhs} << 32;
-      const auto height = size();
-      kept = std::min(kept, height - std::min(count, height));
-      if (count >= height) {
-        const auto wanted = below + count + 1 - height;
-        const auto at = known->lower_bound(wanted);
-        if (at == known->end() || at->first != wanted) {
-          // A folded reduction may pop different heights. Use it only
-          // beyond the last frame whose depth the prediction can inspect.
-          const auto site = predictions.cache.sites.find(key | kNone);
-          if (site == predictions.cache.sites.end() ||
-              (at != known->end() && !predictions.singleGoto[rule.lhs])) {
-            missing = wanted;
-            return false;
-          }
-          restart(0, wanted - 1);
-          return go(site->second, held);
-        }
-        restart(0, wanted);
-        push(at->second);
-      } else {
-        pop(count);
-      }
-      const auto site = predictions.cache.sites.find(key | state());
-      return site != predictions.cache.sites.end() && go(site->second, held);
-    }
-
-    // The one action of the top state on `terminal`.
-    bool on(std::uint16_t terminal, PackedAction& action) {
-      const PackedState& reader = p.states[state()];
-      if (reader.reduce != kNone) {
-        action = {terminal, PackedAction::Kind::reduce, reader.reduce};
-        action.frames = reader.height;
-        return true;
-      }
-      const auto& actions = one_actions(predictions.cache, cfg, p, state());
-      column = actions.one[terminal];
-      doubted |= actions.doubted.test(terminal);
-      if (column >= kUncertain) return false;
-      action = reader.actions[column];
-      return true;
-    }
-
-    // Takes `action` on `terminal`, then the top state's, to its shift.
-    bool shift(std::uint16_t terminal, PackedAction action) {
-      for (;;) {
-        if (action.kind == PackedAction::Kind::shift) {
-          tested |= action.gap != kAnyGap;
-          push(action.value);
-          return true;
-        }
-        if (action.kind != PackedAction::Kind::reduce ||
-            !reduce(action.value, action.frames, true) || !on(terminal, action))
-          return false;
-      }
-    }
-
-    // Whether no reading of the token goes on where the walk stopped.
-    bool refused() const { return column == kNone && !doubted; }
-    // Whether another token may be read where a condition fails.
-    bool open() const { return tested && doubted; }
-
-    bool reader(std::uint16_t shifted) {
-      predictions.cache.walked.first(p.states.size() + state());
-      while (p.states[state()].reduce != kNone)
-        if (!reduce(p.states[state()].reduce, p.states[state()].height, false))
-          return false;
-      const auto top = state();
-      return predictions.cache.reads[top] &&
-             !(p.states[top].indents && p.endsLine.test(shifted));
-    }
-
-    // The conflict encountered by the last lookup on t.
-    std::span<const PackedAction> stopped_fork(std::uint16_t t) const {
-      if (column != kUncertain) return {};
-      const auto top = state();
-      if (doubted || predictions.cache.tied[p.states[top].mode].test(t))
-        return {};
-      const auto choices = p.states[top].on(t);
-      return choices.size() > 1 ? choices : std::span<const PackedAction>{};
-    }
-  };
-  // The states a plan is made for, by their depth under the cell's.
-  std::map<std::uint32_t, std::uint32_t> under;
-  const std::map<std::uint32_t, std::uint32_t> nothing;
-  Walk w{cfg, p, out};
-  std::string rowShifts;
-  const auto intern_row = [&] {
-    const auto [at, fresh] = out.cache.shifts.try_emplace(rowShifts);
-    if (fresh) {
-      auto& shifts = at->second;
-      shifts.taken = shifts.ends = Bits(rowShifts.size());
-      for (std::size_t t = 0; t < rowShifts.size(); ++t)
-        if (rowShifts[t] != 0)
-          (rowShifts[t] == 1 ? shifts.ends : shifts.taken).set(t);
-    }
-    return std::to_address(at);
-  };
-  const auto row_of = [&](std::uint32_t reader) -> PrefixPredictions::Row& {
-    using enum PackedAction::Kind;
-    auto& row = out.cache.rows[reader];
-    if (row.shifts) return row;
-    const auto& actions = p.states[reader].actions;
-    const auto& columns = one_actions(out.cache, cfg, p, reader).one;
-    rowShifts.assign(cfg.terminals.size() + 1, 0);
-    if (cfg.newline) rowShifts[cfg.newline] = 1;
-    for (std::size_t i = 0; i < actions.size(); ++i) {
-      const auto& action = actions[i];
-      const auto t = action.terminal;
-      if (cfg.dedent && t == cfg.dedent) rowShifts[kEndOfInput] = 1;
-      if (action.kind == reread) continue;
-      row.direct = row.direct || action.kind == shift;
-      if (t == kEndOfInput || t == cfg.newline) {
-        rowShifts[t] = 1;
-      } else {
-        rowShifts[t] = 2;
-        row.tentative = row.tentative || columns[t] != i ||
-                        action.kind != shift || action.gap != kAnyGap;
-      }
-    }
-    row.shifts = intern_row();
-    return row;
-  };
-  using Rival = PrefixPredictions::Rival;
-  // Drop only proven refusals.
-  const auto next_shifts = [&](std::uint32_t stack) {
-    auto& frames = out.cache.frames;
-    if (frames[stack].next) return frames[stack].next;
-    std::vector<std::uint32_t> states;
-    for (auto at = stack; at; at = frames[at].parent) {
-      states.push_back(frames[at].state);
-      const auto found = out.cache.tops.find(states);
-      if (found != out.cache.tops.end())
-        return frames[stack].next = found->second;
-    }
-    const auto top = states.front();
-    const auto& row = row_of(top);
-    rowShifts = row.shifts->first;
-    auto kept = frames[stack].size;
-    if (row.tentative)
-      for (std::uint16_t t = 1; t < rowShifts.size(); ++t) {
-        if (rowShifts[t] != 2) continue;
-        w.begin(stack, nothing);
-        PackedAction step;
-        if (!(w.on(t, step) && w.shift(t, step)) && w.refused())
-          rowShifts[t] = 0;
-        kept = std::min(kept, w.kept);
-      }
-    // The lexer hands a tied token on as the first of its terminals.
-    for (const auto tie : p.modeTies[p.states[top].mode]) {
-      const auto& terminals = p.ties[tie].terminals;
-      auto& first = rowShifts[terminals.front()];
-      for (const auto t : terminals) first = std::max(first, rowShifts[t]);
-    }
-    auto* const made = frames[stack].next = intern_row();
-    if (kept) {
-      states.resize(states.size() - kept + 1);
-      out.cache.tops[std::move(states)] = made;
-    }
-    return made;
-  };
-  // The stack the last walk left to read the next token, 0 where unproven.
-  const auto reads_on = [&](bool shifted, std::uint16_t t) {
-    return shifted && w.reader(t) && !p.states[w.state()].whole ? w.stack() : 0;
-  };
-  // That stack once `stack` shifted `t`.
-  const auto after = [&](std::uint32_t stack, std::uint16_t t) {
-    if (t == cfg.indent || t == cfg.dedent) return 0u;
-    w.begin(stack, nothing);
-    PackedAction step;
-    return reads_on(w.on(t, step) && w.shift(t, step) && !w.open(), t);
-  };
-  // What a reader does on each next token: one with no stack may take any.
-  const auto row_under = [&](std::uint32_t stack) {
-    if (stack) return next_shifts(stack);
-    rowShifts.assign(cfg.terminals.size() + 1, 2);
-    rowShifts[kEndOfInput] = 1;
-    return intern_row();
-  };
-  // An open arm takes the token the others read.
-  const auto mode_of = [&](const Rival& rival) -> std::uint16_t {
-    return rival.open ? kSameMode
-                      : p.states[out.cache.frames[rival.stack].state].mode;
-  };
-  const auto store_row = [&](PrefixPredictions::ShiftRows::value_type& entry) {
-    const auto& shifts = entry.first;
-    auto& row = entry.second.row;
-    if (row == kNone) {
-      row = static_cast<std::uint32_t>(out.shifts.size() / shifts.size());
-      if (row > UINT16_MAX) throw Refused("too many prediction shifts");
-      out.shifts.insert(out.shifts.end(), shifts.begin(), shifts.end());
-    }
-    return static_cast<std::uint16_t>(row);
-  };
-  // Adds a reader, those of one mode together.
-  const auto add_arm = [&](PrefixPredictions::Look& look, std::uint16_t mode,
-                           PrefixPredictions::ShiftRows::value_type& row,
-                           std::size_t origin, std::uint16_t held) {
-    if (!std::in_range<std::uint16_t>(origin))
-      throw Refused("too many arms in a prediction cell");
-    const auto at =
-        std::ranges::upper_bound(look.arms, mode, {}, &PrefixArm::mode);
-    look.arms.insert(
-        at, {store_row(row), mode, static_cast<std::uint16_t>(origin), held});
-  };
-  // The rivals of an arm follow each other.
-  const auto add_rival = [](std::vector<Rival>& to, const Rival& rival) {
-    for (auto i = to.size(); i && to[i - 1].arm == rival.arm; --i)
-      if (to[i - 1] == rival) return;
-    to.push_back(rival);
-  };
-  const auto one_arm = [](const std::vector<Rival>& of) {
-    return of.front().arm == of.back().arm;
-  };
-  // Two arms that may read otherwise are never told apart.
-  const auto tellable = [](const std::vector<Rival>& of) {
-    std::uint32_t open = kNone;
-    for (const Rival& rival : of) {
-      if (!rival.open) continue;
-      if (open != kNone && open != rival.arm) return false;
-      open = rival.arm;
-    }
-    return true;
-  };
-  // The look at the next token of `rivals`, and at those after it while
-  // several arms take the same.
-  const auto plan_of = [&](const std::vector<Rival>& rivals) -> PrefixPlan {
-    const auto known = out.cache.plans.find(rivals);
-    if (known != out.cache.plans.end()) return known->second;
-    struct Node {
-      std::vector<Rival> rivals;
-      std::uint32_t look = kNone;
-      std::vector<std::pair<std::uint16_t, std::uint32_t>> steps{};
-      std::size_t unique = 0, shared = 0;
-      bool direct = false, blind = false, told = false;
-    };
-    const Bits& every = row_under(0)->second.taken;
-    std::vector<Node> nodes;
-    std::map<std::vector<Rival>, std::uint32_t> places;
-    const auto node_of = [&](std::vector<Rival> of) {
-      const auto [place, fresh] =
-          places.try_emplace(of, static_cast<std::uint32_t>(nodes.size()));
-      if (fresh) {
-        auto& node = nodes.emplace_back(Node{std::move(of)});
-        const auto stored = out.cache.plans.find(node.rivals);
-        node.told =
-            stored != out.cache.plans.end() && stored->second.kind == kPlanLook;
-        if (node.told) node.look = stored->second.code;
-      }
-      return place->second;
-    };
-    node_of(rivals);
-    for (std::uint32_t n = 0; n < nodes.size(); ++n) {
-      if (nodes[n].told) continue;
-      const auto here = nodes[n].rivals;
-      // The terminals some arm reads on, those several do, an open one any, and
-      // those that end the look.
-      const auto width = cfg.terminals.size() + 1;
-      std::vector<const Bits*> rows;
-      Bits read(width), arm(width), once(width), several(width), ends(width);
-      for (std::size_t i = 0; i < here.size(); ++i) {
-        const Rival& rival = here[i];
-        if (rival.stack)
-          nodes[n].direct |= row_of(out.cache.frames[rival.stack].state).direct;
-        else
-          nodes[n].blind = true;
-        const auto& shifts = row_under(rival.stack)->second;
-        rows.push_back(&shifts.taken);
-        read.merge(shifts.taken);
-        ends.merge(shifts.ends);
-        arm.merge(rival.open ? every : shifts.taken);
-        if (i + 1 < here.size() && here[i + 1].arm == rival.arm) continue;
-        Bits both = once;
-        several.merge(both &= arm);
-        once.merge(arm);
-        arm.clear();
-      }
-      read.remove(ends);
-      several &= read;
-      read.remove(several);
-      nodes[n].unique = read.count();
-      nodes[n].shared = several.count();
-      // Readers of other modes may read other tokens.
-      if (std::ranges::any_of(here, [&](const Rival& rival) {
-            return mode_of(rival) != mode_of(here.front());
-          }))
-        ++nodes[n].unique;
-      // An arm with no stack tells nothing of its next tokens.
-      if (nodes[n].blind) continue;
-      several.each([&](std::size_t t) {
-        if (nodes.size() >= kPrefixLooks) return;
-        // An open arm stays where its known reading refuses the token.
-        std::vector<Rival> then;
-        for (std::size_t i = 0; i < here.size(); ++i) {
-          if (!here[i].open && !rows[i]->test(t)) continue;
-          const auto stack =
-              after(here[i].stack, static_cast<std::uint16_t>(t));
-          add_rival(then,
-                    {stack, here[i].arm, kNoToken, here[i].open || !stack});
-        }
-        // The arms that meet stay together.
-        if (tellable(then) &&
-            std::ranges::any_of(then, [&](const Rival& rival) {
-              return rival.stack != then.front().stack;
-            })) {
-          const auto next = node_of(std::move(then));
-          nodes[n].steps.emplace_back(t, next);
-        }
-      });
-    }
-    // Keep the steps to looks that tell arms. Before reductions, look only when
-    // more terminals tell than do not, and beside an arm with no stack when the
-    // others take few.
-    const auto telling = [&](const Node& node) {
-      return static_cast<std::size_t>(std::ranges::count_if(
-          node.steps,
-          [&](const auto& step) { return nodes[step.second].told; }));
-    };
-    for (bool changed = true; changed;) {
-      changed = false;
-      for (auto& node : nodes | std::views::reverse) {
-        if (node.told) continue;
-        const auto steps = telling(node);
-        const auto rest = node.shared - steps;
-        if (node.blind ? rest <= kFewTerminals * (node.rivals.size() - 1)
-                       : node.unique + steps > (node.direct ? 0 : rest))
-          changed = node.told = true;
-      }
-    }
-    PrefixPlan plan;
-    if (nodes.front().told) {
-      std::vector<std::uint32_t> kept{0};
-      std::vector<bool> seen(nodes.size());
-      seen[0] = true;
-      for (std::size_t i = 0; i < kept.size(); ++i)
-        for (const auto& [t, next] : nodes[kept[i]].steps)
-          if (nodes[next].told && nodes[next].look == kNone && !seen[next]) {
-            seen[next] = true;
-            kept.push_back(next);
-          }
-      // Number them first: a step may lead back.
-      for (const auto n : kept) {
-        nodes[n].look = static_cast<std::uint32_t>(out.looks.size());
-        out.looks.emplace_back();
-        out.cache.plans[nodes[n].rivals] = {nodes[n].look, kPlanLook};
-      }
-      for (const auto n : kept) {
-        auto& look = out.looks[nodes[n].look];
-        for (const auto& rival : nodes[n].rivals)
-          add_arm(look, mode_of(rival),
-                  *row_under(rival.open ? 0 : rival.stack), rival.arm,
-                  rival.held);
-        for (const auto& [t, next] : nodes[n].steps)
-          if (nodes[next].told) look.steps.emplace_back(t, nodes[next].look);
-      }
-      plan = {nodes.front().look, kPlanLook};
-    }
-    out.cache.plans[rivals] = plan;
-    return plan;
-  };
-  struct Branch {
-    std::uint32_t head, below;
-    std::span<const PackedAction> actions;
-  };
-  std::vector<Branch> pending;
-  VisitMarks forks;
-  w.push(state);
-  const auto cellStack = w.stack();
-  // The plan under the known states. `needed` receives the depth of a state
-  // that has to be known too.
-  const auto plan_under = [&](std::uint32_t& needed) -> PrefixPlan {
-    if (rereads) {
-      // The stack takes the token where one action's walk shifts it and the
-      // others' are refused; none of them where every walk is refused.
-      auto taker = static_cast<std::uint32_t>(actions.size()) - 1;
-      for (std::uint32_t a = 0; a + 1 < actions.size(); ++a) {
-        w.begin(cellStack, under);
-        const bool shifts = w.shift(terminal, actions[a]);
-        if (!shifts && w.refused()) continue;
-        if (!shifts) needed = w.missing;
-        if (!shifts || w.tested || taker + 1 != actions.size()) return {};
-        taker = a;
-      }
-      return {taker, kPlanArm};
-    }
-    // The stacks each action's walks read the next token with, through every
-    // split on the held one. A refused walk leaves the split; one that stops
-    // unproven is open.
-    std::vector<Rival> rivals;
-    for (std::uint32_t a = 0; a < actions.size(); ++a) {
-      const auto t = actions[a].terminal;
-      const auto held = tied ? t : kNoToken;
-      w.begin(cellStack, under);
-      forks.next();
-      pending.assign(1, {cellStack, 0, actions.subspan(a, 1)});
-      while (!pending.empty()) {
-        const auto [head, below, choices] = pending.back();
-        pending.pop_back();
-        for (const auto& action : choices) {
-          w.resume(head, below);
-          w.doubted = from.doubts(t);
-          const auto stack = reads_on(w.shift(t, action), t);
-          if ((needed = w.missing)) return {};
-          if (!stack && w.refused()) continue;
-          const auto nested = stack || w.tested
-                                  ? std::span<const PackedAction>{}
-                                  : w.stopped_fork(t);
-          if (nested.empty() || !forks.first(w.state()))
-            add_rival(rivals, {stack, a, held, !stack || w.open()});
-          else
-            pending.push_back({w.stack(), w.below, nested});
-        }
-      }
-    }
-    if (rivals.empty() || !tellable(rivals)) return {};
-    if (one_arm(rivals)) return {rivals.front().arm, kPlanArm};
-    return plan_of(rivals);
-  };
-  const auto way_of = [&](PrefixPredictions::Decision decision) {
-    return out.ways
-        .try_emplace(std::move(decision),
-                     static_cast<std::uint32_t>(out.ways.size()))
-        .first->second;
-  };
-  // Reads one more state wherever a plan needs it.
-  std::size_t left = kDeepContexts;
-  const auto decide = [&](const auto& self) -> PrefixPlan {
-    std::uint32_t needed = 0;
-    const PrefixPlan plan = plan_under(needed);
-    if (needed == 0) return plan;
-    const auto over = under.lower_bound(needed);
-    const auto above =
-        over == under.begin()
-            ? std::pair{0u, state}
-            : std::pair<std::uint32_t, std::uint32_t>(*std::prev(over));
-    const bool nearest = under.empty();
-    const auto sources = out.ancestors(above.second, needed - above.first,
-                                       nearest ? p.states.size() : left);
-    if (!nearest) left -= sources.size();
-    PrefixPredictions::Decision decision{.depth = needed};
-    // The plan most states take stands for all; the others are listed.
-    std::map<PrefixPlan, std::size_t> taken;
-    for (const auto source : sources) {
-      under[needed] = source;
-      decision.contexts.emplace_back(source, self(self));
-      ++taken[decision.contexts.back().second];
-    }
-    under.erase(needed);
-    if (taken.empty()) return {};
-    decision.fallback = std::ranges::max_element(taken, {}, [](const auto& t) {
-                          return t.second;
-                        })->first;
-    if (taken.size() == 1) return decision.fallback;
-    std::erase_if(decision.contexts, [&](const auto& context) {
-      return context.second == decision.fallback;
-    });
-    return {way_of(std::move(decision)), kPlanWay};
-  };
-  const PrefixPlan plan = decide(decide);
-  if (plan.kind == kPlanWay)
-    out.cells[cell] = plan.code;
-  else if (plan.kind != kPlanNone)
-    out.cells[cell] = way_of({.fallback = plan});
-}
-
-// Each distinct row occupies one slice; callers index from its offset.
-template <class T>
-static std::vector<std::uint32_t> pack_rows(std::vector<T>& table,
-                                            std::size_t width) {
-  std::unordered_map<std::string_view, std::uint32_t> known;
-  std::vector<T> packed;
-  std::vector<std::uint32_t> offsets;
-  for (std::size_t i = 0; i < table.size(); i += width) {
-    const T* row = table.data() + i;
-    const auto [where, fresh] = known.try_emplace(
-        std::string_view(reinterpret_cast<const char*>(row), width * sizeof(T)),
-        static_cast<std::uint32_t>(packed.size()));
-    if (fresh) packed.insert(packed.end(), row, row + width);
-    offsets.push_back(where->second);
-  }
-  table.swap(packed);
-  return offsets;
-}
-
 // The rows of an automaton as `LexBlocks` reads them, and the numbers of their
 // blocks.
 static std::vector<std::uint16_t> pack_blocks(std::vector<std::uint16_t>& table,
@@ -2848,11 +2109,106 @@ static std::vector<std::uint16_t> pack_blocks(std::vector<std::uint16_t>& table,
   std::vector<std::uint16_t> filled(table.size() / width * full);
   for (std::size_t i = 0; i < table.size(); ++i)
     filled[i / width * full + i % width] = table[i];
-  table.swap(filled);
-  std::vector<std::uint16_t> numbers;
-  for (const auto offset : pack_rows(table, LexBlocks::kWidth))
-    numbers.push_back(block_number(offset));
+  table.clear();
+  Interned<std::vector<std::uint16_t>> blocks(table);
+  std::vector<std::uint16_t> numbers, block;
+  for (auto at = filled.begin(); at != filled.end(); at += LexBlocks::kWidth) {
+    block.assign(at, at + LexBlocks::kWidth);
+    numbers.push_back(block_number(blocks.at(block)));
+  }
   return numbers;
+}
+
+std::vector<Tied> ties_of(const Cfg& cfg, const Packed& packed,
+                          const PackedState& state, std::uint16_t mode) {
+  std::vector<Tied> out;
+  // Accept finishes the run without consuming its lookahead.
+  const auto accepts = [&](std::uint16_t terminal) {
+    const auto cell = state.acts(terminal);
+    return cell.size() == 1 && cell.front().kind == PackedAction::Kind::accept;
+  };
+  // Whether the state does the same, and something, on both terminals.
+  const auto alike = [&](std::uint16_t a, std::uint16_t b) {
+    const auto key = [&](const PackedAction& action) {
+      return action.key(cfg);
+    };
+    const auto acts = state.acts(a);
+    return !acts.empty() &&
+           std::ranges::is_permutation(acts, state.acts(b), {}, key, key);
+  };
+  // Another terminal counts where the state reads it and one of the two
+  // acts, unless both act alike: a later state tells the token then. One the
+  // mode tells first reads no token it tells as another.
+  const Bits& named = packed.modeNamed[mode];
+  for (const auto& [held, id] : packed.modeTies[mode]) {
+    const bool handed = state.handed.test(held) || held == cfg.newline;
+    if (!packed.modeTerminals[mode].test(held) && !handed) continue;
+    const auto& terminals = packed.ties[id];
+    if (std::ranges::all_of(terminals, accepts)) continue;
+    const bool idle = state.on(held).empty();
+    Bits others(cfg.terminals.size());
+    for (const auto t : terminals)
+      if (t != held &&
+          (handed || (packed.behind[held].test(t) &&
+                      named.test(held) == named.test(t))) &&
+          state.reads(t) && !(idle && state.on(t).empty()) && !alike(held, t))
+        others.set(t);
+    if (others.any()) out.push_back({held, id, std::move(others)});
+  }
+  return out;
+}
+
+// The states of the automaton, the modes they read in and the ties of these.
+static void pack_states(Cfg& cfg, const LexDfa& dfa, Packed& out) {
+  std::vector<Bits> gaps;
+  const std::vector<bool> reduced =
+      reached_states(cfg, out.automaton, out, gaps);
+  stamped_elements(cfg, record_closes(cfg, reduced, out), out);
+  out.solo.assign(cfg.terminals.size(), kNoMode);
+  lexer_modes(cfg, dfa, out.takes, out, gaps);
+  handed_tokens(cfg, out);
+  mode_ties(out);
+}
+
+// The lexer's tables, as the runtime walks them.
+static void pack_lexer(const Cfg& cfg, LexDfa& dfa,
+                       const cursiv::detail::ClassRanges& word, Packed& out) {
+  std::vector<bool> literal(cfg.terminals.size()), pattern(literal);
+  for (const auto& accepts : dfa.acceptSets)
+    for (const LexAccept& a : accepts)
+      (a.literal ? literal : pattern)[a.term] = true;
+  // The slot past the terminals is for unmatched text and has rank zero.
+  out.terminalRank.resize(cfg.terminals.size() + 1);
+  for (std::size_t t = 0; t < cfg.terminals.size(); ++t) {
+    const Terminal& term = cfg.terminals[t];
+    out.terminalRank[t] = lexical_rank(
+        term.trivia, term.literal() || (literal[t] && !pattern[t]));
+  }
+  word_class(word, out);
+  RunSets runs(out.runBytes);
+  out.lexRun = runs_of(dfa, runs, [](const LexAccept&) { return true; });
+  out.matchRun = runs_of(dfa.matcher, runs, [&](const LexAccept& a) {
+    return dfa.matcher.exits[a.term].action == MatchAction::end;
+  });
+  std::vector<std::vector<std::uint16_t>> endsOf(cfg.terminals.size());
+  for (std::size_t s = 1; s < dfa.nstates(); ++s)
+    for (const auto& a : dfa.endings(s)) endsOf[a.term].push_back(s);
+  mode_wins(cfg, dfa, out, endsOf);
+  out.paths = std::move(dfa.paths);
+  first_bytes(cfg, dfa, runs, out, endsOf);
+  dfa.predecessors.clear();
+  dropped_bytes(cfg, dfa, out);
+  terminal_sets(cfg, dfa, out);
+  out.matcher = std::move(dfa.matcher);
+  out.matchNext = std::move(out.matcher.next);
+  out.matchBlocks = pack_blocks(out.matchNext, out.matcher.nclasses);
+  out.monitors = std::move(dfa.monitors);
+  out.byteClass = dfa.classOf;
+  out.lexClassCount = static_cast<std::uint16_t>(dfa.nclasses);
+  out.lexNext = std::move(dfa.next);
+  out.nextBlocks = pack_blocks(out.lexNext, out.lexClassCount);
+  out.lexAccept = std::move(dfa.acceptSet);
+  out.acceptSets = std::move(dfa.acceptSets);
 }
 
 std::vector<std::uint32_t> Packed::unitWords(
@@ -2905,101 +2261,24 @@ std::vector<std::uint32_t> Packed::unitWords(
   return units;
 }
 
-static Packed pack_tables(Cfg& cfg, LexDfa& dfa, const LexRivals& rivals,
-                          const LrAutomaton& automaton) {
+Packed pack(Cfg& cfg, LexDfa dfa, LexRivals rivals, bool lalr) {
   // A token is some text: the lexer's start ends none.
   if (dfa.acceptSet[1] != 0)
     throw Refused(cfg.terminals[dfa.endings(1).front().term].name +
                   " reads no text");
-  Packed out;
-  if (!dfa.matcher.entries.empty()) {
-    out.firstClasses.assign(cfg.terminals.size(), Bits(dfa.nclasses));
-    for (unsigned c = 0; c < dfa.nclasses; ++c)
-      dfa.reach[dfa.next[dfa.nclasses + c]].each(
-          [&](auto t) { out.firstClasses[t].set(c); });
-  }
-  std::vector<bool> pattern(cfg.terminals.size());
-  std::vector<bool> afterLine;
-  if (cfg.indent || cfg.dedent) {
-    out.endsLine = Bits(cfg.terminals.size());
-    if (cfg.dedent) out.endsLine.set(cfg.dedent);
-    afterLine.resize(dfa.acceptSets.size());
-    for (std::size_t s = 1; s < dfa.nstates(); ++s)
-      for (const unsigned char c : {'\n', '\r'}) {
-        const auto next = dfa.next[s * dfa.nclasses + dfa.classOf[c]];
-        afterLine[dfa.acceptSet[next]] = true;
-      }
-  }
-  out.mixed.resize(cfg.terminals.size());
-  for (std::size_t i = 0; i < dfa.acceptSets.size(); ++i)
-    for (const LexAccept& a : dfa.acceptSets[i]) {
-      // Backtracking and matchers can move the token end away from the DFA
-      // transition.
-      if (!afterLine.empty() &&
-          (afterLine[i] || a.back || a.guard == LexTest::match))
-        out.endsLine.set(a.term);
-      if (a.literal)
-        out.mixed[a.term] = true;
-      else
-        pattern[a.term] = true;
-    }
-  // The slot past the terminals is for unmatched text and has rank zero.
-  out.terminalRank.resize(cfg.terminals.size() + 1);
-  for (std::size_t t = 0; t < cfg.terminals.size(); ++t) {
-    const Terminal& term = cfg.terminals[t];
-    const bool literal = term.literal() || (out.mixed[t] && !pattern[t]);
-    out.terminalRank[t] = lexical_rank(term.trivia, literal);
-    out.mixed[t] = out.mixed[t] && (out.terminalRank[t] & 1);
-  }
-  word_class(rivals.word, out);
-  RunSets runs(out.runBytes);
-  out.lexRun = runs_of(dfa, runs, [](const LexAccept&) { return true; });
-  out.matchRun = runs_of(dfa.matcher, runs, [&](const LexAccept& a) {
-    return dfa.matcher.exits[a.term].action == MatchAction::end;
-  });
-  std::vector<Bits> gaps;
-  const std::vector<bool> reduced = reached_states(cfg, automaton, out, gaps);
-  stamped_elements(cfg, record_closes(cfg, reduced, out), out);
-
-  Bits checked(cfg.terminals.size());
-  for (const auto& [t, peers] : rivals.guarded) {
-    checked.set(t);
-    checked.merge(peers);
-  }
-  out.solo.assign(cfg.terminals.size(), kNoMode);
-  {
-    lexer_modes(cfg, dfa, rivals.takes, out, gaps, checked);
-    std::vector<std::vector<std::uint16_t>> endsOf(cfg.terminals.size());
-    for (std::size_t s = 1; s < dfa.nstates(); ++s)
-      for (const auto& a : dfa.endings(s)) endsOf[a.term].push_back(s);
-    mode_wins(cfg, dfa, rivals.guarded, out, endsOf);
-    out.paths = std::move(dfa.paths);
-    first_bytes(cfg, dfa, runs, out, endsOf);
-  }
-  dfa.predecessors.clear();
-  dropped_bytes(cfg, dfa, out);
-  terminal_sets(cfg, dfa, out);
-  out.matcher = std::move(dfa.matcher);
-  out.matchNext = std::move(out.matcher.next);
-  out.matchBlocks = pack_blocks(out.matchNext, out.matcher.nclasses);
-  out.monitors = std::move(dfa.monitors);
-  // The automaton itself, as the runtime walks it.
-  out.byteClass = dfa.classOf;
-  out.lexClassCount = static_cast<std::uint16_t>(dfa.nclasses);
-  out.lexNext = std::move(dfa.next);
-  out.nextBlocks = pack_blocks(out.lexNext, out.lexClassCount);
-  out.onwardOf = pack_rows(out.lexOnward, out.onwardRow);
-  out.lexAccept = std::move(dfa.acceptSet);
-  out.acceptSets = std::move(dfa.acceptSets);
-  return out;
-}
-
-Packed pack(Cfg& cfg, LexDfa dfa, const LexRivals& rivals, bool lalr) {
+  Packed lexical, out;
+  lexical.takes = std::move(rivals.takes);
+  lexical.shared = std::move(rivals.shared);
+  lexical.alike = std::move(rivals.alike);
+  lexical.behind = std::move(rivals.behind);
   std::vector<bool> kept;
   for (;;) {
-    const auto lr = build_lr1(cfg, rivals.takes, lalr, kept);
     try {
-      return pack_tables(cfg, dfa, rivals, lr);
+      out = lexical;
+      out.automaton = build_lr1(cfg, lexical.takes, lalr, kept);
+      pack_states(cfg, dfa, out);
+      pack_lexer(cfg, dfa, rivals.word, out);
+      return out;
     } catch (const MixedScopes& conflict) {
       if (std::ranges::all_of(cfg.passed, [](auto p) { return p == kNone; }))
         throw;
@@ -3007,7 +2286,7 @@ Packed pack(Cfg& cfg, LexDfa dfa, const LexRivals& rivals, bool lalr) {
       // from another state may require the ordinary LR automaton.
       if (kept.empty()) {
         kept.resize(cfg.nonterminals);
-        for (const auto& state : lr.states)
+        for (const auto& state : out.automaton.states)
           if (Bits::same_within(state.scopes, conflict.scopes, conflict.scopes))
             for (const auto& [nt, to] : state.gotos)
               if (cfg.passed[nt] != kNone) kept[nt] = true;

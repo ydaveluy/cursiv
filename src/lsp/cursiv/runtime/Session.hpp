@@ -70,8 +70,12 @@ class Session final : public LanguageClient {
 
   ActiveRequests _active;
   // The requests to the client that wait for its answer.
+  struct Pending {
+    Reply then;
+    NotificationKind kind = NotificationKind::Answer;
+  };
   std::mutex _pendingMutex;
-  std::unordered_map<std::int64_t, Reply> _pending;
+  std::unordered_map<std::int64_t, Pending> _pending;
   std::int64_t _lastId = 0;
 
   NotificationQueue _queue;

@@ -59,6 +59,8 @@ struct Suite : cursiv::GrammarSpec {
   struct PathItem : rule<create<ast::Item>(
                         assign<&ast::Item::name>(ref<Path>) + lit<"->"> +
                         assign<&ast::Item::target>(ref<Path>) + lit<";">)> {};
+  struct Kind : rule<kw<"int"> + option(lit<"["> + lit<"]">)> {};
+  struct Word : rule<ikw<"TRUE"> | ikw<"FALSE">> {};
   // A keyword beside a reference, after it in the grammar.
   struct CapItem
       : rule<create<ast::Item>(
@@ -146,6 +148,17 @@ struct Suite : cursiv::GrammarSpec {
             (lit<"hide:"> + append<&ast::Items::items>(create<ast::Named>(
                                 assign<&ast::Item::target>(ref<ID>) + lit<":"> +
                                 assign<&ast::Named::target>(kw<"done">)))) |
+            // A kind ends in one state, before a boolean token or one of the
+            // words that token reads.
+            (lit<"kind:"> +
+             append<&ast::Items::items>(create<ast::Item>(
+                 (lit<"="> + assign<&ast::Item::size>(ref<Kind>) +
+                  assign<&ast::Item::flag>(ref<WHOLE>)) |
+                 (lit<"-"> + assign<&ast::Item::size>(ref<Kind>) +
+                  assign<&ast::Item::name>(ref<Word>))))) |
+            // Keywords that open with a symbol no token reads alone, and a
+            // token that ends with one.
+            (lit<"symbol:"> + many(lit<"$done"> | lit<"@-done"> | lit<"~~$">)) |
             // A space followed by `a` is a token there.
             (lit<"spaced:"> +
              ((lit<" ", &lit<"a">> + lit<"b">) | (lit<"a"> + lit<";">))) |

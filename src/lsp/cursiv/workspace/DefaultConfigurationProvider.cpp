@@ -45,35 +45,23 @@ std::vector<const cursiv::ValidationCategory*> detail::validation_categories(
   }
   if (!names->isArray()) return out;
 
+  // The built-in categories come first: they match by name whether or not a
+  // check declared them yet.
+  std::vector<const cursiv::ValidationCategory*> known{
+      &cursiv::kBuiltIn, &cursiv::kFast, &cursiv::kSlow};
+  const auto own = registry.categories();
+  known.insert(known.end(), own.begin(), own.end());
   for (const JsonValue& name : names->array()) {
     if (!name.isString()) continue;
-    const std::string& spelled = name.string();
-    const cursiv::ValidationCategory* found = nullptr;
-    // The built-in categories match by name whether or not a check declared
-    // them yet ("fast" always means cursiv's `kFast`); the language's own
-    // categories match through its registry.
-    if (spelled == cursiv::kBuiltIn.description) {
-      found = &cursiv::kBuiltIn;
-    } else if (spelled == cursiv::kFast.description) {
-      found = &cursiv::kFast;
-    } else if (spelled == cursiv::kSlow.description) {
-      found = &cursiv::kSlow;
-    } else {
-      for (const cursiv::ValidationCategory* category : registry.categories())
-        if (category->description != nullptr &&
-            spelled == category->description) {
-          found = category;
-          break;
-        }
-    }
-    if (found != nullptr && std::ranges::find(out, found) == out.end())
-      out.push_back(found);
+    const auto found = std::ranges::find_if(known, [&](const auto* category) {
+      return category->description != nullptr &&
+             name.string() == category->description;
+    });
+    if (found != known.end() && std::ranges::find(out, *found) == out.end())
+      out.push_back(*found);
   }
   return out;
 }
-
-DefaultConfigurationProvider::~DefaultConfigurationProvider() noexcept =
-    default;
 
 Subscription DefaultConfigurationProvider::onConfigurationSectionUpdate(
     ConfigurationSectionListener listener) {
@@ -125,7 +113,7 @@ void DefaultConfigurationProvider::initialize(
 // notification itself.
 void DefaultConfigurationProvider::initialized() {
   LanguageClient* const client = _shared.languageClient;
-  const std::vector<std::string> names = sections();
+  std::vector<std::string> names = sections();
   if (_dynamicRegistration && client != nullptr && !names.empty()) {
     JsonValue::Array section(names.begin(), names.end());
     client->sendRequest<lsp::RegistrationRequest>(
@@ -136,12 +124,13 @@ void DefaultConfigurationProvider::initialized() {
               .registerOptions =
                   JsonValue::Object{{"section", std::move(section)}}}}});
   }
-  pullConfiguration();
+  pullConfiguration(std::move(names));
 }
 
-void DefaultConfigurationProvider::pullConfiguration() {
+void DefaultConfigurationProvider::pullConfiguration(
+    std::vector<std::string> names) {
+  ++_lastPull;
   LanguageClient* const client = _shared.languageClient;
-  std::vector<std::string> names = sections();
   if (!_supported || client == nullptr || names.empty()) return;
 
   // No `scopeUri`: the workspace-level value of each section.
@@ -153,12 +142,11 @@ void DefaultConfigurationProvider::pullConfiguration() {
     request.items.push_back(std::move(item));
   }
 
-  _changed.clear();
   // `this` outlives the answer: the provider is a slot of the shared container
   // and the container outlives the session that installed the client.
   client->sendRequest<lsp::ConfigurationRequest>(
       request, [this, names = std::move(names),
-                pull = ++_lastPull](std::vector<JsonValue> values) {
+                pull = _lastPull](std::vector<JsonValue> values) {
         if (pull != _lastPull) return;
         // Matched by position, clamped by length. The protocol answers one
         // value per item in the order asked; a client that answers short is
@@ -166,24 +154,24 @@ void DefaultConfigurationProvider::pullConfiguration() {
         JsonValue::Object received;
         const std::size_t count = std::min(names.size(), values.size());
         for (std::size_t i = 0; i < count; ++i)
-          if (!_changed.contains(names[i]))
-            received[names[i]] = std::move(values[i]);
+          received[names[i]] = std::move(values[i]);
         receive(received);
       });
 }
 
 void DefaultConfigurationProvider::updateConfiguration(
     const lsp::DidChangeConfigurationParams& params) {
-  // Pull clients announce a change without sending values. VS Code also
-  // sends an empty object when a registered section has been removed.
-  if (params.settings.isNull() ||
-      (params.settings.isObject() && params.settings.object().empty())) {
-    pullConfiguration();
-  } else if (params.settings.isObject()) {
-    const JsonValue::Object& values = params.settings.object();
-    for (const auto& [section, value] : values) _changed.insert(section);
-    receive(values);
-  }
+  // The client is asked for the sections it does not give: VS Code leaves out
+  // one the user removed.
+  const JsonValue::Object none;
+  const JsonValue::Object& values =
+      params.settings.isObject() ? params.settings.object() : none;
+  std::vector<std::string> missing = sections();
+  std::erase_if(missing, [&](const std::string& name) {
+    return values.find(name) != nullptr;
+  });
+  pullConfiguration(std::move(missing));
+  receive(values);
 }
 
 std::optional<JsonValue> DefaultConfigurationProvider::getConfiguration(

@@ -59,17 +59,17 @@ class RecordGrammar final : public Grammar {
   }
   std::span<const std::string_view> terminalSpellings(
       std::uint16_t terminal) const noexcept override {
-    return terminal < _f.terminalCount ? _f.terminals[terminal].spellings
-                                       : std::span<const std::string_view>{};
+    return terminal < _f.terminals.size() ? _f.terminals[terminal].spellings
+                                          : std::span<const std::string_view>{};
   }
   std::string_view terminalName(
       std::uint16_t terminal) const noexcept override {
-    return terminal < _f.terminalCount ? _f.terminals[terminal].name
-                                       : std::string_view{};
+    return terminal < _f.terminals.size() ? _f.terminals[terminal].name
+                                          : std::string_view{};
   }
   std::string_view terminalDoc(std::uint16_t terminal) const noexcept override {
-    return terminal < _f.terminalCount ? _f.terminals[terminal].doc
-                                       : std::string_view{};
+    return terminal < _f.terminals.size() ? _f.terminals[terminal].doc
+                                          : std::string_view{};
   }
   std::string_view spellingDoc(std::string_view text) const noexcept override {
     return spelled(text).doc;

@@ -46,7 +46,8 @@ class DefaultWorkspaceManager : public WorkspaceManager,
   // `shouldIncludeEntry` of every folder met, as the scan would going down.
   [[nodiscard]] bool isIncluded(const FileSystemNode& entry) const override;
 
-  // Walks iteratively. `shared.readErrors` says what an unreadable root does.
+  // Lists the folders on the pool. `shared.readErrors` says what an unreadable
+  // root does.
   [[nodiscard]] std::vector<std::string> searchFolder(
       std::string_view folderUri,
       const CancellationToken& cancelToken) const override;
@@ -71,8 +72,8 @@ class DefaultWorkspaceManager : public WorkspaceManager,
       std::span<const WorkspaceFolder> folders,
       cursiv::FunctionRef<void(std::string_view uri, std::string text)> add);
 
-  // Where a folder starts. A language whose sources live under a subdirectory
-  // returns it here and keeps the walk.
+  // Where a folder starts, asked from several threads at once. A language whose
+  // sources live under a subdirectory returns it here and keeps the walk.
   [[nodiscard]] virtual std::string getRootFolder(
       const WorkspaceFolder& folder) const;
 

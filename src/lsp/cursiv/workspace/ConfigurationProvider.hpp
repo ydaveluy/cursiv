@@ -46,7 +46,7 @@ class ConfigurationProvider {
   virtual void initialized() = 0;
 
   // `workspace/didChangeConfiguration`: each key of `settings` is a section,
-  // whose value replaces the section whole. Null or empty settings pull afresh.
+  // whose value replaces the section whole. The languages left out are pulled.
   virtual void updateConfiguration(
       const lsp::DidChangeConfigurationParams&) = 0;
 

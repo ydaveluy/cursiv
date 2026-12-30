@@ -7,7 +7,6 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -33,43 +32,6 @@
 
 namespace cursiv::engine {
 
-bool Machine::spells(Token tok) {
-  const auto terminal = tok.terminal();
-  const char* const begin = src + tok.begin();
-  if (tok.end > end) return false;
-  const char* const last =
-      tok.end +
-      std::min<std::ptrdiff_t>(
-          end - tok.end, std::numeric_limits<decltype(LexAccept::back)>::max());
-  // The matcher entries tried: a terminal has three branches at most.
-  std::array<std::uint16_t, 3> tried{};
-  std::size_t ntried = 0;
-  std::uint16_t state = 1;
-  for (const char* q = begin;; ++q) {
-    if (q >= watchedTo) watch(q);
-    const auto& s = t.lexStates[state];
-    if (!t.inSet(s.reach, terminal)) return false;
-    if (s.accept && (q >= tok.end || t.match)) {
-      for (const LexAccept& a : std::ranges::equal_range(
-               t.endings(s.accept), terminal, {}, &LexAccept::term)) {
-        if (a.guard == LexTest::match) {
-          if (std::find(tried.begin(), tried.begin() + ntried, a.entry) !=
-              tried.begin() + ntried)
-            continue;
-          tried[ntried++] = a.entry;
-          if (match(a.entry, begin, tok.end)) return true;
-        } else if (q - tok.end == a.back &&
-                   allows(a.guard, a.back, a.entry, q)) {
-          return true;
-        }
-      }
-    }
-    if (q == last) return false;
-    state = t.transition(state, t.byteClass[byte_at(q)]);
-    if (!state) return false;
-  }
-}
-
 namespace {
 
 constexpr std::uint32_t kNoLink = 0xFFFFFFFFu;
@@ -83,15 +45,12 @@ constexpr std::uint32_t kSpanCost = 2;
 constexpr std::uint64_t kWorkBytes = 32;
 // A stack no tokens complete.
 constexpr std::uint64_t kNoCompletion = ~std::uint64_t{0};
-// The work one search may take, and what a parse may spend on its repairs: a
-// floor of two searches and a share a byte, up to what bounds its latency.
+// The work one search may take, and what a parse may spend on its repairs.
 constexpr std::uint64_t kWorkPerSearch = std::uint64_t{1} << 17;
-constexpr std::uint64_t kWorkFloor = 2 * kWorkPerSearch;
-constexpr std::uint64_t kWorkPerByte = 64;
-constexpr std::uint64_t kWorkPerParse = std::uint64_t{1} << 21;
+constexpr std::uint64_t kWorkPerParse = 2 * kWorkPerSearch;
 // The tokens a search reads past where it set out, at most, before it weighs
 // its readings.
-constexpr std::uint32_t kHorizon = 1024;
+constexpr std::uint32_t kHorizon = 512;
 // The tokens before the one refused a search looks back over for a keyword
 // misspelt, and the rank of its readings: behind the edits of that token.
 constexpr unsigned kBackTokens = 8;
@@ -183,9 +142,8 @@ struct Candidate : Reading {
   std::uint32_t until = 0;
   // The representative of an equal reading on its way to the horizon.
   std::uint32_t joined = 0;
-  // Where the text was read up to at the refusal it repairs: it validates
-  // on the tokens past it.
-  TextOffset past = 0;
+  // The actions of the split it stands at.
+  Arms arms;
   // In a run of insertions on the cheapest completion of the stack, the fewest
   // tokens that complete the stack its last one left: the next costs nothing
   // where it lowers that.
@@ -256,14 +214,12 @@ struct Future {
   std::uint64_t token;
   std::uint64_t flags;
   std::uint64_t indented;
-  TextOffset past;
   bool operator==(const Future&) const = default;
 };
 struct FutureHash {
   std::uint64_t operator()(const Future& f) const {
     return (f.stack * 0x9E3779B97F4A7C15ull) ^ std::rotl(f.token, 29) ^
-           std::rotl(f.flags, 47) ^ std::rotl(f.indented, 13) ^
-           (std::uint64_t{f.past} << 17);
+           std::rotl(f.flags, 47) ^ std::rotl(f.indented, 13);
   }
 };
 
@@ -278,15 +234,14 @@ struct Parting {
   const char* editB = nullptr;
 };
 
-// The ends an unclosed token's readings may stop at, found one at a time:
-// line ends twice as many lines on each time where it spans several lines,
-// each place that cuts no word where it ends with its line, else its own end.
+// The places an unclosed token may stop at, found one at a time: the end of its
+// first line, each before it that cuts no word, then line ends twice as many
+// lines on each time.
 struct Ends {
-  enum Regime : std::uint8_t { none, lines, line, last };
   std::vector<TextOffset> found;
-  TextOffset scanned = 0;
-  Regime regime = none;
-  bool done = false;
+  TextOffset line = 0;
+  TextOffset next = 0;
+  std::uint32_t lines = 0;
 };
 
 // The edits a repair makes with no token read between them: one note.
@@ -320,13 +275,7 @@ struct Step {
 class Repair {
  public:
   Repair(Repairer& machine, const Language& language)
-      : m(machine),
-        t(machine.t),
-        _budget(
-            std::min(std::uint64_t{offset(m.end)} * kWorkPerByte + kWorkFloor,
-                     kWorkPerParse)),
-        _language(language),
-        _keywords(language) {}
+      : m(machine), t(machine.t), _language(language), _keywords(language) {}
 
   // The token the machine was refused: the next edit is written, and the
   // machine set to go on. False where there is none.
@@ -360,7 +309,7 @@ class Repair {
                                 static_cast<unsigned>(r.pin) << 7;
     return {std::uint64_t{r.node} << 32 | offset(r.at), r.held ? r.tok.head : 0,
             std::uint64_t{r.held ? offset(r.tok.end) : 0} << 32 | flags,
-            std::uint64_t{r.indented.level} << 32 | r.indented.bracket, r.past};
+            std::uint64_t{r.indented.level} << 32 | r.indented.bracket};
   }
 
   // Stop before an unread word. The tokens before it read the text past it.
@@ -394,14 +343,15 @@ class Repair {
   [[nodiscard]] bool separator(const char* p) const {
     return byte_at(p) < 0x80 && !m.word_at(p);
   }
-  [[nodiscard]] Word reopened(ModeLexer mode, Word word,
-                              std::uint16_t term = kNoToken);
-  void misread(std::uint32_t at, std::uint32_t read, Exit exit);
+  [[nodiscard]] TextOffset reopened(ModeLexer mode, Word word,
+                                    std::uint16_t term, TextOffset past);
+  void misread(std::uint32_t at, std::uint32_t read);
   bool start();
   std::uint32_t run(bool& exhausted);
   std::uint32_t close_greedily();
   void expand(std::uint32_t at);
   [[nodiscard]] bool keyword(std::uint16_t term) const;
+  [[nodiscard]] std::uint16_t forced(std::uint32_t state) const;
   void insertions(std::uint32_t from, std::uint32_t rank,
                   std::uint16_t before = kNoToken);
   enum class Reread : std::uint8_t { plain, lossless, adjacent };
@@ -411,7 +361,9 @@ class Repair {
                   bool word);
   void lexical(std::uint32_t at, ModeLexer mode, std::uint32_t& choice);
   void replacement(std::uint32_t from, std::uint32_t rank);
-  bool more_ends(Ends& ends, TextOffset p, const Unclosed& reading);
+  bool more_ends(Ends& ends, TextOffset p, TextOffset end);
+  template <class Try>
+  void stops(TextOffset p, TextOffset last, Try&& holds);
   [[nodiscard]] bool cuts(TextOffset at) const;
   ModeLexer lexer(const Candidate& r) const {
     return {m, _stacks.state(r.node)};
@@ -426,7 +378,6 @@ class Repair {
   [[nodiscard]] std::uint64_t lex_room() const { return room() * kWorkBytes; }
   // What `walk` reads from `at` in a window of the text the search pays for,
   // doubled only when the lexer reaches its end; none once the share runs out.
-  // The token names no set of ties: a window has its own.
   template <class Read>
   std::optional<Token> windowed(TextOffset at, Read&& walk) {
     const auto remaining = offset(m.end) - at;
@@ -446,11 +397,7 @@ class Repair {
       }
       _work +=
           std::max<std::uint64_t>(1, (width + kWorkBytes - 1) / kWorkBytes);
-      if (complete) {
-        result.head &=
-            ~(std::uint64_t{Token::kGroupMask} << Token::kGroupShift);
-        return result;
-      }
+      if (complete) return result;
       if (lex_room() <= width) break;
     }
     _work = std::max(_work, _limit + 1);
@@ -500,8 +447,8 @@ class Repair {
     return whole.terminal() < t.terminalCount && (m.rank(whole) & 1) != 0;
   }
   std::uint32_t child(std::uint32_t from, Edit edit);
-  [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> split_at(
-      const Candidate& r);
+  [[nodiscard]] Followed split_at(const Candidate& r);
+  [[nodiscard]] std::uint32_t unchosen(std::uint32_t at) const;
   void forks(std::uint32_t at);
   std::uint32_t invent(std::uint32_t from, std::uint16_t term);
   Work read(std::uint32_t at);
@@ -542,7 +489,7 @@ class Repair {
   bool write(const Step& st);
   [[nodiscard]] bool arm_here() const;
   std::uint32_t split_arm();
-  Exit shift(bool repairs);
+  Exit shift(bool written);
   bool write_token(Token token);
   bool write_insert(const Edit& edit);
   TextOffset skip(const Edit& edit);
@@ -557,10 +504,8 @@ class Repair {
   Repairer& m;
   const Tables& t;
 
-  // The work the parse may spend on its repairs, what it spent, and where the
-  // search under way stops. Past the first, a fault takes the first edit that
-  // holds.
-  std::uint64_t _budget;
+  // The work spent on repairs, and where the search under way stops. Past
+  // `kWorkPerParse`, a fault takes the first edit that holds.
   std::uint64_t _work = 0;
   std::uint64_t _limit = 0;
   bool _degraded = false;
@@ -655,6 +600,9 @@ class Repair {
   // left bounds the search.
   std::map<std::tuple<std::uint64_t, std::uint16_t, bool>, Dropped> _unread;
 
+  // Where the text was read up to with no edit: a repair validates on the
+  // tokens past it.
+  TextOffset _reached = 0;
   std::vector<Step> _plan;
   // What the edits written cost, and what they did when the plan was made.
   std::uint32_t _cost = 0;
@@ -673,10 +621,10 @@ class Repair {
   std::size_t _givenUpNote = ~std::size_t{0};
   // A span a work bound decided, said once its path is written and the
   // edits cost `_spanLeast` at least.
-  bool _spanOpen = false;
+  static constexpr std::uint64_t kNoSpan = ~std::uint64_t{0};
   TextOffset _spanBegin = 0;
   TextOffset _spanEnd = 0;
-  std::uint64_t _spanLeast = ~std::uint64_t{0};
+  std::uint64_t _spanLeast = kNoSpan;
 };
 
 void Repair::queue(std::uint32_t f, const Candidate& r, std::uint32_t at,
@@ -739,7 +687,8 @@ std::uint64_t Repair::completion(std::uint32_t node) {
     }
     std::uint64_t below = 0;
     if (item.lhs != KernelCost::kAccept) {
-      const auto start = _stacks.down(frame.node, item.frames, nullptr);
+      std::uint32_t none = 0;
+      const auto start = _stacks.down(frame.node, item.frames, nullptr, none);
       frame.pending = prefix + item.tail;
       below = *enter(start, item.lhs);
     }
@@ -779,13 +728,17 @@ bool Repair::before(const Parting& p) const {
              : p.a < p.b;
 }
 
-// Transfer the losing path's names to the winner. Both edit histories stay
-// immutable.
+// Of two readings of one key and future, `rankPaths` keeps the path that ranks
+// first or, of two that edit other places, the one that went past the most of
+// the author's tokens. The winner takes the other's names; both edit histories
+// stay immutable.
 bool Repair::tie(std::uint32_t kept, std::uint32_t other, bool rankPaths) {
   const bool unnamed = _naming == 0 && _under.empty();
   if (!rankPaths && unnamed) return false;
   const Parting p = part(other, kept);
-  const bool wins = rankPaths && before(p);
+  const auto read = _readings[other].tokens <=> _readings[kept].tokens;
+  const bool wins =
+      rankPaths && (read != 0 && p.editA != p.editB ? read > 0 : before(p));
   if (unnamed) return wins;
   const auto branch = wins ? p.a : p.b;
   const auto winner = wins ? other : kept;
@@ -898,8 +851,7 @@ std::uint32_t Repair::child(std::uint32_t from, Edit edit) {
     r.resume = edit.resume;
   } else {
     edit.opens = r.fresh;
-    edit.names =
-        (r.edits == 0 || edit.opens) && writes(edit) && edit.term != kNoElement;
+    edit.names = (r.edits == 0 || edit.opens) && writes(edit);
     _naming += edit.names;
     r.faults += r.fresh;
     ++r.edits;
@@ -926,9 +878,8 @@ Exit Repair::step(Candidate& r, Token* taken,
   while (exit == Exit::split) {
     // One election serves the consecutive shifts of this reading until its next
     // edit.
-    if (plan.empty() || plan.front() < x.arms ||
-        plan.front() >= x.arms + x.armCount) {
-      const auto site = x.site(x.arms);
+    if (plan.empty() || !x.arms.has(plan.front())) {
+      const auto site = x.site(x.arms.first);
       // Share only on an interned stack past the search origin, where
       // the held token advances the reading in the full text.
       const bool shared = x.at > m.at && x.tok.end > x.at &&
@@ -944,8 +895,8 @@ Exit Repair::step(Candidate& r, Token* taken,
         std::ranges::reverse(_above);
         saved.arms.clear();
         const auto stack = _stacks.frames(n);
-        resolve(m, stack, _above, x.at, x.tok, x.indented, x.arms, x.armCount,
-                x.rereads, saved.arms, {.work = room()});
+        resolve(m, stack, _above, x.at, x.tok, x.indented, x.arms, saved.arms,
+                room());
         _work += (stack.size() + _above.size()) / kWorkBytes;
         saved.site = site;
       }
@@ -964,6 +915,7 @@ Exit Repair::step(Candidate& r, Token* taken,
        !((exit == Exit::shifted ? x.taken.head : x.tok.head) & kReplaced)))
     return Exit::refused;
   r.reading() = x.reading();
+  r.arms = x.arms;
   r.held = exit == Exit::refused || exit == Exit::split;
   if (r.held) return exit;
   if (taken != nullptr) *taken = x.taken;
@@ -990,7 +942,7 @@ Exit Repair::step(Candidate& r, Token* taken,
     const std::uint16_t taken = x.taken.terminal();
     if (r.pin == Pin::none && r.edits != 0 && r.shifts < kValidateShifts &&
         taken != t.indentTerminal && x.taken.end != m.src + x.taken.begin() &&
-        x.taken.begin() >= r.past)
+        x.taken.begin() >= _reached)
       ++r.shifts;
     r.pin = Pin::none;
     ++r.tokens;
@@ -1067,41 +1019,41 @@ Work Repair::read(std::uint32_t at) {
       }
       continue;
     }
-    if (plain) misread(at, read, exit);
+    if (plain) {
+      _reached = std::max(_reached, offset(r.at));
+      misread(at, read);
+    }
     return exit == Exit::refused ? Work::read : Work::fork;
   }
 }
 
-// The span returned to the lexer, including blanks before the displaced
-// delimiter. On the way to the horizon only a multiline token warrants a new
-// search.
-Word Repair::reopened(ModeLexer mode, Word word, std::uint16_t term) {
-  if (word.end - word.begin < 2 || m.src[word.begin] != m.src[word.end - 1] ||
-      !separator(m.src + word.begin))
-    return {};
-  const auto end = word.end - 1;
-  const auto body = mode.step(1, byte_at(m.src + end));
-  if (!t.lexBodies[body] || mode.accepts(body) ||
-      (term == kNoToken && mode.step(body, '\n') != body))
-    return {};
-  const auto next = mode_token(mode.mode, end);
-  if (next.terminal() >= t.terminalCount ||
-      (term != kNoToken && next.terminal() != term))
-    return {};
-  auto cut = end;
-  while (cut > word.begin + 1 && mode.trivia(m.src + cut - 1)) --cut;
-  _work += (end - cut) / kWorkBytes;
-  // Leading blanks can belong to a displaced opener before the next line.
-  if (cut > word.begin + 1 && mode.trivia(m.src + word.begin + 1)) {
-    if (!m.line_between(m.src + word.begin, m.src + word.end, {})) return {};
-    cut = word.begin + 1;
-  }
-  return {cut, offset(next.end)};
+// The end of a delimited `word`'s text, if its closer opens another `term` that
+// reaches `past`: its opener is one too many, or its own closer is missing.
+// Zero otherwise.
+TextOffset Repair::reopened(ModeLexer mode, Word word, std::uint16_t term,
+                            TextOffset past) {
+  if (word.end - word.begin < 2 || !separator(m.src + word.begin)) return 0;
+  // A suffix can follow the closer in the same token.
+  const std::string_view text(m.src, m.end - m.src);
+  auto closer = detail::scalar_start(text, word.end - 1);
+  while (closer > word.begin && m.word_at(m.src + closer) &&
+         word.end - closer < lex_room())
+    closer = detail::scalar_start(text, closer - 1);
+  _work += (word.end - closer) / kWorkBytes;
+  if (closer <= word.begin || m.src[word.begin] != m.src[closer]) return 0;
+  const Token next = mode_token(mode.mode, static_cast<TextOffset>(closer));
+  if (next.terminal() != term || offset(next.end) < past) return 0;
+  auto end = closer;
+  while (end > word.begin + 1 && mode.trivia(m.src + end - 1) &&
+         closer - end < lex_room())
+    --end;
+  _work += (closer - end) / kWorkBytes;
+  return static_cast<TextOffset>(end);
 }
 
 // Reconsider recent spellings and token boundaries, including shifts
 // on a split that only reached the refusal after reading the token.
-void Repair::misread(std::uint32_t at, std::uint32_t read, Exit exit) {
+void Repair::misread(std::uint32_t at, std::uint32_t read) {
   const Candidate stopped = _readings[at];
   const bool boundary =
       stopped.at < m.end && t.lexOpeners[byte_at(stopped.at)] &&
@@ -1124,15 +1076,14 @@ void Repair::misread(std::uint32_t at, std::uint32_t read, Exit exit) {
     const bool insert =
         recent && (distance > 1 || name || (t.terminalRank[looked.term] & 1) ||
                    meant(lexer(stopped), stopped.tok));
-    const bool opener = distance && word.end - p >= 2 && separator(m.src + p) &&
-                        t.lexOpeners[byte_at(m.src + p)];
+    const bool opener =
+        distance && p < word.end && t.lexOpeners[byte_at(m.src + p)];
     // The token refused or the one before it may be one too many.
     const bool extra = distance <= 1;
     if (!insert && !spelling && !opener && !name && !extra) continue;
     Candidate& before = looked.before;
     if (!stood(word, before, [&] { return step(before); })) continue;
     before.tok = unread(word);
-    before.past = offset(stopped.at);
     _readings[at] = before;
     const auto mode = lexer(before);
     if (insert) {
@@ -1150,51 +1101,19 @@ void Repair::misread(std::uint32_t at, std::uint32_t read, Exit exit) {
              kEditCost);
     if (!spelling) {
       if (!opener) continue;
-      const auto attempt = [&](TextOffset pos, Edit::Kind kind = Edit::rep,
-                               std::uint32_t cost = kEditCost) {
+      const auto closer = reopened(mode, word, looked.term, offset(stopped.at));
+      if (closer == 0) continue;
+      const auto attempt = [&](Edit::Kind kind, TextOffset end) {
         return reread(at,
                       {.choice = choice++,
                        .kind = kind,
                        .word = true,
                        .term = looked.term,
-                       .end = pos},
-                      cost);
+                       .end = end},
+                      kRereadCost);
       };
-      const auto start = p + 1;
-      if (m.src[p] == m.src[start]) {
-        const auto next = mode_token(mode.mode, start);
-        const bool spansSplit =
-            m.src + word.end < stopped.at && stopped.at < next.end;
-        if ((exit == Exit::refused || spansSplit) &&
-            next.terminal() == looked.term &&
-            attempt(start, Edit::del, kSpanCost))
-          continue;
-      }
-      // A suffix can follow the closing delimiter in the same token.
-      Word part = word;
-      const std::string_view text(m.src, m.end - m.src);
-      while (part.end > start && word.end - part.end < lex_room()) {
-        const auto last = detail::scalar_start(text, part.end - 1);
-        if (!m.word_at(m.src + last)) break;
-        part.end = static_cast<TextOffset>(last);
-      }
-      _work += (word.end - part.end) / kWorkBytes;
-      const auto [cut, end] = reopened(mode, part, looked.term);
-      if (end <= offset(stopped.at)) continue;
-      const char* line = m.line_between(m.src + p, m.src + word.end, {});
-      const bool extended = line || part.end != word.end;
-      if (!insert && !extended) continue;
-      if (attempt(cut, cut == start ? Edit::del : Edit::rep)) continue;
-      if (line && line > m.src + start && separator(line - 1) &&
-          attempt(offset(line) - 1))
-        continue;
-      if (extended) {
-        if (cut > start && separator(m.src + cut - 1) && attempt(cut - 1))
-          continue;
-        if (cut != start + 1 && !m.word_at(m.src + start)) attempt(start);
-      }
-      if (word.end == start + 1 || end == word.end + 1)
-        attempt(end, Edit::rep, kReplaceCost);
+      stops(p, closer, [&](TextOffset end) { return attempt(Edit::rep, end); });
+      attempt(Edit::del, p + 1);
       continue;
     }
     for (const Typo& typo : typos_at(mode, word.begin)) {
@@ -1213,49 +1132,45 @@ void Repair::misread(std::uint32_t at, std::uint32_t read, Exit exit) {
 }
 
 // The actions the split `r` stands at reads on with, as `followed` narrows
-// them, from the first, and how many; none where its state reads its token
-// alone.
-std::pair<std::uint32_t, std::uint32_t> Repair::split_at(const Candidate& r) {
-  Explorer x(m, _stacks, r);
-  x.resume = 2 * _stacks.state(r.node) + 1;
+// them: where the text refuses the ordinary ones, an edit may follow them too.
+Followed Repair::split_at(const Candidate& r) {
   const auto before = m.explored;
-  Followed arms{};
-  if (x.step() == Exit::split)
-    arms = followed(m, _stacks, r, x.arms, x.armCount, x.rereads);
+  const Followed arms = followed(m, _stacks, r, r.arms);
   _work += m.explored - before;
-  return {arms.begin, arms.end - arms.begin};
+  return {r.arms.first, arms.end, arms.fallback};
+}
+
+// Where the token reading `at` is refused was put in hand: a split whose
+// actions all refuse a token drops it before any of them is taken.
+std::uint32_t Repair::unchosen(std::uint32_t at) const {
+  const Token tok = _readings[at].tok;
+  while (_links[at].kind == Edit::arm) {
+    const std::uint32_t split = _links[at].parent;
+    const Candidate& r = _readings[split];
+    if (r.pin != Pin::none || r.tokens != _readings[at].tokens ||
+        r.tok.end != tok.end)
+      break;
+    at = split;
+  }
+  return at;
 }
 
 // The split's actions rank ahead of a repair of the word they disagree on.
 void Repair::forks(std::uint32_t at) {
-  const auto [first, count] = split_at(_readings[at]);
-  if (!_readings[at].edits && m.word_at(m.src + _readings[at].tok.begin())) {
-    std::uint32_t choice = count;
-    delimiters(at, lexer(_readings[at]), choice, false);
-  }
-  for (std::uint32_t k = 0; k < count && !spent(); ++k) {
-    const std::uint32_t e =
-        child(at, {.choice = k, .kind = Edit::arm, .resume = first + k});
+  const Followed arms = split_at(_readings[at]);
+  for (auto arm = arms.begin; arm != arms.end && !spent(); ++arm) {
+    const std::uint32_t e = child(
+        at, {.choice = arm - arms.begin, .kind = Edit::arm, .resume = arm});
     admit(e, read(e));
   }
 }
 
-// The terminals a state offers a repair to insert: in the order of its list
-// where it has one, else by number.
+// The terminals a state offers a repair to insert, in the order of its list.
 template <class Visit>
 void Repair::each_insert(std::uint32_t state, Visit&& visit) const {
-  if (const std::uint32_t list = t.insertOf[state]; list != 0) {
-    for (std::uint32_t at = t.insertAt[list - 1]; at != t.insertAt[list]; ++at)
-      if (!visit(t.insertWord[at])) return;
-    return;
-  }
-  for (std::uint32_t w = 0; w < t.followWords; ++w)
-    for (std::uint64_t bits = t.setOf(t.followOf[state])[w]; bits != 0;
-         bits &= bits - 1) {
-      const auto term =
-          static_cast<std::uint16_t>(w * 64 + std::countr_zero(bits));
-      if (term != kEndOfInput && !visit(term)) return;
-    }
+  const std::uint32_t list = t.insertOf[state];
+  for (std::uint32_t at = t.insertAt[list]; at != t.insertAt[list + 1]; ++at)
+    if (!visit(t.insertWord[at])) return;
 }
 
 // The unclosed token at this offset, named from the terminals the state
@@ -1421,8 +1336,9 @@ Repair::Dropped Repair::deleted(ModeLexer mode, Indented at, Token tok,
 // The keywords the state expects that the word at `at` misspells.
 const std::vector<Typo>& Repair::typos_at(ModeLexer mode, TextOffset at) {
   const auto [known, fresh] = _typos.try_emplace(mode.key(at));
+  if (!fresh) return known->second;
   const std::string_view whole = word(at);
-  if (!fresh || whole.empty()) return known->second;
+  if (whole.empty()) return known->second;
   const auto* const follow = t.setOf(mode.followSet);
   auto& found = known->second = _keywords.near(whole, follow);
   // A keyword written where a name stands is read as the name.
@@ -1501,9 +1417,10 @@ bool Repair::cuts(TextOffset at) const {
          m.word_at(m.src + detail::scalar_start(text, at - 1));
 }
 
-// The next end the unclosed `reading` from `p` may stop at, or false.
-bool Repair::more_ends(Ends& ends, TextOffset p, const Unclosed& reading) {
-  if (ends.done) return false;
+// The next place the unclosed token from `p` may stop at, up to `end`, or
+// false.
+bool Repair::more_ends(Ends& ends, TextOffset p, TextOffset end) {
+  if (ends.next > end) return false;
   // A line break starts at its first byte.
   const auto eol = [&](TextOffset i) {
     return m.src[i] == '\r' ||
@@ -1511,54 +1428,42 @@ bool Repair::more_ends(Ends& ends, TextOffset p, const Unclosed& reading) {
   };
   LexWork work{lex_room()};
   const auto until = [&](TextOffset x, auto stop) {
-    for (; x < reading.end && work.spend(); ++x) {
+    for (; x < end && work.spend(); ++x) {
       if (m.src + x >= m.watchedTo) m.watch(m.src + x);
       if (stop(x)) break;
     }
     return x;
   };
-  auto regime = ends.regime;
-  TextOffset x = ends.scanned;
-  if (regime == Ends::none) {
-    x = until(p, eol);
-    regime = x < reading.end                                   ? Ends::lines
-             : reading.end < offset(m.end) && eol(reading.end) ? Ends::line
-                                                               : Ends::last;
-    if (regime == Ends::line) x = p + 1;
-  } else if (regime == Ends::lines) {
-    std::uint64_t skip = (std::uint64_t{1} << (ends.found.size() - 1)) - 1;
-    x = until(x, [&](TextOffset i) { return eol(i) && skip-- == 0; });
+  TextOffset x = 0;
+  auto lines = ends.lines;
+  if (ends.found.empty()) {
+    x = ends.line = until(p + 1, eol);
+    ends.next = p + 1;
+  } else {
+    x = until(ends.next,
+              [&](TextOffset i) { return i >= ends.line || !cuts(i); });
+    if (x >= ends.line) {
+      x = std::max(x, ends.line + 1);
+      std::uint64_t skip = (std::uint64_t{1} << lines++) - 1;
+      x = until(x, [&](TextOffset i) { return eol(i) && skip-- == 0; });
+    }
   }
-  if (regime == Ends::line)
-    x = until(x, [&](TextOffset i) { return !cuts(i); });
   charge(work);
   if (work.cut) return false;
-  ends.regime = regime;
+  if (!ends.found.empty()) ends.next = x + 1;
+  ends.lines = lines;
+  if (x > end) return false;
   ends.found.push_back(x);
-  ends.scanned = x + 1;
-  ends.done = x >= reading.end;
   return true;
 }
 
-// A repeated delimiter can be dropped on its own. For a missing opener,
-// start in its body and require the matching closer on the same line.
+// For a missing opener, starts in its body and requires the matching closer on
+// the same line.
 void Repair::delimiters(std::uint32_t at, ModeLexer mode, std::uint32_t& choice,
                         bool word) {
   const Token tok = _readings[at].tok;
   const auto p = tok.begin();
-  if (p >= offset(m.end)) return;
-  if (!word && p && m.src[p] == m.src[p - 1] && separator(m.src + p)) {
-    const auto fault = mode.fault();
-    const auto body = fault.step(1, byte_at(m.src + p));
-    if (t.lexBodies[body] && !fault.accepts(body))
-      reread(at,
-             {.choice = choice++,
-              .kind = Edit::del,
-              .term = tok.terminal(),
-              .end = p + 1},
-             kEditCost);
-  }
-  if (tok.end == m.end) return;
+  if (p >= offset(m.end) || tok.end == m.end) return;
   const auto close =
       t.lexOpeners[byte_at(tok.end)] ? mode.step(1, byte_at(tok.end)) : 0;
   const auto* edges = t.lexLeads + t.lexLeadAt[1];
@@ -1589,15 +1494,29 @@ void Repair::delimiters(std::uint32_t at, ModeLexer mode, std::uint32_t& choice,
   }
 }
 
-// An unclosed trivia already has its opener. Otherwise try a missing
-// or doubled delimiter before the possible ends of an unclosed token.
+// An unclosed trivia already has its opener. Otherwise try a missing opener,
+// then a closed token without its opener, or the possible ends of an unclosed
+// one.
 void Repair::lexical(std::uint32_t at, ModeLexer mode, std::uint32_t& choice) {
   const TextOffset p = _readings[at].tok.begin();
   const Unclosed reading = unclosed_at(mode, p);
   const bool trivia = reading.terminal != kNoToken &&
                       t.terminalTrivia[reading.terminal] != Trivia::none;
   if (!trivia && !_readings[at].edits) delimiters(at, mode, choice, false);
-  if (reading.terminal == kNoToken) return;
+  if (reading.terminal == kNoToken) {
+    const auto fault = mode.fault();
+    const Token whole = mode_token(fault.mode, p);
+    const auto end = offset(whole.end);
+    if (whole.terminal() < t.terminalCount &&
+        reopened(fault, {p, end}, whole.terminal(), end) != 0)
+      reread(at,
+             {.choice = choice++,
+              .kind = Edit::del,
+              .term = whole.terminal(),
+              .end = p + 1},
+             kEditCost);
+    return;
+  }
   if (!trivia && (_readings[at].phase == Phase::discardOnly ||
                   !t.inSet(mode.followSet, reading.terminal)))
     return;
@@ -1613,13 +1532,23 @@ void Repair::lexical(std::uint32_t at, ModeLexer mode, std::uint32_t& choice) {
     one(reading.end);
     return;
   }
-  const std::uint64_t key = std::uint64_t{reading.end} << 32 | p;
-  for (std::size_t k = 0; !spent(); ++k) {
-    Ends& ends = _ends[key];
-    if (k == ends.found.size() && !more_ends(ends, p, reading)) return;
+  stops(p, reading.end, one);
+}
+
+// Tries the places the unclosed token from `p` may stop at, up to `last`: the
+// end of its first line, then all others on that line, for half of what the
+// search has left, then one line end after another. A step that holds ends it.
+template <class Try>
+void Repair::stops(TextOffset p, TextOffset last, Try&& holds) {
+  Ends& ends = _ends[std::uint64_t{last} << 32 | p];
+  const std::uint64_t half = _work + room() / 2;
+  bool held = false;
+  for (std::size_t k = 0; !(held && k == 1) && !spent(); ++k) {
+    if (k == ends.found.size() && !more_ends(ends, p, last)) return;
     const TextOffset end = ends.found[k];
-    const bool lines = ends.regime == Ends::lines;
-    if (one(end) && lines) return;
+    if (held && end > ends.line) return;
+    if (end < ends.line && _work > half) return;
+    held |= holds(end);
   }
 }
 
@@ -1628,7 +1557,7 @@ void Repair::lexical(std::uint32_t at, ModeLexer mode, std::uint32_t& choice) {
 void Repair::replacement(std::uint32_t from, std::uint32_t rank) {
   const Candidate& r = _readings[from];
   const Token tok = r.tok;
-  const std::uint16_t term = t.forced[_stacks.state(r.node)];
+  const std::uint16_t term = forced(_stacks.state(r.node));
   const auto mode = lexer(r);
   const TextOffset end = offset(deleted(mode, r.indented, tok, r.node).tok.end);
   for (const Typo& typo : typos_at(mode, tok.begin()))
@@ -1645,6 +1574,15 @@ bool Repair::keyword(std::uint16_t term) const {
   if (spellings.empty()) return false;
   const std::string_view word = spellings.front();
   return t.word_width(word.data(), word.data() + word.size()) != 0;
+}
+
+// The keyword `state` acts on where it acts on nothing else.
+std::uint16_t Repair::forced(std::uint32_t state) const {
+  const std::uint32_t* const list = t.insertAt + t.insertOf[state];
+  if (list[1] - list[0] != 1 || t.inSet(t.followOf[state], kEndOfInput))
+    return kNoToken;
+  const std::uint16_t term = t.insertWord[list[0]];
+  return keyword(term) ? term : kNoToken;
 }
 
 // Reads the insertions of refused reading `from`, those that leave the least to
@@ -1707,7 +1645,7 @@ void Repair::expand(std::uint32_t at) {
                           t.terminalCount;
   // A word in place of the one keyword its state acts on stands for it,
   // whatever it resembles: behind one entry, at the cost of both edits.
-  if (replaces && !unread && t.forced[state] != kNoToken &&
+  if (replaces && !unread && forced(state) != kNoToken &&
       m.word_at(m.src + b.tok.begin()))
     queue(b.cost + kReplaceCost, b, at, Work::replacement, choice);
   ++choice;
@@ -1726,12 +1664,15 @@ void Repair::expand(std::uint32_t at) {
           Work::insertions, rank);
   }
   if (!atEnd) {
-    const auto [dropped, lossless] = deleted(mode, b.indented, b.tok, b.node);
+    const std::uint32_t from = unchosen(at);
+    const Candidate& r = _readings[from];
+    const auto lex = lexer(r);
+    const auto [dropped, lossless] = deleted(lex, r.indented, r.tok, r.node);
     const bool trivia = t.terminalTrivia[dropped.terminal()] != Trivia::none;
-    const auto cost = lossless || (spans(at) && (trivia || !meant(mode, b.tok)))
-                          ? kSpanCost
-                          : kEditCost;
-    reread(at,
+    const auto cost =
+        lossless || (spans(from) && (trivia || !meant(lex, r.tok))) ? kSpanCost
+                                                                    : kEditCost;
+    reread(from,
            {.choice = choice,
             .kind = Edit::del,
             .term = dropped.terminal(),
@@ -1871,7 +1812,7 @@ bool Repair::start() {
   root.tok = m.tok;
   root.indented = m.indented;
   _links.emplace_back();
-  root.past = offset(m.at);
+  _reached = offset(m.at);
   // A fault a path left open goes on.
   root.fresh = !_fault.open;
   if (_marked != Marked::back) {
@@ -1879,7 +1820,8 @@ bool Repair::start() {
     root.held = true;
     // A machine stopped at a split the text left undecided: its actions are
     // read on before any edit.
-    const Work work = split_at(root).second != 0 ? Work::fork : Work::read;
+    root.arms = m.arms;
+    const Work work = root.arms.count != 0 ? Work::fork : Work::read;
     _readings.push_back(root);
     queue(work == Work::fork ? 0 : kRereadCost, root, 0, work);
     return true;
@@ -2002,10 +1944,10 @@ std::uint32_t Repair::close_greedily() {
     const Work work = read(e);
     if (work == Work::read) return fits(e) ? e : kNoLink;
     if (work == Work::fork) {
-      const auto [first, count] = split_at(_readings[e]);
-      for (std::uint32_t a = 0; a < count; ++a) {
-        const std::uint32_t arm =
-            child(e, {.choice = a, .kind = Edit::arm, .resume = first + a});
+      const Followed arms = split_at(_readings[e]);
+      for (auto a = arms.begin; a != arms.end; ++a) {
+        const std::uint32_t arm = child(
+            e, {.choice = a - arms.begin, .kind = Edit::arm, .resume = a});
         if (read(arm) == Work::read && fits(arm)) return arm;
         discard(arm);
       }
@@ -2125,16 +2067,13 @@ void Repair::plan_path(std::uint32_t reading) {
 }
 
 void Repair::open_span(TextOffset from, std::uint64_t least) {
-  if (least < _spanLeast) _spanLeast = least;
-  if (_spanOpen) return;
-  _spanOpen = true;
-  _spanBegin = _spanEnd = from;
+  if (_spanLeast == kNoSpan) _spanBegin = _spanEnd = from;
+  _spanLeast = std::min(_spanLeast, least);
 }
 
 void Repair::note_span() {
-  if (!_spanOpen || _cost < _spanLeast) return;
-  _spanOpen = false;
-  _spanLeast = ~std::uint64_t{0};
+  if (_cost < _spanLeast) return;
+  _spanLeast = kNoSpan;
   ParseDiagnostic n;
   n.kind = DiagnosticKind::Bounded;
   n.begin = _spanBegin;
@@ -2161,17 +2100,20 @@ void Repair::note() {
     n.begin = n.end = f.point;
   } else
     n.mixedIndent = f.mixedIndent;
-  if (_spanOpen && n.begin < _spanBegin) _spanBegin = n.begin;
+  if (_spanLeast != kNoSpan && n.begin < _spanBegin) _spanBegin = n.begin;
   _notes.push_back(std::move(n));
   f = Fault{};
 }
 
-Exit Repair::shift(bool repairs) {
-  m.repairs = repairs;
+// Reads one token. A split whose actions the text refuses all stops the run,
+// and goes on from the first where the token is one a step writes.
+Exit Repair::shift(bool written) {
   for (;;) {
     const Exit exit = t.repair(m);
     if (exit != Exit::split) return exit;
-    m.resume = split_arm();
+    const std::uint32_t arm = split_arm();
+    if (arm == kNoStack && !written) return Exit::refused;
+    m.resume = arm != kNoStack ? arm : m.arms.first;
   }
 }
 
@@ -2194,9 +2136,8 @@ bool Repair::arm_here() const {
          _plan.back().edit.matches(m);
 }
 
-// The action a split met while a step is written goes on from: the path's,
-// where its next step is taken there; else the text read ahead's, else the
-// first.
+// The action a split goes on from: the path's, where its next step is taken
+// there, else the text read ahead's; none where the text refuses them all.
 std::uint32_t Repair::split_arm() {
   if (arm_here()) {
     const auto resume = _plan.back().edit.resume;
@@ -2204,8 +2145,7 @@ std::uint32_t Repair::split_arm() {
     _plan.pop_back();
     return resume;
   }
-  const std::uint32_t next = arm(m);
-  return next != kNoStack ? next : m.arms;
+  return arm(m);
 }
 
 // The token insertion `edit` writes, before the token in hand, which the
@@ -2234,12 +2174,9 @@ bool Repair::write_insert(const Edit& edit) {
 // fault began.
 TextOffset Repair::skip(const Edit& edit) {
   TextOffset begin = std::max(m.tok.begin(), offset(m.at));
-  TextOffset end = edit.end;
+  const TextOffset end = edit.end;
   if (edit.kind == Edit::del) {
     indentation_dropped(m.indented, m.tok);
-    if (!end)
-      end = offset(deleted(ModeLexer(m, m.under()), m.indented, m.tok, kNoStack)
-                       .tok.end);
     if (t.terminalTrivia[edit.term] != Trivia::none && !edit.opens)
       begin = std::min(begin, _fault.point);
     const auto from = m.pending_from(begin);
@@ -2335,7 +2272,9 @@ bool Repair::degrade() {
   if (m.at != _degradedAt) note();
   open_span(m.tok.begin(), _cost + kRereadCost);
   if (m.tok.terminal() != kEndOfInput) {
-    const Edit deletion{.kind = Edit::del};
+    const Dropped dropped =
+        deleted(ModeLexer(m, m.under()), m.indented, m.tok, kNoStack);
+    const Edit deletion{.kind = Edit::del, .end = offset(dropped.tok.end)};
     write({deletion, false, kEditCost});
     _degradedAt = m.at;
     _spanEnd = offset(m.at);
@@ -2402,7 +2341,7 @@ bool Repair::apply() {
   }
   if (_plan.empty() && _fault.open) _openAt = m.at;
   if (_degraded) _degradedAt = m.at;
-  if (_spanOpen) {
+  if (_spanLeast != kNoSpan) {
     _spanEnd = offset(m.at);
     if (_plan.empty() && !_fault.open && !_degraded) note_span();
   }
@@ -2417,7 +2356,7 @@ bool Repair::take(std::uint32_t elected, bool bound) {
   const TextOffset from = (back ? _refused : m.tok).begin();
   const std::uint64_t least = std::uint64_t{_cost} + kRereadCost;
   if (bound) open_span(from, least);
-  _degraded = _work > _budget;
+  _degraded = _work > kWorkPerParse;
   if (elected != kNoLink) plan_path(elected);
   // A machine set back reads on: to the word the path edits first, or to
   // the token it was refused.
@@ -2458,9 +2397,9 @@ bool Repair::pause() {
   }
   _openAt = nullptr;
   if (end && _endLimit == 0) _endLimit = _work + kWorkPerSearch;
-  _limit = end ? _endLimit : _budget;
+  _limit = end ? _endLimit : kWorkPerParse;
   // A search leaves half of the work to the faults after its own.
-  if (!end) _limit = _work + std::min(kWorkPerSearch, room() / 2);
+  if (!end) _limit = _work + room() / 2;
   // A repair may start before the word the machine refused.
   if (!back() || !start()) {
     if (_marked == Marked::back) forth();
@@ -2499,7 +2438,7 @@ Exit Repair::onward() {
   }
   // The states stop at a split where the path's next step takes an action,
   // which the next pause writes.
-  const Exit exit = engine::run(m, nullptr, [&] { return arm_here(); });
+  const Exit exit = engine::run(m, false, [&] { return arm_here(); });
   return exit == Exit::split ? Exit::refused : exit;
 }
 

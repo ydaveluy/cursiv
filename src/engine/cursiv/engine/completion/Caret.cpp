@@ -28,11 +28,44 @@ namespace cursiv::engine {
 
 namespace {
 
+// Calls `visit` with each way `mode` ends accept set `accept`, the one that
+// tests nothing last, until it answers true; whether it did.
+template <class Visit>
+bool any_end(const Tables& t, const LexMode& mode, std::uint16_t accept,
+             Visit&& visit) {
+  auto word = mode.win.at(0, accept);
+  while (word > kWinNone) {
+    const LexResolution& end = t.resolutions[word & ~kWinResolved];
+    if (visit(end)) return true;
+    word = end.otherwise;
+  }
+  return word != kWinNone && visit(LexResolution{.token = word});
+}
+
 // Every way a lexer state ends a terminal.
 std::span<const LexAccept> all_endings(const Tables& t) {
   const auto last = std::ranges::max(t.lexStates, {}, &LexState::accept).accept;
   return {t.lexEnds, t.lexEndAt[last + 1]};
 }
+
+// Number distinct values in order of first use.
+template <class T>
+struct ValueIndex {
+  std::map<T, std::uint64_t> ids;
+  std::vector<const T*> values;
+  std::uint64_t intern(T&& value) {
+    const auto [it, fresh] = ids.try_emplace(std::move(value), values.size());
+    if (fresh) {
+      try {
+        values.push_back(&it->first);
+      } catch (...) {
+        ids.erase(it);
+        throw;
+      }
+    }
+    return it->second;
+  }
+};
 
 // DFA states at the cut, sharing the suffix of walks that meet at a block
 // boundary.
@@ -40,10 +73,7 @@ class CutLexer {
  public:
   CutLexer(const Tables& tables, std::string_view prefix,
            const CancellationToken& stop)
-      : t(tables), _prefix(prefix), _stop(stop), _met(tables.lexStates.size()) {
-    for (const LexAccept& a : all_endings(t))
-      _back = std::max<unsigned>(_back, a.back);
-  }
+      : t(tables), _prefix(prefix), _stop(stop) {}
 
   std::uint16_t operator()(TextOffset from) {
     std::uint16_t state = 1;
@@ -69,6 +99,11 @@ class CutLexer {
   // then over any.
   template <class Visit>
   void past(std::uint16_t state, std::string_view after, Visit&& visit) {
+    if (_met.empty()) {
+      _met.resize(t.lexStates.size());
+      for (const LexAccept& a : all_endings(t))
+        _back = std::max<unsigned>(_back, a.back);
+    }
     std::vector<std::uint16_t> states{state}, further;
     for (unsigned n = 0; n <= _back && !states.empty(); ++n) {
       for (const auto s : states) {
@@ -120,8 +155,9 @@ class CutLexer {
   }
 
   // Visit token starts before `limit` that reach the cut, from last to first.
+  // Kept out of line for the registers of its scan.
   template <class Visit>
-  void reaching(TextOffset limit, Visit&& visit) const {
+  CURSIV_NOINLINE void reaching(TextOffset limit, Visit&& visit) const {
     // Sets of lexer states, a flag per state: none, then all, then the ones
     // met.
     const std::size_t count = t.lexStates.size();
@@ -172,13 +208,10 @@ class CutLexer {
   template <class Visit>
   void ends(const LexMode& mode, std::uint16_t accept, unsigned n,
             Visit&& visit) const {
-    auto word = mode.win.at(0, accept);
-    while (word > kWinNone) {
-      const LexResolution& end = t.resolutions[word & ~kWinResolved];
+    any_end(t, mode, accept, [&](const LexResolution& end) {
       if (end.back >= n) visit(end.back - n);
-      word = end.otherwise;
-    }
-    if (word != kWinNone && n == 0) visit(0U);
+      return false;
+    });
   }
 
   const Tables& t;
@@ -467,10 +500,11 @@ class Stand : private Machine::CaretTests {
         const Root before = o.context;
         o.context.tests = _chain;
         if (exit == Exit::split) {
-          if (splits.emplace(x.site(x.arms), context(o.context), routes.tail)
+          if (splits
+                  .emplace(x.site(x.arms.first), context(o.context),
+                           routes.tail)
                   .second) {
-            const Followed arms =
-                followed(m, _stacks, x, x.arms, x.armCount, x.rereads);
+            const Followed arms = followed(m, _stacks, x, x.arms);
             Reading r = x.reading();
             if (o.reading.tok.end == nullptr && r.tok.end != nullptr)
               o.context.held = holds_after(o, r.tok, node);
@@ -605,10 +639,8 @@ class Stand : private Machine::CaretTests {
         Machine source(t, text, _builder.stream(), _stop);
         if (!replaced.empty()) {
           const auto begin = source.src + _cut;
-          source.matchTies = m.matchTies;
           mode.replaced = source.walk(begin, reader, 1, begin);
           mode.scanReach = source.scanReach;
-          m.matchTies = source.matchTies;
         }
         if (_gap < _cut) {
           source.ended = t.terminalCount;
@@ -715,9 +747,7 @@ class Stand : private Machine::CaretTests {
             if (paths.first(x, std::uint64_t{_chain} << 32 | x.fresh)) {
               // The arms go on with the tests before `takes` probes them.
               const Continuation arms{_chain, x.fresh, {.pin = routes.tail}};
-              paths.branch(
-                  x, followed(m, _stacks, x, x.arms, x.armCount, x.rereads),
-                  arms);
+              paths.branch(x, followed(m, _stacks, x, x.arms), arms);
             }
             continue;
           }
@@ -1085,7 +1115,6 @@ class Stand : private Machine::CaretTests {
         return Fit::refused;
       Machine m(t, current ? _before.text() : splice(word), _builder.stream(),
                 _stop);
-      m.matchTies = _m.matchTies;
       m.levels.base = &_m.levels;
       const Fit before = keeps_before(m, word, site, root);
       if (before == Fit::refused) return Fit::refused;
@@ -1121,13 +1150,12 @@ class Stand : private Machine::CaretTests {
       std::uint16_t state = 1;
       for (const char& byte : word)
         state = t.transition(state, t.byteClass[byte_at(&byte)]);
-      const auto end = ending(terminal, site.mode, state);
-      if (tried(word, end && end->test == LexTest::match)) return true;
+      const auto end = ending(terminal, state);
+      if (tried(word, end && end->guard == LexTest::match)) return true;
     }
-    if (own.empty() && any_sample(terminal, site.mode, tried)) return true;
+    if (own.empty() && any_sample(terminal, tried)) return true;
     if (!opaque) return false;
     Machine m(t, splice({}), _builder.stream(), _stop);
-    m.matchTies = _m.matchTies;
     m.levels.base = &_m.levels;
     return holds(m, tests, 0) != Fit::refused;
   }
@@ -1158,53 +1186,37 @@ class Stand : private Machine::CaretTests {
     bool matcher = false;
   };
 
-  // Whether `tried` takes a short text `mode` reads as `terminal`: one per
-  // lexer state its first byte leads to.
+  // Whether `tried` takes a short text of `terminal`: one per lexer state its
+  // first byte leads to.
   template <class Tried>
-  bool any_sample(std::uint16_t terminal, std::uint16_t mode, Tried&& tried) {
+  bool any_sample(std::uint16_t terminal, Tried&& tried) {
     if (_bytes.empty()) _bytes = printable(t);
     std::vector<bool> begun(t.lexStates.size());
     for (const auto [c, byte] : _bytes) {
       const auto first = t.transition(1, c);
       if (!reachable(first, terminal) || begun[first]) continue;
       begun[first] = true;
-      const auto [at, fresh] =
-          _samples.try_emplace(std::tuple{terminal, mode, first});
-      if (fresh) at->second = sample(terminal, mode, first, byte);
+      const auto [at, fresh] = _samples.try_emplace(std::pair{terminal, first});
+      if (fresh) at->second = sample(terminal, first, byte);
       const auto& [text, matcher] = at->second;
       if (!text.empty() && tried(text, matcher)) return true;
     }
     return false;
   }
 
-  // How `mode` ends `terminal` in lexer state `state`, none where it does not.
-  std::optional<LexResolution> ending(std::uint16_t terminal,
-                                      std::uint16_t mode,
-                                      std::uint16_t state) const {
-    const auto solo = t.tied ? t.tied[terminal].solo : kNoToken;
-    const auto accept = t.lexStates[state].accept;
-    for (auto how = t.modes[solo == kNoToken ? mode : solo].win.at(0, accept);
-         how != kWinNone;) {
-      if (how == terminal) return LexResolution{};
-      if (how < kWinNone) break;
-      const LexResolution& end = t.resolutions[how & ~kWinResolved];
-      if (end.token == terminal) return end;
-      how = end.otherwise;
-    }
-    const auto row = t.endings(accept);
-    if (row.empty() || row.front().term == row.back().term ||
-        !std::ranges::binary_search(row, terminal, {}, &LexAccept::term))
-      return {};
-    return LexResolution{};
+  // How `terminal` ends in lexer state `state`, none where it does not.
+  const LexAccept* ending(std::uint16_t terminal, std::uint16_t state) const {
+    const auto ends = std::ranges::equal_range(
+        t.endings(t.lexStates[state].accept), terminal, {}, &LexAccept::term);
+    return ends.empty() ? nullptr : &ends.front();
   }
 
   // Whether the text after the caret goes on from lexer state `state` to an end
-  // of `terminal` in `mode`, itself after the caret.
-  [[nodiscard]] bool ends_after(std::uint16_t terminal, std::uint16_t mode,
+  // of `terminal`, itself after the caret.
+  [[nodiscard]] bool ends_after(std::uint16_t terminal,
                                 std::uint16_t state) const {
     for (std::size_t read = 0; reachable(state, terminal); ++read) {
-      if (const auto end = ending(terminal, mode, state);
-          end && end->back <= read)
+      if (const auto end = ending(terminal, state); end && end->back <= read)
         return true;
       if (read == _suffix.size()) break;
       state = t.transition(state, t.byteClass[byte_at(&_suffix[read])]);
@@ -1215,8 +1227,7 @@ class Stand : private Machine::CaretTests {
   // The shortest of these texts for lexer state `first`, which `byte` leads to;
   // where what follows decides whether it ends, the shortest that the text
   // after the caret ends.
-  Sample sample(std::uint16_t terminal, std::uint16_t mode, std::uint16_t first,
-                char byte) {
+  Sample sample(std::uint16_t terminal, std::uint16_t first, char byte) {
     struct Step {
       std::uint16_t state;
       char byte;
@@ -1234,10 +1245,10 @@ class Stand : private Machine::CaretTests {
     };
     for (std::uint32_t k = 0; k != steps.size(); ++k) {
       if ((k & 63) == 0) throwIfCancelled(_stop);
-      if (const auto end = ending(terminal, mode, steps[k].state);
-          end && end->test != LexTest::eof) {
+      if (const auto end = ending(terminal, steps[k].state);
+          end && end->guard != LexTest::eof) {
         if (end->back != 0) break;
-        return {text(k), end->test == LexTest::match};
+        return {text(k), end->guard == LexTest::match};
       }
       for (const auto [c, next] : _bytes) {
         const auto to = t.transition(steps[k].state, c);
@@ -1248,7 +1259,7 @@ class Stand : private Machine::CaretTests {
     }
     for (std::uint32_t k = 0; k != steps.size(); ++k) {
       if ((k & 63) == 0) throwIfCancelled(_stop);
-      if (ends_after(terminal, mode, steps[k].state)) return {text(k)};
+      if (ends_after(terminal, steps[k].state)) return {text(k)};
     }
     // A condition that reads far waits for what is still to be written.
     if (std::ranges::any_of(all_endings(t), [&](const LexAccept& a) {
@@ -1311,11 +1322,10 @@ class Stand : private Machine::CaretTests {
   std::map<std::pair<std::uint32_t, std::vector<std::uint32_t>>, std::uint32_t>
       _firstOf;
   std::vector<Root> _roots;
-  // The byte written for each class, and per terminal, mode and first lexer
-  // state the text tried.
+  // The byte written for each class, and per terminal and first lexer state the
+  // text tried.
   std::vector<std::pair<std::uint8_t, char>> _bytes;
-  std::map<std::tuple<std::uint16_t, std::uint16_t, std::uint16_t>, Sample>
-      _samples;
+  std::map<std::pair<std::uint16_t, std::uint16_t>, Sample> _samples;
 };
 
 }  // namespace
@@ -1340,17 +1350,16 @@ void next_features(const Language& language, const Cst& cst, TextOffset at,
     around = before(around);
   if (around < cst.size()) {
     CutLexer atCaret(t, text.substr(0, at), cancelToken);
+    std::set<std::uint16_t> faults;
     for (NodeId id = around;; id = before(id)) {
       const CstNode& leaf = cst[id];
       if (leaf.isRecovered() && leaf.begin < std::min(leaf.end, at))
-        if (const auto state = atCaret(leaf.begin);
-            t.lexBodies[state] != 0 &&
-            std::ranges::any_of(
-                std::set(t.modeFault.begin(), t.modeFault.end()),
-                [&](auto mode) {
-                  return atCaret.inside(t.modes[mode], state);
-                }))
-          return;
+        if (const auto state = atCaret(leaf.begin); t.lexBodies[state] != 0) {
+          if (faults.empty())
+            faults.insert(t.modeFault.begin(), t.modeFault.end());
+          for (const auto mode : faults)
+            if (atCaret.inside(t.modes[mode], state)) return;
+        }
       if (id == 0 ||
           !(leaf.isRecovered() || leaf.isHidden() || leaf.begin == leaf.end))
         break;
@@ -1367,15 +1376,11 @@ void next_features(const Language& language, const Cst& cst, TextOffset at,
     if (leaf.begin >= line || leaf.isHidden()) return false;
     CutLexer atLine(t, text.substr(0, line), cancelToken);
     const auto accept = t.lexStates[atLine(leaf.begin)].accept;
-    const auto read = [&](std::uint16_t token) {
-      return token != kNoToken && t.terminalEntry[token] == leaf.element();
-    };
     return std::ranges::any_of(t.modes, [&](const LexMode& mode) {
-      auto word = mode.win.at(0, accept);
-      for (; word > kWinNone;
-           word = t.resolutions[word & ~kWinResolved].otherwise)
-        if (read(t.resolutions[word & ~kWinResolved].token)) return true;
-      return word != kWinNone && read(word);
+      return any_end(t, mode, accept, [&](const LexResolution& end) {
+        return end.token != kNoToken &&
+               t.terminalEntry[end.token] == leaf.element();
+      });
     });
   };
   // A caret inside another token or a comment, or behind replaced text, stands

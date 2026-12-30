@@ -54,7 +54,7 @@ class InsertOrder {
   std::vector<std::uint64_t> _rank;
   // Per production, its first item number.
   std::vector<std::uint32_t> _base{0};
-  std::vector<std::vector<std::uint32_t>> _preds;
+  std::vector<std::vector<std::uint32_t>> _entered;
   std::vector<std::uint32_t> _returnsOf;
   // The terminals some rule reads.
   Bits _read;

@@ -717,7 +717,6 @@ void a_cancelled_rule_stops_selecting_and_applying_actions() {
   auto elements = formatter.properties<&ws::ast::Workspace::elements>();
   CHECK(elements.nodes().size() == 2);
   request.request_stop();
-  CHECK(builder.cancelToken().stop_requested());
   CHECK(support::throws<cursiv::OperationCancelled>(
       [&] { (void)formatter.properties<&ws::ast::Workspace::elements>(); }));
   CHECK(support::throws<cursiv::OperationCancelled>(

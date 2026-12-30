@@ -18,7 +18,6 @@
 #include <vector>
 
 #include "cursiv/engine/parser/Tables.hpp"
-#include "cursiv/grammar/ElementId.hpp"
 #include "cursiv/syntax-tree/CstRun.hpp"
 #include "cursiv/text/ByteLanes.hpp"
 #include "cursiv/utils/Append.hpp"
@@ -47,8 +46,7 @@ struct Frame {
 // ends, which the next token is read from, then the rest.
 struct Token {
   const char* end;
-  // The start in the high half, then the number of a set of ties, the flags and
-  // the terminal.
+  // The start in the high half, then the flags and the terminal.
   std::uint64_t head;
 
   [[nodiscard]] std::uint16_t terminal() const {
@@ -59,14 +57,9 @@ struct Token {
   }
   // The bytes of a line ending carried by trivia.
   static constexpr std::uint64_t kCR = std::uint64_t{1} << 21, kLF = kCR << 1;
-  static constexpr unsigned kGroupShift = 23;
-  static constexpr unsigned kGroupMask = (1u << (32 - kGroupShift)) - 1;
-  [[nodiscard]] bool hasGroup() const {
-    return (head >> kGroupShift & kGroupMask) != 0;
-  }
 };
 
-// A mixed terminal matched its literal branch.
+// The token ranks as a literal: a literal branch of its terminal read it.
 inline constexpr std::uint64_t kLiteralBranch = std::uint64_t{1} << 17;
 // This reading has settled the token's spelling, including an explicit end.
 inline constexpr std::uint64_t kTold = std::uint64_t{1} << 18;
@@ -75,6 +68,8 @@ inline constexpr std::uint64_t kMixedIndent = std::uint64_t{1} << 19;
 
 // A repair read this source token as a terminal its bytes may not spell.
 inline constexpr std::uint64_t kReplaced = std::uint64_t{1} << 20;
+// The token read again from a text that a longer one may read.
+inline constexpr std::uint64_t kReread = std::uint64_t{1} << 23;
 
 CURSIV_ALWAYS_INLINE inline Token token(TextOffset begin, const char* end,
                                         std::uint16_t terminal) {
@@ -108,13 +103,52 @@ CURSIV_ALWAYS_INLINE inline bool folded_equal(const char* p, const char* lower,
                                               const char* bits) {
   using Word = std::conditional_t<
       N == 8, std::uint64_t,
-      std::conditional_t<N == 4, std::uint32_t, std::uint16_t>>;
+      std::conditional_t<
+          N == 4, std::uint32_t,
+          std::conditional_t<N == 2, std::uint16_t, std::uint8_t>>>;
   static_assert(N == sizeof(Word));
   Word text, want, set;
   std::memcpy(&text, p, N);
   std::memcpy(&want, lower, N);
   std::memcpy(&set, bits, N);
   return (text | set) == want;
+}
+
+// A word of memory with its first byte lowest.
+CURSIV_ALWAYS_INLINE inline std::uint64_t first_lowest(std::uint64_t word) {
+  if constexpr (std::endian::native == std::endian::big)
+    return __builtin_bswap64(word);
+  return word;
+}
+
+// The place among `K` of the word that starts at `p` and ends at `e`, zero for
+// no keyword; 16 bytes can be read from `p`. No branch depends on the text.
+template <const KeywordTable& K>
+CURSIV_ALWAYS_INLINE inline std::uint32_t keyword_at(const char* p,
+                                                     const char* e) {
+  // The bytes that keep a text's first `n`, from the `n`th before its middle.
+  static constexpr auto kKeeps = [] {
+    std::array<char, 2 * kKeywordBytes + 1> bytes{};
+    std::ranges::fill_n(bytes.begin(), kKeywordBytes, '\xff');
+    return bytes;
+  }();
+  const auto half = [](const char* from) {
+    std::uint64_t bytes;
+    std::memcpy(&bytes, from, sizeof bytes);
+    return first_lowest(bytes);
+  };
+  const auto n = std::min(static_cast<std::size_t>(e - p), kKeywordBytes);
+  const char* const keeps = kKeeps.data() + kKeywordBytes - n;
+  std::uint64_t low = half(p) & half(keeps);
+  std::uint64_t high = (half(p + 8) & half(keeps + 8)) | std::uint64_t{n} << 56;
+  const std::uint32_t at = K.slots[K.slot(low, high)];
+  const char* const text = K.texts[at].bytes.data();
+  if constexpr (K.folds != nullptr) {
+    low |= half(K.folds[at].bytes.data());
+    high |= half(K.folds[at].bytes.data() + 8);
+  }
+  const std::uint32_t kept = low == half(text) ? at : 0;
+  return high == half(text + 8) ? kept : 0;
 }
 
 #if defined(__SSE2__) || defined(__wasm_simd128__)
@@ -189,9 +223,7 @@ inline constexpr std::uint64_t kLaneHighs = 0x8080808080808080ull;
 CURSIV_ALWAYS_INLINE inline std::uint64_t load_lanes(const char* p) {
   std::uint64_t word;
   std::memcpy(&word, p, 8);
-  if constexpr (std::endian::native == std::endian::big)
-    word = __builtin_bswap64(word);
-  return word;
+  return first_lowest(word);
 }
 
 // The high bit of every lane of `word` whose byte, under `mask`, is in
@@ -274,25 +306,6 @@ struct LexWork {
   }
 };
 
-// Number distinct values in order of first use.
-template <class T>
-struct ValueIndex {
-  std::map<T, std::uint64_t> ids;
-  std::vector<const T*> values;
-  std::uint64_t intern(T&& value) {
-    const auto [it, fresh] = ids.try_emplace(std::move(value), values.size());
-    if (fresh) {
-      try {
-        values.push_back(&it->first);
-      } catch (...) {
-        ids.erase(it);
-        throw;
-      }
-    }
-    return it->second;
-  }
-};
-
 struct Machine {
   // Completion keeps a predicate that inspected the cut with the reading that
   // asked it: where it reads on from, where its gap begins, its token.
@@ -317,22 +330,19 @@ struct Machine {
     push(0, 0);
   }
 
-  // A run goes on from one token to the next without coming back, and is
-  // told nothing of what it derives.
+  // A run goes on from one token to the next without coming back.
   static constexpr bool kSteps = false;
   // The machine whose text the lexers read.
   CURSIV_ALWAYS_INLINE Machine& lexing() { return *this; }
   // The frames of a production popped: where its records begin.
-  CURSIV_ALWAYS_INLINE NodeCount pop(std::uint32_t count, std::uint32_t = 0) {
+  CURSIV_ALWAYS_INLINE NodeCount pop(std::uint32_t count) {
     top -= count;
     return top->open;
   }
   // The state on top.
   CURSIV_ALWAYS_INLINE std::uint32_t under() const { return top[-1].state; }
   // Where the records of a production that read nothing begin.
-  CURSIV_ALWAYS_INLINE NodeCount here(std::uint32_t) const {
-    return tape.records();
-  }
+  CURSIV_ALWAYS_INLINE NodeCount here() const { return tape.records(); }
   // Room for what one step of the states writes: a frame, a record, or both.
   // A step without it makes it out of line, then is taken again.
   CURSIV_ALWAYS_INLINE bool roomy(bool frame, bool record) const {
@@ -345,7 +355,7 @@ struct Machine {
   // Whether no hidden trivia waits to be written.
   CURSIV_ALWAYS_INLINE bool flushed() const { return pending.empty(); }
 
-  // Pushes a frame after `roomy`; derivation arguments serve graph readings.
+  // Pushes a frame after `roomy`. The token in hand serves readings ahead.
   CURSIV_ALWAYS_INLINE void push(std::uint32_t state, NodeCount open,
                                  Token = {nullptr, 0}) {
     *top++ = {state, open};
@@ -536,9 +546,6 @@ struct Machine {
     }
     return !word_at(at);
   }
-  // Whether this terminal accepts exactly the source bytes of a committed
-  // repair.
-  [[nodiscard]] bool spells(Token token);
   // The first reading of `lexWin` word `word` for terminals that end at `q`
   // whose test holds: a plain terminal asks nothing, a matcher-read one is its
   // caller's to read. One of `kNoToken` where none holds.
@@ -571,14 +578,8 @@ struct Machine {
                               std::uint64_t bytes) {
     return walk_on(at - std::popcount(bytes), mode, line_state(bytes), at);
   }
-  // The set of terminals ending together that the text of `tok` leads to.
-  [[nodiscard]] std::uint32_t ending(Token tok) const;
-  // Whether the text of `tok`, not told yet, is also read as the other
-  // terminals of tie `tie`: all end where it ends.
-  [[nodiscard]] bool tied(Token tok, std::uint32_t tie) const;
-  // Whether the matcher allowed this terminal, or the reading used the DFA
-  // alone.
-  [[nodiscard]] bool reads_tied(Token tok, std::uint16_t terminal) const;
+  // The DFA state the text of `tok` leads to.
+  [[nodiscard]] std::uint32_t ending(Token tok);
   // The rank of `tok` as its text reads: a terminal ranks as a literal
   // where a branch of it that reads one literal read it.
   [[nodiscard]] std::uint8_t rank(std::uint16_t terminal, bool literal) const {
@@ -587,23 +588,36 @@ struct Machine {
   [[nodiscard]] std::uint8_t rank(Token tok) const {
     return rank(tok.terminal(), (tok.head & kLiteralBranch) != 0);
   }
-  [[nodiscard]] Token as_tied(Token tok, std::uint16_t terminal,
-                              bool mixed) const {
-    const bool literal = mixed && !(rank(tok) & 1);
+  [[nodiscard]] Token as_tied(Token tok, std::uint16_t terminal) const {
+    const bool literal = (rank(tok) & 1) == 0;
     tok.head = (std::uint64_t{tok.begin()} << 32) | terminal | kTold |
-               (tok.head & (Token::kCR | Token::kLF)) |
+               (tok.head & (Token::kCR | Token::kLF | kReplaced | kReread)) |
                (literal ? kLiteralBranch : 0);
     return tok;
   }
-  // Read a token again in its own mode.
-  [[nodiscard]] Token solo_token(Token tok, std::uint32_t mode);
-  // Whether one of `terminals`, each in its solo mode, reads the same span at
-  // the same rank.
-  [[nodiscard]] bool reads_as(Token tok,
-                              std::span<const std::uint16_t> terminals);
-  // Whether an arm of tied terminal `terminal` takes `tok`, as `t.tied` reads
-  // it.
-  [[nodiscard]] bool takes_tied(Token tok, std::uint16_t terminal);
+  // The rank `terminal` reads the text of `tok` at, all of it and no more;
+  // `kUnread` where it does not.
+  static constexpr std::uint8_t kUnread = 0xFF;
+  [[nodiscard]] std::uint8_t reads_as(Token tok, std::uint16_t terminal);
+  // Whether the text of `tok` begins with the first and the second bytes that
+  // stand at `bytes`; a text too short to tell does.
+  [[nodiscard]] bool begins(Token tok, const std::uint64_t* bytes) const {
+    const char* const begin = src + tok.begin();
+    const auto holds = [&](std::size_t i) {
+      const unsigned byte = byte_at(begin + i);
+      return (bytes[i * TieCheck::kByteWords + byte / 64] >> (byte % 64) & 1) !=
+             0;
+    };
+    const auto length = tok.end - begin;
+    return (length < 1 || holds(0)) && (length < 2 || holds(1));
+  }
+  // Whether one of `terminals`, those the automaton reads then those the
+  // matcher does, reads the text of `tok` as well as its own.
+  [[nodiscard]] bool reads_as_any(Token tok, const std::uint64_t* terminals);
+  // Whether `terminal` reads `tok` as well as the terminal it was read as.
+  [[nodiscard]] bool takes(Token tok, std::uint16_t terminal) {
+    return tok.terminal() == terminal || reads_as(tok, terminal) == rank(tok);
+  }
 
   // The lexer begins no token at `mark` or past it, and goes on in none past
   // `watchedTo`, without reading the stop there, which throws
@@ -636,29 +650,24 @@ struct Machine {
   // Offers an end a reading read past: the furthest end wins, then a token the
   // parse reads over one only tests name, then the lowest rank, then the last
   // found. A keyword wins over trivia that begins with it and reads on.
-  enum class Offer { skipped, tied, better };
-  CURSIV_ALWAYS_INLINE Offer offer(Held& held, const LexResolution& r,
-                                   const char* q) const {
+  CURSIV_ALWAYS_INLINE void offer(Held& held, const LexResolution& r,
+                                  const char* q) const {
     if (r.token == kNoToken ||
         (held.keyword && t.terminalTrivia[r.token] != Trivia::none) ||
         (r.named && held.terminal != t.terminalCount &&
          t.terminalTrivia[held.terminal] != Trivia::none))
-      return Offer::skipped;
+      return;
     held.offered = held.quietSince = q;
     const char* const at = q - r.back;
     if (at < held.last &&
         !(r.keyword && t.terminalTrivia[held.terminal] != Trivia::none))
-      return Offer::skipped;
-    Offer result = Offer::better;
+      return;
     if (at == held.last) {
-      if (held.terminal == t.terminalCount) return Offer::skipped;
+      if (held.terminal == t.terminalCount) return;
       if (held.named != r.named) {
-        if (r.named) return Offer::skipped;
-      } else {
-        const auto next = rank(r.token, r.literal),
-                   previous = rank(held.terminal, held.literal);
-        if (next > previous) return Offer::skipped;
-        if (next == previous) result = Offer::tied;
+        if (r.named) return;
+      } else if (rank(r.token, r.literal) > rank(held.terminal, held.literal)) {
+        return;
       }
     }
     held.literal = r.literal;
@@ -666,7 +675,6 @@ struct Machine {
     held.terminal = r.token;
     held.last = at;
     held.keyword |= r.keyword;
-    return result;
   }
   // The token at `begin` as `mode` reads it, whose text up to `q` leads to
   // `state`. Once the text is read ahead, each mode keeps its last one.
@@ -707,13 +715,14 @@ struct Machine {
     if (!tape.empty() && begin < tape.at(tape.records() - 1).end) [[unlikely]]
       disordered = true;
   }
+  // The id and word of the one record of each stacked symbol that has one: a
+  // later reduction may write over that word in place.
+  using Words = std::vector<std::pair<NodeCount, std::uint32_t>>;
   // The machine as a run sets out: what `rewind` puts back to read the text
   // from there again. One made new stands at the start of the text.
   struct Checkpoint {
     std::vector<Frame> frames{{0, 0}};
-    // The id and word of the one record of each stacked symbol that has one:
-    // a later reduction may write over that word in place.
-    std::vector<std::pair<NodeCount, std::uint32_t>> words;
+    Words words;
     std::vector<Hidden> pending;
     std::vector<std::uint32_t> plan;
     NodeCount records = 0;
@@ -728,9 +737,23 @@ struct Machine {
   void rewind(const Checkpoint& to);
   // How many frames stand as they did when the tape held `records` records.
   [[nodiscard]] std::size_t kept(NodeCount records) const;
-  // Where the machine stood past an edit, after the states of its stack from
-  // frame `kept` on, the words of `Cst` a caret is read on from. The text up to
-  // `fault` forced the edit.
+  // Past the records of the symbol of frame `f`, before the trivia read after.
+  CURSIV_ALWAYS_INLINE NodeCount records_of(const Frame* f) const {
+    NodeCount id = f + 1 != top ? f[1].open : tape.records();
+    while (id != f->open && tape.at(id - 1).element() >= kSkippedElement) --id;
+    return id;
+  }
+  // Adds the lone record of the symbol of frame `f` where it has one.
+  CURSIV_ALWAYS_INLINE void lone_word(const Frame* f, Words& words) const {
+    const NodeCount id = records_of(f);
+    if (id != f->open && id - tape.at(id - 1).subtreeSize == f->open)
+      words.emplace_back(id - 1, tape.at(id - 1).engine());
+  }
+  // Where the machine stood past an edit that the text up to `fault` forced,
+  // after its stack from frame `kept` on: per frame its state and the word of
+  // its lone record, or one of these for none and several.
+  static constexpr std::uint32_t kNoRecord = kSkippedElement;
+  static constexpr std::uint32_t kRecords = ~std::uint32_t{0};
   struct Stood {
     std::uint32_t kept, size;
     TextOffset at, fault;
@@ -804,13 +827,21 @@ struct Machine {
   };
   std::vector<Matched> matchedHere;
   std::vector<std::array<std::uint32_t, 3>> matchedOf;
-  // The sets of other terminals tied with a token's own, by their number.
-  std::shared_ptr<ValueIndex<std::vector<std::uint16_t>>> matchTies;
-  [[nodiscard]] Token grouped(Token tok, std::vector<std::uint16_t> peers);
-  // The last token span looked up by ending() and its DFA accept set.
-  mutable const char* endingEnd = nullptr;
-  mutable TextOffset endingBegin = 0;
-  mutable std::uint32_t endingSet = 0;
+  const char* matchedFrom = nullptr;
+  // The furthest end entry `entry` of `terminal` reads from `begin`, null for
+  // none: what the last walk found where it began there too.
+  [[nodiscard]] const char* furthest(std::uint16_t terminal,
+                                     std::uint16_t entry, const char* begin) {
+    if (matchedFrom == begin && !matchedHere.empty())
+      for (const std::uint32_t i : matchedOf[terminal])
+        if (i != 0 && matchedHere[i - 1].entry == entry)
+          return matchedHere[i - 1].end;
+    return match(entry, begin);
+  }
+  // The last span `ending` read, and where it led.
+  const char* endingEnd = nullptr;
+  TextOffset endingBegin = 0;
+  std::uint32_t endingState = 0;
   struct PredicateResult {
     bool value, atCut;
   };
@@ -819,11 +850,8 @@ struct Machine {
   std::uint32_t resume = 0;
   const char* at;
   Token tok{nullptr, 0};
-  // The actions a split stopped on, and whether the last reads the token
-  // again.
-  std::uint32_t arms = 0;
-  std::uint32_t armCount = 0;
-  std::uint32_t rereads = 0;
+  // The actions of the split it stopped at; none elsewhere.
+  Arms arms;
   // The terminal read where the text ends: the end of input, or for a text
   // read up to a caret one no state acts on; and where the first split
   // began whose readings such a text ended before telling apart.
@@ -967,19 +995,16 @@ template <class M>
 Exit refused(M& m, Token held) {
   m.tok = held;
   m.resume = 2 * m.under() + 1;
+  m.arms = {};
   return Exit::refused;
 }
 
-// A run stopped on a token its state has `count` actions for, each a
-// resume point from `first` on: it goes on from the one chosen.
+// A run stopped on a token its state has several actions for: it goes on from
+// the one chosen of `arms`.
 template <class M>
-CURSIV_COLD CURSIV_NOINLINE Exit split_on(M& m, Token held, std::uint32_t first,
-                                          std::uint32_t count,
-                                          std::uint32_t rereads = 0) {
+CURSIV_COLD CURSIV_NOINLINE Exit split_on(M& m, Token held, Arms arms) {
   refused(m, held);
-  m.arms = first;
-  m.armCount = count;
-  m.rereads = rereads;
+  m.arms = arms;
   return Exit::split;
 }
 

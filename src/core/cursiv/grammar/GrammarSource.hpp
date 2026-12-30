@@ -1,8 +1,9 @@
 #pragma once
 
+#include <cstddef>
+#include <span>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include "cursiv/utils/Cancellation.hpp"
 
@@ -11,21 +12,24 @@
 
 namespace cursiv {
 
-class GrammarSource {
- public:
-  virtual ~GrammarSource() noexcept = default;
+// Written by the generator: its views are of constants.
+struct GrammarSource {
+  struct Rule {
+    std::string_view name;
+    std::string_view text;
+    // The rules it uses, by index.
+    std::span<const std::size_t> dependencies;
+  };
 
   // Byte for byte the committed `GRAMMAR.txt`.
-  [[nodiscard]] virtual std::string_view grammarText() const noexcept = 0;
-
+  std::string_view text;
   // In order of first appearance, the entry rule first.
-  [[nodiscard]] virtual std::vector<std::string_view> ruleNames() const = 0;
+  std::span<const Rule> rules;
 
-  // The rule and every rule it reaches, one `Name: body;` per line in order of
-  // first appearance; empty when no rule bears the name.
-  [[nodiscard]] virtual std::string ruleClosure(
-      std::string_view name,
-      const CancellationToken& token = kNoCancel) const = 0;
+  // The rule and every rule it reaches, in order of first appearance; empty
+  // when no rule bears the name.
+  [[nodiscard]] std::string ruleClosure(
+      std::string_view name, const CancellationToken& token = kNoCancel) const;
 };
 
 }  // namespace cursiv

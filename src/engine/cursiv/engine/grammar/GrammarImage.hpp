@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <span>
@@ -117,7 +116,7 @@ struct ImageStageDesc {
   // The type a rule returns, where it is not plain text; an infix rule's node.
   std::string_view returns{};
   const ImageDesc* body = nullptr;
-  const RowDesc* convertRow = nullptr;
+  // The action its record ends with.
   const RowDesc* closeRow = nullptr;
   const ImageRuleDesc* primary = nullptr;
   const RowDesc* climbRow = nullptr;
@@ -149,6 +148,8 @@ struct ImageGrammarDesc {
   const ImageDesc* indentClose = nullptr;
   const ImageRuleDesc* indentNewline = nullptr;
   const ImageDesc* indentNewlineIn = nullptr;
+  // The actions it publishes, in the order that numbers them.
+  std::span<const RowDesc* const> rows{};
 };
 
 struct ImageNode {
@@ -186,6 +187,7 @@ struct GrammarImage {
   ImageId indentClose = kNoImage;
   std::uint32_t indentNewline = kNoImage;
   ImageId indentNewlineIn = kNoImage;
+  std::span<const RowDesc* const> rows;
 
   const ImageStageDesc& stage(std::uint32_t rule) const {
     return *rules[rule]->stage;

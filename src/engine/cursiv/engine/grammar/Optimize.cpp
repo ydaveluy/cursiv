@@ -324,14 +324,10 @@ void order_terminals(Cfg& cfg, const std::vector<std::size_t>& uses) {
   for (Production& p : cfg.productions) {
     for (Symbol& s : p.rhs)
       if (is_terminal(s)) s = now[s];
-    for (Test& test : p.tests) {
-      renumber_all(test.ahead);
-      renumber_all(test.shadows);
-    }
+    for (Test& test : p.tests) renumber_all(test.ahead);
   }
   for (Region& region : cfg.regions)
-    for (auto* list : {&region.ignored, &region.hidden, &region.shadows})
-      renumber_all(*list);
+    for (auto* list : {&region.ignored, &region.hidden}) renumber_all(*list);
   for (Infix& table : cfg.infixes)
     for (Infix::Level& level : table.levels) {
       for (auto& past : level.past) renumber(past.first);

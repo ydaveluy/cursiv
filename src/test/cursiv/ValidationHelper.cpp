@@ -20,7 +20,7 @@ ValidationResult validationHelper(const CoreServices& services,
   // `BuildOptions::validation` is already true by default, so the checks run
   // unless the caller said otherwise.
   const std::shared_ptr<Document> document =
-      parseHelper(services, std::move(text), options);
+      parseHelper(services, std::move(text), options.parseOptions);
 
   Disposable added = detail::documentDisposable(services, document);
   if (options.failOnParsingErrors &&

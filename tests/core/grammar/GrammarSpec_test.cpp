@@ -51,13 +51,13 @@ const cursiv::Parser& spelldashed() {
 
 void the_word_final_rule() {
   // '[' is in no usual boundary, so the keyword carries no guard...
-  CHECK(support::dump_compiled<tspell::Default>().find("'[' NAME") !=
+  CHECK(support::dump_declared<tspell::Default>().find("'[' NAME") !=
         std::string::npos);
   // ...nor where the declared class is digits, which '[' is not...
-  CHECK(support::dump_compiled<tspell::Digits>().find("'[' NAME") !=
+  CHECK(support::dump_declared<tspell::Digits>().find("'[' NAME") !=
         std::string::npos);
   // ...and it gains one exactly where the class, named once, admits it.
-  const auto bracketed = support::dump_compiled<tspell::Bracketed>();
+  const auto bracketed = support::dump_declared<tspell::Bracketed>();
   CHECK(bracketed.starts_with("grammar Bracketed word [[a-z];\n"));
   CHECK(bracketed.find("\"[\" NAME") != std::string::npos);
 }
@@ -88,12 +88,12 @@ struct Kept : cursiv::GrammarSpec {
 void the_hub_fuses_what_cannot_fire() {
   // Two spellings of '(' that no parse can tell apart are one matcher, and
   // the dump is where the fusion shows.
-  CHECK(support::dump_compiled<Fused>().find("'(' '(' \"if\"") !=
+  CHECK(support::dump_declared<Fused>().find("'(' '(' \"if\"") !=
         std::string::npos);
   // ...and a boundary that admits '(' tells them apart, so the `kw` keeps its
   // guard and no fusion happens. Same three elements, two answers: the
   // boundary decides, never the spelling.
-  CHECK(support::dump_compiled<Kept>().find("'(' '(' \"if\"") ==
+  CHECK(support::dump_declared<Kept>().find("'(' '(' \"if\"") ==
         std::string::npos);
 }
 
@@ -102,7 +102,7 @@ void the_hub_fuses_what_cannot_fire() {
 // a guard the grammar dropped and stop matching `2*3`.
 
 void an_operator_is_resolved_too() {
-  CHECK(support::dump_compiled<tspell::Calc>().find(
+  CHECK(support::dump_declared<tspell::Calc>().find(
             "levels(left('*'), left('+'))") != std::string::npos);
 }
 

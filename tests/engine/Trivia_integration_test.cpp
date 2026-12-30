@@ -40,6 +40,22 @@ void a_blank_keeps_its_head_refusal(const cursiv::Parser& parser) {
     rejects(parser, text);
 }
 
+// A state reads for itself the text of an operator that another state read,
+// where that operator may start as a note does.
+void a_sign_is_read_where_a_longer_operator_stands(
+    const cursiv::Parser& parser) {
+  for (const std::string_view text :
+       {"assigned:a:=.b", "assigned:a:=$b-c", "assigned:a--x\n:=.b"}) {
+    const auto r = read_clean(parser, text);
+    const auto* const root = r.valueAs<ttrivia::ast::Node>();
+    CHECK(root != nullptr && root->body.size() == 1 &&
+          root->body.front()->body.size() == 2);
+  }
+  const auto r = read_clean(parser, "assigned:a @b");
+  const auto* const root = r.valueAs<ttrivia::ast::Node>();
+  CHECK(root != nullptr && root->body.size() == 2);
+}
+
 // A comment left open is kept as the trivia it would be, in a grammar whose
 // other regions read its bytes as a token. One the lexer refused in its middle
 // is skipped too, and the note spans every byte the fault takes: the comments
@@ -291,6 +307,7 @@ void run(const cursiv::Parser& parser) {
   an_open_comment_is_skipped_where_it_is_trivia(parser);
   two_ignored_terminals_may_read_one_text(parser);
   a_blank_keeps_its_head_refusal(parser);
+  a_sign_is_read_where_a_longer_operator_stands(parser);
   a_run_of_blanks_reads_on_from_its_last_byte(parser);
   a_tie_stands_only_behind_its_first_byte(parser);
   a_trivia_taken_as_a_token_stays_a_candidate(parser);

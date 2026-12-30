@@ -1905,6 +1905,15 @@ std::vector<std::size_t> shift_counts(Cfg& cfg) {
   return counts;
 }
 
+std::vector<std::vector<std::uint32_t>> LrAutomaton::entered() const {
+  std::vector<std::vector<std::uint32_t>> out(states.size());
+  for (std::uint32_t s = 0; s < states.size(); ++s) {
+    for (const auto& [terminal, to] : states[s].shifts) out[to].push_back(s);
+    for (const auto& [nt, to] : states[s].gotos) out[to].push_back(s);
+  }
+  return out;
+}
+
 LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
                       std::vector<bool> kept) {
   lead_with_recursion(cfg);
@@ -1980,6 +1989,7 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
     groups[part[s]].push_back(s);
   }
   LrAutomaton out;
+  out.nullable = it.nullable;
   out.states.reserve(groups.size());
   for (const auto& group : groups) {
     const auto first = group.front(), core = g.coreOf[first];
@@ -2028,6 +2038,7 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
   std::vector<std::vector<Bits>> refusable;
   // What the tests ask of that gap: one reads the same for all of them.
   using Question = std::pair<Test::Gap, std::uint32_t>;
+  constexpr std::size_t kMostQuestions = 4;
   std::vector<Question> questions;
   const auto question = [&](const Test& test) {
     return std::ranges::find(questions, Question{test.gap, test.gapMonitor});
@@ -2035,16 +2046,18 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
   for (const Production& p : cfg.productions) {
     std::vector<Bits>& tests = refusable.emplace_back();
     for (const Test& test : p.tests) {
-      if (test.gap != Test::Gap::any && question(test) == questions.end())
+      if (test.gap != Test::Gap::any && questions.size() < kMostQuestions &&
+          question(test) == questions.end())
         questions.emplace_back(test.gap, test.gapMonitor);
       Bits& may = tests.emplace_back(it.nterms);
-      Bits named(it.nterms), shadows(it.nterms), under(it.nterms);
+      Bits named(it.nterms);
       for (const std::uint16_t t : test.ahead) named.set(t);
       if (!test.unless) {
         if (!test.ahead.empty() || test.condition != 0) may = it.every;
         if (test.condition == 0) may.remove(named);
         continue;
       }
+      Bits shadows(it.nterms), under(it.nterms);
       for (const std::uint16_t t : test.shadows) shadows.set(t);
       if (test.condition != 0) {
         const auto lhs =
@@ -2066,10 +2079,19 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
   std::vector<Bits> doubts(out.states.size(), Bits(it.nterms));
   // Per state, those a test may refuse once its own let them through.
   std::vector<Bits> late = doubts;
-  constexpr std::size_t kMostQuestions = 4;
-  questions.resize(std::min(questions.size(), kMostQuestions));
+  // A refusal of a nonterminal can change the states that reduce it.
+  std::vector<std::vector<std::uint32_t>> users(cfg.nonterminals);
+  for (std::uint32_t s = 0; s < out.states.size(); ++s) {
+    const auto read = out.states[s].read(cfg);
+    if (!read || is_terminal(*read)) continue;
+    for (const auto& [prod, on] : out.states[s].reduces)
+      users[cfg.productions[prod].lhs].push_back(s);
+  }
+  Worklist work(out.states.size());
+  Bits checked(it.nterms), taken(it.nterms), plain(it.nterms), next, passed;
   for (unsigned reading = 0; reading < 1u << questions.size(); ++reading) {
     std::vector<Bits> tested;
+    tested.reserve(refusable.size());
     for (std::size_t p = 0; p < refusable.size(); ++p) {
       const std::vector<Test>& tests = cfg.productions[p].tests;
       Bits& all = tested.emplace_back(it.nterms);
@@ -2087,8 +2109,10 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
     std::vector<Bits> refused(cfg.nonterminals, Bits(it.nterms));
     // A token the tests of a state name and none of its actions takes is
     // refused there. An implied token gives way to an action no test refuses.
-    const auto checked_in = [&](const LrState& state) {
-      Bits checked(it.nterms), taken(it.nterms), plain(it.nterms);
+    const auto checked_in = [&](const LrState& state, Bits& into) {
+      checked.clear();
+      taken.clear();
+      plain.clear();
       for (const std::uint16_t t : state.named) checked.set(t);
       for (const auto& [terminal, to] : state.shifts) taken.set(terminal);
       for (const auto& [prod, on] : state.reduces) {
@@ -2097,33 +2121,32 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
       }
       for (const auto& [prod, on] : state.reduces) {
         const Production& rule = cfg.productions[prod];
-        Bits next = refused[rule.lhs];
+        next = refused[rule.lhs];
         next.merge(tested[prod]);
         next &= on;
         checked.merge(next);
-        Bits passed = on;
+        passed = on;
         passed.remove(next);
         if (rule.implied) passed.remove(plain);
         taken.merge(passed);
       }
-      return checked.remove(taken);
+      return into.merge(checked.remove(taken));
     };
-    for (bool grew = true; grew;) {
-      grew = false;
-      for (const LrState& state : out.states) {
-        const auto& item = state.kernel.front();
-        if (item.dot == 0) continue;
-        const Symbol read = cfg.productions[item.production].rhs[item.dot - 1];
-        if (!is_terminal(read))
-          grew |= refused[index_of(read)].merge(checked_in(state));
-      }
+    work.all();
+    while (!work.empty()) {
+      const auto& state = out.states[work.take()];
+      const auto read = state.read(cfg);
+      if (!read || is_terminal(*read)) continue;
+      const auto nt = index_of(*read);
+      if (checked_in(state, refused[nt]))
+        for (const auto s : users[nt]) work.add(s);
     }
     for (std::size_t s = 0; s < doubts.size(); ++s) {
       const LrState& state = out.states[s];
-      doubts[s].merge(checked_in(state));
+      checked_in(state, doubts[s]);
       for (const auto& [prod, on] : state.reduces) {
         if (!cfg.productions[prod].checks()) continue;
-        Bits next = refused[cfg.productions[prod].lhs];
+        next = refused[cfg.productions[prod].lhs];
         late[s].merge(next &= on);
       }
     }

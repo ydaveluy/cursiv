@@ -231,7 +231,7 @@ struct FoldedChoices : cursiv::GrammarSpec {
 void terminal_fold_marks() {
   using namespace cursiv::engine;
   auto image = gen::grammar_image<gen::View<FoldedChoices>>();
-  const gen::Cfg cfg = gen::lower(image, gen::kLowerDesc<FoldedChoices>);
+  const gen::Cfg cfg = gen::lower(image);
   // Whether the leaf of terminal `name` is marked.
   const auto folds = [&](std::string_view name) {
     const auto t = std::ranges::find(cfg.terminals, name, &gen::Terminal::name);

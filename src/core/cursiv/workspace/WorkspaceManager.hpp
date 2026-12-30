@@ -48,8 +48,8 @@ class WorkspaceManager {
       std::string_view folderUri,
       const CancellationToken& cancelToken) const = 0;
 
-  // What the scan descends into and what it keeps: the manager's question and
-  // never the provider's. A refused directory is never entered.
+  // What the scan descends into and what it keeps, asked from several threads
+  // at once. A refused directory is never entered.
   [[nodiscard]] virtual bool shouldIncludeEntry(
       const FileSystemNode& entry) const = 0;
 

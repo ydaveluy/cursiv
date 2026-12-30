@@ -471,24 +471,26 @@ struct Explorer : Reading {
   CURSIV_ALWAYS_INLINE Machine& lexing() { return text; }
   CURSIV_NOINLINE void push(std::uint32_t state, std::uint32_t production,
                             Token held = {nullptr, 0});
-  // Carry the reduction's production to its shared goto for ranking.
-  CURSIV_ALWAYS_INLINE NodeCount pop(std::uint32_t count,
-                                     std::uint32_t production) {
+  CURSIV_ALWAYS_INLINE void pop(std::uint32_t count) {
     left = count;
     node = stacks.down(node, count, options.routes, options.keepShift);
-    return production;
   }
   CURSIV_ALWAYS_INLINE std::uint32_t under() const {
     return stacks.state(node);
   }
-  CURSIV_ALWAYS_INLINE NodeCount here(std::uint32_t production) {
-    left = 0;
-    return production;
+  CURSIV_ALWAYS_INLINE void here() { left = 0; }
+  // Whether its nodes keep what made them, for an election to rank them.
+  CURSIV_ALWAYS_INLINE bool ranked() const {
+    return options.routes && options.keepShift && text.t.productions != nullptr;
   }
-  // Reduces `production` over the symbol just reduced, which gets no node.
-  CURSIV_ALWAYS_INLINE void climb(std::uint32_t production) {
-    if (!options.routes || !options.keepShift) return;
-    stacks.climb(production);
+  // The production of the reduction under way, carried to its goto for ranking.
+  CURSIV_ALWAYS_INLINE NodeCount reduced(std::uint32_t reduction) const {
+    return ranked() ? text.t.productions[reduction] : kNoProduction;
+  }
+  // Takes `reduction` over the symbol just reduced, which gets no node.
+  CURSIV_ALWAYS_INLINE void climb(std::uint32_t reduction) {
+    if (!ranked()) return;
+    stacks.climb(text.t.productions[reduction]);
     ++climbed;
   }
   CURSIV_ALWAYS_INLINE void settle() const {}
@@ -519,9 +521,10 @@ struct Explorer : Reading {
   // The node of `state` with `held` in hand or shifted, made by `production`.
   std::uint32_t made(std::uint32_t state, Token held, std::uint32_t production);
 
-  // Whether a reading took the empty reduction of `production`, or with none
-  // went on from a goto, before from the same node, place and token.
-  bool visited(std::uint32_t production, const char* p, Token held) const;
+  // Whether a reading took the empty reduction that cell or state `reduction`
+  // gives, or with none went on from a goto, before from the same node, place
+  // and token.
+  bool visited(std::uint32_t reduction, const char* p, Token held) const;
   // What the reduction at hand met, 0 for nothing: `kMet`, the node it made
   // is read on from already; `kParted`, a way down that other nodes stand
   // with.
@@ -539,10 +542,8 @@ struct Explorer : Reading {
   Token taken{nullptr, 0};
   TextOffset invented = 0;
 
-  // The actions of the split and the number of trailing fallbacks.
-  std::uint32_t arms = 0;
-  std::uint32_t armCount = 0;
-  std::uint32_t rereads = 0;
+  // The actions of the split it stopped at; none elsewhere.
+  Arms arms;
   // The number of empty frames on top while probing a completion.
   std::uint32_t fresh = 0;
   // How many nodes the reduction popped, how many units it climbed since, and

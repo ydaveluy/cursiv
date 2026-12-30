@@ -8,9 +8,11 @@
 
 namespace cursiv::test {
 
-struct ParseHelperOptions : BuildOptions {
+struct ParseHelperOptions {
+  BuildOptions build{};
+
   // Empty picks a counter and the language's first file extension.
-  std::string documentUri;
+  std::string documentUri{};
 };
 
 }  // namespace cursiv::test

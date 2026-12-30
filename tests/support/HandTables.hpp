@@ -95,7 +95,6 @@ struct Matcher {
   std::vector<MatchState> states{{0, 0, 0, false}};
   std::vector<MatchEnd> ends;
   std::vector<MatchExit> exits;
-  std::uint16_t entry = 1;
   MatchScan scan;
   MatchTables tables;
 
@@ -116,8 +115,8 @@ struct Matcher {
     }
     tables = {classes.data(), {next.data(), rows.data(), 1},
               states.data(),  ends.data(),
-              exits.data(),   &entry,
-              nullptr,        &scan};
+              exits.data(),   nullptr,
+              &scan};
   }
 };
 

@@ -7,6 +7,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "cursiv/Check.hpp"
@@ -24,6 +25,74 @@ using support::hand::Lexer;
 using support::hand::Matcher;
 using support::hand::Reading;
 using support::hand::scanned;
+
+// Keywords of one to fourteen bytes, read in either case or not.
+constexpr std::array<KeywordText, 7> kTexts{{{},
+                                             {"x"},
+                                             {"if"},
+                                             {"abcdefgh"},
+                                             {"interface"},
+                                             {"fourteen_bytes"},
+                                             {"\xc3\xa9t\xc3\xa9"}}};
+constexpr std::array<KeywordText, kTexts.size()> kFolds = [] {
+  std::array<KeywordText, kTexts.size()> folds{};
+  for (std::size_t i = 0; i < kTexts.size(); ++i)
+    std::ranges::transform(kTexts[i].bytes, folds[i].bytes.begin(), [](char c) {
+      return 'a' <= c && c <= 'z' ? '\x20' : '\0';
+    });
+  return folds;
+}();
+
+template <const std::array<KeywordText, 7>* Folds>
+struct Keywords {
+  static constexpr KeywordTable kHash{
+      .folds = Folds != nullptr ? Folds->data() : nullptr,
+      .multiplier = 0x9E3779B97F4A7C15ull,
+      .shift = 56};
+  static constexpr auto kSlots = [] {
+    std::array<std::uint16_t, 256> slots{};
+    for (std::uint16_t i = 1; i < kTexts.size(); ++i) {
+      auto& slot = slots[kHash.slot(kTexts[i].half(0), kTexts[i].half(1))];
+      if (slot != 0) throw std::logic_error("two keywords in one slot");
+      slot = i;
+    }
+    return slots;
+  }();
+  static constexpr KeywordTable kTable{.texts = kTexts.data(),
+                                       .folds = kHash.folds,
+                                       .slots = kSlots.data(),
+                                       .multiplier = kHash.multiplier,
+                                       .shift = kHash.shift};
+
+  static std::uint32_t at(std::string_view word) {
+    const std::string text = std::string(word) + std::string(16, 'x');
+    return keyword_at<kTable>(text.data(), text.data() + word.size());
+  }
+};
+
+void a_keyword_is_its_whole_word() {
+  using Exact = Keywords<nullptr>;
+  using Folded = Keywords<&kFolds>;
+  for (std::uint32_t i = 1; i < kTexts.size(); ++i) {
+    const std::string word(kTexts[i].bytes.data(),
+                           static_cast<std::size_t>(kTexts[i].bytes.back()));
+    CHECK(Exact::at(word) == i && Folded::at(word) == i);
+    std::string upper = word;
+    std::ranges::transform(upper, upper.begin(), [](char c) {
+      return 'a' <= c && c <= 'z' ? static_cast<char>(c - 0x20) : c;
+    });
+    CHECK(Exact::at(upper) == 0 && Folded::at(upper) == i);
+    for (const char next : {'\0', 'a', '_', '\x0f'})
+      for (const std::size_t more : {1u, 2u, 7u, 15u, 40u}) {
+        const std::string longer = word + std::string(more, next);
+        CHECK(Exact::at(longer) == 0 && Folded::at(longer) == 0);
+      }
+    CHECK(Exact::at(std::string_view(word).substr(1)) == 0);
+  }
+  CHECK(Exact::at("") == 0 && Folded::at("") == 0);
+  CHECK(Folded::at("fourteen\x7f"
+                   "bytes") == 0);
+}
 
 void guards_report_when_the_window_cuts_their_input() {
   Lexer lexer;
@@ -56,7 +125,8 @@ void guards_report_when_the_window_cuts_their_input() {
 
 void a_condition_reads_on_and_reports_the_cut() {
   Lexer lexer;
-  const LexResolution ahead{.token = 2, .otherwise = 1, .test = LexTest::ahead};
+  const LexResolution ahead{
+      .token = 2, .otherwise = 1, .test = LexTest::ahead, .entry = 1};
   // The matcher reads up to a `!`.
   const Matcher matcher(
       {{.onA = 1, .onBang = 2}, {.ends = {{0, 0, LexTest::none}}}}, {{}});
@@ -157,8 +227,7 @@ void walks_follow_the_input_window() {
   // Once the text is read ahead a token is kept, and still tells that it met
   // the end of the text.
   std::vector<std::uint32_t> plan;
-  resolve(m, {m.frames, m.top}, {}, m.at, m.tok, m.indented, 0, 0, 0, plan,
-          {.work = 0});
+  resolve(m, {m.frames, m.top}, {}, m.at, m.tok, m.indented, {}, plan, 0);
   for (int again = 0; again < 2; ++again) {
     const auto whole = reads(2);
     CHECK(whole.value && whole.atCut);
@@ -317,6 +386,43 @@ void readings_share_the_same_indentation_opening() {
         !m.levels.closes(shared.level, 77));
 }
 
+void a_stand_holds_what_each_symbol_left_on_the_tape() {
+  Lexer lexer;
+  Reading input(lexer.tables, "abc de", cursiv::kNoCancel);
+  Machine& m = input.machine;
+  const auto read = [&](TextOffset begin, TextOffset end) {
+    return token(begin, m.src + end, 1);
+  };
+  m.tape.makeRoom(8);
+  // One record, several, then none, with a blank after the last of them.
+  m.shift(1, 7, read(0, 1));
+  m.shift(2, 8, read(1, 2));
+  m.leaf(9, read(2, 3));
+  m.push(3, m.tape.records());
+  m.tape.hidden(3, 4, kSkippedElement);
+  m.shift(4, 10, read(4, 6));
+  m.at = m.end;
+  std::vector<std::uint32_t> stands;
+  m.stood(stands, 0, 0);
+  m.stood_in(stands);
+
+  Reading again(lexer.tables, "abc de", cursiv::kNoCancel);
+  Machine& other = again.machine;
+  CHECK(other.stand(stands, 6, 7));
+  CHECK(other.top - other.frames == 5);
+  const auto count = [&](std::size_t frame) {
+    const NodeCount next = other.frames + frame + 1 == other.top
+                               ? other.tape.records()
+                               : other.frames[frame + 1].open;
+    return next - other.frames[frame].open;
+  };
+  CHECK(count(0) == 0);
+  CHECK(count(1) == 1 && other.tape.at(other.frames[1].open).element() == 7);
+  CHECK(count(2) == 2);
+  CHECK(count(3) == 0);
+  CHECK(count(4) == 1 && other.tape.at(other.frames[4].open).element() == 10);
+}
+
 void long_token_and_trivia_scans_read_the_stop() {
   Lexer lexer;
   const std::array<std::uint8_t, 256> classes{};
@@ -337,10 +443,10 @@ void long_token_and_trivia_scans_read_the_stop() {
   // An echo reads what the matcher's searches keep, made by a first search.
   const Matcher matcher({{.onA = 1}}, {{}});
   lexer.tables.match = &matcher.tables;
-  CHECK(tokenMachine.match(0, tokenMachine.src) == nullptr);
+  CHECK(tokenMachine.match(1, tokenMachine.src) == nullptr);
   Matching matching;
   matching.start(m, {}, false);
-  for (TextOffset at = 0; at < 2048; ++at) matching.go({.at = at});
+  for (TextOffset at = 0; at < 2048; ++at) matching.go({.entry = 1, .at = at});
   stop.request_stop();
   const auto cancelled = [&](auto scan) {
     try {
@@ -358,31 +464,10 @@ void long_token_and_trivia_scans_read_the_stop() {
   cancelled([&] { matching.remember(m); });
 }
 
-void a_token_names_one_of_a_bounded_number_of_tie_sets() {
-  Lexer lexer;
-  Reading input(lexer.tables, "aaaa", cursiv::kNoCancel);
-  Machine& m = input.machine;
-  const auto tied = [&](std::uint16_t other) {
-    return m.grouped(token(3, m.end, 1), {other});
-  };
-  const std::uint16_t last = Token::kGroupMask + 1;
-  for (std::uint16_t other = 2; other <= last; ++other) {
-    const Token tok = tied(other);
-    CHECK(tok.begin() == 3 && tok.terminal() == 1);
-    CHECK(m.reads_tied(tok, 1) && m.reads_tied(tok, other) &&
-          !m.reads_tied(tok, last + 1));
-  }
-  CHECK(tied(last).head == tied(last).head);
-  try {
-    (void)tied(last + 1);
-    CHECK(false);
-  } catch (const std::length_error&) {
-  }
-}
-
 }  // namespace
 
 int main() {
+  a_keyword_is_its_whole_word();
   guards_report_when_the_window_cuts_their_input();
   a_condition_reads_on_and_reports_the_cut();
   line_reads_report_when_the_window_ends_in_blanks();
@@ -397,7 +482,7 @@ int main() {
   cached_runs_follow_shorter_and_longer_input_limits();
   cached_and_uncached_runs_read_the_stop();
   readings_share_the_same_indentation_opening();
+  a_stand_holds_what_each_symbol_left_on_the_tape();
   long_token_and_trivia_scans_read_the_stop();
-  a_token_names_one_of_a_bounded_number_of_tie_sets();
   return cursiv::test::report("Machine_test");
 }

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <ranges>
 #include <set>
 #include <span>
 #include <string>
@@ -83,41 +84,48 @@ std::vector<std::string> DefaultWorkspaceManager::searchFolder(
     std::string_view folderUri, const CancellationToken& cancelToken) const {
   const FileSystemProvider& files = *shared.fileSystemProvider;
   std::vector<std::string> kept;
-  std::vector pending{std::string(folderUri)};
-  while (!pending.empty()) {
-    throwIfCancelled(cancelToken);
-    const std::string folder = std::move(pending.back());
-    pending.pop_back();
-    std::vector<FileSystemNode> entries;
-    try {
-      entries = files.readDirectory(folder);
-    } catch (const FileSystemError& failure) {
-      // One folder that cannot be listed must not hide the others. A folder an
-      // update saw change is no root.
-      const bool root = std::ranges::any_of(
-          workspaceFolders(), [&](const WorkspaceFolder& open) {
-            return getRootFolder(open) == normalizeUri(folder);
+  // One level of folders at a time, listed on the pool and joined in order.
+  std::vector folders{std::string(folderUri)};
+  while (!folders.empty()) {
+    std::vector<std::vector<FileSystemNode>> listed(folders.size());
+    shared.taskScheduler->parallelFor(
+        cancelToken, std::views::iota(std::size_t{0}, folders.size()),
+        [&](std::size_t i) {
+          const std::string& folder = folders[i];
+          std::vector<FileSystemNode>& entries = listed[i];
+          try {
+            entries = files.readDirectory(folder);
+          } catch (const FileSystemError& failure) {
+            // One folder that cannot be listed must not hide the others. A
+            // folder an update saw change is no root.
+            const bool root = std::ranges::any_of(
+                workspaceFolders(), [&](const WorkspaceFolder& open) {
+                  return containsUri(folder, getRootFolder(open));
+                });
+            if (root &&
+                shared.readErrors == SharedCoreServices::ReadErrors::Throw)
+              throw;
+            shared.observabilitySink->publish(
+                {.severity = root ? ObservationSeverity::Error
+                                  : ObservationSeverity::Warning,
+                 .code = root ? ObservationCode::WorkspaceBootstrapFailed
+                              : ObservationCode::WorkspaceDirectoryReadFailed,
+                 .message = failure.what(),
+                 .uri = folder,
+                 .languageId = {}});
+          }
+          std::erase_if(entries, [&](const FileSystemNode& entry) {
+            throwIfCancelled(cancelToken);
+            return !shouldIncludeEntry(entry);
           });
-      if (root && shared.readErrors == SharedCoreServices::ReadErrors::Throw)
-        throw;
-      shared.observabilitySink->publish(
-          {.severity =
-               root ? ObservationSeverity::Error : ObservationSeverity::Warning,
-           .code = root ? ObservationCode::WorkspaceBootstrapFailed
-                        : ObservationCode::WorkspaceDirectoryReadFailed,
-           .message = failure.what(),
-           .uri = folder,
-           .languageId = {}});
-      continue;
-    }
-    for (const FileSystemNode& entry : entries) {
-      throwIfCancelled(cancelToken);
-      if (!shouldIncludeEntry(entry)) continue;
-      if (entry.isDirectory)
-        pending.push_back(entry.uri);
-      else if (entry.isFile)
-        kept.push_back(entry.uri);
-    }
+        });
+    folders.clear();
+    for (std::vector<FileSystemNode>& entries : listed)
+      for (FileSystemNode& entry : entries)
+        if (entry.isDirectory)
+          folders.push_back(std::move(entry.uri));
+        else if (entry.isFile)
+          kept.push_back(std::move(entry.uri));
   }
   return kept;
 }
@@ -129,20 +137,18 @@ void DefaultWorkspaceManager::initializeWorkspace(
   const DocumentFactory& factory = *shared.documentFactory;
   const bool first = !isReady();
 
-  // What stood in a folder no longer given or in its root, unless a given one
-  // holds it.
-  const auto held = [&](const std::string& uri) {
-    return std::ranges::any_of(folders, [&](const WorkspaceFolder& folder) {
-      return containsUri(folder.uri, uri) ||
-             containsUri(getRootFolder(folder), uri);
-    });
-  };
+  // The closed documents of the folders no longer given and of their roots:
+  // the scan takes back those it finds again.
   std::set<std::string> gone;
-  for (const WorkspaceFolder& former : _folders)
+  for (const WorkspaceFolder& former : _folders) {
+    if (std::ranges::any_of(folders, [&](const WorkspaceFolder& folder) {
+          return equalsUri(folder.uri, former.uri);
+        }))
+      continue;
     for (const std::string& place : {former.uri, getRootFolder(former)})
       for (const auto& document : store.getDocuments(place))
-        if (!document->isOpen && !held(document->uri))
-          gone.insert(document->uri);
+        if (!document->isOpen) gone.insert(document->uri);
+  }
 
   // A document already in the store stays, and is not replaced: what is there
   // is newer than the disk it came from.

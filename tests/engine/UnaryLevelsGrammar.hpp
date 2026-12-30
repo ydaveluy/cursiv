@@ -241,6 +241,42 @@ struct Spaced : Base {
                      eof> {};
 };
 
+// An operator between blanks, whose sign begins an operand too.
+struct Between : Base {
+  struct SIGN : terminal<lit<"+">> {};
+  struct Term
+      : rule<create<ast::Signed>(assign<&ast::Unary::op>(ref<SIGN>) +
+                                 assign<&ast::Unary::operand>(ref<Term>)) |
+             create<ast::Name>(assign<&ast::Name::name>(ref<ID>))> {};
+  struct E : rule<ref<Term> +
+                  option(nest<ast::Binary, &ast::Binary::left>(
+                      !gap::none + assign<&ast::Binary::op>(ref<SIGN>) +
+                      !gap::none + assign<&ast::Binary::right>(ref<Term>)))> {};
+  static constexpr auto eos = implied(lit<";">, gap::line | eof);
+  struct Root : rule<create<ast::Lines>(
+                         many(append<&ast::Lines::items>(ref<E>) + eos)) +
+                     eof> {};
+};
+
+// A type with an argument reads as two comparisons: a statement is a
+// declaration first, and brackets hold an expression first.
+struct Declared : Base {
+  struct Name : rule<create<ast::Name>(assign<&ast::Name::name>(ref<ID>))> {};
+  struct Of : rule<create<ast::Block>(
+                  append<&ast::Block::items>(ref<Name>) + lit<"<"> +
+                  append<&ast::Block::items>(ref<Name>) + lit<">">)> {};
+  struct Declaration
+      : rule<create<ast::Block>(append<&ast::Block::items>(ref<Of>) +
+                                append<&ast::Block::items>(ref<Name>))> {};
+  struct E : infix<Name, ast::Binary, left(lit<"<"> | lit<">">)> {};
+  struct Statement : rule<(ref<Declaration> | ref<E> |
+                           (lit<"("> + (ref<E> | ref<Declaration>)+lit<")">)) +
+                          lit<";">> {};
+  struct Root : rule<create<ast::Lines>(
+                         many(append<&ast::Lines::items>(ref<Statement>))) +
+                     eof> {};
+};
+
 // The operator a name between percent signs reads over stands behind a
 // condition on the text.
 struct Unassigned : Base {
@@ -339,6 +375,16 @@ struct Lines : cursiv::GrammarSpec {
                      NLs + option(some(append<&ast::Lines::items>(ref<Both>),
                                        some(ref<NEWLINE>)) +
                                   NLs))> {};
+  // Two levels whose operators a line end begins: inside a bracket, a blank.
+  struct Opened : infix<Name, ast::Binary,
+                        levels(left(as<and_text>(ref<NEWLINE> + lit<"&&">)),
+                               left(as<or_text>(ref<NEWLINE> + lit<"||">)))> {};
+  struct Muted
+      : rule<create<ast::Lines>(
+            (lit<"["> + append<&ast::Lines::items>(ref<Opened>) +
+             option(lit<"||"> + append<&ast::Lines::items>(ref<Name>)) +
+             lit<"]">) |
+            append<&ast::Lines::items>(ref<Opened>))> {};
   struct Entry : rule<create<ast::Binary>(
                      (assign<&ast::Binary::left>(ref<E>) +
                       assign<&ast::Binary::op>(lit<"->">) +
@@ -543,6 +589,8 @@ struct Suite : Base {
              (lit<"either:"> + ref<Either::Root>) |
              (lit<"eitherrule:"> + ref<EitherRule::Root>) |
              (lit<"spaced:"> + ref<Spaced::Root>) |
+             (lit<"between:"> + ref<Between::Root>) |
+             (lit<"declared:"> + ref<Declared::Root>) |
              (lit<"unassigned:"> + ref<Unassigned::Root>) |
              (lit<"tagged:"> + ref<Tagged::Root>) |
              (lit<"numbered:"> + ref<Numbered::Root>) |
@@ -558,6 +606,8 @@ struct Suite : Base {
              (lit<"logic:"> + skip(ignore<Lines::WS, Lines::NL>,
                                    hide<Lines::NOTE>,
                                    ref<Lines::Logic> + eof)) |
+             (lit<"muted:"> + skip(ignore<Lines::WS, Lines::NL>, hide<>,
+                                   ref<Lines::Muted> + eof)) |
              (lit<"empties:"> + ref<Empties::Root> + eof) |
              (lit<"few:"> + ref<Empties::Few> + eof) |
              (lit<"blocks:"> + skip(ignore<Lines::WS, Lines::NL>, hide<>,

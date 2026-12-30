@@ -48,12 +48,6 @@ class DefaultCompletionProvider : public CompletionProvider {
                               std::vector<NextFeature>& features,
                               const CancellationToken& cancelToken) const;
 
-  // Whether to ask what may replace a token ending at the caret: by default not
-  // where the token spells no word.
-  [[nodiscard]] virtual bool performCurrentTokenCompletion(
-      const Document& document, std::string_view text, TextOffset offset,
-      TextOffset end) const;
-
   // Whether what follows a token ending at the caret is worth asking: not where
   // it ends in a letter, since it is still being typed.
   [[nodiscard]] virtual bool performNextTokenCompletion(
@@ -88,13 +82,6 @@ class DefaultCompletionProvider : public CompletionProvider {
                                            const NextFeature& next,
                                            const ReferenceInfo& reference,
                                            CompletionAcceptor accept) const;
-
-  // The cross-reference a feature fills, or none when the caret has no node. A
-  // node made for the occasion is owned by `entered`: the answer's `container`
-  // lives as long as `entered` does.
-  [[nodiscard]] std::optional<ReferenceInfo> referenceInfoOf(
-      const CompletionContext& context, const NextFeature& next,
-      AstNodePtr& entered) const;
 
   // The candidates of a cross-reference: what the scope sees, by default. A
   // visitor returning false stops the walk.

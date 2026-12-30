@@ -239,7 +239,7 @@ void Matching::step(Machine& m, const MatchThread& th, const Alone* stopped) {
   const char* const src = m.src;
   const char* const end = m.end;
   const char* p = src + th.at;
-  std::uint32_t state = a.entries[th.entry];
+  std::uint32_t state = th.entry;
   if (stopped) {
     _endReads = m.matchings->reads;
     _furthest = stopped->furthest;
@@ -298,7 +298,7 @@ CURSIV_ALWAYS_INLINE inline bool Matching::alone(Machine& m,
     stopped.at = static_cast<TextOffset>(p - m.src);
     return false;
   };
-  for (std::uint32_t state = a.entries[entry]; state != 0;) {
+  for (std::uint32_t state = entry; state != 0;) {
     const MatchState& here = a.states[state];
     if (here.first != here.last) {
       if (here.plain != kTestedEnds && p != m.end) {

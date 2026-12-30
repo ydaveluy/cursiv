@@ -1,11 +1,10 @@
 #include "cursiv/utils/JsonWriter.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string_view>
@@ -95,16 +94,9 @@ void JsonWriter::write(double value) {
   // next.
   if (std::trunc(value) == value && std::abs(value) <= 0x1p53)
     return write(static_cast<long long>(value));
-  // The fewest digits, from 15 on, that read back as the same value.
+  // The fewest digits that read back as the same value.
   char text[32];
-  int size = 0;
-  for (int digits = 15; digits <= 17; ++digits) {
-    size = std::snprintf(text, sizeof text, "%.*g", digits, value);
-    if (std::strtod(text, nullptr) == value) break;
-  }
-  // The program's locale may have another decimal point.
-  std::replace(text, text + size, ',', '.');
-  put(std::string_view(text, static_cast<std::size_t>(size)));
+  put({text, std::to_chars(text, text + sizeof text, value).ptr});
 }
 
 void JsonWriter::write_value(const JsonValue& value) {

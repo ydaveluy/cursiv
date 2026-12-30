@@ -16,8 +16,8 @@
 
 #include "cursiv/engine/grammar/GrammarImage.hpp"
 #include "cursiv/engine/grammar/GrammarWord.hpp"
-#include "cursiv/engine/grammar/LowerDesc.hpp"
 #include "cursiv/engine/grammar/Refused.hpp"
+#include "cursiv/engine/grammar/RowDesc.hpp"
 #include "cursiv/engine/parser/Tables.hpp"
 
 namespace cursiv::engine::gen {
@@ -272,6 +272,10 @@ struct Cfg {
   struct Entry {
     std::uint32_t before = kNone;
     std::uint16_t action = 0;
+    // Whether a node is in hand past it, and the last entry up to it whose
+    // action runs on the tree: a close with a node in hand does not.
+    bool held = false;
+    std::uint32_t step = kNone;
   };
 
   // Terminal 0 is the end of input.
@@ -379,17 +383,6 @@ struct Cfg {
   }
   // The productions that read what a condition over several tokens tests.
   std::vector<std::uint32_t> conditions;
-  // Appends a start production that reads `nt` in scope `region`; returns its
-  // condition number, as a test names it.
-  std::uint32_t addCondition(std::uint32_t nt, std::uint16_t region) {
-    Production& reads = productions.emplace_back();
-    reads.lhs = nonterminals++;
-    reads.rhs = {nonterminal(nt)};
-    reads.region = region;
-    reads.start = true;
-    conditions.push_back(static_cast<std::uint32_t>(productions.size() - 1));
-    return static_cast<std::uint32_t>(conditions.size());
-  }
   std::vector<Infix> infixes;
   // Per data rule, the action that converts what it read and its nonterminal.
   std::vector<std::pair<std::uint16_t, std::uint32_t>> dataRules;
@@ -408,12 +401,26 @@ struct Cfg {
     try {
       if (entries.size() >= kEntryLimit)
         throw Refused("the grammar has too many records");
-      entries.push_back({entry, action});
+      const RowDesc& row = *rows[action];
+      Entry made = entry == kNone ? Entry{} : entries[entry];
+      made.before = entry;
+      made.action = action;
+      if (const bool closes = row.kind == WriteKind::close;
+          runs(row.kind) && !(closes && made.held)) {
+        made.held |= closes || creates_node(row.kind) || row.node;
+        made.step = it->second;
+      }
+      entries.push_back(made);
     } catch (...) {
       _entries.erase(it);
       throw;
     }
     return it->second;
+  }
+  // The step before `step`, the step of some entry.
+  [[nodiscard]] std::uint32_t stepBefore(std::uint32_t step) const {
+    const std::uint32_t before = entries[step].before;
+    return before == kNone ? kNone : entries[before].step;
   }
   // `inner`'s actions, then `outer`'s: the record of a lone child taken over
   // by the record around it. Either may be none.

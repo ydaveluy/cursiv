@@ -99,8 +99,7 @@ struct ValidationCheckRegistration {
   }
 };
 
-// Which categories a pass runs. Empty is every one, which is what the build
-// path passes: a document is not `Validated` until all its checks have run.
+// Which categories a pass runs. Empty is every one.
 using ValidationCategories = std::span<const ValidationCategory* const>;
 
 namespace detail {

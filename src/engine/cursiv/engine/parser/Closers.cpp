@@ -89,7 +89,6 @@ Closers closers(const Cfg& cfg, const LrAutomaton& automaton) {
     out.turns[p] = !q.rhs.empty() && !is_terminal(q.rhs[0]) &&
                    component[q.lhs] == component[index_of(q.rhs[0])];
   }
-  out.nullable = cfg.nullable();
 
   // Each state's kernel, its items followed by those past the symbols passed
   // at their dots, and the nonterminals each production begins with, past

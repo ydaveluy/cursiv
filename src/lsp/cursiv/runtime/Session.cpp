@@ -208,22 +208,22 @@ void Session::receiveNotification(std::string_view method, JsonValue&& params) {
 // An answer runs where the workspace is written.
 void Session::receiveReply(JsonValue::Object& message) {
   const JsonValue* const id = message.find("id");
-  Reply then;
+  Pending pending;
   if (id->isInteger()) {
     const std::scoped_lock lock(_pendingMutex);
-    if (auto pending = _pending.extract(id->integer()))
-      then = std::move(pending.mapped());
+    if (auto found = _pending.extract(id->integer()))
+      pending = std::move(found.mapped());
   }
-  if (!then) return;
+  if (!pending.then) return;
   _queue.post(
       "the client's reply",
-      [then = std::move(then), reply = std::move(message)]() mutable {
+      [then = std::move(pending.then), reply = std::move(message)]() mutable {
         const JsonValue* const error = reply.find("error");
         if (error != nullptr && !error->isNull())
           throw std::runtime_error(error->toJsonString());
         then(std::move(reply.at("result")));
       },
-      NotificationKind::Answer);
+      pending.kind);
 }
 
 // A refused `initialize` may be tried again: what the client supports is kept
@@ -268,7 +268,11 @@ void Session::send(std::string_view method, WriteParams params, Reply then) {
   if (then) {
     const std::scoped_lock lock(_pendingMutex);
     id = ++_lastId;
-    _pending.emplace(id, std::move(then));
+    // The settings cut the build before them: it would validate without them.
+    _pending.emplace(id, Pending{std::move(then),
+                                 method == lsp::ConfigurationRequest::kMethod
+                                     ? NotificationKind::Update
+                                     : NotificationKind::Answer});
   }
   JsonWriter message = Connection::message();
   const auto object = message.begin();

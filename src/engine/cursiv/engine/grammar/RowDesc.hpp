@@ -1,11 +1,8 @@
-// What a lowering reads of a grammar besides its image: the actions it
-// publishes, in the order that numbers them. All of it constant, made of the
-// grammar's types.
+// The actions of a grammar, as constants made of its types.
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
-#include <span>
 #include <string_view>
 
 #include "cursiv/syntax-tree/ReferenceInfo.hpp"
@@ -60,10 +57,6 @@ struct RowDesc {
   bool node = false;
   // The write reads neither a node nor a text that its member can hold.
   bool noValue = false;
-};
-
-struct LowerDesc {
-  std::span<const RowDesc* const> rows;
 };
 
 }  // namespace cursiv::engine

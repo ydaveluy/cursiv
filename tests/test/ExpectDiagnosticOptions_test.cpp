@@ -167,10 +167,9 @@ void an_unvalidated_document_passes_no_check() {
   const auto removed =
       ct::validationHelper(world.language, "datatype string\n").document;
   CHECK(!passes([&] { ct::expectNoIssues(*removed); }));
-  ct::ValidationHelperOptions unchecked;
-  unchecked.validation = false;
-  const auto result = ct::validationHelper(
-      world.language, "entity A { x  String }\n", unchecked);
+  const auto result =
+      ct::validationHelper(world.language, "entity A { x  String }\n",
+                           {.parseOptions = {.build = {.validation = false}}});
   CHECK(!passes([&] { ct::expectNoIssues(result); }));
   CHECK(!passes([&] { ct::expectNoIssues(*result.document); }));
 }

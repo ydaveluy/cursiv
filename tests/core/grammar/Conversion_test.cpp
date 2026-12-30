@@ -737,8 +737,9 @@ void a_repaired_token_with_a_matching_spelling_converts() {
     const auto t = terminal("QUOTED");
     CHECK(t != kNoToken);
     if (t == kNoToken) return;
-    m.repairs = true;
-    m.shift(0, leaf.element(), token(leaf.begin, m.src + leaf.end, t));
+    auto written = token(leaf.begin, m.src + leaf.end, t);
+    written.head |= kReplaced;
+    m.shift(0, leaf.element(), written);
     leaf = tape.at(0);
     CHECK(leaf.isRecovered());
     tree.noteRepair(cursiv::DiagnosticKind::Replaced, t, leaf.begin, leaf.end);
@@ -757,14 +758,16 @@ void a_repaired_token_with_a_matching_spelling_converts() {
   cursiv::CstRun tape;
   Machine m(g::kTables, "[[]]..", tape, cursiv::kNoCancel);
   for (unsigned end = 1; end <= 6; ++end)
-    CHECK(m.spells(token(0, m.src + end, layer)) == (end >= 4));
+    CHECK((m.reads_as(token(0, m.src + end, layer), layer) !=
+           Machine::kUnread) == (end >= 4));
 
   for (std::uint16_t t = 0; t < g::kTables.terminalCount; ++t) {
     const auto words = engine().getGrammar().terminalSpellings(t);
     if (std::ranges::find(words, "is") == words.end()) continue;
     for (const std::string_view text : {"is", "is ", "isx"}) {
       Machine word(g::kTables, text, tape, cursiv::kNoCancel);
-      CHECK(word.spells(token(0, word.src + 2, t)) == (text != "isx"));
+      CHECK((word.reads_as(token(0, word.src + 2, t), t) != Machine::kUnread) ==
+            (text != "isx"));
     }
     return;
   }

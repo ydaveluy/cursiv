@@ -13,8 +13,8 @@
 #include "cursiv/Check.hpp"
 #include "cursiv/engine/grammar/Cfg.hpp"
 #include "cursiv/engine/grammar/GrammarImage.hpp"
-#include "cursiv/engine/grammar/LowerDesc.hpp"
 #include "cursiv/engine/grammar/Refused.hpp"
+#include "cursiv/engine/grammar/RowDesc.hpp"
 #include "cursiv/engine/grammar/View.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
 #include "cursiv/syntax-tree/AstNode.hpp"
@@ -81,7 +81,7 @@ void shared_bracket_choices_keep_each_terminal_once() {
   for (int level = 0; level < 8; ++level)
     choices = image.group(ImageKind::choice, std::array{choices, choices});
   image.indentOpen = choices;
-  const auto cfg = lower(image, kLowerDesc<MixedGapCondition>);
+  const auto cfg = lower(image);
   CHECK(cfg.opens.size() == 2);
   CHECK(cfg.terminals[cfg.opens.front()].text == "{" &&
         cfg.terminals[cfg.opens.back()].text == "(");
@@ -342,13 +342,12 @@ struct SpelledFolded : cursiv::GrammarSpec {
 template <class G>
 bool refuses_too_many_actions(std::size_t rows) {
   auto image = grammar_image<View<G>>();
-  cursiv::engine::LowerDesc desc = kLowerDesc<G>;
-  std::vector<const cursiv::engine::RowDesc*> padded(desc.rows.begin(),
-                                                     desc.rows.end());
+  std::vector<const cursiv::engine::RowDesc*> padded(image.rows.begin(),
+                                                     image.rows.end());
   padded.resize(std::max(rows, padded.size()), padded.front());
-  desc.rows = padded;
+  image.rows = padded;
   try {
-    (void)lower(image, desc);
+    (void)lower(image);
     return false;
   } catch (const Refused& error) {
     CHECK(std::string_view(error.what()).find("too many actions") !=

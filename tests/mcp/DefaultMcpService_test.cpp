@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "caret/generated/Caret/GrammarSource.hpp"
 #include "caret/generated/Caret/Module.hpp"
 #include "cursiv/Check.hpp"
 #include "cursiv/McpServer.hpp"
@@ -53,9 +54,11 @@
 #include "support/Mcp.hpp"
 #include "support/RecordingClient.hpp"
 #include "support/WorkspaceWorld.hpp"
+#include "wordslr/generated/Suite/GrammarSource.hpp"
 #include "wordslr/generated/Suite/Module.hpp"
 #include "workspace/core/ast.hpp"
 #include "workspace/lsp/LspModule.hpp"
+#include "ws/generated/Workspace/GrammarSource.hpp"
 #include "ws/generated/Workspace/Module.hpp"
 
 namespace lsp = cursiv::lsp;
@@ -95,14 +98,13 @@ struct GeneratedModule {
       &ws::generated::Workspace::createParser;
   std::unique_ptr<cursiv::AstReflection> (*reflection)() =
       &ws::generated::Workspace::createAstReflection;
-  std::unique_ptr<const cursiv::GrammarSource> (*source)() =
-      &ws::generated::Workspace::createGrammarSource;
+  const cursiv::GrammarSource* source =
+      &ws::generated::Workspace::kGrammarSource;
 };
 
-constexpr GeneratedModule kCaret{
-    &tcaret::generated::Caret::createParser,
-    &tcaret::generated::Caret::createAstReflection,
-    &tcaret::generated::Caret::createGrammarSource};
+constexpr GeneratedModule kCaret{&tcaret::generated::Caret::createParser,
+                                 &tcaret::generated::Caret::createAstReflection,
+                                 &tcaret::generated::Caret::kGrammarSource};
 
 // The default lock, with a hook around each read the test thread makes outside
 // a write, ranked from 1.
@@ -160,7 +162,7 @@ struct World : support::World<> {
     (void)support::add_language<cursiv::CoreServices>(
         shared, {std::move(id), std::move(extensions), {}}, from.parser(),
         from.reflection(), [&](cursiv::CoreServices& language) {
-          language.grammarSource = from.source();
+          language.grammarSource = from.source;
           if (!diagnostic.empty())
             language.validationRegistry->registerAfterDocument(
                 [message = std::move(diagnostic)](
@@ -441,7 +443,7 @@ void expected_at_spells_the_words_of_a_terminal() {
   own.addLanguage("words", {".words"}, {},
                   {&twords::generated::Suite::createParser,
                    &twords::generated::Suite::createAstReflection,
-                   &twords::generated::Suite::createGrammarSource});
+                   &twords::generated::Suite::kGrammarSource});
   own.build({{"file:///w/b.words", "branch:\na "},
              {"file:///w/w.words", "whole:\na "},
              {"file:///w/r.words", "rule:\na "}});
@@ -860,7 +862,7 @@ void languages_list_the_registry() {
   World own;
   own.addLanguage(
       "mute", {".mute"}, {}, {},
-      [](cursiv::CoreServices& language) { language.grammarSource.reset(); });
+      [](cursiv::CoreServices& language) { language.grammarSource = nullptr; });
   CHECK(call_tool(own.server(), "languages", "{}") ==
         Answer{"workspace .ws  (grammar served)\n"
                "mute .mute  (no grammar served)\n"});
@@ -891,8 +893,12 @@ void the_rule_tool_answers_the_closure() {
   const auto server = world().server();
   const Answer closure = call_tool(
       server, "rule", R"({"name":"FeatureRule","languageId":"workspace"})");
-  CHECK(says(closure, "FeatureRule"));
-  CHECK(contains(closure.text, "QualifiedName"));
+  // Whole lines of `GRAMMAR.txt`, the rule asked for first.
+  CHECK(!closure.isError);
+  CHECK(closure.text.starts_with(
+      "FeatureRule returns Feature: {Feature} (many?=\"many\"~)? "
+      "name=ID ':' type=QualifiedName;\n"));
+  CHECK(contains(closure.text, "\ndata QualifiedName: ID ('.' ID)*;"));
   const Answer missing =
       call_tool(server, "rule", R"({"name":"Nope","languageId":"workspace"})");
   CHECK(fails(missing, "no rule named 'Nope'"));

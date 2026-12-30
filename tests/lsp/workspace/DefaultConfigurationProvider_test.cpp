@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <barrier>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -168,29 +169,37 @@ void empty_changes_pull_fresh_configuration() {
   }
 }
 
-// Only the last pull counts, and its answer leaves the sections changed since
-// it was asked.
-void a_late_answer_does_not_undo_a_change() {
+// A change pulls the sections it leaves out, such as one the user removed, and
+// the answer to an earlier pull is dropped.
+void a_change_pulls_the_sections_it_leaves_out() {
   World world;
   (void)support::add_language<cursiv::LspServices>(
       world.shared, {"other", {".other"}, {}},
       support::create_workspace_parser(),
       support::create_workspace_reflection());
+  const auto other = [&] {
+    return world.provider.getConfiguration("other", "state");
+  };
   world.start();
   CHECK(world.client.asked == (Names{"workspace", "other"}));
-  world.push("pushed");
-  world.client.answer({cursiv::JsonValue(nullptr), section_with("pulled")});
-  CHECK(world.state() == "pushed");
-  CHECK(world.provider.getConfiguration("other", "state") ==
-        cursiv::JsonValue(std::string("pulled")));
-
-  world.change("null");
   const auto late = world.client.answer;
-  world.change("null");
-  world.answer("new");
-  late({section_with("old")});
-  CHECK(world.state() == "new");
-  CHECK(world.client.calls == (Names{kRegister, kFetch, kFetch, kFetch}));
+  world.push("pushed");
+  CHECK(world.client.asked == Names{"other"});
+  late({section_with("old"), section_with("old")});
+  CHECK(world.state() == "pushed" && !other().has_value());
+  world.answer("pulled");
+  CHECK(other() == cursiv::JsonValue(std::string("pulled")));
+
+  world.change(R"({"other":{"state":"kept"}})");
+  CHECK(world.client.asked == Names{"workspace"});
+  CHECK(world.state() == "pushed");
+  world.client.answer({cursiv::JsonValue(nullptr)});
+  CHECK(!world.state().has_value());
+  CHECK(other() == cursiv::JsonValue(std::string("kept")));
+
+  const std::size_t calls = world.client.calls.size();
+  world.change(R"({"workspace":{},"other":{}})");
+  CHECK(world.client.calls.size() == calls);
 }
 
 void readers_can_observe_configuration_updates() {
@@ -316,7 +325,7 @@ int main() {
   nothing_is_pulled_without_the_capability();
   a_short_answer_is_clamped();
   empty_changes_pull_fresh_configuration();
-  a_late_answer_does_not_undo_a_change();
+  a_change_pulls_the_sections_it_leaves_out();
   readers_can_observe_configuration_updates();
   a_listener_can_read_the_updated_configuration();
   a_change_replaces_the_section_whole();

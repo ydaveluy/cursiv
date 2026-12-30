@@ -54,7 +54,7 @@ struct UnitChains : cursiv::GrammarSpec {
 template <class G>
 struct Lowered {
   GrammarImage image = grammar_image<View<G>>();
-  Cfg cfg = lower(image, kLowerDesc<G>);
+  Cfg cfg = lower(image);
 };
 
 template <class G>
@@ -81,9 +81,9 @@ inline Packed plain_tables(GrammarImage& image, Cfg& cfg) {
             lexer.pattern(test.gapPattern, test.gap == Test::Gap::has);
   auto dfa = std::move(lexer).build(cfg.terminals.size());
   split_leads(cfg);
-  const auto rivals = lex_rivals(image, cfg, dfa);
+  auto rivals = lex_rivals(image, cfg, dfa);
   shadow_tests(cfg, rivals.reads);
-  return pack(cfg, std::move(dfa), rivals);
+  return pack(cfg, std::move(dfa), std::move(rivals));
 }
 
 template <class G>

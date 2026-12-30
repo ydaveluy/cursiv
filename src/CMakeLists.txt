@@ -35,7 +35,6 @@ add_library(cursivEngine STATIC
     ${_engine}/completion/Caret.cpp
     ${_engine}/parser/LanguageParser.cpp
     ${_engine}/parser/Match.cpp
-    ${_engine}/parser/Memo.cpp
     ${_engine}/parser/Parse.cpp
     ${_engine}/parser/Split.cpp
     ${_engine}/recovery/Repair.cpp
@@ -61,7 +60,8 @@ add_library(cursivGen STATIC EXCLUDE_FROM_ALL
     ${_engine}/parser/EmitDrive.cpp
     ${_engine}/parser/InsertOrder.cpp
     ${_engine}/parser/Lr1.cpp
-    ${_engine}/parser/Pack.cpp)
+    ${_engine}/parser/Pack.cpp
+    ${_engine}/parser/Prefixes.cpp)
 add_library(cursiv::gen ALIAS cursivGen)
 target_sources(cursivGen PUBLIC FILE_SET HEADERS BASE_DIRS engine FILES ${_engine_headers})
 target_link_libraries(cursivGen PUBLIC cursiv::core)

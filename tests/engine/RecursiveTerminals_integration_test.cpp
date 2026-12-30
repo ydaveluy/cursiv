@@ -351,23 +351,6 @@ void a_condition_may_ask_for_its_own_terminal(const cursiv::Parser& parser) {
   check(parser, "pairs:", repeated("ab", 2000) + "!");
 }
 
-// Two branches of a terminal that read the same text give a token of that
-// terminal alone.
-void a_terminal_does_not_tie_with_itself() {
-  using namespace cursiv::engine;
-  const auto& t = tlexbackends::generated::Suite::kTables;
-  const std::string source = "rightlinear:banged:b;";
-  cursiv::Cst cst(source);
-  cursiv::CstBuilder builder(cst);
-  Machine m(t, source, builder.stream(), cursiv::kNoCancel);
-  const char* const begin =
-      m.src + std::string_view("rightlinear:banged:").size();
-  m.read_to(begin, t.terminalCount);
-  CHECK(t.drive(m) == Exit::refused);
-  m.read_to(m.src + source.size(), t.terminalCount);
-  const Token token = m.walk(begin, t.stateMode[m.under()], 1, begin);
-  CHECK((token.end == begin + 1 && !token.hasGroup()));
-}
 }  // namespace
 
 void run(const cursiv::Parser& parser) {
@@ -378,7 +361,6 @@ void run(const cursiv::Parser& parser) {
   each_call_keeps_its_own_marks_and_guards(parser);
   a_terminal_is_read_within_its_work_bound(parser);
   a_condition_may_ask_for_its_own_terminal(parser);
-  a_terminal_does_not_tie_with_itself();
 }
 
 }  // namespace lex_right_linear_cases

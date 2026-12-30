@@ -9,9 +9,8 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <variant>
 
-#include "cursiv/engine/grammar/LowerDesc.hpp"
+#include "cursiv/engine/grammar/RowDesc.hpp"
 #include "cursiv/grammar/GrammarSpec.hpp"
 #include "cursiv/grammar/GrammarUtils.hpp"
 #include "cursiv/grammar/PayloadOf.hpp"

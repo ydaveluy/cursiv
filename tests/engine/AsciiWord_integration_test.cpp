@@ -65,17 +65,20 @@ void generated_readers_agree_with_the_automaton() {
   const auto& words = tasciiword::generated::Words::kTables;
   const auto& bytes = tasciiword::generated::Bytes::kTables;
   for (const std::string_view text :
-       {"",       "a",    "if",     "ig",    "%if",         "%ig",
-        "ifx",    "ifé",  "whileβ", "whilf", "WHILE",       "WhIlE",
-        "aé!",    "é",    "αβ",     "until", "unzip",       "unzap",
-        "unzipp", "unit", "uxnit",  "_123",  "# café\nifé;"}) {
-    same_reading(words, text, cursiv::kNoCancel);
-    same_reading(bytes, text, cursiv::kNoCancel);
+       {"",       "a",     "if",           "ig",
+        "%if",    "%ig",   "ifx",          "ifé",
+        "whileβ", "whilf", "WHILE",        "WhIlE",
+        "aé!",    "é",     "αβ",           "until",
+        "unzip",  "unzap", "unzipp",       "unit",
+        "uxnit",  "_123",  "# café\nifé;", "@a",
+        "@b",     "@A",    "@B",           "~xxxxxxxxxxxxxxxxxxxx"}) {
+    for (const std::string_view rest : {"", "                "}) {
+      same_reading(words, std::string(text) + std::string(rest),
+                   cursiv::kNoCancel);
+      same_reading(bytes, std::string(text) + std::string(rest),
+                   cursiv::kNoCancel);
+    }
   }
-  for (const std::string_view prefix :
-       {"@a", "@b", "@A", "@B", "if", "~xxxxxxxxxxxxxxxxxxxx"})
-    same_reading(words, std::string(prefix) + std::string(32, ' '),
-                 cursiv::kNoCancel);
   std::mt19937 random(20261118);
   constexpr std::string_view pieces[]{"a", "if", "while", "é",    "β",
                                       "_", "9",  "!",     " ",    ";",

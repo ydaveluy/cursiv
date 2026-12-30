@@ -22,11 +22,13 @@
 #include <utility>
 #include <vector>
 
+#include "conformancelr/generated/Suite/Module.hpp"
 #include "conv/generated/G/Module.hpp"
 #include "core/syntax-tree/ConvertGrammars.hpp"
 #include "cursiv/AstAssertions.hpp"
 #include "cursiv/Check.hpp"
 #include "cursiv/engine/grammar/Cfg.hpp"
+#include "cursiv/engine/parser/Explorer.hpp"
 #include "cursiv/engine/parser/Routes.hpp"
 #include "cursiv/engine/parser/Split.hpp"
 #include "cursiv/execution/WorkerPool.hpp"
@@ -61,6 +63,7 @@
 #include "cursiv/workspace/TextDocument.hpp"
 #include "cursiv/workspace/WorkspaceFolder.hpp"
 #include "cursiv/workspace/WorkspaceManager.hpp"
+#include "support/HandTables.hpp"
 #include "support/PendingTables.hpp"
 #include "support/Throws.hpp"
 #include "workspace/core/ast.hpp"
@@ -213,6 +216,18 @@ void refuse_each(cursiv::FunctionRef<void()> act) {
   CHECK(at > 1);
 }
 
+// A text whose first readings are refused far ahead, so that the parse elects
+// them by reading on.
+std::string elected_text() {
+  std::string text = "recalled:";
+  for (int item = 0; item < 2; ++item) {
+    text += "<a";
+    for (int i = 0; i < 1500; ++i) text += " b";
+    text += " )";
+  }
+  return text;
+}
+
 void a_refused_reservation_leaves_the_run_empty() {
   cursiv::CstRun run;
   CHECK(refused_at(
@@ -223,14 +238,17 @@ void a_refused_reservation_leaves_the_run_empty() {
 // Every allocation of a parse refused in turn: what it built is gone, and a
 // sanitizer run says nothing died twice.
 void a_refused_allocation_frees_what_the_parse_built() {
-  const auto parser = ws::generated::Workspace::createParser();
+  const auto refuse = [](const cursiv::Parser& parser, std::string_view text) {
+    (void)parser.parse(text, cursiv::kNoCancel);
+    refuse_each([&] {
+      const cursiv::ParseResult parsed = parser.parse(text, cursiv::kNoCancel);
+      CHECK(static_cast<bool>(parsed));
+    });
+  };
   std::string text = "datatype D\n";
   for (int i = 0; i < 40; ++i) text += "entity E { many a : D b : D }\n";
-  (void)parser->parse(text, cursiv::kNoCancel);
-  refuse_each([&] {
-    const cursiv::ParseResult parsed = parser->parse(text, cursiv::kNoCancel);
-    CHECK(static_cast<bool>(parsed));
-  });
+  refuse(*ws::generated::Workspace::createParser(), text);
+  refuse(*tconformance::generated::Suite::createParser(), elected_text());
 }
 
 // A `%` spells the keyword and the blank after it, and is reported: the bind
@@ -271,31 +289,36 @@ void a_refused_bind_keeps_the_translated_text_past_the_nodes() {
   });
 }
 
-// A stop asked at many points of a large parse, the tree's build included.
+// A stop asked at 40 points of a parse, `every` allocations apart, the tree's
+// build included.
 void a_stopped_parse_frees_what_it_built() {
-  const auto parser = ws::generated::Workspace::createParser();
+  const auto stop = [](const cursiv::Parser& parser, std::string_view text,
+                       int every) {
+    const int idle = allocations.load(std::memory_order_relaxed);
+    {
+      const cursiv::ParseResult parsed = parser.parse(text, cursiv::kNoCancel);
+      CHECK(static_cast<bool>(parsed) && !parsed.nodes().empty());
+    }
+    CHECK(allocations.load(std::memory_order_relaxed) == idle);
+    int stopped = 0;
+    for (int point = 0; point < 40; ++point) {
+      std::stop_source source;
+      stopper = &source;
+      stopAfter.store(point * every, std::memory_order_relaxed);
+      const int before = allocations.load(std::memory_order_relaxed);
+      if (support::throws<cursiv::OperationCancelled>(
+              [&] { (void)parser.parse(text, source.get_token()); }))
+        ++stopped;
+      stopAfter.store(-1, std::memory_order_relaxed);
+      stopper = nullptr;
+      CHECK(allocations.load(std::memory_order_relaxed) == before);
+    }
+    CHECK(stopped != 0);
+  };
   std::string text = "datatype D\n";
   for (int i = 0; i < 5000; ++i) text += "entity E { many a : D b : D }\n";
-  const int idle = allocations.load(std::memory_order_relaxed);
-  {
-    const cursiv::ParseResult parsed = parser->parse(text, cursiv::kNoCancel);
-    CHECK(static_cast<bool>(parsed) && !parsed.nodes().empty());
-  }
-  CHECK(allocations.load(std::memory_order_relaxed) == idle);
-  int stopped = 0;
-  for (int point = 0; point < 40; ++point) {
-    std::stop_source source;
-    stopper = &source;
-    stopAfter.store(point * 125, std::memory_order_relaxed);
-    const int before = allocations.load(std::memory_order_relaxed);
-    if (support::throws<cursiv::OperationCancelled>(
-            [&] { (void)parser->parse(text, source.get_token()); }))
-      ++stopped;
-    stopAfter.store(-1, std::memory_order_relaxed);
-    stopper = nullptr;
-    CHECK(allocations.load(std::memory_order_relaxed) == before);
-  }
-  CHECK(stopped != 0);
+  stop(*ws::generated::Workspace::createParser(), text, 125);
+  stop(*tconformance::generated::Suite::createParser(), elected_text(), 1);
 }
 
 // Releasing and collecting a table ask for no memory: a table cleared or
@@ -1008,31 +1031,16 @@ void a_join_writes_its_parts_where_they_stay() {
 
 void a_refused_action_entry_can_be_retried() {
   using namespace cursiv::engine::gen;
+  const cursiv::engine::RowDesc row;
   for (int step = 0;; ++step) {
     Cfg cfg;
+    cfg.rows.assign(3, &row);
     if (!refused_at(step, [&] { (void)cfg.extended(kNone, 1); })) break;
     CHECK(cfg.entries.empty());
     const auto other = cfg.extended(kNone, 2);
     const auto retried = cfg.extended(kNone, 1);
     CHECK(other != retried && cfg.entries.size() == 2);
     CHECK(cfg.extended(kNone, 1) == retried);
-  }
-}
-
-void a_refused_lexical_tie_can_be_retried() {
-  using namespace cursiv::engine;
-  for (int step = 0;; ++step) {
-    Tables tables{};
-    cursiv::CstRun tape;
-    Machine m(tables, "ab", tape, cursiv::kNoCancel);
-    const auto tok = token(1, m.end, 1);
-    std::vector<std::uint16_t> peers{4096, 4097};
-    if (!refused_at(step, [&] { (void)m.grouped(tok, std::move(peers)); }))
-      break;
-    const auto other = m.grouped(tok, {4098});
-    const auto retried = m.grouped(tok, {4097, 4096});
-    CHECK(other.head != retried.head && retried.begin() == 1);
-    CHECK(m.reads_tied(retried, 4096) && !m.reads_tied(retried, 4098));
   }
 }
 
@@ -1086,13 +1094,14 @@ void a_refused_election_can_be_retried() {
     // child.
     x.stacks.push(x.resume, x.node, {}, 0, 0, {.production = x.resume - 1});
     x.node = x.stacks.push(x.resume, x.node, {}, 0, 0, {.production = 3}).node;
-    x.push(1, x.pop(1, 0), x.tok);
+    x.pop(1);
+    x.push(1, 0, x.tok);
     return Exit::accepted;
   };
   for (int step = 0;; ++step) {
     cursiv::CstRun tape;
     Machine m(tables, "a", tape, cursiv::kNoCancel);
-    split_on(m, token(0, m.end, 1), 2, 2);
+    split_on(m, token(0, m.end, 1), {2, 2});
     if (!refused_at(step, [&] { CHECK(arm(m) == 2); })) break;
     CHECK(arm(m) == 2);
   }
@@ -1205,11 +1214,10 @@ void indentation_openings_survive_a_refused_allocation() {
 
 int main() {
   a_refused_action_entry_can_be_retried();
-  a_refused_lexical_tie_can_be_retried();
   a_refused_forest_derivation_can_be_retried();
   a_refused_election_can_be_retried();
-  indentation_openings_survive_a_refused_allocation();
   a_refused_walk_registration_keeps_its_previous_paths();
+  indentation_openings_survive_a_refused_allocation();
   a_full_cactus_only_grows_for_a_new_node();
   a_refused_reservation_leaves_the_run_empty();
   a_join_writes_its_parts_where_they_stay();

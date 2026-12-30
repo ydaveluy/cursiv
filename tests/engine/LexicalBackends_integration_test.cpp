@@ -40,31 +40,33 @@ void check_token(const cursiv::Parser& parser, std::string_view text) {
   check(parser, text, {std::string(text.substr(text.find(' ') + 1))});
 }
 
-void retained_readings_keep_their_ties() {
+// What a token may also be read as depends on its text alone, not on the other
+// readings made since.
+void a_kept_token_reads_as_the_same_terminals() {
   using namespace cursiv::engine;
   const auto& tables = tlexbackends::generated::Suite::kTables;
-  const std::string_view source = "ns tag:i";
+  const std::string_view source = "a:b tag:i";
   cursiv::CstRun tape;
   Machine shared(tables, source, tape, cursiv::kNoCancel);
   std::vector<std::pair<std::uint32_t, Token>> saved;
   for (std::uint32_t mode = 0; mode < tables.modes.size(); ++mode)
     if (const Reader read = tables.modes[mode].read)
-      saved.emplace_back(mode, read(shared, shared.src + 3, mode));
+      saved.emplace_back(mode, read(shared, shared.src + 4, mode));
 
   std::set<std::vector<std::uint16_t>> groups;
   for (const auto& [mode, token] : saved) {
     Machine fresh(tables, source, tape, cursiv::kNoCancel);
-    const auto expected = tables.modes[mode].read(fresh, fresh.src + 3, mode);
+    const auto expected = tables.modes[mode].read(fresh, fresh.src + 4, mode);
     CHECK(token.begin() == expected.begin());
     CHECK(token.terminal() == expected.terminal() && token.end == expected.end);
-    CHECK(token.hasGroup() == expected.hasGroup());
+    (void)tables.modes[mode].read(shared, shared.src, mode);
     std::vector<std::uint16_t> members;
     for (std::uint16_t term = 0; term < tables.terminalCount; ++term) {
-      const bool member = fresh.reads_tied(expected, term);
-      CHECK(shared.reads_tied(token, term) == member);
-      if (member && expected.hasGroup()) members.push_back(term);
+      const bool member = fresh.takes(expected, term);
+      CHECK(shared.takes(token, term) == member);
+      if (member) members.push_back(term);
     }
-    if (!members.empty()) groups.insert(std::move(members));
+    if (members.size() > 1) groups.insert(std::move(members));
   }
   CHECK(groups.size() >= 2);
 }
@@ -82,8 +84,7 @@ void tied_words_are_told_by_the_next_token(const cursiv::Parser& parser) {
   cursiv::Cst cst(text);
   cursiv::CstBuilder builder(cst);
   Machine m(t, cst.text(), builder.stream(), cursiv::kNoCancel);
-  bool retry = false;
-  CHECK(run(m, &retry) == Exit::accepted && !retry);
+  CHECK(run(m, true) == Exit::accepted);
   CHECK(m.explored == 0);
 }
 
@@ -250,6 +251,10 @@ void a_scan_reads_the_length_its_payload_gives(const cursiv::Parser& parser) {
   check(parser, "scan:tie:D1x?", {"D1x"});
   check(parser, "scan:tie:D1xlong?", {"D1xlong"});
   check(parser, "scan:tie:D1-!", {"D1-"});
+  // Only the scanners know how such a text goes on.
+  check(parser, "scan:scanned:D1x!", {"D1x"});
+  check(parser, "scan:scanned:D1x?", {"D1x"});
+  check(parser, "scan:scanned:D1x;?", {"D1x;"});
   check(parser, "scan:literal:D0?", {});
   for (const auto* const text :
        {"scan:one:", "scan:one:D5abc", "scan:prefix:D", "scan:prefix:D5abc",
@@ -274,7 +279,7 @@ void a_long_run_of_scans_is_one_token_only_with_its_end(
 }  // namespace
 
 void run(const cursiv::Parser& parser) {
-  retained_readings_keep_their_ties();
+  a_kept_token_reads_as_the_same_terminals();
   tied_words_are_told_by_the_next_token(parser);
   a_capture_closes_what_it_opened(parser);
   a_guard_reads_a_run(parser);

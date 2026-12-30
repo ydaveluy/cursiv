@@ -87,6 +87,12 @@ void a_line_break_a_comment_holds_is_told_by_what_follows(
         rejects(carried, text);
     }
   read_clean(carried, "a/*\n\r\n*/b");
+  read_clean(carried, "+x\ndx\rcx");
+  read_clean(carried, "+x/*\n*/dx/*\r*/cx");
+  // A condition reads it as the rule does.
+  read_clean(carried, "?\nd");
+  read_clean(carried, "?/*\n*/d");
+  rejects(carried, "?/*\n*/c");
 }
 
 void a_line_comes_back_to_a_level(const Parser& plain) {
@@ -307,6 +313,13 @@ void a_refused_dedent_at_the_end_leaves_the_implied_token(
   check(synthetic, "ending x:\n  a\n", "x(a)");
   check(synthetic, "ending x:\n  a\n  b", "x(a b)");
   check(synthetic, "ending x:\n  a", "x(a)");
+}
+
+// A token is implied where no other arm takes the dedent, not where the one
+// that takes it fails later.
+void a_dedent_an_arm_takes_implies_no_token(const Parser& synthetic) {
+  read_clean(synthetic, "gapped x:\n  a\n!");
+  rejects(synthetic, "gapped x:\n  a\n?");
 }
 
 // A level a repair dropped closes where a shallower line is read, whoever reads
@@ -566,6 +579,7 @@ int main() {
   a_suite_is_offered_its_keywords(*synthetic);
   an_indent_resolves_a_cell(*synthetic);
   a_refused_dedent_at_the_end_leaves_the_implied_token(*synthetic);
+  a_dedent_an_arm_takes_implies_no_token(*synthetic);
   tied_readings_share_the_levels_a_line_start_dropped(*synthetic);
   a_dropped_level_closes_in_the_graph(*synthetic);
   a_condition_tests_the_indent_the_parse_makes(*synthetic);

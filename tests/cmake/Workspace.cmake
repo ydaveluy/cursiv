@@ -25,6 +25,9 @@ cursiv_grammar(translatelr core/parser/TranslationGrammar.hpp ttrans::Base)
 cursiv_test(SourceTranslation_test core/syntax-tree/SourceTranslation_test.cpp cursiv::lsp translatelrGenerated)
 cursiv_test(TextBuilder_test core/text/TextBuilder_test.cpp translatelrGenerated)
 
+cursiv_test(EmptyScopeComputation_test core/references/EmptyScopeComputation_test.cpp
+    cursiv::lsp wsCore)
+
 # The tests of a core source that need only the workspace language.
 foreach(_test
     documentation/DefaultDocumentationProvider

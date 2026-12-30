@@ -53,7 +53,7 @@ std::shared_ptr<Document> parseHelper(const CoreServices& services,
   std::shared_ptr<Document> document = shared.documentFactory->fromTextDocument(
       TextDocument::create(std::move(uri), meta.languageId, 0, std::move(text)),
       kNoCancel);
-  detail::build_documents(shared, {&document, 1}, options, kNoCancel);
+  detail::build_documents(shared, {&document, 1}, options.build, kNoCancel);
   return document;
 }
 

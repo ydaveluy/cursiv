@@ -19,7 +19,7 @@ class NameProvider;
 class ReferenceDescriptionProvider;
 class ScopeComputation;
 class ScopeProvider;
-class GrammarSource;
+struct GrammarSource;
 class Linker;
 class References;
 class DocumentationProvider;
@@ -42,9 +42,8 @@ struct CoreServices {
   // Null by default: a document's text is parsed as it is.
   std::unique_ptr<const SourceTranslator> sourceTranslator;
 
-  // Null by default: a language serves its grammar's text only when its
-  // module hands one over.
-  std::unique_ptr<const GrammarSource> grammarSource;
+  // The grammar's text, which the generated module sets; null without one.
+  const GrammarSource* grammarSource = nullptr;
 
   std::unique_ptr<const AstReflection> astReflection;
   std::unique_ptr<const NameProvider> nameProvider;

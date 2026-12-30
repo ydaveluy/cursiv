@@ -98,13 +98,6 @@ class NodeFormatter {
   [[nodiscard]] FormattingRegion keyword(std::string_view keyword,
                                          std::size_t index = 0) const {
     if (!searchable()) return {};
-    // The first one is found without listing the others.
-    if (index == 0) {
-      const CstNodeView first = findNodeForKeyword(
-          *_node, keyword, 0, _document, _actions->cancelToken());
-      if (!first) return {};
-      return FormattingRegion(first.id, _actions);
-    }
     const std::vector<CstNodeView> found = findNodesForKeyword(
         *_node, keyword, _document, _actions->cancelToken());
     if (index >= found.size()) return {};
@@ -167,10 +160,6 @@ class FormattingBuilder {
   FormattingBuilder(const Document& document,
                     detail::FormattingActions& actions) noexcept
       : _document(&document), _actions(&actions) {}
-
-  [[nodiscard]] const CancellationToken& cancelToken() const noexcept {
-    return _actions->cancelToken();
-  }
 
   template <class NodeT>
     requires std::derived_from<std::remove_cv_t<NodeT>, AstNode>

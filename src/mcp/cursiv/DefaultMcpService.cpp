@@ -195,7 +195,7 @@ const GrammarSource* pick_grammar(const SharedCoreServices& shared,
   if (const auto* language =
           shared.serviceRegistry->findServices({}, languageId);
       language && language->grammarSource)
-    return language->grammarSource.get();
+    return language->grammarSource;
   std::string served;
   for (const CoreServices* const language : shared.serviceRegistry->all()) {
     if (language->grammarSource == nullptr) continue;
@@ -399,7 +399,7 @@ void DefaultMcpService::registerGrammarTool(McpServer& server) const {
             pick_grammar(shared, arguments, error);
         if (grammar == nullptr) return McpToolResult{std::move(error), true};
         throwIfCancelled(token);
-        return McpToolResult{std::string(grammar->grammarText())};
+        return McpToolResult{std::string(grammar->text)};
       });
 }
 
@@ -422,9 +422,9 @@ void DefaultMcpService::registerRuleTool(McpServer& server) const {
         std::string closure = grammar->ruleClosure(name, token);
         if (closure.empty()) {
           std::string miss = "no rule named '" + name + "'; the rules are:\n";
-          for (const std::string_view rule : grammar->ruleNames()) {
+          for (const GrammarSource::Rule& rule : grammar->rules) {
             throwIfCancelled(token);
-            miss += rule;
+            miss += rule.name;
             miss += '\n';
           }
           return McpToolResult{std::move(miss), true};

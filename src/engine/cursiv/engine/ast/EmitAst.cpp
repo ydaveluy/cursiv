@@ -92,15 +92,12 @@ class Emitter {
 
  private:
   struct EntryFacts {
-    std::uint32_t last = kNone;
-    std::uint32_t before = kNone;
     std::uint32_t write = kNone;
     std::uint32_t lastText = kNone;
     std::uint32_t textBefore = kNone;
     std::uint32_t value = kNone;
     std::uint32_t rule = kNone;
     std::uint32_t call = kNone;
-    bool made = false;
     bool builds = false;
   };
 
@@ -128,7 +125,7 @@ class Emitter {
     const auto builds = [&](std::uint32_t entry) {
       return entry != kNone && _entries[entry].builds;
     };
-    const std::vector<bool>& nullable = _packed.nullable;
+    const std::vector<bool>& nullable = _packed.automaton.nullable;
     std::vector<bool> node(nnts, false);
     const std::size_t nprods = _cfg.productions.size();
     const std::vector<std::vector<std::uint32_t>>& own = _cfg.productionsOf;
@@ -446,8 +443,7 @@ class Emitter {
     }
   }
 
-  // Each entry extends its predecessor's tree actions, conversions and
-  // completion facts.
+  // Each entry extends its predecessor's conversions and completion facts.
   void records() {
     _entries.resize(_cfg.entries.size());
     for (std::uint32_t e = 0; e < _cfg.entries.size(); ++e) {
@@ -458,13 +454,6 @@ class Emitter {
       const WriteKind kind = r.kind;
       if (k.write == kNone && writes_member(kind)) k.write = entry.action;
       k.builds |= creates_node(kind);
-      // A close adopts only where no node is in hand: one after a step that
-      // makes or writes a node is left out.
-      if (runs(kind) && !(kind == WriteKind::close && k.made)) {
-        k.before = k.last;
-        k.last = e;
-        k.made = k.made || makes(entry.action) || r.node;
-      }
       if (kind == WriteKind::convert) {
         if (r.dataRule && k.rule == kNone) k.rule = entry.action;
         // A data rule without a text conversion joins the chain only when
@@ -487,10 +476,10 @@ class Emitter {
     std::vector<bool> used(_rows.size());
     std::vector<std::uint16_t> actions;
     for (std::size_t e = 0; e < _packed.elements.size(); ++e) {
-      auto at = _entries[_packed.elements[e]].last;
+      auto at = _cfg.entries[_packed.elements[e]].step;
       if (at == kNone) break;
       actions.clear();
-      for (; at != kNone; at = _entries[at].before) {
+      for (; at != kNone; at = _cfg.stepBefore(at)) {
         const auto action = _cfg.entries[at].action;
         used[action] = true;
         actions.push_back(action);

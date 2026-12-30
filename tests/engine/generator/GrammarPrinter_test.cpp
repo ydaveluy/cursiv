@@ -81,6 +81,12 @@ struct R4
     : cursiv::GrammarSpec::rule<cursiv::GrammarSpec::create<ast::Node> +
                                 cursiv::GrammarSpec::ref<dumpcol::DumpDup> +
                                 cursiv::GrammarSpec::ref<::DumpDup>> {};
+struct G3 : cursiv::GrammarSpec {
+  using entry = R3;
+};
+struct G4 : cursiv::GrammarSpec {
+  using entry = R4;
+};
 
 // data rule, converter-typed terminal, no-skipper grammar.
 struct Q : cursiv::GrammarSpec {
@@ -316,24 +322,12 @@ void run() {
          "declared grammar");
 
   // The override's body stands under the same rule name.
-  expect(support::dump_compiled<D2>(),
+  expect(support::dump_declared<D2>(),
          "grammar D2 skip WS word [0-9A-Z_a-z];\n"
          "entry Item returns Node: {Node} \"item\" name=ID;\n"
          "terminal WS: \\s+;\n"
          "terminal ID: [A-Z] [0-9A-Z_a-z]*;",
          "compiled grammar with override");
-
-  // One rule, and a rule with everything it reaches.
-  expect(gen::GrammarPrinter(image)
-             .dump(image.rule(gen::kRule<gen::View<Dg>, Dg::ID>))
-             .text,
-         "terminal ID: [a-z] [0-9A-Z_a-z]*;", "rule");
-  expect(gen::GrammarPrinter(image)
-             .dump(image.rule(gen::kRule<gen::View<Dg>, Dg::Item>))
-             .text,
-         "Item returns Node: {Node} \"item\" name=ID;\n"
-         "terminal ID: [a-z] [0-9A-Z_a-z]*;",
-         "closure");
 
   // The positive lookahead.
   expect(support::dump_expr<decltype(&GrammarSpec::lit<"a">)>(), "&'a'", "and");
@@ -375,22 +369,21 @@ void run() {
 
   // An infix rule prints the node it builds and the three members it writes,
   // which nothing else in the dump says, then its levels.
-  contains(support::dump_declared<Q3::G>(),
-           "infix Expr returns Bin(left, op, right) on Num: "
-           "levels(left('*' | '/'), left('+' | '-'), nonassoc('<'));",
-           "infix header");
-  // The closure of an infix rule reaches its primary.
-  expect(support::dump_closure<Q3::G, Q3::G::Expr>(),
-         "infix Expr returns Bin(left, op, right) on Num: "
+  expect(support::dump_declared<Q3::G>(),
+         "grammar G skip WS word [0-9A-Z_a-z];\n"
+         "entry infix Expr returns Bin(left, op, right) on Num: "
          "levels(left('*' | '/'), left('+' | '-'), nonassoc('<'));\n"
+         "terminal WS: \\s+;\n"
          "Num returns Expr: {Expr} text=$0;\n"
          "terminal $0: [0-9]+;",
-         "infix rule alone");
+         "infix rule");
   // A prefix or postfix level stays in the table with the node it builds.
-  expect(support::dump_closure<Q3u::G, Q3u::G::Expr>(),
-         "infix Expr returns Bin(left, op, right) on Num: "
+  expect(support::dump_declared<Q3u::G>(),
+         "grammar G skip WS word [0-9A-Z_a-z];\n"
+         "entry infix Expr returns Bin(left, op, right) on Num: "
          "levels(postfix Fact(arg, bang)('!'), prefix Neg(op, operand)('-'), "
          "left('*'));\n"
+         "terminal WS: \\s+;\n"
          "Num returns Num: {Num} text=$0;\n"
          "terminal $0: [0-9]+;",
          "infix rule with unary levels");
@@ -409,16 +402,18 @@ void run() {
                           GrammarSpec::lit<"b"> + GrammarSpec::lit<"c">))>(),
          "'a' {Node.target=} ('b' 'c')", "nest bounded");
 
-  // Two rules named ID in one closure: the second keeps its qualified name.
-  expect(support::dump_closure<Dg, R3>(),
-         "R3 returns Node: {Node} ID dumpcol::ID;\n"
+  // Two rules named ID in one grammar: the second keeps its qualified name.
+  expect(support::dump_declared<G3>(),
+         "grammar G3 word [0-9A-Z_a-z];\n"
+         "entry R3 returns Node: {Node} ID dumpcol::ID;\n"
          "terminal ID: [a-z] [0-9A-Z_a-z]*;\n"
          "terminal dumpcol::ID: [0-9]+;",
          "name collision");
   // ...and one whose qualified name is taken too gets one spelled from the
   // global scope.
-  expect(support::dump_closure<Dg, R4>(),
-         "R4 returns Node: {Node} DumpDup ::DumpDup;\n"
+  expect(support::dump_declared<G4>(),
+         "grammar G4 word [0-9A-Z_a-z];\n"
+         "entry R4 returns Node: {Node} DumpDup ::DumpDup;\n"
          "terminal DumpDup: [0-9]+;\n"
          "terminal ::DumpDup: [a-z]+;",
          "global name collision");
@@ -445,12 +440,12 @@ void run() {
 
   // An overridden rule is one rule, under its own name, whether the view
   // finds it as an override type or by the name a body spells.
-  expect(support::dump_compiled<Q5::SelfDerived>(),
+  expect(support::dump_declared<Q5::SelfDerived>(),
          "grammar SelfDerived word [0-9A-Z_a-z];\n"
          "entry data List: ID (';' List)?;\n"
          "terminal ID: [a-z]+;",
          "overridden entry");
-  expect(support::dump_compiled<Q5::SkipDerived>(),
+  expect(support::dump_declared<Q5::SkipDerived>(),
          "grammar SkipDerived skip WS word [0-9A-Z_a-z];\n"
          "entry data Top: ID tight(WS ID);\n"
          "terminal WS: [\\t\\n\\r ]+;\n"

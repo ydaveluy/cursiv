@@ -82,7 +82,16 @@ struct G : cursiv::GrammarSpec {
   using hidden = NOTE;
   using indent_newline = NEWLINE;
   static constexpr auto indent_newline_in = ref<NOTE>;
-  struct Root : rule<create<ast::Node>(lit<"a"> + ref<NEWLINE> + cr<"b-d">)> {};
+  // Two levels whose operators a line end begins.
+  struct Name : rule<create<ast::Node>(assign<&ast::Node::name>(lit<"x">))> {};
+  struct Levels : infix<Name, ast::Binary,
+                        levels(left(ref<NEWLINE> + lit<"d">),
+                               left(ref<NEWLINE> + lit<"c">))> {};
+  struct Root : rule<create<ast::Node>(lit<"a"> + ref<NEWLINE> + cr<"b-d">) |
+                     (lit<"+"> + ref<Levels>) |
+                     create<ast::Node>(
+                         lit<"?"> + &(ref<NEWLINE> + cr<"b-d">)+ref<NEWLINE> +
+                         cr<"b-d">)> {};
   using entry = Root;
 };
 }  // namespace carried
@@ -593,15 +602,21 @@ struct Cases : G {
       ((ref<FirstLine> + dedent + dedent + lit<"d">) |
        (ref<SecondLine> + dedent + lit<"d"> + ref<NEWLINE> + dedent +
         lit<"e">));
-  struct Case
-      : rule<ref<G::Case> | (kw<"fork"> + ref<fork::G::Root>) |
-             (kw<"closings"> + closings) | (kw<"tied"> + ref<tied::G::Root>) |
-             (kw<"marked"> + ref<marked::G::Root>) |
-             (kw<"apart"> + ref<apart::G::Root>) |
-             (kw<"picked"> + ref<picked::G::Root>) |
-             (kw<"ending"> + ref<ending::G::Root>) |
-             (kw<"bare"> + ref<bare::G::Root>) |
-             (kw<"texts"> + ref<texts::G::Root>)> {};
+  // A dedent with no gap before it, or one behind an implied token.
+  static constexpr auto gapped =
+      create<ast::Node>(assign<&ast::Node::name>(ref<ID>) + lit<":"> +
+                        ref<NEWLINE> + indent + ref<ID> + ref<NEWLINE> +
+                        ((gap::none + dedent + lit<"!">) |
+                         (implied(lit<";">, gap::none) + dedent + lit<"?">)));
+  struct Case : rule<ref<G::Case> | (kw<"fork"> + ref<fork::G::Root>) |
+                     (kw<"gapped"> + gapped) | (kw<"closings"> + closings) |
+                     (kw<"tied"> + ref<tied::G::Root>) |
+                     (kw<"marked"> + ref<marked::G::Root>) |
+                     (kw<"apart"> + ref<apart::G::Root>) |
+                     (kw<"picked"> + ref<picked::G::Root>) |
+                     (kw<"ending"> + ref<ending::G::Root>) |
+                     (kw<"bare"> + ref<bare::G::Root>) |
+                     (kw<"texts"> + ref<texts::G::Root>)> {};
   using entry = Case;
 };
 }  // namespace synthetic

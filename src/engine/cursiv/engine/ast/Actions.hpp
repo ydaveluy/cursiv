@@ -469,8 +469,7 @@ template <class A, class B>
 inline constexpr bool written_alike =
     std::is_same_v<typename A::field, typename B::field> &&
     (A::kind == WriteKind::flag) == (B::kind == WriteKind::flag) &&
-    (A::kind == WriteKind::flag || (A::node && B::node) ||
-     (WritesConstant<A> && WritesConstant<B>) ||
+    ((WritesConstant<A> && WritesConstant<B>) ||
      std::is_same_v<typename A::source, typename B::source>);
 
 // The first of the writes `Ws` of a class whose code also writes row `W`.

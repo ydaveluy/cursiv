@@ -97,6 +97,38 @@ the editor only if the user's settings ask for it:
 "recipe.validation.categories": ["built-in", "fast", "slow"]
 ```
 
+## Read a setting
+
+Put a setting that a check reads under `recipe.validation`: when that value
+changes, the server checks every document of the language again. No other
+setting does this. Settings come from the editor, so register the check in the
+LSP package:
+
+```cpp title="src/lsp/recipe/LspModule.cpp"
+#include "cursiv/validation/ValidationRegistry.hpp"
+#include "cursiv/workspace/ConfigurationProvider.hpp"
+
+void install_lsp_module(RecipeServices& services) {
+  services.validationRegistry->registerCheck(
+      {.target = &cursiv::kAstTypeTag<ast::Recipe>,
+       .check = [&shared = services.lspShared](
+                    const cursiv::AstNode& node,
+                    cursiv::ValidationAcceptor& accept,
+                    const cursiv::CancellationToken&) {
+         const auto& recipe = *cursiv::ast_cast<const ast::Recipe>(&node);
+         const auto validation = shared.configurationProvider->getConfiguration(
+             "recipe", "validation");
+         const auto* const limit =
+             validation ? validation->field("maxUses") : nullptr;
+         if (limit != nullptr && limit->isInteger() &&
+             std::cmp_greater(recipe.uses.size(), limit->integer()))
+           accept.warning(recipe, "This recipe uses too many ingredients.");
+       }});
+}
+```
+
+The user then writes `"recipe.validation.maxUses": 5` in the editor's settings.
+
 ## Offer a quick fix
 
 Give the diagnostic a code, as `.code("duplicate-use")` does above. In the LSP

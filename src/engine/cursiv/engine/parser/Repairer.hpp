@@ -19,8 +19,9 @@ struct Repairer : Machine {
   // makes: `shift` says.
   CURSIV_ALWAYS_INLINE void settle() const {}
   static constexpr bool flushed() { return true; }
-  // Reading resumes at the token's end. An empty token stands past the trivia
-  // written before it; the CST places empty leaves when the tree closes.
+  // A token a repair wrote makes a repaired leaf; one of the text keeps its
+  // spelling. Reading resumes at the token's end; an empty token stands past
+  // the trivia written before it.
   CURSIV_NOINLINE void shift(std::uint32_t state, std::uint32_t entry,
                              Token token) {
     TextOffset begin = token.begin();
@@ -28,9 +29,10 @@ struct Repairer : Machine {
     const NodeCount open = Machine::settle();
     if (begin == end) begin = end = std::max(end, triviaEnd);
     before_leaf(begin);
-    if (repairs) {
+    if ((token.head & kReplaced) != 0) {
       tape.repairedLeaf(begin, end, entry);
-      if (begin != end && spells(token)) tape.at(open).confirmSpelling();
+      if (begin != end && reads_as(token, token.terminal()) != kUnread)
+        tape.at(open).confirmSpelling();
     } else {
       tape.leaf(begin, end, entry);
     }
@@ -41,9 +43,6 @@ struct Repairer : Machine {
     resume = 2 * under();
     return Exit::shifted;
   }
-
-  // The tokens written are a repair's: a source token keeps its spelling.
-  bool repairs = false;
 };
 
 }  // namespace cursiv::engine

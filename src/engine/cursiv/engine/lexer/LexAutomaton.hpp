@@ -3,7 +3,6 @@
 #pragma once
 
 #include <array>
-#include <compare>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -15,7 +14,6 @@
 #include <vector>
 
 #include "cursiv/engine/grammar/GrammarImage.hpp"
-#include "cursiv/engine/grammar/Refused.hpp"
 #include "cursiv/engine/lexer/ByteSet.hpp"
 #include "cursiv/engine/parser/Bits.hpp"
 #include "cursiv/engine/parser/Tables.hpp"
@@ -39,10 +37,10 @@ struct LexAutomaton {
   }
 };
 
-// Each matcher entry starts in its own state. Accepting branches name exits.
+// The matcher's automaton, with no state where no terminal needs it. Accepting
+// branches name exits.
 struct LexMatcher : LexAutomaton {
   std::vector<MatchExit> exits;
-  std::vector<std::uint16_t> entries;
   std::vector<bool> matched;
 };
 
@@ -159,9 +157,9 @@ class LexAutomatonBuilder {
   [[nodiscard]] std::map<Waits, ByteSet> moves(const Waits& waits,
                                                const ByteSet& on) const;
   [[nodiscard]] bool ended(const Waits& waits) const;
-  // The entry the matcher reads on from where `waits` wait: an end wherever
+  // The state the matcher reads on from where `waits` wait: an end wherever
   // they hold.
-  std::uint16_t waiting(const Waits& waits);
+  std::uint32_t waiting(const Waits& waits);
   // A state where what is read ends as `accept` once no test waits.
   using End = std::pair<std::uint32_t, LexAccept>;
   // Turns the states from `first` on, whose tests are no steps, into states

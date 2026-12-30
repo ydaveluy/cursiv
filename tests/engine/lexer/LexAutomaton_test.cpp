@@ -214,6 +214,23 @@ void runs_that_meet_in_too_many_ways_are_read_by_the_matcher() {
     for (const auto& a : set) CHECK(a.guard != cursiv::engine::LexTest::ahead);
 }
 
+// Repetitions whose product and the text a test looks through are both small.
+struct SmallRuns : cursiv::GrammarSpec {
+  template <std::size_t N>
+  static constexpr auto Of = some(lit<"b"> | repeat<N>(lit<"a">));
+  struct Five : terminal<Of<5>> {};
+  struct Nine : terminal<Of<9>> {};
+  struct Hash : terminal<lit<"#"> + !(repeat<60>(lit<"x">) + lit<"y">)> {};
+  struct Root : rule<create<Postfix>(ref<Five> | ref<Nine> | ref<Hash>)> {};
+  using entry = Root;
+};
+
+void small_runs_are_read_by_the_automaton() {
+  auto [image, cfg] = lowered<SmallRuns>();
+  const auto dfa = lexer_of(image, cfg);
+  for (const bool matched : dfa.matcher.matched) CHECK(!matched);
+}
+
 // Lines told by a letter further on in them.
 template <std::size_t N>
 struct MarkedLines : cursiv::GrammarSpec {
@@ -471,6 +488,7 @@ int main() {
   overlapping_runs_are_read_side_by_side(false);
   overlapping_runs_are_read_side_by_side(true);
   runs_that_meet_in_too_many_ways_are_read_by_the_matcher();
+  small_runs_are_read_by_the_automaton();
   conditions_that_read_far_add_their_states();
   a_repetition_starts_with_its_item();
   an_unbounded_condition_is_read_beside_its_token();

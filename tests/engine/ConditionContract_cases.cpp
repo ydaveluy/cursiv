@@ -247,6 +247,49 @@ void run() {
   for (const std::string_view text : {"spaced:-a a;", "spaced:-a\nb;"})
     expect(plain, text, true);
   expect(plain, "spaced:-a a a;", false);
+  // A condition goes on from the token its place reads, not from a longer one
+  // it tried.
+  conformance_test::tree<tcondcontract::Names>(
+      plain, "halved:abcabc",
+      [](const tcondcontract::Names& n) { return n.of.size() == 4; });
+  expect(plain, "fronted:aa!", true);
+  // A repair keeps the reading that took the mark.
+  repaired<tcondcontract::Names>(plain, "fronted:aa!!", {{Deleted, 11, 12}});
+  // Text dropped where a choice begins leaves the whole choice to what follows.
+  caret_offers::check_offers(parser(), "clauses:ab!!; <|>ba;",
+                             {"KEY", "LABEL"});
+  caret_offers::check_offers(parser(), "clauses:ab!b<|>;", {"("});
+  // Dashes that do not stand apart from the name are read again as joined to
+  // it.
+  for (const std::string_view text :
+       {"dashed:a--b;", "dashed:a --b;", "dashed:a +b;"})
+    conformance_test::tree<tcondcontract::Names>(
+        plain, text, [&](const tcondcontract::Names& n) {
+          return n.of.size() == (text.find(' ') == text.npos ? 2 : 3);
+        });
+  expect(plain, "dashed:a+b;", false);
+  // Where both read the text, the alternative written first is taken.
+  const auto whole = [](const auto&) { return true; };
+  conformance_test::tree<tcondcontract::Names>(plain, "sided:a!", whole);
+  conformance_test::tree<Holder>(plain, "sided:a", whole);
+  conformance_test::tree<tcondcontract::Sum>(plain, "sided:-!", whole);
+  conformance_test::tree<tcondcontract::Names>(plain, "bare:a", whole);
+  conformance_test::tree<Holder>(plain, "bare:a?", whole);
+  // A condition reads the whole word, not the start of it another terminal
+  // read.
+  expect(plain, "asked:a!", true);
+  expect(plain, "asked:aA!", false);
+  expect(plain, "keyedtext:ba;", true);
+  expect(plain, "keyahead:dcd", true);
+  expect(plain, "keyahead:dbcd", false);
+  expect(plain, "keyedword:bd", true);
+  expect(plain, "keyedword:bcd", false);
+  expect(plain, "askedword:cb", true);
+  expect(plain, "askedword:ab", false);
+  expect(plain, "wordagain:bada", true);
+  expect(plain, "unclosed:{ab;", true);
+  expect(plain, "unclosed:{x.", true);
+  expect(plain, "unclosed:{ab}.", false);
   expect(plain, "lettered:- ab;", true);
   expect(plain, "lettered:-\nab c;", true);
   caret_offers::check_offers(parser(), "lettered:- ab<|>", {";"});

@@ -13,7 +13,7 @@ int main(int argc, char** argv) {
   cursiv::engine::gen::GrammarImage image =
       cursiv::engine::gen::grammar_image<cursiv::engine::gen::View<G>>();
   return cursiv::engine::gen::generate(
-      image, cursiv::engine::gen::kLowerDesc<G>,
+      image,
       {CURSIV_GEN_NS, CURSIV_GEN_HEADER, CURSIV_GEN_TEXT(CURSIV_GEN_GRAMMAR),
        CURSIV_GEN_ID, CURSIV_GEN_EXTENSIONS, CURSIV_GEN_FILE_NAMES},
       argc, argv);

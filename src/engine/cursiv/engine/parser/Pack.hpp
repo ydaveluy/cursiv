@@ -14,7 +14,6 @@
 
 #include "cursiv/engine/grammar/Cfg.hpp"
 #include "cursiv/engine/grammar/GrammarImage.hpp"
-#include "cursiv/engine/grammar/Worklist.hpp"
 #include "cursiv/engine/lexer/ByteSet.hpp"
 #include "cursiv/engine/lexer/CharClass.hpp"
 #include "cursiv/engine/lexer/LexAutomaton.hpp"
@@ -31,8 +30,16 @@ namespace cursiv::engine::gen {
 struct LexRivals {
   std::vector<RivalRow> reads;
   std::vector<RivalRow> takes;
-  // Per terminal that can tie at a guarded end, the terminals it ties with.
-  std::map<std::uint16_t, Bits> guarded;
+  // Terminals that rank alike on some texts, each of `one` with each of
+  // `other`: the bytes these texts begin with, and those they have second.
+  struct Shared {
+    Bits one, other;
+    std::array<ByteSet, 2> bytes{};
+  };
+  std::vector<Shared> shared;
+  // Per terminal, the others it shares a text with; of these, those that may
+  // read a text a lexer of both told as it, not as the first of them.
+  std::vector<Bits> alike, behind;
   // The grammar's word class.
   cursiv::detail::ClassRanges word;
 };
@@ -47,16 +54,16 @@ inline constexpr std::uint32_t kFirstWord = 2u << 30;
 inline constexpr std::uint32_t kFirstIndex = kFirstLiterals - 1;
 inline constexpr std::uint16_t kNoMode = 0xFFFF;
 
-// A suffix after the first byte or a shared prefix. kWinNone names a
-// prefix only, kNoToken a spelling that the full lexer must decide.
+// A text a run may spell and what it reads as: kNoToken where the full lexer
+// must decide. A letter read in either case is in lower case, its bit in
+// `fold`.
 struct Spelling {
-  std::uint16_t length, terminal;
-  std::uint16_t prefix = 0, shared = 0;
-  std::vector<ByteSet> suffix;
+  std::string text, fold;
+  std::uint16_t terminal;
   auto operator<=>(const Spelling&) const = default;
 };
 
-// The run after a first byte, with the spellings that change its terminal.
+// The run after a first byte, with the texts that change its terminal.
 struct WordPath {
   std::uint16_t terminal = 0;
   std::uint32_t run = 0;
@@ -94,16 +101,18 @@ struct PackedAction {
 
   // Actions share code when they treat the stack, tree, gap and indentation
   // alike.
-  using Key = std::tuple<Kind, std::uint32_t, std::uint32_t, std::uint32_t,
-                         std::uint16_t, Nesting, std::uint32_t>;
+  using Key = std::tuple<Kind, std::uint32_t, std::uint32_t, std::uint16_t,
+                         Nesting, std::uint32_t>;
   Key key(const Cfg& cfg) const {
-    return {kind, value, entry, hops, gap, cfg.nesting(terminal), frames};
+    return {kind, value, entry, gap, cfg.nesting(terminal), frames};
+  }
+  // Whether it reduces an implied token.
+  [[nodiscard]] bool implies(const Cfg& cfg) const {
+    return kind == Kind::reduce && cfg.productions[value].implied;
   }
 };
 
 struct PackedState {
-  // The symbol read into it: a terminal for the start.
-  Symbol symbol = 0;
   // Its row among the modes.
   std::uint16_t mode = 0;
   bool indents = false;
@@ -113,27 +122,44 @@ struct PackedState {
   std::uint32_t height = 0;
   // It accepts a condition whatever token follows, without reading one.
   bool whole = false;
-  // Ascending terminals.
+  // Ascending terminals; those of one stand in the order they are tried.
   std::vector<PackedAction> actions;
+  // Whether it has several actions for one terminal.
+  [[nodiscard]] bool splits() const {
+    return std::ranges::adjacent_find(actions, {}, &PackedAction::terminal) !=
+           actions.end();
+  }
   // Its kernel as the fewest tokens that complete a stack read it.
   std::vector<std::uint64_t> kernel;
-  // Those a repair tries first, in order, where that is not their numbers'.
+  // The terminals a repair may insert, in the order it tries them.
   std::vector<std::uint16_t> inserts;
-  // The terminals its tests name, and those it reads as its own whatever
-  // acts on them: its lexer reads them too.
-  std::vector<std::uint16_t> named;
-  std::vector<std::uint16_t> follow;
+  // The state of the LR automaton it stands for.
+  const LrState* lr = nullptr;
   // The actions on `terminal`, a rereading one last.
   [[nodiscard]] std::span<const PackedAction> on(std::uint16_t terminal) const {
     const auto found = std::ranges::equal_range(actions, terminal, {},
                                                 &PackedAction::terminal);
     return {found.begin(), found.end()};
   }
+  // Those but a rereading one.
+  [[nodiscard]] std::span<const PackedAction> acts(
+      std::uint16_t terminal) const {
+    const auto found = on(terminal);
+    return found.first(found.size() - retries(terminal));
+  }
+  // Whether it reads `terminal` as its own: it acts on it, or refuses it.
+  [[nodiscard]] bool reads(std::uint16_t terminal) const {
+    return !acts(terminal).empty() ||
+           std::ranges::binary_search(lr->follow, terminal);
+  }
   // Whether a token in hand that another state's lexer read is read again
   // here: this lexer may cut the text otherwise. The end of input is not.
   [[nodiscard]] bool rereads() const {
-    return !named.empty() || !follow.empty();
+    return !lr->named.empty() || !lr->follow.empty();
   }
+  // The tokens it may be entered with in hand: those reductions leave before
+  // its gotos, or before the condition it reads.
+  Bits handed;
   // The terminals that may read a trivia's text and that it neither reads
   // nor acts on: a token of one in hand, it reads that text again.
   std::vector<std::uint16_t> passes;
@@ -176,12 +202,6 @@ struct PackedState {
     rest.mode = std::exchange(rest.again, kNoMode);
     return rest;
   }
-  // As `LrState::doubted`, `LrState::settled` and `LrState::through`.
-  std::vector<std::uint16_t> doubted;
-  std::vector<std::uint16_t> settled;
-  std::vector<std::uint16_t> through;
-  // The set of trivia scopes its tokens are read under.
-  Bits scopes;
 };
 
 // Where a nonterminal reduced over state `from` leads, and what the call site
@@ -217,10 +237,10 @@ struct Packed {
   std::vector<LexResolution> resolutions;
   std::array<std::uint8_t, 256> wordBytes{};
   std::vector<unicode::Range> wordRanges;
-  bool wordInvalid = false;
+  // Whether a word reaches past ASCII.
+  [[nodiscard]] bool wideWords() const { return wordBytes[0xC2] != 0; }
   std::uint16_t lexClassCount = 0;
   std::vector<std::uint8_t> lexOnward;
-  std::uint32_t onwardRow = 0;
   LexPaths paths;
   // Sets of terminals, each written once, a row of a word per 64 terminals.
   // Per lexer state, the terminals that end in it or past it; per state, those
@@ -228,15 +248,9 @@ struct Packed {
   std::vector<std::uint64_t> terminalSets;
   std::vector<std::uint16_t> lexReachOf;
   std::vector<std::uint16_t> followOf;
-  // The byte classes that can start each terminal of a grammar with matcher
-  // ties.
-  std::vector<Bits> firstClasses;
   // The sets of the line's terminal and its copies, and of the trivia whose
   // line ends end a line.
   std::uint16_t lines = 0, newlineIn = 0;
-  // Shifts that can leave the reader at line start, including a zero-width
-  // dedent.
-  Bits endsLine;
   // Per byte, 1 where trivia or the line's terminal may read it first past a
   // line's blanks; empty where the language reads no indentation.
   std::vector<std::uint8_t> lineLeads;
@@ -273,9 +287,17 @@ struct Packed {
   // Per production, how it stands among those that read one text, as
   // `Tables::productionOrder` tells it.
   std::vector<std::uint32_t> order;
+  // The LR automaton its states stand for.
+  LrAutomaton automaton;
+  [[nodiscard]] std::uint32_t lr(std::uint32_t state) const {
+    return static_cast<std::uint32_t>(states[state].lr -
+                                      automaton.states.data());
+  }
+  std::vector<RivalRow> takes;
 
-  // The number of lexer modes.
-  std::uint16_t modeCount = 0;
+  [[nodiscard]] std::uint16_t modeCount() const {
+    return static_cast<std::uint16_t>(modeTerminals.size());
+  }
   // Per state its kernel, each written once, and per nonterminal its left
   // corners and the fewest tokens it reads: what the fewest tokens that
   // complete a stack are read from (see `Tables::kernels`).
@@ -285,26 +307,21 @@ struct Packed {
   std::vector<std::uint32_t> cornerAt;
   std::vector<std::uint32_t> corners;
   std::vector<std::uint16_t> yields;
-  // Per nonterminal, whether it can read nothing.
-  std::vector<bool> nullable;
   // Per mode a state reads in, the mode its faults are read in: the
   // terminals shifted where they stand, and what any scope passes.
   std::vector<std::uint16_t> modeFault;
   // Each mode's alphabet, and the terminals read only for its tests.
   std::vector<Bits> modeTerminals, modeNamed;
-  // Terminals that can read the same token in a mode, the lexer's choice first.
-  struct Tie {
-    std::vector<std::uint16_t> terminals;
-    // Its row of tieSets, or kNone to check the terminals in their own modes.
-    std::uint32_t row = kNone;
-  };
-  std::vector<Tie> ties;
-  std::vector<Bits> tieSets;
+  // Terminals that a mode may read on one text.
+  std::vector<std::vector<std::uint16_t>> ties;
+  // As in `LexRivals`.
+  std::vector<LexRivals::Shared> shared;
+  std::vector<Bits> alike, behind;
   std::vector<std::vector<std::uint16_t>> retryTerminals{{}};
   std::vector<std::uint16_t>
-      solo;                 // By terminal, its mode for checking a delayed tie.
-  std::vector<bool> mixed;  // Terminals with both literal and pattern branches.
-  std::vector<std::vector<std::uint32_t>> modeTies;
+      solo;  // By terminal, the mode it is read alone in.
+  // Per mode and token its states may have in hand, the tie that token is of.
+  std::vector<std::vector<std::pair<std::uint16_t, std::uint32_t>>> modeTies;
   // Opening per mode and byte.
   std::vector<std::uint32_t> lexFirst;
   std::vector<WordPath> wordPaths;
@@ -328,125 +345,26 @@ struct Packed {
   // Per production, what it can find written when it closes its record:
   // `kRecordEmpty`, `kRecordLone`, `kRecordSeveral`.
   std::vector<std::uint8_t> shapes;
-  // Both tables map (outer, inner) to their combined entry.
-  using Fusions =
-      std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t>;
-  Fusions composed;  // A call site around a production's own record.
-  Fusions fused;     // A record around its lone child.
-
-  // The entry a production closing `own` leaves at a call site that adds
-  // `site`; either may be none.
-  [[nodiscard]] std::uint32_t closed(std::uint32_t own,
-                                     std::uint32_t site) const {
-    if (own == kNone) return site;
-    if (site == kNone) return own;
-    return composed.at({site, own});
-  }
+  // By outer and inner entry, the entry of a record around its lone child.
+  std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> fused;
+  // Per production reduced, the record it closes at each of its call sites, as
+  // `siteEntries` lists them; `kNone` for none.
+  std::vector<std::vector<std::uint32_t>> records;
 };
 
-// Interned prefix proofs and their decisions by cell, frame depth and state,
-// with the walks they are made of, each read once.
-struct PrefixPredictions {
-  PrefixPredictions(const Cfg& cfg, const Packed& packed);
-  // The states that may lie `depth` frames below `state`, none past `limit`.
-  std::span<const std::uint32_t> ancestors(std::uint32_t state,
-                                           std::uint32_t depth,
-                                           std::size_t limit);
-  std::vector<std::vector<std::uint32_t>> predecessors;
-  // Per nonterminal, whether its gotos have exactly one target and tree entry.
-  std::vector<bool> singleGoto;
-  // Per production, whether the token read for its tests goes back to the text.
-  std::vector<bool> givesBack;
-  // Token choices for a reader stack, a byte per terminal: the number of the
-  // row once emitted, the terminals it reads on and those that end a look.
-  struct Shifts {
-    std::uint32_t row = kNone;
-    Bits taken, ends;
-  };
-  using ShiftRows = std::map<std::string, Shifts>;
-  // A tentative row includes reductions or guarded shifts that the lookahead
-  // alone cannot prove.
-  struct Row {
-    ShiftRows::value_type* shifts = nullptr;
-    bool tentative = false, direct = false;
-  };
-  // The top state of a stack over the frame below, made once, and the stack's
-  // row after reductions. The first frame is the empty stack.
-  struct Frame {
-    std::uint32_t state, parent, size;
-    ShiftRows::value_type* next = nullptr;
-  };
-  // A reading of an arm still in play: the top frame of its stack, 0 where
-  // unknown, and the terminal it takes a tied token as. An open one may read
-  // otherwise too.
-  struct Rival {
-    std::uint32_t stack;
-    std::uint32_t arm;
-    std::uint16_t held;
-    bool open;
-    auto operator<=>(const Rival&) const = default;
-  };
-  // Per terminal, the place of the one action a state takes on it, and the
-  // terminals whose text it may read again.
-  struct Actions {
-    std::vector<std::uint32_t> one;
-    Bits doubted;
-  };
-  // The walks every cell's prediction shares, dropped once the cells are
-  // predicted.
-  struct Cache {
-    std::unordered_map<std::uint64_t, std::uint32_t> sites;
-    std::vector<Bits> tied;
-    std::vector<bool> reads;  // Per state, whether a prediction may read there.
-    VisitMarks walked;
-    std::vector<Actions> actions;
-    std::vector<Row> rows;
-    std::vector<Frame> frames{{}};
-    std::unordered_map<std::uint64_t, std::uint32_t> frameOf;
-    ShiftRows shifts;
-    // The row of a stack by the states it depends on, from the top.
-    std::unordered_map<std::vector<std::uint32_t>, ShiftRows::value_type*,
-                       WordsHash>
-        tops;
-    std::map<std::vector<Rival>, PrefixPlan> plans;
-    // The states below each state by depth.
-    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> ancestors;
-  };
-  Cache cache;
-  std::vector<std::uint8_t> shifts;
-  // The arms that read one token, and the look past each terminal that leaves
-  // several.
-  using Steps = std::vector<std::pair<std::uint16_t, std::uint32_t>>;
-  struct Look {
-    std::vector<PrefixArm> arms;
-    Steps steps{};
-  };
-  std::vector<Look> looks;
-  // The state `depth` frames down selects a plan or takes the fallback. An
-  // empty plan defers.
-  struct Decision {
-    std::uint32_t depth = 0;
-    PrefixPlan fallback{};
-    // State and plan pairs in strictly increasing state order.
-    std::vector<std::pair<std::uint32_t, PrefixPlan>> contexts{};
-    auto operator<=>(const Decision&) const = default;
-  };
-  // The distinct decisions, numbered, and the one each cell starts from.
-  std::map<Decision, std::uint32_t> ways;
-  std::map<std::uint32_t, std::uint32_t> cells;
-  // Keeps one of the looks, and of the decisions, that tell arms alike.
-  void share();
+// A tie of a mode that a state distinguishes: the terminal held, and the
+// others it may act on otherwise.
+struct Tied {
+  std::uint16_t held;
+  std::uint32_t id;
+  Bits others;
+  bool operator==(const Tied&) const = default;
 };
-
-// The plan of the cell whose arms are `actions`; with `tied`, each arm takes
-// the token in hand as its own action's terminal.
-void prefix_predictions(PrefixPredictions& out, const Cfg& cfg,
-                        const Packed& packed, std::uint32_t state,
-                        std::uint32_t cell,
-                        std::span<const PackedAction> actions, bool tied);
+std::vector<Tied> ties_of(const Cfg& cfg, const Packed& packed,
+                          const PackedState& state, std::uint16_t mode);
 
 // `cfg` gains the entries the transitions compose; `rivals` as `lex_rivals`
 // gives it. Throws `Refused` for what the engine does not read.
-Packed pack(Cfg& cfg, LexDfa dfa, const LexRivals& rivals, bool lalr = false);
+Packed pack(Cfg& cfg, LexDfa dfa, LexRivals rivals, bool lalr = false);
 
 }  // namespace cursiv::engine::gen

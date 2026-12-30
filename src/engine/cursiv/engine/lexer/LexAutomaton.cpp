@@ -310,7 +310,7 @@ bool LexAutomatonBuilder::ended(const Waits& waits) const {
   });
 }
 
-std::uint16_t LexAutomatonBuilder::waiting(const Waits& waits) {
+std::uint32_t LexAutomatonBuilder::waiting(const Waits& waits) {
   std::vector<std::pair<Waits, std::uint32_t>> todo;
   const auto place = [&](const Waits& at) {
     const auto [known, fresh] = _waitingAt.try_emplace(at, 0);
@@ -333,7 +333,7 @@ std::uint16_t LexAutomatonBuilder::waiting(const Waits& waits) {
     for (const auto& [left, on] : moves(here, ~ByteSet{}))
       edge(at, on, place(left));
   }
-  return entry(first);
+  return first;
 }
 
 void LexAutomatonBuilder::expand(std::uint32_t first,
@@ -681,7 +681,7 @@ void LexAutomatonBuilder::ask_ahead(std::size_t first, std::size_t last) {
     const std::uint32_t then = state();
     _accepts.emplace_back(then, LexAccept{.term = end.term, .back = end.back});
     _accepts[i].second =
-        leaves(MatchAction::ahead, waiting(_left.at(at)), then);
+        leaves(MatchAction::ahead, entry(waiting(_left.at(at))), then);
   }
 }
 
@@ -1370,11 +1370,18 @@ void set_paths(LexDfa& dfa, std::size_t nterms) {
 LexDfa LexAutomatonBuilder::build(std::size_t nterms) && {
   std::vector<std::uint32_t> start{0};
   LexDfa dfa;
-  for (std::size_t i = 0; i < _accepts.size(); ++i)
-    if (_accepts[i].second.guard == LexTest::ahead) {
-      const auto from = waiting(_left.at(_accepts[i].first));
-      _accepts[i].second.entry = from;
-    }
+  // Until the automaton stands, an end tests wait at names by its number the
+  // state they read on from.
+  std::vector<std::uint32_t> onward;
+  std::map<std::uint32_t, std::uint16_t> onwardOf;
+  for (std::size_t i = 0; i < _accepts.size(); ++i) {
+    if (_accepts[i].second.guard != LexTest::ahead) continue;
+    const auto [known, fresh] =
+        onwardOf.try_emplace(waiting(_left.at(_accepts[i].first)),
+                             static_cast<std::uint16_t>(onward.size()));
+    if (fresh) onward.push_back(known->first);
+    _accepts[i].second.entry = known->second;
+  }
   // Repetitions and conditions read side by side may take a state for each way
   // their texts meet. Past one per state of the terminals, the matcher reads
   // the open repetitions, and then the others where that is not enough.
@@ -1383,24 +1390,40 @@ LexDfa LexAutomatonBuilder::build(std::size_t nterms) && {
     for (const Run& run : _runs)
       if (run.open == open) factor(run);
     if (!open) limit = kNoLimit;
-    dfa = {};
   }
   set_paths(dfa, nterms);
   dfa.monitors.resize(_readOf.size());
   for (const auto& [made, read] : _readOf)
     dfa.monitors[read] = std::move(_monitors[made]);
+  const auto each_read = [&](LexTest guard, auto&& visit) {
+    for (auto& set : dfa.acceptSets)
+      for (LexAccept& a : set)
+        if (a.guard == guard) a.entry = visit(a.entry);
+  };
+  each_read(LexTest::ahead,
+            [&](std::uint16_t number) { return entry(onward[number]); });
   if (_entries.empty()) return dfa;
-  // The matcher's automaton, read from each of its entries.
+  // The matcher's automaton, read from each of its entries: once it stands, an
+  // entry is the state it starts in.
   std::vector<std::uint32_t> starts = std::move(_entries);
   LexMatcher& out = dfa.matcher;
   automaton(starts, out, false);
+  const auto started = [&](std::uint32_t entry) {
+    return static_cast<std::uint16_t>(starts[entry]);
+  };
+  each_read(LexTest::ahead, started);
+  each_read(LexTest::match, started);
   out.exits = std::move(_exits);
-  out.entries.assign(starts.begin(), starts.end());
-  // A call with nothing left to read past it goes on as the terminal it
-  // calls: that terminal's ends are its caller's.
   for (MatchExit& e : out.exits) {
+    if (e.action == MatchAction::end) continue;
+    e.to = started(e.to);
+    if (e.action == MatchAction::call || e.action == MatchAction::ahead ||
+        e.action == MatchAction::unless)
+      e.arg = started(e.arg);
+    // A call with nothing left to read past it goes on as the terminal it
+    // calls: that terminal's ends are its caller's.
     if (e.action != MatchAction::call) continue;
-    const std::size_t s = out.entries[e.to];
+    const std::size_t s = e.to;
     const auto row =
         out.next.begin() + static_cast<std::ptrdiff_t>(s * out.nclasses);
     const auto& ends = out.endings(s);

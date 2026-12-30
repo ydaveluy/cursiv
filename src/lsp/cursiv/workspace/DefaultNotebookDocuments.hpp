@@ -41,7 +41,7 @@ class DefaultNotebookDocuments : public NotebookDocuments {
   // Each records what the client sent: an override that reacts calls the base
   // first.
   void didOpen(const lsp::DidOpenNotebookDocumentParams& params) override;
-  bool didChange(const lsp::DidChangeNotebookDocumentParams& params) override;
+  void didChange(const lsp::DidChangeNotebookDocumentParams& params) override;
   void didSave(const lsp::DidSaveNotebookDocumentParams& params) override;
   void didClose(const lsp::DidCloseNotebookDocumentParams& params) override;
 

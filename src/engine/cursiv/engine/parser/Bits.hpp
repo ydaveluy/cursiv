@@ -55,10 +55,10 @@ class Bits {
     return false;
   }
   [[nodiscard]] std::size_t count() const {
-    std::size_t n = 0;
+    std::size_t count = 0;
     for (const std::uint64_t w : words())
-      n += static_cast<std::size_t>(std::popcount(w));
-    return n;
+      count += static_cast<std::size_t>(std::popcount(w));
+    return count;
   }
   // Whether it holds a number other than `i`.
   [[nodiscard]] bool any_but(std::size_t i) const {
