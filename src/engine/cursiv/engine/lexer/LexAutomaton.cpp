@@ -1683,7 +1683,7 @@ bool LexAutomatonBuilder::automaton(std::vector<std::uint32_t>& starts,
   };
   std::vector<std::uint32_t> begun;
   for (const std::uint32_t q : starts) {
-    Set start{static_cast<std::uint32_t>(q * kPendingCount)};
+    Set start{q * kPendingCount};
     close(start);
     begun.push_back(intern(start));
   }

@@ -624,8 +624,8 @@ class Emitter {
         return std::pair{!_cfg.terminals[t].named, _cfg.terminals[t].place};
       });
       std::vector<std::uint16_t> order(listed.size());
-      for (std::uint16_t at = 0; at < listed.size(); ++at)
-        order[listed[at]] = at;
+      for (std::uint16_t at = 0; const auto terminal : listed)
+        order[terminal] = at++;
       field("terminalOrder", order);
     }
     const auto lists = [&](const std::string& name, const auto& rows) {
@@ -1218,7 +1218,7 @@ class Emitter {
     std::vector<std::uint16_t> slots;
     const auto alone = [&] {
       slots.assign(std::size_t{1} << (64 - table.shift), 0);
-      for (std::uint16_t at = 1; at < words.size(); ++at) {
+      for (std::size_t at = 1; at < words.size(); ++at) {
         auto& slot = slots[table.slot(words[at].half(0), words[at].half(1))];
         if (std::exchange(slot, at) != 0) return false;
       }

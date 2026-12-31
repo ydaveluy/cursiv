@@ -1213,7 +1213,7 @@ void shared_texts(const Cfg& cfg, const LexDfa& dfa,
   std::vector<Bits> first(dfa.nclasses), second(dfa.nclasses, ends[0]);
   std::vector<Bits> begun(n, Bits(n));
   for (std::size_t c = 0; c < dfa.nclasses; ++c) {
-    const auto s = dfa.next[dfa.nclasses + c];
+    const std::size_t s = dfa.next[dfa.nclasses + c];
     const Bits& reach = dfa.reach[s];
     reach.each([&](std::size_t t) { begun[t].merge(reach); });
     first[c] = onward[s];

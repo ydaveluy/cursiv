@@ -1251,8 +1251,7 @@ class Lowering {
           break;
         case ImageKind::indent:
         case ImageKind::dedent:
-          out.push_back(static_cast<std::uint16_t>(
-              indentation(n.kind == ImageKind::indent)));
+          out.push_back(indentation(n.kind == ImageKind::indent));
           break;
         case ImageKind::ref: {
           const Symbol s = rule_symbol(n.a);

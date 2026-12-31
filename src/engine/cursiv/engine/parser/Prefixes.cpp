@@ -435,7 +435,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     rowShifts = row.shifts->first;
     auto kept = frames[stack].size;
     if (row.tentative)
-      for (std::uint16_t t = 1; t < rowShifts.size(); ++t) {
+      for (std::size_t t = 1; t < rowShifts.size(); ++t) {
         if (rowShifts[t] != 2) continue;
         w.begin(stack, nothing);
         PackedAction step;
