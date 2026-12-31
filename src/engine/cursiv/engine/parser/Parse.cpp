@@ -16,73 +16,55 @@
 
 namespace cursiv::engine {
 
-NodeCount Machine::flush() {
-  const NodeCount before = tape.records();
-  for (const Hidden& x : pending) {
-    auto begin = x.begin;
-    // A replay can read trivia already written, including a prefix of a longer
-    // token.
-    if (begin != x.end) {
-      if (x.end <= triviaEnd) continue;
-      begin = std::max(begin, triviaEnd);
-      triviaEnd = x.end;
-    }
-    before_leaf(begin);
-    if (x.entry == kSkippedElement) [[unlikely]]
-      tape.repairedLeaf(begin, x.end, x.entry);
-    else
-      tape.hidden(begin, x.end, x.entry);
-  }
-  pending.clear();
-  keptPending = 0;
-  const NodeCount after = tape.records();
-  if (after != before)
-    for (Frame* f = top; f != frames && f[-1].open == before; --f)
-      f[-1].open = after;
-  return after;
+NodeCount Machine::waiting(TextOffset at) const {
+  if (!pending.empty()) at = std::min(at, pending.front().begin);
+  NodeCount first = tape.records();
+  while (first != 0 && tape.at(first - 1).end > at) --first;
+  return first;
 }
 
-void Machine::place_records() {
-  if (!disordered) return;
-  const auto n = tape.records();
-  unsigned work = 0;
-  const auto watch = [&] {
-    if ((++work & 4095u) == 0) throwIfCancelled(stop);
-  };
-  // Empty leaves stand between the preceding and following source bytes.
-  auto next = static_cast<TextOffset>(end - src);
-  for (NodeCount i = n; i-- > 0;) {
-    watch();
-    auto& node = tape.at(i);
-    if (node.subtreeSize != 1) continue;
-    if (node.begin == node.end)
-      node.begin = node.end = std::min(node.begin, next);
-    next = node.begin;
+void Machine::settle(TextOffset at) {
+  const NodeCount records = tape.records(), first = waiting(at);
+  for (const Hidden& x : pending) {
+    if (x.entry == kSkippedElement) [[unlikely]]
+      tape.repairedLeaf(x.begin, x.end, x.entry);
+    else
+      tape.hidden(x.begin, x.end, x.entry);
   }
-  TextOffset previous = 0;
-  for (NodeCount i = 0; i < n; ++i) {
-    watch();
-    auto& node = tape.at(i);
-    if (node.subtreeSize > 1) {
-      node.begin = tape.at(i + 1 - node.subtreeSize).begin;
-      node.end = tape.at(i - 1).end;
-    } else if (node.begin == node.end && node.begin < previous) {
-      node.begin = node.end = previous;
+  const auto trivia = static_cast<NodeCount>(pending.size());
+  if (first != records) {
+    const auto moved = tape.all().subspan(first);
+    std::ranges::rotate(moved, moved.begin() + (records - first));
+    // They stand between the trivia and the token.
+    const TextOffset least = pending.empty() ? 0 : pending.back().end;
+    const auto placed = [&](TextOffset x) {
+      return std::min(std::max(x, least), at);
+    };
+    for (NodeCount i = trivia; i != moved.size(); ++i) {
+      CstNode& node = moved[i];
+      node.end = placed(node.end);
+      if (node.subtreeSize > i + 1 - trivia)
+        node.subtreeSize += trivia;
+      else
+        node.begin = placed(node.begin);
     }
-    previous = node.end;
   }
+  for (Frame* f = top; f != frames && f[-1].open >= first; --f)
+    f[-1].open += trivia;
+  pending.clear();
+  keptPending = 0;
+  leafRoom = tape.records() + tape.room();
 }
 
 void Machine::accept() {
-  root = tape.records() - 1;
-  settle();
-  place_records();
   const auto skipped = [&](NodeCount id) {
     return tape.at(id).element() == kSkippedElement;
   };
   const auto apart = [&](NodeCount id) {
     return tape.at(id).isHidden() || skipped(id);
   };
+  root = tape.records() - 1;
+  while (apart(root)) --root;
   CstNode whole = tape.at(root);
   // A root that is one token, read or invented, stays that leaf.
   const bool token = whole.subtreeSize == 1 &&
@@ -148,6 +130,8 @@ std::size_t Machine::kept(NodeCount records) const {
 }
 
 void Machine::checkpoint(Checkpoint& made) {
+  const auto settled = waiting(static_cast<TextOffset>(at - src));
+  const auto waits = tape.all().subspan(settled);
   const auto kept = std::min(this->kept(made.records), made.frames.size());
   const NodeCount from =
       kept != made.frames.size() ? made.frames[kept].open : made.records;
@@ -158,9 +142,9 @@ void Machine::checkpoint(Checkpoint& made) {
   for (const Frame* f = frames + kept; f != top; ++f) lone_word(f, made.words);
   copy_pending(made.pending, pending);
   made.plan.assign(plan.begin() + planned, plan.end());
-  made.records = tape.records();
+  made.records = settled;
+  made.waiting.assign(waits.begin(), waits.end());
   made.at = static_cast<TextOffset>(at - src);
-  made.triviaEnd = triviaEnd;
   made.tok = tok;
   made.resume = resume;
   made.indented = indented;
@@ -170,12 +154,16 @@ void Machine::rewind(const Checkpoint& to) {
   std::ranges::copy(to.frames, frames);
   top = frames + to.frames.size();
   tape.truncate(to.records);
+  for (const CstNode& node : to.waiting) {
+    tape.leaf(0, 0, kNoElement);
+    tape.at(tape.records() - 1) = node;
+  }
   for (const auto& [id, word] : to.words) tape.at(id).setEngine(word);
   copy_pending(pending, to.pending);
   plan = to.plan;
   planned = 0;
   at = src + to.at;
-  triviaEnd = to.triviaEnd;
+  leafRoom = 0;
   tok = to.tok;
   resume = to.resume;
   indented = to.indented;
@@ -551,7 +539,8 @@ Token Machine::read_slow(Token x, unsigned mode, bool keep, Reader lex) {
       watch(p);
       if (p >= mark) {
         p = std::min(p, end);
-        return token(static_cast<TextOffset>(p - src), p, ended);
+        return token(static_cast<TextOffset>(p - src), p,
+                     cut == end ? ended : t.terminalCount);
       }
     } else {
       // The bytes the reader dropped are walked up to their end, each token
@@ -768,7 +757,6 @@ bool parse(const Language& language, std::string_view text, Cst& cst,
   Repairer machine(language.tables, text, builder.stream(), cancelToken);
   const bool accepted = run(machine, true) == Exit::accepted ||
                         repair(machine, builder, language);
-  if (!accepted) machine.place_records();
   builder.finish(accepted ? machine.root : kNoNode, accepted);
   return accepted;
 } catch (...) {

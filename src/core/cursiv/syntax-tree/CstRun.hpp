@@ -112,9 +112,8 @@ class CstRun {
   [[nodiscard]] bool empty() const { return _records == 0; }
   [[nodiscard]] std::span<CstNode> all() { return {_r.get(), _records}; }
 
-  // Whether the next record fits before the next capacity or cancellation
-  // check.
-  [[nodiscard]] bool room() const { return _records < _mark; }
+  // How many records fit before the next capacity or cancellation check.
+  [[nodiscard]] std::size_t room() const { return _mark - _records; }
   // Room for `need` records in all, a watched stop read first.
   CURSIV_COLD CURSIV_NOINLINE void makeRoom(std::size_t need) {
     if (_stop != nullptr) throwIfCancelled(*_stop);
@@ -170,9 +169,9 @@ class CstRun {
   CURSIV_ALWAYS_INLINE void put(TextOffset begin, TextOffset end,
                                 NodeCount extent, std::uint32_t element,
                                 bool hidden, bool recovered) {
-    if (!Roomed && !room()) [[unlikely]]
+    if (!Roomed && room() == 0) [[unlikely]]
       makeRoom(_records + 1);
-    assert(room());
+    assert(room() != 0);
     fill(_r[_records++], begin, end, extent, element, hidden, recovered);
   }
   // The room's end, or sooner where a stop is watched.

@@ -313,9 +313,7 @@ struct Items {
 
   // Whether a test of production `p` names the end of input.
   [[nodiscard]] bool ends(std::uint32_t p) const {
-    return std::ranges::any_of(cfg.productions[p].tests, [](const Test& test) {
-      return std::ranges::find(test.ahead, kEndOfInput) != test.ahead.end();
-    });
+    return std::ranges::any_of(cfg.productions[p].tests, &Test::namesEnd);
   }
   // Adds to `into` the scopes the token after production `p` is read under,
   // true where it grew: its own where it tests the end of input, those after
@@ -366,6 +364,13 @@ struct Items {
   }
   [[nodiscard]] Symbol symbol(std::uint32_t item) const {
     return cfg.productions[prod[item]].rhs[dot[item]];
+  }
+  // The tokens the tests of production `p` name. A condition reads its own.
+  [[nodiscard]] Bits named(std::uint32_t p) const {
+    Bits names(nterms);
+    for (const Test& test : cfg.productions[p].tests)
+      for (const std::uint16_t t : test.ahead) names.set(t);
+    return names;
   }
   const Cfg& cfg;
   const std::size_t nterms;
@@ -800,6 +805,16 @@ std::optional<std::vector<Core>> try_cores(
 // The states: per state its core, and per edge of its core the state it
 // moves to.
 struct Graph {
+  Graph() = default;
+  // One state per core.
+  explicit Graph(const std::vector<Core>& cores) {
+    for (std::uint32_t c = 0; c < cores.size(); ++c) {
+      coreOf.push_back(c);
+      std::vector<std::uint32_t>& edges = to.emplace_back();
+      for (const auto& [symbol, target] : cores[c].edges)
+        edges.push_back(target);
+    }
+  }
   std::vector<std::uint32_t> coreOf;
   std::vector<std::vector<std::uint32_t>> to;
 };
@@ -1012,9 +1027,10 @@ LrState facts(const Items& it, Closure& closure,
         // The token that comes where a bar stands is read as one it refuses.
         if (const auto* bar =
                 find_key(cfg.productions[it.prod[item]].bars, it.dot[item])) {
-          state.barred = true;
-          for (const std::uint16_t t : *bar)
+          for (const std::uint16_t t : *bar) {
+            state.barred.push_back(t);
             if (t != kEndOfInput) state.named.push_back(t);
+          }
         }
         if (!it.complete(item)) {
           if (is_terminal(it.symbol(item)))
@@ -1023,11 +1039,12 @@ LrState facts(const Items& it, Closure& closure,
           return;
         }
         const Production& p = cfg.productions[it.prod[item]];
-        const bool head = it.blank_before(item) && at.any_but(p.region) &&
-                          !(p.rhs.empty() && it.ends(it.prod[item]));
+        const bool head = it.blank_before(item) && at.any_but(p.region);
         auto& scopes =
             state.behind.emplace_back(it.prod[item], state.scopes).second;
-        it.behind(scopes, it.prod[item], head ? &at : nullptr,
+        // The end of input is read under the scope that names it.
+        const bool ended = p.rhs.empty() && it.ends(it.prod[item]);
+        it.behind(scopes, it.prod[item], head && !ended ? &at : nullptr,
                   head ? &tail : nullptr);
         // Tests reduce on the tokens they name or all that may follow but
         // those. The state reads both what follows and what the test names.
@@ -1037,26 +1054,25 @@ LrState facts(const Items& it, Closure& closure,
         }
         Bits on(it.nterms);
         Bits through(it.nterms);
+        const Bits names = it.named(it.prod[item]);
+        names.each([&](std::size_t t) {
+          if (t != kEndOfInput)
+            state.named.push_back(static_cast<std::uint16_t>(t));
+        });
+        state.waits.emplace_back(it.prod[item], la);
         for (const Test& test : p.tests) {
           through.clear();
           if (test.unless || test.ahead.empty()) through = la;
-          if (test.condition != 0)
-            it.first[cfg.productions[cfg.conditions[test.condition - 1]].lhs]
-                .each([&](std::size_t t) {
-                  if (t != kEndOfInput)
-                    state.named.push_back(static_cast<std::uint16_t>(t));
-                });
-          else if (test.rereads())
+          if (test.rereads())
             la.each([&](std::size_t t) {
               if (t != kEndOfInput)
-                state.follow.push_back(static_cast<std::uint16_t>(t));
+                state.named.push_back(static_cast<std::uint16_t>(t));
             });
           for (const std::uint16_t t : test.ahead) {
             if (test.unless)
               through.reset(t);
             else if (t != kEndOfInput || la.test(t))
               through.set(t);
-            if (t != kEndOfInput) state.named.push_back(t);
           }
           // A shadow may satisfy a positive test. A held end can also fail a
           // negative test's spelling check when another scope skipped its gap.
@@ -1068,6 +1084,7 @@ LrState facts(const Items& it, Closure& closure,
         if (on.any()) state.reduces.emplace_back(it.prod[item], std::move(on));
       });
   std::ranges::sort(state.reduces, {}, [](const auto& r) { return r.first; });
+  std::ranges::sort(state.waits, {}, [](const auto& w) { return w.first; });
   std::ranges::sort(state.behind);
   std::ranges::sort(reads, {}, [](const auto& read) { return read.first; });
   for (const auto& [terminal, at] : reads)
@@ -1081,19 +1098,20 @@ LrState facts(const Items& it, Closure& closure,
   return state;
 }
 
-// Cells hold terminals whose lookaheads change the action, rivalled those
-// reduced only as rivals of a token read. Seed the kernel items that supply
-// those lookaheads.
+// Rivalled holds the terminals a core reduces on only as rivals of a token
+// read: they change how the text is cut. Cells hold those its contexts must
+// agree on: with `lalr`, the rivalled ones that change the answer of a test.
+// Seed the kernel items that supply them.
 std::vector<Bits> cells_of(const Items& it, Closure& closure,
                            const std::vector<Core>& cores, const Nodes& nodes,
                            const std::vector<Bits>& la,
                            const std::vector<RivalRow>& takes,
                            const Bits& always, std::vector<Bits>& cells,
-                           std::vector<Bits>& rivalled) {
+                           std::vector<Bits>& rivalled, bool lalr) {
   const std::size_t n = it.nterms;
   std::vector<Bits> seeds(nodes.size(), Bits(n));
   Bits shifted(n), once(n), twice(n), read(n), own(n), rivals(n), told(n),
-      mark(n), let(n);
+      mark(n), let(n), named(n);
   std::vector<Bits> on;
   for (std::uint32_t c = 0; c < cores.size(); ++c) {
     const Core& core = cores[c];
@@ -1129,15 +1147,27 @@ std::vector<Bits> cells_of(const Items& it, Closure& closure,
     told.remove(shifted);
     told.remove(own);
     rivalled[c] = told;
-    told.merge(twice);
+    if (!lalr) told.merge(twice);
     if (!told.any()) continue;
-    // A core that reduces unconditionally has no decision to split on.
-    if (core.reduces.size() == 1 && !shifted.any() &&
-        reduced_alone(it.cfg, facts(it, closure, core.kernel,
-                                    std::span(la).subspan(
-                                        nodes.first[c], core.kernel.size()))) !=
-            kNone)
-      continue;
+    // Without a choice to split on, only the tokens that may stand in the place
+    // of one a test begins with matter: they change its answer.
+    if (lalr || (core.reduces.size() == 1 && !shifted.any())) {
+      const LrState state =
+          facts(it, closure, core.kernel,
+                std::span(la).subspan(nodes.first[c], core.kernel.size()));
+      if (lalr || reduced_alone(it.cfg, state) != kNone) {
+        named.clear();
+        for (const std::uint16_t t : state.barred) named.set(t);
+        for (const auto& [prod, tokens] : state.waits) {
+          named.merge(it.named(prod));
+          for (const Test& test : it.cfg.productions[prod].tests)
+            if (test.condition != 0) named.merge(it.first[it.cfg.asked(test)]);
+        }
+        mark.clear();
+        named.each([&](std::size_t t) { mark.merge(takes[t]); });
+        if (!(told &= mark).any()) continue;
+      }
+    }
     cells[c] = told;
     for (std::size_t r = 0; r < core.reduces.size(); ++r) {
       const Flow& f = core.reduces[r].second;
@@ -1183,7 +1213,7 @@ void settle_infix(const Items& it, std::vector<LrState>& states) {
     std::ranges::sort(opens[x]);
   }
   // The terminals on which a state does not begin the operator that comes;
-  // the copies of nodes it reduces where the operator's gap test fails.
+  // the copies of nodes it reduces where the operator's tests fail.
   Bits unread(it.nterms);
   std::vector<std::tuple<std::uint32_t, std::uint16_t, std::uint32_t>> past;
   for (LrState& state : states) {
@@ -1210,8 +1240,8 @@ void settle_infix(const Items& it, std::vector<LrState>& states) {
         }
         if (!coming) unread.set(t);
         if (!before && !coming) {
-          state.barred = true;
-          state.follow.push_back(static_cast<std::uint16_t>(t));
+          state.barred.push_back(static_cast<std::uint16_t>(t));
+          state.named.push_back(static_cast<std::uint16_t>(t));
         }
       });
       if (!unread.any()) continue;
@@ -1249,13 +1279,14 @@ void settle_infix(const Items& it, std::vector<LrState>& states) {
 
 // Parts of the states of one core that decide alike on each terminal of their
 // `cells`, each state in the first that takes it, then split until each moves
-// to one part on each symbol. Per state, its part, numbered by first state.
+// to one part on each symbol. With `lalr`, any actions on a terminal are alike.
+// Per state, its part, numbered by first state.
 std::vector<std::uint32_t> join_states(const Items& it,
                                        const std::vector<LrState>& states,
                                        const Graph& g,
                                        const std::vector<Bits>& cells,
                                        const std::vector<RivalRow>& takes,
-                                       const Bits& always) {
+                                       const Bits& always, bool lalr) {
   const std::size_t n = states.size();
   // Every core is reachable. With one state per core all parts are singletons.
   if (n == cells.size()) {
@@ -1290,13 +1321,16 @@ std::vector<std::uint32_t> join_states(const Items& it,
       read = always;
       for (const auto& [terminal, to] : state.shifts) read.set(terminal);
       for (const auto& [prod, on] : state.reduces) read.merge(on);
+      for (const std::uint16_t t : state.through) read.reset(t);
       rivals.clear();
       read.each([&](std::size_t t) { rivals.merge(takes[t]); });
       cells[c].each([&](std::size_t t) {
+        if (std::ranges::binary_search(state.through, t)) return;
         actions.clear();
         if (find_key(state.shifts, t)) actions.push_back(kNone);
         for (const auto& [prod, on] : state.reduces)
           if (on.test(t)) actions.push_back(prod);
+        if (lalr && !actions.empty()) actions.assign(1, kNone);
         std::uint32_t value = rivals.test(t) ? kBlocked : kFree;
         if (!actions.empty())
           value =
@@ -1395,12 +1429,17 @@ std::vector<std::uint32_t> left_components(const Cfg& cfg,
   std::vector<std::uint32_t> starts{0}, edges;
   for (const auto& rules : cfg.productionsOf) {
     for (const auto p : rules) {
-      for (const Symbol s : cfg.productions[p].rhs) {
-        if (is_terminal(s)) break;
-        const auto child = index_of(s);
-        edges.push_back(child);
-        if (nullable.empty() || !nullable[child]) break;
+      const Production& q = cfg.productions[p];
+      const auto solid = std::ranges::find_if(q.rhs, [&](Symbol s) {
+        return is_terminal(s) || nullable.empty() || !nullable[index_of(s)];
+      });
+      for (auto s = q.rhs.begin(); s != q.rhs.end(); ++s) {
+        if (!is_terminal(*s)) edges.push_back(index_of(*s));
+        if (s == solid) break;
       }
+      if (solid != q.rhs.end()) continue;
+      for (const Test& test : q.tests)
+        if (test.condition != 0) edges.push_back(cfg.asked(test));
     }
     starts.push_back(static_cast<std::uint32_t>(edges.size()));
   }
@@ -1414,6 +1453,10 @@ std::vector<std::uint32_t> left_components(const Cfg& cfg,
 void split_leads(Cfg& cfg) {
   auto blanks = cfg.nullable();
   const auto group = left_components(cfg, blanks);
+  for (const Production& q : cfg.productions)
+    for (const Test& test : q.tests)
+      if (test.condition != 0 && group[q.lhs] == group[cfg.asked(test)])
+        throw Refused("a condition asks for itself before it reads a token");
   std::vector<bool> hidden(cfg.productions.size());
   bool recursive = false;
   for (std::size_t q = 0; q < hidden.size(); ++q) {
@@ -1427,6 +1470,18 @@ void split_leads(Cfg& cfg) {
   }
   if (!recursive && cfg.regions.size() < 2) return;
   const Items it(cfg, std::move(blanks));
+  // Split, a repetition is no fold: its turns rank before its bases.
+  const auto turns = [&](std::uint32_t q) {
+    const Production& p = cfg.productions[q];
+    return p.prefixTurn != Production::PrefixTurn::none ||
+           (!p.rhs.empty() && !is_terminal(p.rhs[0]) &&
+            group[index_of(p.rhs[0])] == group[p.lhs]);
+  };
+  for (const std::vector<std::uint32_t>& of : cfg.productionsOf)
+    if (std::ranges::any_of(of, turns))
+      for (const std::uint32_t q : of)
+        if (!turns(q))
+          cfg.productions[q].rank += static_cast<std::uint32_t>(hidden.size());
   // Keep the sources used to form alternatives stable as productions grow.
   std::unordered_map<std::uint32_t, Production> originals;
   const auto source = [&](std::uint32_t q) -> const Production& {
@@ -1457,16 +1512,18 @@ void split_leads(Cfg& cfg) {
     }
     return nonterminal(made);
   };
-  // A nullable prefix has two forms: it read a token, or it stayed empty.
+  // Gives `each` the ways `p` reads something, the ways it reads nothing, or
+  // both. A nullable prefix has two forms: it read a token, or it stayed empty.
   // Each pair extends the preceding pair by one symbol and keeps the scopes
   // and takes of the symbols it reads.
-  const auto ways = [&](const Production& p, bool blank, auto&& each) {
+  const auto ways = [&](const Production& p, bool reads, bool blank,
+                        auto&& each) {
     const auto& rhs = p.rhs;
     Symbol read = kNone, skipped = kNone;
     std::size_t i = 0;
     for (; i + 1 < rhs.size() && nullable(rhs[i]); ++i) {
       const Symbol sym = rhs[i];
-      const bool canRead = !it.blank[index_of(sym)];
+      const bool canRead = reads && !it.blank[index_of(sym)];
       if (i == 0) {
         if (canRead) read = copy(sym, true);
         skipped = copy(sym, false);
@@ -1495,7 +1552,10 @@ void split_leads(Cfg& cfg) {
       read = next;
       skipped = extend(kNone, skipped, copy(sym, false));
     }
-    if (rhs.empty()) return;
+    if (rhs.empty()) {
+      if (blank) each({}, 0);
+      return;
+    }
     const auto finish = [&](Symbol prefix, Symbol at) {
       const auto folded = i == 0 ? 0 : i - 1;
       std::vector<Symbol> way(rhs.begin() + folded, rhs.end());
@@ -1507,7 +1567,8 @@ void split_leads(Cfg& cfg) {
     if (!nullable(rhs[i])) {
       finish(skipped, rhs[i]);
     } else {
-      if (!it.blank[index_of(rhs[i])]) finish(skipped, copy(rhs[i], true));
+      if (reads && !it.blank[index_of(rhs[i])])
+        finish(skipped, copy(rhs[i], true));
       if (blank) finish(skipped, copy(rhs[i], false));
     }
   };
@@ -1527,7 +1588,7 @@ void split_leads(Cfg& cfg) {
   const auto split = [&](std::uint32_t q) {
     bool first = true;
     const Production& from = source(q);
-    ways(from, true, [&](std::vector<Symbol>&& rhs, std::size_t folded) {
+    ways(from, true, true, [&](std::vector<Symbol>&& rhs, std::size_t folded) {
       if (first) {
         replace(cfg.productions[q], std::move(rhs), folded);
         first = false;
@@ -1555,12 +1616,6 @@ void split_leads(Cfg& cfg) {
     if (reads)
       for (const std::uint32_t q : begun[nt]) split(q);
     const std::uint32_t made = (reads ? full : empty)[nt];
-    // Split, a repetition is no fold: reading nothing ranks past all it reads.
-    const bool repeats =
-        !reads && std::ranges::any_of(cfg.productionsOf[nt], [&](auto q) {
-          const auto& rhs = source(q).rhs;
-          return rhs.size() > 1 && rhs[0] == nonterminal(nt);
-        });
     for (const std::uint32_t q : cfg.productionsOf[nt]) {
       const Production& p = source(q);
       const auto add = [&](std::vector<Symbol>&& rhs, std::size_t folded) {
@@ -1568,16 +1623,8 @@ void split_leads(Cfg& cfg) {
         cfg.productions.back().lhs = made;
         replace(cfg.productions.back(), std::move(rhs), folded);
       };
-      if (reads) {
-        ways(p, false, add);
-      } else if (std::ranges::all_of(p.rhs, nullable)) {
-        std::vector<Symbol> rhs;
-        for (const Symbol s : p.rhs) rhs.push_back(copy(s, false));
-        add(std::move(rhs), 0);
-        if (repeats)
-          cfg.productions.back().rank +=
-              static_cast<std::uint32_t>(hidden.size());
-      }
+      if (reads || std::ranges::all_of(p.rhs, nullable))
+        ways(p, reads, !reads, add);
     }
   }
   cfg.index_productions();
@@ -1612,9 +1659,7 @@ void shadow_tests(Cfg& cfg, const std::vector<RivalRow>& reads) {
         if (t != kEndOfInput && !test.elected) shadow.merge(reads[t]);
       for (const std::uint16_t t : test.ahead) shadow.reset(t);
       // A held end may stand past trivia this scope would have stopped at.
-      if (narrower[p.region] &&
-          std::ranges::find(test.ahead, kEndOfInput) != test.ahead.end())
-        shadow.set(kEndOfInput);
+      if (narrower[p.region] && test.namesEnd()) shadow.set(kEndOfInput);
       shadow.each([&](std::size_t s) {
         if (cfg.terminals[s].trivia == Trivia::none)
           test.shadows.push_back(static_cast<std::uint16_t>(s));
@@ -1669,64 +1714,13 @@ static void lead_with_recursion(Cfg& cfg) {
   }
 }
 
-// Token-only refusals become item bars.
-static void bar_tests(Cfg& cfg) {
-  if (std::ranges::none_of(cfg.productions, atomic_test)) return;
-  std::vector<const Test*> refuses(cfg.nonterminals, nullptr);
-  for (std::uint32_t nt = 0; nt < cfg.nonterminals; ++nt) {
-    const auto& ways = cfg.productionsOf[nt];
-    if (ways.size() != 1) continue;
-    const auto& q = cfg.productions[ways.front()];
-    if (!atomic_test(q)) continue;
-    const Test& test = q.tests.front();
-    if (test.unless && !test.ahead.empty() && test.condition == 0 &&
-        test.gap == Test::Gap::any && test.shadows.empty() && !test.elected)
-      refuses[nt] = &test;
-  }
-  if (std::ranges::none_of(refuses,
-                           [](const Test* test) { return test != nullptr; }))
-    return;
-  const Items it(cfg);
-  for (std::uint32_t p = 0; p < cfg.productions.size(); ++p) {
-    Production& q = cfg.productions[p];
-    // A disjoint negative test becomes a bar on the next symbol kept, which
-    // takes the gap of the first test cut before it; of tests that end their
-    // production, the first stays where its gap is not the production's scope.
-    const auto cut = [&](std::size_t at) -> const Test* {
-      const Symbol s = q.rhs[at];
-      const Test* test = is_terminal(s) ? nullptr : refuses[index_of(s)];
-      if (test && std::ranges::any_of(test->ahead, [&](std::uint16_t t) {
-            return it.after[it.base[p] + at].test(t);
-          }))
-        return nullptr;
-      return test;
-    };
-    std::size_t last = q.rhs.size();
-    while (last > 0 && cut(last - 1)) --last;
-    const bool keeps = last < q.rhs.size() && q.scope_at(last) != q.region;
-    std::uint32_t keep = 0;
-    std::size_t gap = 0;
-    for (std::size_t at = 0; at < q.rhs.size(); ++at) {
-      const Symbol s = q.rhs[at];
-      if (const Test* test = keeps && at == last ? nullptr : cut(at)) {
-        // Without its first symbol, a production stands on no prefix.
-        if (at == 0) q.prefixTurn = Production::PrefixTurn::none;
-        if (q.bars.empty() || q.bars.back().first != keep)
-          q.bars.emplace_back(keep, std::vector<std::uint16_t>{});
-        q.bars.back().second.insert(q.bars.back().second.end(),
-                                    test->ahead.begin(), test->ahead.end());
-        continue;
-      }
-      if (keep != at) {
-        q.rhs[keep] = s;
-        if (!q.scopes.empty()) q.scopes[keep] = q.scopes[gap];
-        if (!q.takes.empty()) q.takes[keep] = q.takes[at];
-      }
-      gap = at + 1;
-      ++keep;
-    }
-    if (keep < q.rhs.size()) q.erase(keep, q.rhs.size() - keep);
-  }
+Bits trivia_of(const Cfg& cfg, const Bits& scopes) {
+  Bits out(cfg.terminals.size());
+  scopes.each([&](std::size_t r) {
+    for (const std::uint16_t t : cfg.regions[r].ignored) out.set(t);
+    for (const std::uint16_t t : cfg.regions[r].hidden) out.set(t);
+  });
+  return out;
 }
 
 Bits trivia_shadows(const Cfg& cfg, const Bits& scopes) {
@@ -1738,7 +1732,8 @@ Bits trivia_shadows(const Cfg& cfg, const Bits& scopes) {
 }
 
 std::uint32_t reduced_alone(const Cfg& cfg, const LrState& state) {
-  if (!state.shifts.empty() || state.reduces.size() != 1 || state.barred)
+  if (!state.shifts.empty() || state.reduces.size() != 1 ||
+      !state.barred.empty())
     return kNone;
   const std::uint32_t lone = state.reduces.front().first;
   const Production& q = cfg.productions[lone];
@@ -1758,80 +1753,63 @@ static std::uint32_t target(const LrState& state, Symbol x) {
   return to ? *to : kNone;
 }
 
-// Adds the tokens gates let through to the reductions of `states` where one may
-// be in hand, and to a state's `through` those it does not read; `gated` holds
-// the reductions closed with them, or none where they add nothing.
-static void reduce_through_gates(
-    const Items& it, std::vector<LrState>& states,
-    const std::vector<decltype(LrState::reduces)>& gated) {
-  const Cfg& cfg = it.cfg;
-  Bits let(it.nterms);
-  for (const Bits& gate : it.gates) let.merge(gate);
-  // Per state, the tokens its lexer reads, and of those gates let through,
-  // the ones that may be in hand.
-  std::vector<Bits> reads(states.size(), Bits(it.nterms)), held;
-  for (std::size_t s = 0; s < states.size(); ++s) {
-    for (const auto& [terminal, to] : states[s].shifts) reads[s].set(terminal);
-    for (const auto& [prod, on] : states[s].reduces)
-      if (!cfg.productions[prod].testedOnly()) reads[s].merge(on);
-  }
-  held = reads;
-  for (Bits& tokens : held) tokens &= let;
-  // Per state, each production reduced there with a state the reduction
-  // leads to: where the production is read from, the state its symbol leads to.
-  std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> leads(
-      states.size());
-  // Passing a symbol or taking its edge can reach the same state.
-  VisitMarks seen;
-  std::vector<std::uint32_t> at, next;
-  for (std::uint32_t from = 0; from < states.size(); ++from)
-    for (const auto& [nt, to] : states[from].gotos)
-      for (const std::uint32_t p : cfg.productionsOf[nt]) {
-        at.assign(1, from);
-        for (const Symbol x : cfg.productions[p].rhs) {
-          next.clear();
-          seen.next();
-          const bool pass = cfg.passes(x);
-          for (const std::uint32_t s : at) {
-            if (pass && seen.first(s)) next.push_back(s);
-            if (const std::uint32_t moved = target(states[s], x);
-                moved != kNone && seen.first(moved))
-              next.push_back(moved);
-          }
-          at.swap(next);
-        }
-        for (const std::uint32_t s : at) leads[s].emplace_back(p, to);
-      }
-  for (auto& list : leads) sort_unique(list);
-  std::vector<Bits> added(states.size(), Bits(it.nterms));
-  Worklist work(states.size());
-  work.all();
-  Bits more, fired;
-  while (!work.empty()) {
-    const std::uint32_t s = work.take();
-    for (auto& [prod, on] : states[s].reduces) {
-      if (const auto* also = find_key(gated[s], prod)) {
-        more = *also;
-        more.remove(on);
-        more &= held[s];
-        on.merge(more);
-        added[s].merge(more);
-      }
-      fired = on;
-      fired &= held[s];
-      if (!fired.any()) continue;
-      for (auto to = std::ranges::lower_bound(
-               leads[s], std::pair{prod, std::uint32_t{0}});
-           to != leads[s].end() && to->first == prod; ++to)
-        if (held[to->second].merge(fired)) work.add(to->second);
+// `state` once its stack refused token `t`, read as one of `takers` in its
+// place, but for the tested alternatives that read `t`: their tests answered on
+// it. None where nothing is read and no trivia may be, `passed`.
+static std::optional<LrState> rest_of(const Items& it, const LrState& state,
+                                      std::uint16_t t, const Bits& takers,
+                                      bool passed) {
+  if (std::ranges::find(state.barred, t) != state.barred.end())
+    return std::nullopt;
+  LrState rest = state;
+  rest.gotos.clear();
+  rest.waits.clear();
+  rest.reduces.clear();
+  Bits kept(it.nterms), read(it.nterms);
+  for (const std::uint16_t bar : state.barred) kept.set(bar);
+  std::vector<std::uint32_t> gone;
+  for (const auto& [prod, tokens] : state.waits) {
+    Bits reads = it.named(prod);
+    reads.merge(tokens);
+    if (reads.test(t)) {
+      gone.push_back(prod);
+    } else {
+      kept.merge(reads);
+      rest.waits.emplace_back(prod, tokens).second &= takers;
     }
   }
-  for (std::size_t s = 0; s < states.size(); ++s) {
-    added[s].remove(reads[s]);
-    added[s].each([&](std::size_t t) {
-      states[s].through.push_back(static_cast<std::uint16_t>(t));
-    });
+  for (const auto& [prod, tokens] : state.reduces) {
+    Bits on = tokens;
+    if (!(on &= takers).any() || std::ranges::binary_search(gone, prod))
+      continue;
+    read.merge(on);
+    rest.reduces.emplace_back(prod, std::move(on));
   }
+  std::erase_if(rest.shifts,
+                [&](const auto& shift) { return !takers.test(shift.first); });
+  for (const auto& [terminal, to] : rest.shifts) read.set(terminal);
+  std::erase_if(rest.named, [&](std::uint16_t name) {
+    return !kept.test(name) || !takers.test(name);
+  });
+  if (!passed && !read.any()) return std::nullopt;
+  return rest;
+}
+
+// Whether all that `state` does on the tokens `next` is what it does on `t`:
+// reductions without tests.
+static bool same_way(const Items& it, const LrState& state, const Bits& next,
+                     std::uint16_t t) {
+  const auto among = [&](std::uint16_t name) { return next.test(name); };
+  return target(state, t) == kNone &&
+         std::ranges::none_of(
+             state.shifts, among,
+             &std::pair<std::uint16_t, std::uint32_t>::first) &&
+         std::ranges::none_of(state.named, among) &&
+         std::ranges::all_of(state.reduces, [&](const auto& reduce) {
+           const bool left = reduce.second.intersects(next);
+           return reduce.second.test(t) == left &&
+                  !(left && it.cfg.productions[reduce.first].tested());
+         });
 }
 
 // Each nonterminal that can pass without a frame stands for its first
@@ -1907,29 +1885,166 @@ std::vector<std::size_t> shift_counts(Cfg& cfg) {
 
 std::vector<std::vector<std::uint32_t>> LrAutomaton::entered() const {
   std::vector<std::vector<std::uint32_t>> out(states.size());
-  for (std::uint32_t s = 0; s < states.size(); ++s) {
+  for (std::uint32_t s = 0; s < stacked; ++s) {
     for (const auto& [terminal, to] : states[s].shifts) out[to].push_back(s);
     for (const auto& [nt, to] : states[s].gotos) out[to].push_back(s);
   }
   return out;
 }
 
-LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
+// Per terminal, those whose row holds it.
+static std::vector<Bits> turned(const std::vector<RivalRow>& rows) {
+  std::vector<Bits> of(rows.size(), Bits(rows.size()));
+  for (std::size_t u = 0; u < rows.size(); ++u)
+    for (const auto& [block, mask] : rows[u])
+      for (std::uint64_t bits = mask; bits != 0; bits &= bits - 1)
+        of[block * 64u + static_cast<std::size_t>(std::countr_zero(bits))].set(
+            u);
+  return of;
+}
+
+// A test that only refuses tokens becomes a bar in all the productions that
+// read it, or in none: the copies of a production keep one shape.
+static void bar_tests(Cfg& cfg, const std::vector<RivalRow>& takes) {
+  if (std::ranges::none_of(cfg.productions, atomic_test)) return;
+  std::vector<const Test*> refuses(cfg.nonterminals, nullptr);
+  for (std::uint32_t nt = 0; nt < cfg.nonterminals; ++nt) {
+    const auto& ways = cfg.productionsOf[nt];
+    if (ways.size() != 1) continue;
+    const auto& q = cfg.productions[ways.front()];
+    if (!atomic_test(q)) continue;
+    const Test& test = q.tests.front();
+    if (test.unless && !test.ahead.empty() && test.condition == 0 &&
+        test.gap == Test::Gap::any && test.shadows.empty() && !test.elected)
+      refuses[nt] = &test;
+  }
+  if (std::ranges::none_of(refuses,
+                           [](const Test* test) { return test != nullptr; }))
+    return;
+  const auto refusal = [&](Symbol s) -> const Test* {
+    return is_terminal(s) ? nullptr : refuses[index_of(s)];
+  };
+  // What a test refuses may not be what its production reads next.
+  const Items it(cfg);
+  for (std::uint32_t p = 0; p < cfg.productions.size(); ++p) {
+    const auto& rhs = cfg.productions[p].rhs;
+    for (std::size_t at = 0; at < rhs.size(); ++at)
+      if (const Test* test = refusal(rhs[at]);
+          test && std::ranges::any_of(test->ahead, [&](std::uint16_t t) {
+            return it.after[it.base[p] + at].test(t);
+          }))
+        refuses[index_of(rhs[at])] = nullptr;
+  }
+  // Nor may another alternative read its text, or a trivia before one.
+  const std::vector<Bits> takers = turned(takes);
+  if (std::ranges::any_of(refuses, [&](const Test* test) {
+        return test != nullptr &&
+               std::ranges::any_of(test->ahead, [&](std::uint16_t t) {
+                 return takers[t].any();
+               });
+      })) {
+    Bits trivia(it.nterms);
+    for (std::size_t t = 1; t < it.nterms; ++t)
+      if (cfg.terminals[t].trivia != Trivia::none) trivia.set(t);
+    const std::vector<Start> starts = start_kernels(it);
+    std::vector<std::uint32_t> startCores;
+    Closure closure(it);
+    const std::vector<Core> cores =
+        cores_of(cfg, it, closure, starts, startCores);
+    const Graph g(cores);
+    const Nodes nodes(cores, g);
+    const std::vector<Bits> la =
+        lookaheads(it, cores, g, nodes, starts, startCores);
+    // Whether what is read next, or a trivia before it, may be the text of `t`.
+    const auto meets = [&](const Bits& reads, std::uint16_t t) {
+      return reads.intersects(takers[t]) ||
+             (reads.any() && trivia.intersects(takers[t]));
+    };
+    const auto refused = [&](std::uint32_t prod) {
+      return refuses[cfg.productions[prod].lhs] != nullptr;
+    };
+    for (std::uint32_t c = 0; c < cores.size(); ++c) {
+      const auto& reduces = cores[c].reduces;
+      if (std::ranges::none_of(reduces | std::views::keys, refused)) continue;
+      // What the alternatives read next: all of them, those without a test, and
+      // each of the others.
+      Bits all(it.nterms);
+      Bits plain(it.nterms);
+      std::vector<std::pair<const std::vector<Test>*, Bits>> tested;
+      for (const auto& [symbol, to] : cores[c].edges)
+        if (is_terminal(symbol)) plain.set(symbol);
+      for (const auto& [prod, flow] : reduces) {
+        const std::vector<Test>& tests = cfg.productions[prod].tests;
+        Bits& reads = tests.empty()
+                          ? plain
+                          : tested.emplace_back(&tests, Bits(it.nterms)).second;
+        reads.merge(flow.terminals);
+        for (const std::uint32_t from : flow.from)
+          reads.merge(la[nodes.first[c] + from]);
+        all.merge(reads);
+      }
+      all.merge(plain);
+      // Whether an alternative that does not refuse `t` reads it.
+      const auto read = [&](std::uint16_t t) {
+        return meets(all, t) &&
+               (meets(plain, t) ||
+                std::ranges::any_of(tested, [&](const auto& other) {
+                  return meets(other.second, t) &&
+                         !std::ranges::all_of(
+                             *other.first, [&](const Test& test) {
+                               return test.unless && test.names(t);
+                             });
+                }));
+      };
+      for (const std::uint32_t prod : reduces | std::views::keys)
+        if (const Test*& test = refuses[cfg.productions[prod].lhs];
+            test != nullptr && std::ranges::any_of(test->ahead, read))
+          test = nullptr;
+    }
+  }
+  // A bar stands on the next symbol kept, which takes the gap of the first test
+  // cut before it; of tests that end their production, the first stays where
+  // its gap is not the production's scope.
+  for (Production& q : cfg.productions) {
+    std::size_t last = q.rhs.size();
+    while (last > 0 && refusal(q.rhs[last - 1])) --last;
+    const bool keeps = last < q.rhs.size() && q.scope_at(last) != q.region;
+    std::uint32_t keep = 0;
+    std::size_t gap = 0;
+    for (std::size_t at = 0; at < q.rhs.size(); ++at) {
+      const Symbol s = q.rhs[at];
+      if (const Test* test = keeps && at == last ? nullptr : refusal(s)) {
+        // Without its first symbol, a production stands on no prefix.
+        if (at == 0) q.prefixTurn = Production::PrefixTurn::none;
+        if (q.bars.empty() || q.bars.back().first != keep)
+          q.bars.emplace_back(keep, std::vector<std::uint16_t>{});
+        q.bars.back().second.insert(q.bars.back().second.end(),
+                                    test->ahead.begin(), test->ahead.end());
+        continue;
+      }
+      if (keep != at) {
+        q.rhs[keep] = s;
+        if (!q.scopes.empty()) q.scopes[keep] = q.scopes[gap];
+        if (!q.takes.empty()) q.takes[keep] = q.takes[at];
+      }
+      gap = at + 1;
+      ++keep;
+    }
+    if (keep < q.rhs.size()) q.erase(keep, q.rhs.size() - keep);
+  }
+}
+
+LrAutomaton build_lr1(Cfg& cfg, const LexRivals& rivals, bool lalr,
                       std::vector<bool> kept) {
   lead_with_recursion(cfg);
-  bar_tests(cfg);
+  bar_tests(cfg, rivals.takes);
   const Items it(cfg);
   const std::vector<Start> starts = start_kernels(it);
   std::vector<std::uint32_t> startCores;
   Closure closure(it);
   const std::vector<Core> cores =
       cores_of(cfg, it, closure, starts, startCores, std::move(kept));
-  Graph g;
-  for (std::uint32_t c = 0; c < cores.size(); ++c) {
-    g.coreOf.push_back(c);
-    std::vector<std::uint32_t>& to = g.to.emplace_back();
-    for (const auto& [symbol, target] : cores[c].edges) to.push_back(target);
-  }
+  Graph g(cores);
   Nodes nodes(cores, g);
   std::vector<Bits> cells(cores.size(), Bits(it.nterms));
   std::vector<Bits> rivalled(cores.size(), Bits(it.nterms));
@@ -1940,10 +2055,9 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
   for (std::size_t t = 1; t < it.nterms; ++t)
     if (cfg.terminals[t].trivia != Trivia::none && cfg.terminals[t].twin == 0)
       always.set(t);
-  auto seeds =
-      cells_of(it, closure, cores, nodes, la, takes, always, cells, rivalled);
-  const bool contextual = std::ranges::any_of(seeds, &Bits::any);
-  if (contextual && !lalr) {
+  auto seeds = cells_of(it, closure, cores, nodes, la, rivals.takes, always,
+                        cells, rivalled, lalr);
+  if (std::ranges::any_of(seeds, &Bits::any)) {
     la.clear();
     spread(Relation(cores, g, nodes), seeds);
     g = split(cores, nodes, seeds, starts, startCores, startStates);
@@ -1954,8 +2068,6 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
   if (!it.gates.empty())
     through = lookaheads(it, cores, g, nodes, starts, startStates, true);
   std::vector<LrState> states;
-  std::vector<decltype(LrState::reduces)> gated(
-      through.empty() ? 0 : g.coreOf.size());
   states.reserve(g.coreOf.size());
   for (std::uint32_t s = 0; s < g.coreOf.size(); ++s) {
     const Core& core = cores[g.coreOf[s]];
@@ -1972,15 +2084,25 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
         state.gotos.emplace_back(index_of(symbol), g.to[s][e]);
     }
     if (through.empty()) continue;
+    // It reduces on what gates let through, which its lexer does not read.
     const auto in =
         std::span(through).subspan(nodes.first[s], core.kernel.size());
-    if (!std::ranges::equal(in, lookahead))
-      gated[s] = facts(it, closure, core.kernel, in).reduces;
+    if (std::ranges::equal(in, lookahead)) continue;
+    Bits let(it.nterms);
+    auto reduces = facts(it, closure, core.kernel, in).reduces;
+    for (auto [prod, on] : reduces) {
+      const Bits* known = find_key(state.reduces, prod);
+      let.merge(known == nullptr ? on : on.remove(*known));
+    }
+    let.remove(state.own(cfg)).each([&](std::size_t t) {
+      state.through.push_back(static_cast<std::uint16_t>(t));
+    });
+    state.reduces = std::move(reduces);
   }
-  if (!through.empty()) reduce_through_gates(it, states, gated);
   pass_trivia(it, states);
   settle_infix(it, states);
-  const auto part = join_states(it, states, g, cells, takes, always);
+  const auto part =
+      join_states(it, states, g, cells, rivals.takes, always, lalr);
   // A part keeps its first state's edges and kernel and all its reductions and
   // test tokens.
   std::vector<std::vector<std::uint32_t>> groups;
@@ -1992,14 +2114,10 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
   out.nullable = it.nullable;
   out.states.reserve(groups.size());
   for (const auto& group : groups) {
-    const auto first = group.front(), core = g.coreOf[first];
+    const auto first = group.front();
     LrState& state = out.states.emplace_back(std::move(states[first]));
     for (auto& [terminal, to] : state.shifts) to = part[to];
     for (auto& [nt, to] : state.gotos) to = part[to];
-    if (contextual && lalr)
-      rivalled[core].each([&](std::size_t t) {
-        state.doubted.push_back(static_cast<std::uint16_t>(t));
-      });
     if (group.size() > 1) {
       std::map<std::uint32_t, Bits> reduces;
       // What one of them reads for itself, the part reads.
@@ -2007,12 +2125,8 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
       std::vector<std::uint16_t> through;
       for (const auto s : group) {
         auto& from = s == first ? state : states[s];
+        read.merge(from.own(cfg));
         for (auto& [prod, on] : from.reduces) {
-          if (!cfg.productions[prod].testedOnly()) {
-            Bits own = on;
-            for (const std::uint16_t t : from.through) own.reset(t);
-            read.merge(own);
-          }
           const auto [at, fresh] = reduces.try_emplace(prod, std::move(on));
           if (!fresh) at->second.merge(on);
         }
@@ -2020,9 +2134,16 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
         if (s == first) continue;
         state.named.insert(state.named.end(), from.named.begin(),
                            from.named.end());
-        state.follow.insert(state.follow.end(), from.follow.begin(),
-                            from.follow.end());
-        state.barred = state.barred || from.barred;
+        state.barred.insert(state.barred.end(), from.barred.begin(),
+                            from.barred.end());
+        for (auto& [prod, tokens] : from.waits) {
+          const auto at = std::ranges::lower_bound(
+              state.waits, prod, {}, [](const auto& w) { return w.first; });
+          if (at == state.waits.end() || at->first != prod)
+            state.waits.emplace(at, prod, std::move(tokens));
+          else
+            at->second.merge(tokens);
+        }
       }
       state.reduces.assign(std::make_move_iterator(reduces.begin()),
                            std::make_move_iterator(reduces.end()));
@@ -2030,12 +2151,32 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
       state.through = std::move(through);
     }
     for (std::vector<std::uint16_t>* list :
-         {&state.named, &state.follow, &state.through})
+         {&state.named, &state.through, &state.barred})
       sort_unique(*list);
   }
+  out.stacked = out.states.size();
+  // Per token, the others that may stand in its place, those it may be told in
+  // the place of, and those it reads as far as on some text of theirs; a trivia
+  // and what reads a text with it are both, for the text goes on past it.
+  const std::vector<Bits> takers = turned(rivals.takes),
+                          told = turned(rivals.tells);
+  std::vector<Bits> readers = turned(rivals.reads);
+  Bits ignorable(it.nterms);
+  for (std::size_t n = 0; n < it.nterms; ++n) {
+    if (cfg.terminals[n].trivia == Trivia::none) continue;
+    ignorable.set(n);
+    readers[n].merge(rivals.reads[n]);
+    const Bits with = readers[n];
+    with.each([&](std::size_t t) { readers[t].set(n); });
+  }
   // Per test of each production, the tokens it may refuse where the gap before
-  // them reads as it asks.
-  std::vector<std::vector<Bits>> refusable;
+  // them reads as it asks; and those that begin the texts it refuses, with the
+  // trivia it passes before them, all where it tells nothing of these texts.
+  std::vector<std::vector<Bits>> refusable, begins;
+  // Whether the condition of `test` may read nothing.
+  const auto blank = [&](const Test& test) {
+    return test.condition != 0 && it.nullable[cfg.asked(test)];
+  };
   // What the tests ask of that gap: one reads the same for all of them.
   using Question = std::pair<Test::Gap, std::uint32_t>;
   constexpr std::size_t kMostQuestions = 4;
@@ -2045,6 +2186,7 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
   };
   for (const Production& p : cfg.productions) {
     std::vector<Bits>& tests = refusable.emplace_back();
+    begins.emplace_back(p.tests.size(), it.every);
     for (const Test& test : p.tests) {
       if (test.gap != Test::Gap::any && questions.size() < kMostQuestions &&
           question(test) == questions.end())
@@ -2054,31 +2196,37 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
       for (const std::uint16_t t : test.ahead) named.set(t);
       if (!test.unless) {
         if (!test.ahead.empty() || test.condition != 0) may = it.every;
-        if (test.condition == 0) may.remove(named);
+        may.remove(named);
         continue;
       }
-      Bits shadows(it.nterms), under(it.nterms);
-      for (const std::uint16_t t : test.shadows) shadows.set(t);
+      // What may end where a named token does is refused with it.
+      for (const std::uint16_t t : test.shadows) may.set(t);
+      Bits scopes(cfg.regions.size());
+      if (!test.ahead.empty()) scopes.set(p.region);
       if (test.condition != 0) {
-        const auto lhs =
-            cfg.productions[cfg.conditions[test.condition - 1]].lhs;
-        named.merge(it.first[lhs]);
-        named.each([&](std::size_t t) { shadows.merge(takes[t]); });
+        named.merge(it.first[cfg.asked(test)]);
+        named.each([&](std::size_t t) {
+          may.merge(rivals.tells[t]);
+          may.merge(told[t]);
+        });
+        const Bits& passed =
+            out.states[part[startStates[test.condition]]].scopes;
+        trivia_of(cfg, passed).each([&](std::size_t t) {
+          may.merge(readers[t]);
+        });
+        scopes.merge(passed);
       }
-      // Another token that may read a named text counts where a third could be
-      // read in place of both.
-      for (const RivalRow& over : takes)
-        if (named.intersects(over)) under.merge(over);
-      named.merge(shadows &= under);
-      may = std::move(named);
+      may.merge(blank(test) ? it.every : named);
+      if (blank(test) || test.gap != Test::Gap::any) continue;
+      const Bits trivia = trivia_of(cfg, scopes);
+      named.merge(trivia);
+      Bits others = ignorable;
+      others.remove(trivia).each([&](std::size_t t) {
+        if (named.test(t) || readers[t].intersects(named)) named = it.every;
+      });
+      begins.back()[tests.size() - 1] = std::move(named);
     }
   }
-  // Per state, the tokens it may not take: under one reading of the gap, a bit
-  // per question, a test may refuse each of its actions on them, there or once
-  // it reduced. A question past the first few may refuse them always.
-  std::vector<Bits> doubts(out.states.size(), Bits(it.nterms));
-  // Per state, those a test may refuse once its own let them through.
-  std::vector<Bits> late = doubts;
   // A refusal of a nonterminal can change the states that reduce it.
   std::vector<std::vector<std::uint32_t>> users(cfg.nonterminals);
   for (std::uint32_t s = 0; s < out.states.size(); ++s) {
@@ -2087,94 +2235,256 @@ LrAutomaton build_lr1(Cfg& cfg, const std::vector<RivalRow>& takes, bool lalr,
     for (const auto& [prod, on] : out.states[s].reduces)
       users[cfg.productions[prod].lhs].push_back(s);
   }
-  Worklist work(out.states.size());
+  // Under one reading of the gap, a bit per question: per production, the
+  // tokens its tests may refuse, and per nonterminal, those a test may refuse
+  // once it is reduced. A question past the first few may refuse them always.
+  struct Refused {
+    std::vector<Bits> tested, reduced;
+  };
   Bits checked(it.nterms), taken(it.nterms), plain(it.nterms), next, passed;
-  for (unsigned reading = 0; reading < 1u << questions.size(); ++reading) {
-    std::vector<Bits> tested;
-    tested.reserve(refusable.size());
-    for (std::size_t p = 0; p < refusable.size(); ++p) {
-      const std::vector<Test>& tests = cfg.productions[p].tests;
-      Bits& all = tested.emplace_back(it.nterms);
-      if (!tests.empty()) all = it.every;
-      for (std::size_t t = 0; t < tests.size(); ++t) {
-        const auto asked = question(tests[t]);
-        if (tests[t].gap == Test::Gap::any ||
-            (asked != questions.end() &&
-             (reading >> (asked - questions.begin()) & 1) !=
-                 unsigned{tests[t].gapUnless}))
-          all &= refusable[p][t];
-      }
+  // Per production, the tokens its tests ask for.
+  std::vector<Bits> asks;
+  for (const Production& p : cfg.productions) {
+    Bits& names = asks.emplace_back(it.nterms);
+    for (const Test& test : p.tests)
+      if (!test.unless)
+        for (const std::uint16_t t : test.ahead) names.set(t);
+  }
+  // Of these, those what follows it in `state` does not read.
+  const auto unread = [&](const LrState& state, std::uint32_t prod) {
+    Bits names = asks[prod];
+    if (names.any()) names.remove(*find_key(state.waits, prod));
+    return names;
+  };
+  // The tokens a state may not take under a reading: those a test may refuse to
+  // each of its actions, there or once it reduced, and those only tests name.
+  // An implied token gives way to an action no test refuses.
+  const auto checked_in = [&](const LrState& state, const Refused& refused,
+                              Bits& into) {
+    checked.clear();
+    taken.clear();
+    plain.clear();
+    for (const std::uint16_t t : state.named) checked.set(t);
+    for (const auto& [terminal, to] : state.shifts) taken.set(terminal);
+    for (const auto& [prod, on] : state.reduces) {
+      const Production& rule = cfg.productions[prod];
+      if (!rule.checks() && !rule.implied) plain.merge(on);
     }
-    // Per nonterminal, the tokens a test may refuse once it is reduced.
-    std::vector<Bits> refused(cfg.nonterminals, Bits(it.nterms));
-    // A token the tests of a state name and none of its actions takes is
-    // refused there. An implied token gives way to an action no test refuses.
-    const auto checked_in = [&](const LrState& state, Bits& into) {
-      checked.clear();
-      taken.clear();
-      plain.clear();
-      for (const std::uint16_t t : state.named) checked.set(t);
-      for (const auto& [terminal, to] : state.shifts) taken.set(terminal);
-      for (const auto& [prod, on] : state.reduces) {
-        const Production& rule = cfg.productions[prod];
-        if (!rule.checks() && !rule.implied) plain.merge(on);
-      }
-      for (const auto& [prod, on] : state.reduces) {
-        const Production& rule = cfg.productions[prod];
-        next = refused[rule.lhs];
-        next.merge(tested[prod]);
-        next &= on;
-        checked.merge(next);
-        passed = on;
-        passed.remove(next);
-        if (rule.implied) passed.remove(plain);
-        taken.merge(passed);
-      }
-      return into.merge(checked.remove(taken));
-    };
+    for (const auto& [prod, on] : state.reduces) {
+      const Production& rule = cfg.productions[prod];
+      next = unread(state, prod);
+      next.merge(refused.reduced[rule.lhs]);
+      next.merge(refused.tested[prod]);
+      next &= on;
+      checked.merge(next);
+      passed = on;
+      passed.remove(next);
+      if (rule.implied) passed.remove(plain);
+      taken.merge(passed);
+    }
+    return into.merge(checked.remove(taken));
+  };
+  Worklist work(out.states.size());
+  // Has `grow` tell, of each state that reads a nonterminal, whether what is
+  // known of that one grew, until nothing does.
+  const auto settle = [&](const auto& grow) {
     work.all();
     while (!work.empty()) {
       const auto& state = out.states[work.take()];
       const auto read = state.read(cfg);
       if (!read || is_terminal(*read)) continue;
       const auto nt = index_of(*read);
-      if (checked_in(state, refused[nt]))
+      if (grow(state, nt))
         for (const auto s : users[nt]) work.add(s);
     }
-    for (std::size_t s = 0; s < doubts.size(); ++s) {
-      const LrState& state = out.states[s];
-      checked_in(state, doubts[s]);
-      for (const auto& [prod, on] : state.reduces) {
-        if (!cfg.productions[prod].checks()) continue;
-        next = refused[cfg.productions[prod].lhs];
-        late[s].merge(next &= on);
+  };
+  std::vector<Refused> readings(std::size_t{1} << questions.size());
+  for (std::size_t reading = 0; reading < readings.size(); ++reading) {
+    Refused& refused = readings[reading];
+    for (std::size_t p = 0; p < refusable.size(); ++p) {
+      const std::vector<Test>& tests = cfg.productions[p].tests;
+      Bits& all = refused.tested.emplace_back(it.nterms);
+      if (!tests.empty()) all = it.every;
+      for (std::size_t k = 0; k < tests.size(); ++k) {
+        const auto asked = question(tests[k]);
+        if (tests[k].gap == Test::Gap::any ||
+            (asked != questions.end() &&
+             (reading >> (asked - questions.begin()) & 1) !=
+                 unsigned{tests[k].gapUnless}))
+          all &= refusable[p][k];
       }
     }
+    refused.reduced.assign(cfg.nonterminals, Bits(it.nterms));
+    settle([&](const LrState& state, std::uint32_t nt) {
+      return checked_in(state, refused, refused.reduced[nt]);
+    });
   }
-  // A state doubts those of them it reduces on that may stand for another token
-  // it reads.
-  for (std::size_t s = 0; s < doubts.size(); ++s) {
-    LrState& state = out.states[s];
-    const Bits& checked = doubts[s];
-    Bits here(it.nterms), reduced(it.nterms), rivals(it.nterms);
-    for (const auto& [prod, on] : state.reduces)
-      (cfg.productions[prod].checks() ? here : reduced).merge(on);
-    for (const std::uint16_t t : state.doubted) late[s].set(t);
-    Bits settled = here;
-    settled.remove(late[s]).each([&](std::size_t t) {
-      state.settled.push_back(static_cast<std::uint16_t>(t));
-    });
-    for (const auto& [terminal, to] : state.shifts) here.set(terminal);
-    if (!reduced.intersects(checked)) continue;
-    Bits plain = reduced;
-    here.merge(plain.remove(checked));
-    here.each([&](std::size_t t) { rivals.merge(takes[t]); });
-    reduced &= checked;
-    reduced &= rivals;
-    reduced.each([&](std::size_t t) {
-      state.doubted.push_back(static_cast<std::uint16_t>(t));
-    });
-    sort_unique(state.doubted);
+  // Per nonterminal, the tokens a test may ask for once it is reduced.
+  std::vector<Bits> asked(cfg.nonterminals, Bits(it.nterms));
+  settle([&](const LrState& state, std::uint32_t nt) {
+    bool grew = false;
+    for (const auto& [prod, on] : state.reduces) {
+      next = asked[cfg.productions[prod].lhs];
+      next.merge(asks[prod]);
+      grew |= asked[nt].merge(next &= on);
+    }
+    return grew;
+  });
+  // Those that begin the texts `state` refuses in the place of token `t`, there
+  // or once it reduced: `reduced` tells them per nonterminal.
+  const auto refused_in = [&](const LrState& state, std::uint16_t t,
+                              const std::vector<Bits>& reduced) {
+    Bits out = it.every;
+    bool acts = std::ranges::binary_search(state.named, t);
+    for (const auto& [prod, on] : state.reduces) {
+      const Production& rule = cfg.productions[prod];
+      if (!on.test(t)) continue;
+      acts = true;
+      if (rule.implied) continue;
+      Bits by(it.nterms);
+      if (!rule.tests.empty()) by = it.every;
+      for (std::size_t k = 0; k < rule.tests.size(); ++k)
+        if (rule.tests[k].gap != Test::Gap::any || refusable[prod][k].test(t))
+          by &= begins[prod][k];
+        else
+          by.clear();
+      if (unread(state, prod).test(t)) by = it.every;
+      by.merge(reduced[rule.lhs]);
+      out &= by;
+    }
+    if (!acts || target(state, t) != kNone) out.clear();
+    return out;
+  };
+  std::map<std::uint16_t, std::vector<Bits>> refusedAs;
+  // The states that read again the text of a token the stack refuses, one per
+  // state, reductions and tokens left; they may refuse the next one too.
+  std::map<std::vector<std::uint64_t>, std::uint32_t> known;
+  std::vector<std::uint32_t> pending;
+  for (std::uint32_t s = 0; s < out.stacked; ++s) {
+    if (const std::uint32_t lone = reduced_alone(cfg, out.states[s]);
+        lone != kNone && !cfg.productions[lone].tested())
+      continue;
+    known.clear();
+    pending.assign(1, s);
+    const Bits trivia = trivia_of(cfg, out.states[s].scopes);
+    // The tokens another context may have given a state they share.
+    const std::uint32_t core = g.coreOf[groups[s].front()];
+    Bits other = rivalled[core];
+    other.remove(cells[core]);
+    while (!pending.empty()) {
+      const std::uint32_t at = pending.back();
+      pending.pop_back();
+      const LrState& state = out.states[at];
+      const Bits own = state.own(cfg);
+      Bits doubted(it.nterms), late(it.nterms), reduced(it.nterms);
+      for (const Refused& refused : readings) {
+        checked_in(state, refused, doubted);
+        for (const auto& [prod, on] : state.reduces) {
+          next = refused.reduced[cfg.productions[prod].lhs];
+          next.merge(asks[prod]);
+          late.merge(next &= on);
+        }
+      }
+      for (const auto& [prod, on] : state.reduces) reduced.merge(on);
+      for (const std::uint16_t t : state.named) reduced.set(t);
+      // The tokens in hand its lexer does not read.
+      Bits unread(it.nterms);
+      for (const std::uint16_t t : state.through) unread.set(t);
+      for (const std::uint16_t t : state.named) unread.reset(t);
+      doubted.merge(other);
+      late.merge(other);
+      doubted &= reduced;
+      std::vector<LrState::Rest> rests;
+      std::vector<LrState> made;
+      doubted.each([&](std::size_t token) {
+        const auto t = static_cast<std::uint16_t>(token);
+        std::vector<Bits>& texts = refusedAs[t];
+        if (texts.empty()) {
+          texts.assign(cfg.nonterminals, Bits(it.nterms));
+          settle([&](const LrState& by, std::uint32_t nt) {
+            return texts[nt].merge(refused_in(by, t, texts));
+          });
+        }
+        const Bits names =
+            other.test(t) ? it.every : refused_in(state, t, texts);
+        // Those that read from a text of `t` some test refuses: one that no
+        // other token the state reads is told on first.
+        Bits before = own, refused = readers[t];
+        before.remove(told[t]);
+        refused.remove(before);
+        refused.set(t);
+        refused &= names;
+        Bits may = refused;
+        refused.each([&](std::size_t n) { may.merge(readers[n]); });
+        may &= takers[t];
+        const bool passed = may.intersects(trivia);
+        may.remove(unread);
+        // What the text read again leaves out: the reductions whose tests may
+        // hold, or lead to one that asks for the token.
+        LrState::Rest again{t, !late.test(t), kNone};
+        for (const auto& [prod, on] : state.reduces) {
+          const Production& rule = cfg.productions[prod];
+          if (on.test(t) && !rule.implied && !again.settled &&
+              (rule.tested() || asked[rule.lhs].test(t)))
+            again.again.push_back(prod);
+        }
+        auto rest = rest_of(it, state, t, may, passed);
+        if (!rest) {
+          if (other.test(t) && !again.again.empty())
+            rests.push_back(std::move(again));
+          return;
+        }
+        // What it reads next, after a trivia too: any token, unless the tests
+        // passed the same one and tell what they read there.
+        Bits next = may;
+        if (passed) {
+          Bits unknown = names;
+          unknown &= ignorable;
+          unknown.merge(refused);
+          if (unknown.remove(trivia).any())
+            next = it.every;
+          else {
+            next.merge(names);
+            names.each([&](std::size_t n) { next.merge(readers[n]); });
+          }
+        }
+        // The states its reductions lead to decide, the one of a single
+        // reduction given the text back where it may not know the token.
+        if (same_way(it, state, next, t)) {
+          if (!other.test(t)) return;
+          if (rest->reduces.size() == 1) {
+            rests.push_back(std::move(again));
+            return;
+          }
+        }
+        // Its own lexer reads that text otherwise.
+        if (unread.test(t)) {
+          again.state = at;
+          rests.push_back(std::move(again));
+          return;
+        }
+        std::vector<std::uint64_t> left;
+        Bits read(it.nterms);
+        for (const auto& [prod, on] : rest->reduces) {
+          left.push_back(prod);
+          read.merge(on);
+        }
+        for (const auto& [terminal, to] : rest->shifts) read.set(terminal);
+        for (const std::uint16_t name : rest->named) read.set(name);
+        left.insert(left.end(), read.words().begin(), read.words().end());
+        const auto [found, fresh] = known.try_emplace(
+            std::move(left),
+            static_cast<std::uint32_t>(out.states.size() + made.size()));
+        if (fresh) {
+          pending.push_back(found->second);
+          made.push_back(std::move(*rest));
+        }
+        again.state = found->second;
+        rests.push_back(std::move(again));
+      });
+      out.states[at].rests = std::move(rests);
+      std::ranges::move(made, std::back_inserter(out.states));
+    }
   }
   for (std::size_t i = 1; i < startStates.size(); ++i)
     out.conditions.push_back(part[startStates[i]]);

@@ -27,6 +27,7 @@ void kernel_costs_fit_their_packed_fields() {
   cfg.productions[1].rhs.assign(65535, 1);
   LrAutomaton lr;
   lr.states.emplace_back().kernel = {{0, 0, 0}, {1, 65535, 65535}};
+  lr.stacked = 1;
   const auto costs = closers(cfg, lr);
   const auto start = KernelCost::of(costs.kernels[0][0]);
   CHECK(start.symbol == last && start.tail == 2);

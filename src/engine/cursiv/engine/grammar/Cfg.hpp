@@ -52,6 +52,10 @@ struct Terminal {
   // Where a trivia scope passes a terminal otherwise than the grammar: the
   // terminal this copy reads as; 0 for a terminal of the grammar's own.
   std::uint16_t twin = 0;
+  // Its layout role, which a copy keeps: an indentation token or a bracket,
+  // the terminal `indent_newline` names, or trivia `indent_newline_in` names.
+  Nesting nesting = Nesting::none;
+  bool newline = false, newlineIn = false;
   // What its leaf carries: a named terminal's conversion, nothing for a
   // literal.
   std::uint32_t entry = kNone;
@@ -59,6 +63,10 @@ struct Terminal {
   std::uint16_t place = 0;
 
   [[nodiscard]] bool literal() const { return !text.empty(); }
+  // Whether its token ends a statement: as trivia it ends none.
+  [[nodiscard]] bool endsLine() const {
+    return newline && trivia == Trivia::none;
+  }
   void each_word(auto&& visit) const {
     if (literal()) visit(GrammarWord{text, folded, doc});
     for (const GrammarWord& word : words) visit(word);
@@ -71,7 +79,7 @@ struct Test {
   // none of them.
   std::vector<std::uint16_t> ahead;
   // One more than the condition of `Cfg::conditions` the text that comes
-  // must read, or with `unless` must not; 0 for none.
+  // must read, or with `unless` must not; 0 for none, as beside `ahead`.
   std::uint32_t condition = 0;
   bool unless = false;
   // A commit's exit tests the token as the lexer elected it, not its text.
@@ -95,6 +103,15 @@ struct Test {
     return !unless && std::ranges::any_of(ahead, [](std::uint16_t t) {
       return t != kEndOfInput;
     });
+  }
+  // Whether it asks only for the token that comes, and `t` is one it names.
+  [[nodiscard]] bool names(std::uint16_t t) const {
+    return condition == 0 && gap == Gap::any &&
+           std::ranges::find(ahead, t) != ahead.end();
+  }
+  // Whether it names the end of input.
+  [[nodiscard]] bool namesEnd() const {
+    return std::ranges::count(ahead, kEndOfInput) != 0;
   }
   // Makes the test hold where it failed: a gap test negates its gap, any other
   // its token or condition.
@@ -150,8 +167,7 @@ struct Production {
   // not as the state reads the token in hand.
   [[nodiscard]] bool conditionedOnly() const {
     return !tests.empty() && std::ranges::all_of(tests, [](const Test& test) {
-      return test.condition != 0 && test.ahead.empty() &&
-             test.gap == Test::Gap::any;
+      return test.condition != 0 && test.gap == Test::Gap::any;
     });
   }
   // Whether its test `test` reads the text of the token in hand, not only
@@ -289,14 +305,18 @@ struct Cfg {
 
   // The trivia scopes; scope 0 is the grammar's own.
   std::vector<Region> regions;
-  // The indentation terminals, 0 where none; the brackets that mute line ends,
-  // open a block or close; the line terminal, it and its operator copies, and
-  // the trivia whose line ends end a line too.
+  // Whether one of `tests` reads the end of the text, and with it trivia that
+  // another scope may not pass.
+  [[nodiscard]] bool settlesEnd(const std::vector<Test>& tests) const {
+    return regions.size() > 1 &&
+           std::ranges::any_of(tests, [](const Test& test) {
+             return !test.unless && test.namesEnd();
+           });
+  }
+  // The indentation terminals and the token that ends a line, 0 where none.
   std::uint16_t indent = 0;
   std::uint16_t dedent = 0;
-  std::vector<std::uint16_t> opens, blocks, closes;
   std::uint16_t newline = 0;
-  std::vector<std::uint16_t> lines, newlineIn;
   // Whether a token other than the end of input may follow a production.
   [[nodiscard]] static bool allowsFollowingToken(const Production& q) {
     return q.tests.empty() ||
@@ -337,14 +357,6 @@ struct Cfg {
     });
     return blank;
   }
-  Nesting nesting(std::uint16_t terminal) const {
-    if (terminal == indent && terminal != 0) return Nesting::indent;
-    if (terminal == dedent && terminal != 0) return Nesting::dedent;
-    if (std::ranges::binary_search(opens, terminal)) return Nesting::open;
-    if (std::ranges::binary_search(blocks, terminal)) return Nesting::block;
-    if (std::ranges::binary_search(closes, terminal)) return Nesting::close;
-    return Nesting::none;
-  }
 
   // How many nonterminals there are. Nonterminal 0 is the start; production
   // 0 reads the entry rule.
@@ -383,6 +395,10 @@ struct Cfg {
   }
   // The productions that read what a condition over several tokens tests.
   std::vector<std::uint32_t> conditions;
+  // The nonterminal that reads what the condition of `test` asks.
+  [[nodiscard]] std::uint32_t asked(const Test& test) const {
+    return productions[conditions[test.condition - 1]].lhs;
+  }
   std::vector<Infix> infixes;
   // Per data rule, the action that converts what it read and its nonterminal.
   std::vector<std::pair<std::uint16_t, std::uint32_t>> dataRules;

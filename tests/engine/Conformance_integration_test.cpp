@@ -197,37 +197,46 @@ void a_repaired_tree_finds_each_leaf_from_its_first_byte() {
   }
 }
 
-// An insertion stands past the leading trivia written before it, and the text
-// is read on from there: trivia read again is written once.
-void trivia_read_again_past_an_insertion_is_written_once() {
-  Run run{cursiv::Cst("  beta")};
-  engine::Machine& m = run.machine;
-  auto& records = run.builder.stream();
-  m.hide(0, m.src + 2, cursiv::kNoElement);
-  auto inserted = engine::token(0, m.src, 0);
-  inserted.head |= engine::kReplaced;
-  run.machine.shift(0, cursiv::kNoElement, inserted);
-  CHECK(m.at == m.src + 2);
-  m.hide(0, m.src + 2, cursiv::kNoElement);
-  CHECK(m.settle() == 2);
-  records.leaf(2, 6, cursiv::kNoElement);
-  m.place_records();
-  CHECK(records.at(0).isHidden() && records.at(0).end == 2);
-  CHECK(records.at(1).isRecovered() && records.at(1).begin == 2 &&
-        records.at(1).end == 2);
-  m.rewind({});
-  m.hide(0, m.src + 1, cursiv::kNoElement);
-  m.settle();
-  m.hide(0, m.src + 2, cursiv::kNoElement);
-  CHECK(m.settle() == 2);
-  CHECK(records.at(0).begin == 0 && records.at(0).end == 1);
-  CHECK(records.at(1).begin == 1 && records.at(1).end == 2);
-  m.rewind({});
-  m.hide(0, m.src + 2, cursiv::kSkippedElement);
-  const auto layout = engine::token(2, m.src + 2, 0);
-  run.machine.shift(0, cursiv::kNoElement, layout);
-  CHECK(m.pending.empty() && records.records() == 2);
-  CHECK(records.at(0).element() == cursiv::kSkippedElement);
+// A record that reads nothing waits with the trivia for the token it closed on,
+// and the records it ends with it. Read again, the text places them anew.
+void an_empty_record_waits_for_the_token_shifted() {
+  Run run{cursiv::Cst("a  b")};
+  engine::Repairer& m = run.machine;
+  const auto& records = run.builder.stream();
+  const auto word = [&](cursiv::TextOffset begin, cursiv::TextOffset end) {
+    m.shift(0, cursiv::kNoElement, engine::token(begin, m.src + end, 0));
+  };
+  const auto stands = [&](cursiv::NodeCount id, cursiv::TextOffset begin,
+                          cursiv::TextOffset end, cursiv::NodeCount size,
+                          bool hidden = false) {
+    const auto& node = records.at(id);
+    return node.begin == begin && node.end == end && node.subtreeSize == size &&
+           node.isHidden() == hidden;
+  };
+  word(0, 1);
+  m.hide(1, m.src + 3, cursiv::kNoElement);
+  m.close<engine::kRecordEmpty>(1, cursiv::kNoElement, m.src + 3);
+  m.close<engine::kRecordSeveral>(0, cursiv::kNoElement, nullptr);
+  CHECK(records.records() == 3);
+  engine::Machine::Checkpoint mark;
+  m.checkpoint(mark);
+  m.forget(m.src + 1);
+  m.hide(1, m.src + 2, cursiv::kNoElement);
+  word(2, 4);
+  CHECK(records.records() == 5 && m.pending.empty());
+  CHECK(stands(1, 1, 2, 1, true) && stands(2, 2, 2, 1) && stands(3, 0, 2, 4) &&
+        stands(4, 2, 4, 1));
+  m.rewind(mark);
+  word(3, 4);
+  CHECK(records.records() == 5 && m.pending.empty());
+  CHECK(stands(1, 1, 3, 1, true) && stands(2, 3, 3, 1) && stands(3, 0, 3, 4) &&
+        stands(4, 3, 4, 1));
+  // Read again as a token, the trivia leaves none.
+  m.rewind(mark);
+  m.forget(m.src + 1);
+  word(1, 2);
+  CHECK(records.records() == 4);
+  CHECK(stands(1, 1, 1, 1) && stands(2, 0, 1, 3) && stands(3, 1, 2, 1));
 }
 
 void consecutive_deletions_share_their_prefix_until_a_token() {
@@ -243,7 +252,8 @@ void consecutive_deletions_share_their_prefix_until_a_token() {
   m.hide(4096, m.end, cursiv::kNoElement);
   m.forget(m.end);
   CHECK(m.keptPending == source.size());
-  CHECK(m.settle() == source.size());
+  m.settle(4096);
+  CHECK(run.builder.stream().records() == source.size());
   m.rewind(mark);
   CHECK(m.pending.size() == source.size() &&
         m.pending.back().end == source.size());
@@ -280,6 +290,15 @@ void a_misspelt_word_elects_the_statement_it_ends() {
                      holds("", "a"));
 }
 
+// The token refused is the one deleted, though the readings before it part on
+// an earlier one.
+void a_token_too_many_after_a_split_is_deleted() {
+  const Entry angled{"angled:"};
+  tree<ast::First>(angled, "a < (b);");
+  tree<ast::Second>(angled, "a < b > c;");
+  repaired<ast::First>(angled, "a < b);", {{Deleted, 5, 6}});
+}
+
 // With names allowed before that word, its misspelling reads as one more name
 // and the end of the text is refused.
 void a_misspelt_word_read_as_a_name_elects_its_statement() {
@@ -311,10 +330,20 @@ void statements_that_read_alike_are_repaired_as_one() {
   repaired<ast::Won>(convergedArms, "ev a x upxo b ; c end ;",
                      {{Replaced, 7, 11}}, holds("", "a"));
   // A name that reads as `done` misspelt, past the split the statements part
-  // at: the text cut before it leaves the first statement there, which does
-  // not read up to the token refused, so the states read on to it again.
+  // at: the states set back before it stand in the statement read furthest.
   repaired<ast::Won>(convergedArms, "ev a b dnoe upto ; d e f end ; g",
                      {{Deleted, 31, 32}}, holds("", "a"));
+}
+
+// The states set back before a misspelt word choose at the splits before it as
+// the parse did, which read past that word.
+void a_misspelt_word_is_mended_in_the_statement_read_furthest() {
+  const Entry furtherArms{"furtherarms:"};
+  won(furtherArms, "ev a b ;", "a", "");
+  won(furtherArms, "ev a b ; p q r s", "", "a");
+  won(furtherArms, "ev a b done ; p q r s end", "", "a");
+  repaired<ast::Won>(furtherArms, "ev a b dnoe ; p q r s end",
+                     {{Replaced, 7, 11}}, holds("", "a"));
 }
 
 void a_keyword_that_was_read_is_completed_before_it_is_read_again() {
@@ -459,9 +488,23 @@ void completion_behind_readings_that_meet_costs_their_depth() {
   CHECK(offered(levels, text + ";", text.size() + 1).empty());
 }
 
+// Conditions in a row, or nested, are answered by each token offered: none is
+// lost however many there are.
+void completion_behind_conditions_offers_what_any_allows() {
+  std::string items;
+  for (int i = 0; i < 40; ++i) items += "a ";
+  CHECK(
+      (offered({"markedlist:"}, items, items.size()) == Words{"!", ";", "ID"}));
+  const std::string groups = std::string(30, '(') + "a";
+  CHECK((offered({"markedlist:"}, groups, groups.size()) == Words{"!", ";"}));
+  const std::string open(20, '{');
+  CHECK((offered({"braces:"}, open, open.size()) == Words{"ID", "{", "}"}));
+}
+
 // The token a caret touches stays with each state that read it.
 void a_token_at_the_caret_is_kept_by_each_of_its_readers() {
   CHECK((offered({"tworeaders:"}, "x y+", 4) == Words{"-"}));
+  CHECK((offered({"onereader:"}, "x;get", 5) == Words{"("}));
 }
 
 // A fault repaired before the caret takes nothing from its offers.
@@ -712,18 +755,13 @@ void a_fault_behind_choices_costs_a_few_parses() {
     text += "? a { } { } ";
   }
   const auto cost = [](const std::string& read, engine::Exit end) {
-    auto least = std::chrono::steady_clock::duration::max();
-    for (int turn = 0; turn < 3; ++turn) {
-      Run run{cursiv::Cst(read)};
-      engine::reserve_for(run.builder.stream(), read.size());
-      const auto begin = std::chrono::steady_clock::now();
-      CHECK(engine::run(run.machine, true) == end);
-      least = std::min(least, std::chrono::steady_clock::now() - begin);
-    }
-    return least;
+    Run run{cursiv::Cst(read)};
+    engine::reserve_for(run.builder.stream(), read.size());
+    CHECK(engine::run(run.machine, true) == end);
+    return run.machine.explored;
   };
-  CHECK(cost(text + "} }", engine::Exit::refused) <
-        3 * cost(text + "}", engine::Exit::accepted));
+  const auto once = cost(text + "}", engine::Exit::accepted);
+  CHECK(once > 0 && cost(text + "} }", engine::Exit::refused) < 3 * once);
 
   const std::string stars = "stars:a" + std::string(80, '*') + " a ~ ;";
   Run whole{cursiv::Cst(stars)}, ahead{cursiv::Cst(stars)};
@@ -805,6 +843,10 @@ void a_missing_heading_is_inserted() {
 void a_stray_brace_leaves_the_statements_after_it() {
   tree<ast::Doc>({"scripted:"}, "<?a; ?>b;\nc;");
   repaired<ast::Doc>({"scripted:"}, "<?a;\n}\nb;\nc;", {{Deleted, 5, 6}});
+  tree<ast::Doc>({"islands:"}, "<?a; ?>x<?d;");
+  repaired<ast::Doc>({"islands:"}, "<?a;\n}\nb;\nc; ?>x<?d;",
+                     {{Deleted, 5, 6}});
+  repaired<ast::Doc>({"islands:"}, "<?a; } b; c; ?>x<?d;", {{Deleted, 5, 6}});
 }
 
 // A rule ends on a test that names the next token: misspelt, it is read as the
@@ -827,12 +869,12 @@ void two_implied_tokens_stand_at_one_place() {
 }
 
 // A statement begins on its own line: after `go` on the same line, `go` can
-// only be the name it takes.
+// only be the name it takes, unless a repair ends the statement between them.
 void a_keyword_is_a_name_where_no_statement_begins() {
   const Entry braced{"braced:"};
   tree<ast::Doc>(braced, "go go");
   tree<ast::Doc>(braced, "{ go go }\ngo\ngo go\na");
-  repaired<ast::Doc>(braced, "go go a", {{Inserted, 5, 5, ";"}});
+  repaired<ast::Doc>(braced, "go go a", {{Inserted, 2, 2, ";"}});
 }
 
 void a_repair_keeps_statements_in_their_block() {
@@ -1665,7 +1707,8 @@ void a_statement_reads_alike_wherever_it_stands() {
       {{Inserted, 10, 10}, {Inserted, 22, 22}, {Inserted, 34, 34}});
 }
 
-// The next declaration is kept whether the closing quote is there or not.
+// The next declaration is kept whether the closing quote is there or not, and
+// where no quote was meant.
 void a_faulty_quote_leaves_the_next_declaration() {
   const auto kept = [](const ast::Wons& n) {
     return n.all.size() == 2 && n.all.back()->name == "t";
@@ -1673,6 +1716,13 @@ void a_faulty_quote_leaves_the_next_declaration() {
   repaired<ast::Wons>({"say:"}, "say s = =;\nsay t = value;",
                       {{Replaced, 8, 9}}, kept);
   repaired<ast::Wons>({"say:"}, "say s = 12\n34`;\nsay t = value;",
+                      {{Inserted, 7, 7, "`"}}, kept);
+  repaired<ast::Wons>({"say:"}, "say s = 7;\nsay t = value;",
+                      {{Replaced, 8, 9}}, kept);
+  // However long the text it opened.
+  std::string words;
+  for (int i = 0; i < 1000; ++i) words += "1 ";
+  repaired<ast::Wons>({"say:"}, "say s = " + words + "`;\nsay t = value;",
                       {{Inserted, 7, 7, "`"}}, kept);
 }
 
@@ -1685,13 +1735,15 @@ void run() {
   an_arm_that_reads_nothing_comes_first();
   a_mark_left_out_at_the_end_is_inserted_there();
   a_repaired_tree_finds_each_leaf_from_its_first_byte();
-  trivia_read_again_past_an_insertion_is_written_once();
+  an_empty_record_waits_for_the_token_shifted();
   consecutive_deletions_share_their_prefix_until_a_token();
   a_keyword_ends_with_its_word();
   a_tie_goes_to_the_arm_written_first();
   a_misspelt_word_elects_the_statement_it_ends();
+  a_token_too_many_after_a_split_is_deleted();
   a_misspelt_word_read_as_a_name_elects_its_statement();
   statements_that_read_alike_are_repaired_as_one();
+  a_misspelt_word_is_mended_in_the_statement_read_furthest();
   a_keyword_that_was_read_is_completed_before_it_is_read_again();
   a_block_left_open_ends_at_the_keyword_of_the_next_member();
   the_same_choice_is_made_as_its_place_tells();
@@ -1701,6 +1753,7 @@ void run() {
   an_invented_word_lets_no_token_take_the_next_lines();
   completion_behind_a_shared_list_costs_its_length();
   completion_behind_readings_that_meet_costs_their_depth();
+  completion_behind_conditions_offers_what_any_allows();
   a_token_at_the_caret_is_kept_by_each_of_its_readers();
   a_repair_before_a_caret_leaves_its_offers();
   a_caret_in_dropped_text_reads_no_further_than_the_cut();

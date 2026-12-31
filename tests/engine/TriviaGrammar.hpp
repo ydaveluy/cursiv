@@ -118,6 +118,18 @@ struct NullableTrivia : cursiv::GrammarSpec {
   using hidden = WS;
 };
 
+// An empty rule closed on a token that the state past it may refuse: one state
+// follows the word of both items.
+struct ClosedEarly : NullableTrivia {
+  struct Item : rule<create<ast::Node>(assign<&ast::Node::name>(lit<"a">) +
+                                       append<&ast::Node::body>(ref<F>))> {};
+  struct Root
+      : rule<create<ast::Node>(many(
+            (append<&ast::Node::body>(ref<Item>) + lit<";">) |
+            (lit<"("> + append<&ast::Node::body>(ref<Item>) + lit<")">)))> {};
+  using entry = Root;
+};
+
 }  // namespace ttrivia
 
 // A closing tag that opens on an operator: where the implied `;` may stand,
@@ -501,6 +513,15 @@ struct Assigned : cursiv::GrammarSpec {
   using hidden = NOTE;
 };
 
+// A condition names a text that a note begins: the note is read all the same.
+struct Named : cursiv::GrammarSpec {
+  struct NOTE : terminal<lit<"#1">> {};
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct Root
+      : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) +
+                               option(&lit<"#1!"> + lit<"!">) + lit<";">)> {};
+};
+
 struct Suite : cursiv::GrammarSpec {
   struct Entry
       : rule<(lit<"both:"> +
@@ -528,6 +549,8 @@ struct Suite : cursiv::GrammarSpec {
               skip(ignore<Ending::WS>, hide<>, ref<Ending::Root> + eof)) |
              (lit<"nullabletrivia:"> + skip(ignore<>, hide<NullableTrivia::WS>,
                                             ref<NullableTrivia::Root> + eof)) |
+             (lit<"closedearly:"> + skip(ignore<>, hide<NullableTrivia::WS>,
+                                         ref<ClosedEarly::Root> + eof)) |
              (lit<"assigned:"> + skip(ignore<Assigned::WS>,
                                       hide<Assigned::NOTE>,
                                       ref<Assigned::Root> + eof)) |
@@ -541,6 +564,8 @@ struct Suite : cursiv::GrammarSpec {
                   lit<"leading:"> + ref<tleading::Base::Document> + eof) |
              (lit<"lines:"> + skip(ignore<tunary::Lines::WS, tunary::Lines::NL>,
                                    hide<>, ref<tunary::Lines::Root> + eof)) |
+             (lit<"named:"> +
+              skip(ignore<Named::NOTE>, hide<>, ref<Named::Root> + eof)) |
              (lit<"twice:"> + skip(ignore<ImpliedTwice::WS>, hide<>,
                                    ref<ImpliedTwice::Root> + eof)) |
              (lit<"tightfirst:"> + skip(ignore<TightOrImplied::WS>, hide<>,

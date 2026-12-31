@@ -253,7 +253,7 @@ class Emitter {
       return sets.number({terminals.words().begin(), terminals.words().end()}) -
              1;
     };
-    std::vector<std::vector<std::uint32_t>> read(_packed.states.size());
+    std::vector<std::vector<std::uint32_t>> read(_packed.rests.size());
     // A step also takes the unit productions it was fused with: their
     // rules begin where it is taken, and it leads where their turns do.
     const auto begun = [&](std::uint32_t from, std::uint32_t nt) {
@@ -275,7 +275,7 @@ class Emitter {
         begun(from, _cfg.productions[_packed.hops[at].production].lhs);
       if (turned || unitTurn[hops]) read[target].push_back(kCaretTurn);
     };
-    for (std::uint32_t s = 0; s < _packed.states.size(); ++s)
+    for (std::uint32_t s = 0; s < read.size(); ++s)
       for (const PackedAction& action : _packed.states[s].actions)
         if (action.kind == PackedAction::Kind::shift) {
           if (const auto write = write_of(action.entry); write != kNone)

@@ -17,7 +17,6 @@
 namespace source_test {
 
 using namespace cursiv;
-using cursiv::engine::gen::dump_wrapped;
 using cursiv::engine::gen::GrammarDump;
 namespace left {
 struct ID : cursiv::detail::TerminalRule<GrammarSpec::lit<"left">> {};
@@ -43,20 +42,17 @@ struct Overridden : extends<G> {
   using overrides = list<replace<left::ID, terminal<ref<right::ID>>>>;
 };
 
-// What the generator emits, with the text of the rules not wrapped and storage
-// owned by this fixture.
+// What the generator emits, with storage owned by this fixture.
 struct Source {
   GrammarDump dump;
-  std::string wrapped;
   std::vector<GrammarSource::Rule> rules;
-  explicit Source(GrammarDump value)
-      : dump(std::move(value)), wrapped(dump_wrapped(dump.text)) {
+  explicit Source(GrammarDump value) : dump(std::move(value)) {
     for (const auto& rule : dump.rules)
       rules.push_back(
           {rule.name, std::string_view(dump.text).substr(rule.begin, rule.size),
            rule.dependencies});
   }
-  GrammarSource service() const { return {wrapped, rules}; }
+  GrammarSource service() const { return {dump.text, rules}; }
   std::string_view ruleText(std::string_view name) const {
     return std::ranges::find(rules, name, &GrammarSource::Rule::name)->text;
   }
@@ -65,7 +61,6 @@ struct Source {
 void exact_dependencies_and_cycles() {
   Source fixture(support::dump_indexed<G>());
   const auto source = fixture.service();
-  CHECK(source.text == dump_wrapped(support::dump_declared<G>()));
   CHECK(source.rules.front().name == "Root");
   CHECK(source.ruleClosure("missing", cursiv::kNoCancel).empty());
 

@@ -193,6 +193,10 @@ void a_caret_is_offered_what_the_guards_let_start(const cursiv::Parser& p) {
   check_offers(p, "<a> <|>", {"::=", "="});
   check_offers(p, "<a> <|::=|> b", {"::="});
   check_offers(p, "[0<|:|>]", {":"});
+  // `get` looks past the blanks, however many, up to the word at the caret.
+  check_offers(p, "$get x <|>", {"{"});
+  check_offers(p, "$get      x <|>", {"{"});
+  check_offers(p, "$get      x<|>", {"{"});
   check_offers(p, "title:<|x|>", {"NAME"});
   check_offers(p, "title:<|>", {"NAME"});
   check_offers(p, "a &\n<|b|>", {"NAME"});

@@ -23,17 +23,15 @@ namespace cursiv::engine::gen {
 // Interned prefix proofs and their decisions by cell, frame depth and state,
 // with the walks they are made of, each read once.
 struct PrefixPredictions {
-  // `predecessors` lists per state those a step enters it from; `givesBack`
-  // tells the productions whose reduction gives the token in hand back.
-  PrefixPredictions(const Packed& packed,
-                    const std::vector<std::vector<std::uint32_t>>& predecessors,
-                    const std::vector<bool>& givesBack);
+  // `predecessors` lists per state those a step enters it from.
+  PrefixPredictions(
+      const Packed& packed,
+      const std::vector<std::vector<std::uint32_t>>& predecessors);
   // The states that may lie `depth` frames below `state`, none past `limit`.
   std::span<const std::uint32_t> ancestors(std::uint32_t state,
                                            std::uint32_t depth,
                                            std::size_t limit);
   const std::vector<std::vector<std::uint32_t>>& predecessors;
-  const std::vector<bool>& givesBack;
   // Per nonterminal, whether its gotos have exactly one target.
   std::vector<bool> singleGoto;
   // Token choices for a reader stack, a byte per terminal: the number of the

@@ -493,10 +493,10 @@ struct Explorer : Reading {
     stacks.climb(text.t.productions[reduction]);
     ++climbed;
   }
-  CURSIV_ALWAYS_INLINE void settle() const {}
+  CURSIV_ALWAYS_INLINE void settle(TextOffset) const {}
   // Its steps write no records, and its frames grow as they are pushed.
   static constexpr bool roomy(bool, bool) { return true; }
-  static constexpr bool flushed() { return true; }
+  static constexpr bool ready(bool) { return true; }
   static void make_room() {}
   CURSIV_ALWAYS_INLINE void forget(const char*) const {}
   // The token taken: its node is made by `shifted`, once the step has moved
@@ -536,7 +536,7 @@ struct Explorer : Reading {
                               NodeCount at, const char* tokenEnd,
                               std::uint64_t tokenHead);
 
-  // The node whose state read its first token.
+  // The node whose state read a token last.
   std::uint32_t reader = kNoStack;
   // The token it shifted last and the number of zero-width tokens shifted.
   Token taken{nullptr, 0};

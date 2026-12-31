@@ -63,6 +63,19 @@ struct Base : cursiv::GrammarSpec {
   struct Repeated : terminal<many(ref<Code>) + lit<"z">> {};
   struct Some : terminal<some(ref<Code>) + lit<"z">> {};
   struct Exact : terminal<repeat<2>(ref<Code>) + lit<"z">> {};
+  // Parts that may read nothing before the first byte: a turn of a repetition,
+  // a mark and its echo, the opener of a group.
+  struct EmptyTurn
+      : terminal<some(option(lit<"a"> + ref<EmptyTurn>)) + lit<"x">> {};
+  struct EmptyTurns
+      : terminal<repeat<2>(many(ref<Comment>)) + option(lit<"-">) + lit<";">> {
+  };
+  struct EmptyMark
+      : terminal<(mark<Capture>(many(lit<"=">)) + same<Capture> + lit<"x">) |
+                 (lit<"b"> + ref<EmptyMark>)> {};
+  struct EmptyOpener : terminal<through(mark<Capture>(many(lit<"=">)),
+                                        lit<"]"> + same<Capture>) |
+                                (lit<"b"> + ref<Code>)> {};
   struct Through : terminal<through(ref<Code>, lit<"!">)> {};
   struct Delimited
       : terminal<through(option(lit<"a">), lit<";">) + option(ref<Delimited>)> {
@@ -148,6 +161,10 @@ struct Base : cursiv::GrammarSpec {
              (lit<"many:"> + Read<Repeated> + lit<"!">) |
              (lit<"some:"> + Read<Some> + lit<"!">) |
              (lit<"exact:"> + Read<Exact> + lit<"!">) |
+             (lit<"emptyturn:"> + Read<EmptyTurn> + lit<"!">) |
+             (lit<"emptyturns:"> + Read<EmptyTurns> + lit<"!">) |
+             (lit<"emptymark:"> + Read<EmptyMark> + lit<"!">) |
+             (lit<"emptyopener:"> + Read<EmptyOpener> + lit<"!">) |
              (lit<"through:"> + Read<Through>) |
              (lit<"emptyopen:"> + Read<Delimited>) |
              (lit<"marked:"> + Read<Marked>) | (lit<"echo:"> + Read<Echo>) |
@@ -244,6 +261,8 @@ struct Base : cursiv::GrammarSpec {
   struct Level0 : terminal<kw<"k0"> | lit<"l0"> | Next<Level1>> {};
   // Each call ends at every second place of a run of `a`.
   struct Odd : terminal<lit<"a"> + option(ref<Odd> + lit<"a">)> {};
+  // A group whose text may hold its delimiters: it ends at every `$`.
+  struct Loose : terminal<lit<"^"> + many(ref<Loose> | any) + lit<"$">> {};
   // Each end of the capture reads the rest of the text again.
   struct Recaptured : terminal<mark<Capture>(many(cr<"ab">)) + many(lit<"ab">) +
                                lit<"z"> + same<Capture>> {};
@@ -341,7 +360,8 @@ struct Base : cursiv::GrammarSpec {
             (lit<"marked:"> + Read<Marked>) |
             (lit<"guarded:"> + Read<Guarded>) |
             (lit<"end:"> + Read<EndGuarded>) | (lit<"nested:"> + Read<Nested>) |
-            (lit<"odd:"> + Read<Odd>) | (lit<"recapture:"> + Read<Recaptured>) |
+            (lit<"odd:"> + Read<Odd>) | (lit<"loose:"> + Read<Loose>) |
+            (lit<"recapture:"> + Read<Recaptured>) |
             (lit<"ring:"> + Read<Ring>) |
             (lit<"selfasked:"> + Read<SelfAsked>) |
             (lit<"selfread:"> + Read<SelfRead>) | (lit<"led:"> + Read<Led>) |

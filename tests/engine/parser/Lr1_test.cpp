@@ -27,6 +27,7 @@ using namespace cursiv::engine::gen;
 using support::stages::Block;
 using support::stages::lexer_of;
 using support::stages::lowered;
+using support::stages::no_rivals;
 using support::stages::plain_tables;
 using support::stages::Postfix;
 using support::stages::refused;
@@ -96,8 +97,7 @@ template <int Levels>
 std::size_t scope_level_states() {
   auto [image, cfg] = lowered<ScopeLevels<Levels>>();
   optimize(cfg);
-  return build_lr1(cfg, std::vector<RivalRow>(cfg.terminals.size()))
-      .states.size();
+  return build_lr1(cfg, no_rivals(cfg)).states.size();
 }
 
 // The states of nested scopes grow with the levels, not with the ways
@@ -124,6 +124,11 @@ struct LedTurns : cursiv::GrammarSpec {
       : rule<create<Postfix>(lit<"a">) |
              (ref<Marked> + assign<&Postfix::child>(ref<Written>) + lit<"b">)> {
   };
+  struct Second;
+  struct First : rule<(&ref<Second> + lit<"x">) | lit<"y">> {};
+  struct Second : rule<option(lit<"z">) + &(ref<First> + eof) + lit<"x">> {};
+  struct Later : rule<lit<"y"> | (lit<"x"> + &(ref<Later> + eof) + lit<"y">)> {
+  };
 };
 
 template <class R>
@@ -140,6 +145,13 @@ void a_turn_starts_with_no_test_and_no_write() {
   CHECK(!refused<LedTurnsGrammar<LedTurns::Trailing>>(kLed));
 }
 
+void a_condition_reads_a_token_before_it_asks_for_itself() {
+  constexpr auto kAsked = "asks for itself before it reads a token";
+  CHECK(refused<LedTurnsGrammar<LedTurns::First>>(kAsked));
+  CHECK(refused<LedTurnsGrammar<LedTurns::Second>>(kAsked));
+  CHECK(!refused<LedTurnsGrammar<LedTurns::Later>>(kAsked));
+}
+
 // The rules only a condition names.
 struct Tested : cursiv::GrammarSpec {
   struct ID : terminal<some(cr<"a-z">)> {};
@@ -148,8 +160,9 @@ struct Tested : cursiv::GrammarSpec {
   struct Implied
       : rule<create<Postfix>(ref<ID>) + implied(lit<";">, &ref<Close>)> {};
   struct Nested : rule<&ref<Ahead> + create<Postfix>(ref<ID>)> {};
-  struct AtEnd : rule<create<Postfix>(lit<"x">) + option(lit<"y">) +
-                      &(option(lit<"z">) + eof)> {};
+  struct AtEnd
+      : rule<create<Postfix>(lit<"x">) + option(lit<"y">) + &(lit<"z"> | eof)> {
+  };
 };
 
 template <class R>
@@ -168,7 +181,8 @@ void a_condition_names_only_tokens() {
   auto [image, cfg] = lowered<G>();
   optimize(cfg);
   const auto dfa = lexer_of(image, cfg);
-  const auto lr = build_lr1(cfg, lex_rivals(image, cfg, dfa).takes);
+  const auto rivals = lex_rivals(image, cfg, dfa);
+  const auto lr = build_lr1(cfg, rivals);
   bool names = false;
   for (const auto& state : lr.states) {
     names |= !state.named.empty();
@@ -225,7 +239,7 @@ std::size_t conflicts(const LrAutomaton& lr, std::size_t terminals) {
 void lalr_keeps_one_state_per_core() {
   constexpr unsigned copies = 8;
   Cfg cfg = choices(copies);
-  const std::vector<RivalRow> rivals(cfg.terminals.size());
+  const LexRivals rivals = no_rivals(cfg);
   const auto lr = build_lr1(cfg, rivals);
   CHECK(conflicts(lr, cfg.terminals.size()) == 0);
   const auto lalr = build_lr1(cfg, rivals, true);
@@ -264,7 +278,7 @@ void a_gated_token_splits_the_contexts_it_follows_in() {
   cfg.productionsOf.resize(cfg.nonterminals);
   for (std::uint32_t p = 0; p < cfg.productions.size(); ++p)
     cfg.productionsOf[cfg.productions[p].lhs].push_back(p);
-  const std::vector<RivalRow> rivals(cfg.terminals.size());
+  const LexRivals rivals = no_rivals(cfg);
   const auto lr = build_lr1(cfg, rivals);
   std::size_t states = 0, gated = 0;
   for (const auto& state : lr.states) {
@@ -289,14 +303,15 @@ void a_gated_token_splits_the_contexts_it_follows_in() {
   }
   prefix.push_back(nonterminal(5));
   cfg.productions[4].rhs = std::move(prefix);
-  const auto wide = build_lr1(cfg, std::vector<RivalRow>(cfg.terminals.size()));
+  const auto wide = build_lr1(cfg, no_rivals(cfg));
   CHECK(wide.states.size() > lr.states.size());
 }
 
 // `S -> B C word`, `B -> key | key short`, a word reads over a `short`, and
-// `C`, which reads nothing, in one production per test: how many tokens a
-// state doubts, and how many the tests settle.
-std::pair<std::size_t, std::size_t> past_gap_tests(std::vector<Test> tests) {
+// `C`, which reads nothing, in one production per test: how many tokens are
+// read again where these tests refuse them. Unless `told`, no word is the text
+// of a `short`.
+std::size_t read_again(std::vector<Test> tests, bool told = true) {
   enum : Symbol { kKey = 1, kShort, kWord };
   Cfg cfg;
   cfg.terminals.resize(4);
@@ -317,20 +332,19 @@ std::pair<std::size_t, std::size_t> past_gap_tests(std::vector<Test> tests) {
   cfg.productionsOf.resize(cfg.nonterminals);
   for (std::uint32_t p = 0; p < cfg.productions.size(); ++p)
     cfg.productionsOf[cfg.productions[p].lhs].push_back(p);
-  std::vector<RivalRow> rivals(cfg.terminals.size());
-  rivals[kShort].emplace_back(0, std::uint64_t{1} << kWord);
-  std::pair<std::size_t, std::size_t> found;
-  for (const auto& state : build_lr1(cfg, rivals).states) {
-    found.first += state.doubted.size();
-    found.second += state.settled.size();
-  }
+  LexRivals rivals = no_rivals(cfg);
+  rivals.takes[kShort].emplace_back(0, std::uint64_t{1} << kWord);
+  rivals.reads = rivals.takes;
+  if (told) rivals.tells = rivals.takes;
+  std::size_t found = 0;
+  for (const auto& state : build_lr1(cfg, rivals).states)
+    found += state.rests.size();
   return found;
 }
 
 // A gap reads one way for all the tests: one of two that ask the contrary
 // holds. No other test comes after theirs.
 void a_token_that_contrary_tests_let_through_is_not_doubted() {
-  using Found = std::pair<std::size_t, std::size_t>;
   const auto asks = [](Test::Gap gap, bool unless, std::uint16_t monitor = 0) {
     Test test;
     test.gap = gap;
@@ -339,13 +353,22 @@ void a_token_that_contrary_tests_let_through_is_not_doubted() {
     return test;
   };
   using enum Test::Gap;
-  CHECK(past_gap_tests({asks(line, false)}) == Found(1, 1));
-  CHECK(past_gap_tests({asks(line, true)}) == Found(1, 1));
-  CHECK(past_gap_tests({asks(line, false), asks(line, true)}) == Found(0, 1));
+  CHECK(read_again({asks(line, false)}) == 1);
+  CHECK(read_again({asks(line, true)}) == 1);
+  CHECK(read_again({asks(line, false), asks(line, true)}) == 0);
   // Neither may hold where they ask two questions.
-  CHECK(past_gap_tests({asks(line, false), asks(empty, true)}) == Found(1, 1));
-  CHECK(past_gap_tests({asks(has, false, 0), asks(has, true, 1)}) ==
-        Found(1, 1));
+  CHECK(read_again({asks(line, false), asks(empty, true)}) == 1);
+  CHECK(read_again({asks(has, false, 0), asks(has, true, 1)}) == 1);
+}
+
+// Refused for the text of a token the state reads first, it never has it.
+void a_token_never_told_with_a_refused_text_is_not_doubted() {
+  Test test;
+  test.unless = true;
+  test.ahead = {2};
+  test.shadows = {3};
+  CHECK(read_again({test}) == 1);
+  CHECK(read_again({test}, false) == 0);
 }
 
 // An optional prefix crosses from its caller's trivia scope into a tight rule.
@@ -405,7 +428,7 @@ void productions_share_the_copies_of_their_prefix() {
   CHECK(tight.size() == 2 && tight == loose);
 }
 
-void check_rebuilding(Cfg& cfg, const std::vector<RivalRow>& rivals) {
+void check_rebuilding(Cfg& cfg, const LexRivals& rivals) {
   const auto copy_of = [](const Cfg& from) {
     Cfg copy;
     copy.terminals = from.terminals;
@@ -424,8 +447,8 @@ void check_rebuilding(Cfg& cfg, const std::vector<RivalRow>& rivals) {
   auto copy = copy_of(cfg);
   const auto row = [](const LrState& state) {
     return std::tie(state.shifts, state.reduces, state.gotos, state.kernel,
-                    state.named, state.follow, state.barred, state.scopes,
-                    state.governs, state.behind, state.doubted);
+                    state.named, state.barred, state.scopes, state.governs,
+                    state.behind, state.waits, state.rests);
   };
   for (auto* prepared : {&cfg, &copy}) {
     const auto again = build_lr1(*prepared, rivals);
@@ -459,7 +482,7 @@ void rebuilding_changes_nothing() {
   test.ahead = {4};
   test.unless = true;
   cfg.index_productions();
-  check_rebuilding(cfg, std::vector<RivalRow>(cfg.terminals.size()));
+  check_rebuilding(cfg, no_rivals(cfg));
   const auto& barred = cfg.productions[1];
   CHECK((barred.rhs == std::vector<Symbol>{3, 1}));
   CHECK(barred.bars.size() == 1 && barred.bars.front().first == 1);
@@ -471,11 +494,13 @@ int main() {
   only_the_optional_prefix_of_a_mixed_shift_needs_a_frame();
   scope_levels_grow_linearly();
   a_turn_starts_with_no_test_and_no_write();
+  a_condition_reads_a_token_before_it_asks_for_itself();
   a_rule_only_a_condition_names_is_built();
   a_condition_names_only_tokens();
   lalr_keeps_one_state_per_core();
   a_gated_token_splits_the_contexts_it_follows_in();
   a_token_that_contrary_tests_let_through_is_not_doubted();
+  a_token_never_told_with_a_refused_text_is_not_doubted();
   split_leads_grow_linearly();
   productions_share_the_copies_of_their_prefix();
   rebuilding_changes_nothing();

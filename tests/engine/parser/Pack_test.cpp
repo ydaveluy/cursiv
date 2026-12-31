@@ -29,6 +29,7 @@ using namespace cursiv::engine::gen;
 using support::stages::Block;
 using support::stages::lexer_of;
 using support::stages::lowered;
+using support::stages::no_rivals;
 using support::stages::plain_tables;
 using support::stages::Postfix;
 using support::stages::refused;
@@ -279,7 +280,7 @@ template <class G>
 void read_in_root(std::string_view token) {
   auto [image, cfg] = lowered<G>();
   optimize(cfg);
-  const auto lr = build_lr1(cfg, std::vector<RivalRow>(cfg.terminals.size()));
+  const auto lr = build_lr1(cfg, no_rivals(cfg));
   std::size_t reads = 0;
   const auto root = [&](const Bits& scopes) {
     ++reads;
@@ -342,7 +343,36 @@ void wrapped_once(std::size_t regions) {
   (void)plain_tables<G>();
 }
 
+// `k` or `b` may read nothing. Passed without a state, it puts the token behind
+// it under two settings, there or further on.
+template <int Form>
+struct PassedOver : cursiv::GrammarSpec {
+  struct WS : terminal<some(cr<" ">)> {};
+  struct NL : terminal<lit<"\n">> {};
+  static constexpr auto dropping =
+      lit<"a"> + option(lit<"k">) +
+      skip(ignore<WS, NL>, hide<>, lit<"x"> + lit<"y">);
+  static constexpr auto read = [] {
+    if constexpr (Form == 0)
+      return tight(lit<"a"> + option(lit<"b">)) + lit<"b">;
+    else if constexpr (Form == 1)
+      return (lit<"a"> + option(lit<"k">) + tight(lit<"x"> + lit<"y">)) |
+             (lit<"a"> + lit<"x"> + lit<"y"> + lit<"v">);
+    else if constexpr (Form == 2)
+      return dropping | (lit<"a"> + lit<"x"> + ref<NL>);
+    else
+      return dropping | (lit<"a"> + (lit<"x"> | lit<"w">)+ref<NL>);
+  }();
+  struct Root : rule<read> {};
+  using entry = Root;
+  using ignored = WS;
+};
+
 void a_shared_shift_requires_one_trivia_setting() {
+  (void)plain_tables<PassedOver<0>>();
+  (void)plain_tables<PassedOver<1>>();
+  (void)plain_tables<PassedOver<2>>();
+  (void)plain_tables<PassedOver<3>>();
   (void)plain_tables<ScopedShift<false>>();
   CHECK(refused<ScopedShift<true>>(
       "the trivia before 'b' could follow either setting"));
@@ -459,12 +489,12 @@ struct TrailingCondition : cursiv::GrammarSpec {
   using ignored = WS;
 };
 
-// A rule that ends with a condition has one state per place whatever follows
-// it.
+// A rule that ends with a condition has one state per place on a stack,
+// whatever follows it.
 void a_trailing_condition_keeps_one_state_per_place() {
   const auto added = []<bool Rivals>() {
-    return plain_tables<TrailingCondition<true, Rivals>>().states.size() -
-           plain_tables<TrailingCondition<false, Rivals>>().states.size();
+    return plain_tables<TrailingCondition<true, Rivals>>().rests.size() -
+           plain_tables<TrailingCondition<false, Rivals>>().rests.size();
   };
   CHECK(added.template operator()<true>() ==
         added.template operator()<false>());

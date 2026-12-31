@@ -38,7 +38,7 @@ bool Explorer::visited(std::uint32_t reduction, const char* p,
                        Token held) const {
   const auto closure = options.closure;
   return !closure->seen
-              .insert({node, fresh, reduction, closure->guards,
+              .insert({node, fresh, reduction,
                        static_cast<TextOffset>(p - text.src),
                        held.end ? static_cast<TextOffset>(held.end - text.src)
                                 : kNoStack,
@@ -1038,13 +1038,9 @@ class Election {
       if (way != kNoStack && stacks.next_way(way) != kNoStack) _need = node;
     }
     if (way != kNoStack) return under(node, way, stacks.way(node, way).units);
-    const std::uint32_t made = sole(node);
-    const std::uint32_t over =
-        made == kNoProduction ? kNoStack : stacks.parent(node);
+    const bool frame = node != kNoStack && node < stacks.base();
     return {node, way, 0, 0,
-            over == kNoStack
-                ? 0
-                : t.derivation(_hops, stacks.state(over), made, 0)};
+            frame && t.madeBy ? t.madeBy[stacks.state(node)] : 0};
   }
   // A way from the outermost production its goto crossed over the last of its
   // first `units` units.
@@ -1060,7 +1056,7 @@ class Election {
     const Derivation &a = stacks.way(node, left), &b = stacks.way(node, right);
     std::uint16_t x = a.units, y = b.units;
     const auto over = [&](std::uint32_t way, std::uint16_t units) {
-      return t.productionSymbol[production(under(node, way, units - 1))];
+      return symbol(under(node, way, units - 1));
     };
     while (x != 0 && y != 0 && stacks.reduced(a, x) == stacks.reduced(b, y) &&
            (t.productionSize(stacks.reduced(a, x)) == 1 ||
@@ -1071,9 +1067,11 @@ class Election {
       ways.left.level = ways.right.level = t.unitWord[ways.left.list];
     return ways;
   }
-  // Whether the production of `c` is one its goto crossed.
+  // Whether the production of `c` is one its goto crossed. The last a frame
+  // tells is none: its children are gone.
   [[nodiscard]] bool crossed(const Cursor& c) const {
-    return c.list != 0 && c.level < t.unitWord[c.list];
+    return c.list != 0 &&
+           c.level + (c.way == kNoStack ? 1u : 0u) < t.unitWord[c.list];
   }
   [[nodiscard]] bool unit(const Cursor& c) const {
     return c.units != 0 || crossed(c);
@@ -1084,19 +1082,19 @@ class Election {
     ++c.level;
     return c;
   }
-  // The one production that made a frame, where its state tells it.
-  [[nodiscard]] std::uint32_t sole(std::uint32_t node) const {
-    return t.soleOf != nullptr && node != kNoStack && node < stacks.base()
-               ? t.soleOf[stacks.state(node)]
-               : kNoProduction;
-  }
   [[nodiscard]] CURSIV_ALWAYS_INLINE std::uint32_t production(
       const Cursor& c) const {
-    if (crossed(c)) return t.unitProduction(c.list, c.level);
-    if (c.passed != kNoProduction) return c.passed;
+    if (c.list != 0 && c.level < t.unitWord[c.list])
+      return t.unitProduction(c.list, c.level);
     return c.way == kNoStack
-               ? sole(c.node)
+               ? c.passed
                : stacks.reduced(stacks.way(c.node, c.way), c.units);
+  }
+  // The symbol `c` was read as: a nonterminal, or the terminal of its token.
+  [[nodiscard]] std::uint32_t symbol(const Cursor& c) const {
+    const auto p = production(c);
+    return p == kNoProduction ? stacks.stand(c.node).token(text.src).terminal()
+                              : t.productionSymbol[p];
   }
   // A child as `children` gives it, with its elected way.
   Cursor settled(const Cursor& c) {
@@ -1114,7 +1112,7 @@ class Election {
     std::uint32_t base = c.node;
     if (unit(c)) {
       inner = this->inner(c);
-      read = t.productionSymbol[production(inner)];
+      read = symbol(inner);
       base = stacks.parent(c.node);
     } else if (c.way != kNoStack) {
       nodes = stacks.kids(stacks.way(c.node, c.way));
@@ -1358,12 +1356,8 @@ class Election {
       }
       if (px == kNoProduction || py == kNoProduction) return 0;
       // Equally ranked copies of one shape compare their children's choices.
-      if (px != py) {
-        if (t.productionOrder[px] != t.productionOrder[py])
-          return t.productionOrder[px] < t.productionOrder[py] ? -1 : 1;
-        if (t.productionSize(px) != t.productionSize(py))
-          return end_of(x.node) > end_of(y.node) ? -1 : 1;
-      }
+      if (t.productionOrder[px] != t.productionOrder[py])
+        return t.productionOrder[px] < t.productionOrder[py] ? -1 : 1;
       const bool skipFirst = folded && (t.productionOrder[px] & Tables::kTurn);
       const bool unitX = unit(x), unitY = unit(y);
       // A frame keeps no children.
@@ -1529,6 +1523,7 @@ const char* resolve(Machine& text, std::span<const Frame> stack,
                     Token tok, Indented indented, Arms arms,
                     std::vector<std::uint32_t>& plan, std::uint64_t work,
                     bool brief) {
+  const Machine::WholeText whole(text);
   if (text.lookahead == nullptr) text.lookahead = new Machine::Lookahead(text);
   auto& [stacks, memo, election, live, next, forks, routes, others, falls,
          stood, walked, furthest] = *text.lookahead;
@@ -1801,6 +1796,7 @@ struct Machine::Conditions {
     PredicateResult* result;
     std::size_t first;
     std::uint64_t observedFrom;
+    Token next;
   };
   struct Suffix {
     Place place;
@@ -1823,6 +1819,7 @@ void Machine::read_to(const char* to, std::uint16_t ending) {
   ended = ending;
   blankLine = nullptr;
   walked = {};
+  again = {};
   if (lookahead) {
     lookahead->furthest.plan.clear();
     lookahead->memo.clear();
@@ -1873,18 +1870,18 @@ bool Machine::reads(std::uint32_t state, const char* from, Token tok,
   auto& trail = kept.trail;
   trail.clear();
   kept.walk.clear();
-  // A condition reads all the text: its answers hold wherever a reading stops.
-  const auto stopped = cut_at(end, cut != end ? kEndOfInput : ended);
+  const WholeText whole(*this);
   // Synthetic and replaced tokens keep their identity; lexical tokens are
-  // read in the mode of the first state that reads one, which takes the whole
-  // token or none of it. A line end some trivia carries is read from there.
+  // read in the mode of the first state that reads one. A line end some trivia
+  // carries is read from there.
   const auto ask = [&] {
     auto& [at, result] = *std::exchange(kept.wanted, nullptr);
     const auto s = at.stateOrNode;
     const auto before = endReads;
-    Token first{src + at.end, at.token};
+    const Token next{src + at.end, at.token};
+    asked.push_back({&result, open.size(), before, next});
+    Token first = next;
     auto resume = 2 * s + 1;
-    bool refused = false;
     if ((first.head & kReplaced) == 0 &&
         (first.terminal() == kEndOfInput ||
          (first.terminal() != t.indentTerminal &&
@@ -1894,15 +1891,9 @@ bool Machine::reads(std::uint32_t state, const char* from, Token tok,
         first = {};
         --resume;
       } else {
-        const char* const begin = src + first.begin();
-        const Token read = observed(t.modes[mode].read(*this, begin, mode));
-        const bool shared = read.begin() == first.begin();
-        refused = shared && read.end < first.end;
-        if (!shared || read.end == first.end) first = read;
+        first = observed(t.modes[mode].read(*this, src + next.begin(), mode));
       }
     }
-    asked.push_back({&result, open.size(), before});
-    if (refused) return;
     const auto node = stacks.intern(s, kNoStack);
     open.push_back({{node, resume, src + at.from, first, at.indented}, {}});
   };
@@ -1939,7 +1930,9 @@ bool Machine::reads(std::uint32_t state, const char* from, Token tok,
           ask();
           continue;
         }
-        if (exit == Exit::shifted) {
+        // The first token reads the whole next one.
+        if (exit == Exit::shifted &&
+            (x.taken.begin() != a.next.begin() || x.taken.end >= a.next.end)) {
           o = {x.reading(), {link, tokens + 1}};
           continue;
         }
@@ -1967,10 +1960,7 @@ bool Machine::reads(std::uint32_t state, const char* from, Token tok,
     *a.result = {holds, endReads != a.observedFrom};
     open.resize(a.first);
     asked.pop_back();
-    if (asked.empty()) {
-      cut_at(stopped.first, stopped.second);
-      return holds;
-    }
+    if (asked.empty()) return holds;
   }
 }
 
@@ -2107,8 +2097,7 @@ bool takes(Machine& text, Cactus& stacks, const Reading& from,
   std::vector<Pending> pending;
   std::map<SplitSite, std::optional<bool>> answers;
   Routes routes;
-  const std::uint32_t guards = 0;
-  Explorer::Closure closure{guards};
+  Explorer::Closure closure;
   const auto branch = [&](const Explorer& x, bool taken) {
     q.walk.branch(x, followed(x.arms, taken), {});
   };

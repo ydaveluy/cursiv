@@ -102,6 +102,13 @@ void merge_alike(Cfg& cfg) {
       const auto adds = [&](const Test& test) {
         return std::ranges::find(first.tests, test) == first.tests.end();
       };
+      // The one with an end test reads the trivia before the end, the other
+      // does not.
+      if (first.tests.empty() != way.tests.empty() &&
+          (cfg.settlesEnd(first.tests) || cfg.settlesEnd(way.tests))) {
+        last = at;
+        continue;
+      }
       if (!first.tests.empty() &&
           (way.tests.empty() || std::ranges::any_of(way.tests, adds))) {
         // Nothing may come between the two in an election.
@@ -334,9 +341,6 @@ void order_terminals(Cfg& cfg, const std::vector<std::size_t>& uses) {
       std::ranges::sort(level.past);
     }
   for (auto* t : {&cfg.indent, &cfg.dedent, &cfg.newline}) renumber(*t);
-  for (auto* list :
-       {&cfg.opens, &cfg.blocks, &cfg.closes, &cfg.lines, &cfg.newlineIn})
-    renumber_all(*list);
 }
 
 }  // namespace cursiv::engine::gen

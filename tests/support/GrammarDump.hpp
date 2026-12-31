@@ -1,8 +1,10 @@
 // A grammar as reviewable text, as the engine reads it: `dump_declared<G>()`
 // prints it, `dump_expr<E>()` one expression, `dump_indexed<G>()` the grammar
-// with its rule dependencies. Safe on several threads at once.
+// with its rule dependencies; a line folds past `width`. Safe on several
+// threads at once.
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <type_traits>
 
@@ -26,15 +28,18 @@ std::string dump_expr() {
 
 // The whole grammar with the rules each rule uses, by index.
 template <class G>
-cursiv::engine::gen::GrammarDump dump_indexed() {
+cursiv::engine::gen::GrammarDump dump_indexed(
+    std::size_t width = std::string::npos) {
   using namespace cursiv::engine::gen;
   GrammarImage image = grammar_image<View<G>>();
-  return GrammarPrinter(image).dump();
+  return GrammarPrinter(image).dump(width);
 }
 
 template <class G>
 std::string dump_declared() {
-  return dump_indexed<G>().text;
+  std::string text = dump_indexed<G>().text;
+  text.pop_back();  // the last newline
+  return text;
 }
 
 }  // namespace support

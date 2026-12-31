@@ -79,6 +79,8 @@ struct G : cursiv::GrammarSpec {
                             (lit<"\r"> + &lit<"c">) | (lit<"\n"> + &lit<"d">)> {
   };
   struct NOTE : terminal<through(lit<"/*">, lit<"*/">)> {};
+  // The rules read the line's terminal under a scope that does not pass it.
+  using ignored = NEWLINE;
   using hidden = NOTE;
   using indent_newline = NEWLINE;
   static constexpr auto indent_newline_in = ref<NOTE>;
@@ -87,11 +89,14 @@ struct G : cursiv::GrammarSpec {
   struct Levels : infix<Name, ast::Binary,
                         levels(left(ref<NEWLINE> + lit<"d">),
                                left(ref<NEWLINE> + lit<"c">))> {};
-  struct Root : rule<create<ast::Node>(lit<"a"> + ref<NEWLINE> + cr<"b-d">) |
-                     (lit<"+"> + ref<Levels>) |
-                     create<ast::Node>(
-                         lit<"?"> + &(ref<NEWLINE> + cr<"b-d">)+ref<NEWLINE> +
-                         cr<"b-d">)> {};
+  struct Root
+      : rule<skip(ignore<>, hide<NOTE>,
+                  (create<ast::Node>(lit<"a"> + ref<NEWLINE> + cr<"b-d">) |
+                   (lit<"+"> + ref<Levels>) |
+                   create<ast::Node>(lit<"?"> +
+                                     &(ref<NEWLINE> + cr<"b-d">)+ref<NEWLINE> +
+                                     cr<"b-d">)) +
+                      eof)> {};
   using entry = Root;
 };
 }  // namespace carried

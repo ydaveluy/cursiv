@@ -952,6 +952,19 @@ struct ConvergedArms : cursiv::GrammarSpec {
                                 kw<"done">)> {};
 };
 
+// Two statements that part at their first name, the second alone on past the
+// end mark, where a keyword before the mark lets one more word follow.
+struct FurtherArms : cursiv::GrammarSpec {
+  struct ID : terminal<some(cr<"a-z">)> {};
+  static constexpr auto rest = lit<";"> + ref<ID> + ref<ID> + ref<ID> + ref<ID>;
+  struct Root
+      : rule<create<ast::Won>(kw<"ev"> + assign<&ast::Won::token>(ref<ID>) +
+                              many(ref<ID>) + lit<";">) |
+             create<ast::Won>(kw<"ev"> + assign<&ast::Won::name>(ref<ID>) +
+                              many(ref<ID>) +
+                              (rest | (kw<"done"> + rest + kw<"end">)))> {};
+};
+
 // A call or a run of a name, which either keyword can be.
 struct KeywordNames : cursiv::GrammarSpec {
   struct ID : terminal<some(cr<"a-z">)> {};
@@ -1279,6 +1292,17 @@ struct AlikeLevels : cursiv::GrammarSpec {
                                         lit<";">)> {};
 };
 
+// A brace that opens a block, stands alone or begins a text.
+struct Braces : cursiv::GrammarSpec {
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct TEXT : terminal<lit<"{"> + many(!lit<"}}"> + any) + lit<"}}">> {};
+  struct Item;
+  struct Block : rule<!(some(lit<"{">) + lit<";">)+lit<"{"> + many(ref<Item>) +
+                      lit<"}">> {};
+  struct Item : rule<ref<Block> | lit<"{"> | ref<TEXT> | ref<ID>> {};
+  struct Root : rule<create<ast::Doc>(some(ref<Item>))> {};
+};
+
 // Two readings that end in two states: `+` is read beside `+-` in one alone,
 // and each may name its last word in two ways.
 struct TwoReaders : cursiv::GrammarSpec {
@@ -1300,6 +1324,20 @@ struct TwoReaders : cursiv::GrammarSpec {
   struct Root : rule<create<ast::Binary>(
                     assign<&ast::Binary::left>(ref<Pair> | ref<Call>) +
                     lit<"+"> + lit<"-">)> {};
+};
+
+// Two readings hold `get`: `set` would make it a longer word for one alone.
+struct OneReader : cursiv::GrammarSpec {
+  struct ID : terminal<some(cr<"a-z">)> {};
+  template <class T>
+  struct Named : rule<create<T>(assign<&ast::Name::name>(ref<ID>))> {};
+  struct Word : Named<ast::Name> {};
+  struct OtherWord : Named<ast::OtherName> {};
+  struct Root : rule<create<ast::Binary>(
+                    (assign<&ast::Binary::left>(ref<Word>) + lit<";"> +
+                     (ref<ID> | lit<"get">)+lit<"set">) |
+                    (assign<&ast::Binary::left>(ref<OtherWord>) + lit<";"> +
+                     (lit<"get"> | (&lit<"get"> + ref<ID>)) + lit<"(">))> {};
 };
 
 // `[a, b` is one item, or an item and the end of the document.
@@ -1559,6 +1597,41 @@ struct Scripted : cursiv::GrammarSpec {
   };
 };
 
+// Lists and groups whose parts may each wait for the mark that ends them.
+struct MarkedList : cursiv::GrammarSpec {
+  struct ID : terminal<some(cr<"a-z">)> {};
+  static constexpr auto marked = &(some(ref<ID>) + lit<"!">);
+  struct Marked : rule<create<ast::Won>(marked + ref<ID>)> {};
+  struct Plain : rule<create<ast::Won>(assign<&ast::Won::name>(ref<ID>))> {};
+  static constexpr auto held = &(some(lit<"(">) + ref<ID> + lit<"!">);
+  struct Held : rule<create<ast::Call>(held + lit<"("> +
+                                       (assign<&ast::Call::callee>(ref<Held>) |
+                                        (ref<ID> + lit<"!">)))> {};
+  struct Free;
+  static constexpr auto rest =
+      lit<"("> +
+      (assign<&ast::Call::argument>(ref<Free>) | (ref<ID> + lit<";">));
+  struct Free : rule<create<ast::Call>(held + rest) | create<ast::Call>(rest)> {
+  };
+  struct Root
+      : rule<create<ast::Wons>(some(append<&ast::Wons::all>(ref<Marked>)) +
+                               lit<"!">) |
+             create<ast::Wons>(
+                 some(append<&ast::Wons::all>(ref<Marked> | ref<Plain>)) +
+                 lit<";">) |
+             ref<Held> | ref<Free>> {};
+};
+
+// Islands of statements, and the text between them.
+struct Islands : cursiv::GrammarSpec {
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct TEXT : terminal<some(!lit<"<?"> + any)> {};
+  static constexpr auto island = lit<"<?"> + many(ref<ID> + lit<";">);
+  struct Root : rule<create<ast::Doc>(
+                    island + many(lit<"?>"> + option(ref<TEXT>) + island) +
+                    option(lit<"?>"> + option(ref<TEXT>)))> {};
+};
+
 // A list nested to the right, whose head and items read as one token or two.
 struct Spelt : cursiv::GrammarSpec {
   struct Two : rule<lit<"x">> {};
@@ -1683,20 +1756,37 @@ struct NarrowedCondition : cursiv::GrammarSpec {
 };
 
 // A text between quotes is every byte up to the closing quote, read in a
-// region that skips nothing: no rule outside the quotes reads it.
+// region that skips nothing: no rule outside the quotes reads it. Its end tells
+// which quote it is.
 struct Quotes : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct ID : terminal<cr<"a-zA-Z_"> + many(w)> {};
   struct TEXT : terminal<some(cr<"^`">)> {};
-  struct Say : rule<create<ast::Won>(
-                   kw<"say"> + assign<&ast::Won::name>(ref<ID>) + lit<"="> +
-                   (tight(lit<"`"> + option(ref<TEXT>) + lit<"`">) |
-                    ref<ID>)+lit<";">)> {};
+  struct Shout : rule<lit<"`">> {};
+  struct Say
+      : rule<create<ast::Won>(
+            kw<"say"> + assign<&ast::Won::name>(ref<ID>) + lit<"="> +
+            (((tight(lit<"`"> + option(ref<TEXT>) + lit<"`">) |
+               ref<ID>)+lit<";">) |
+             (tight(ref<Shout> + option(ref<TEXT>) + lit<"`">) + lit<"!">)))> {
+  };
   struct Root : rule<many(append<&ast::Wons::all>(ref<Say>))> {};
 };
 
 // One document selects a conformance scenario before its original rule.
 // Hidden-terminal policies are scoped to their own tagged cases.
+// A comparison and a declaration start alike: the text after the second name
+// tells them apart.
+struct Angled : cursiv::GrammarSpec {
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct Group;
+  struct Compared : rule<ref<Group> + option(lit<"<"> + ref<Group>)> {};
+  struct Group : rule<ref<ID> | (lit<"("> + ref<Compared> + lit<")">)> {};
+  struct Root : rule<create<ast::First>(ref<Compared> + lit<";">) |
+                     create<ast::Second>(ref<ID> + lit<"<"> + ref<ID> +
+                                         lit<">"> + ref<ID> + lit<";">)> {};
+};
+
 struct Suite : cursiv::GrammarSpec {
   struct Bound : rule<create<ast::Name>(assign<&ast::Name::name>(lit<"x">))> {};
   struct BoundSum : infix<Bound, ast::Binary, left(lit<"+">)> {};
@@ -1914,6 +2004,7 @@ struct Suite : cursiv::GrammarSpec {
              (lit<"grouped:"> + ref<Grouped::Root>) |
              (lit<"repeated:"> + ref<Repeated::Root>) |
              (lit<"options:"> + ref<Options::Root> + lit<";">) |
+             (lit<"angled:"> + ref<Angled::Root>) |
              (lit<"optionsswapped:"> + ref<Options::Swapped> + lit<";">) |
              (lit<"tight:"> + ref<Tight::Root>) |
              (lit<"adjacent:"> + ref<Adjacent::Root>) |
@@ -1947,6 +2038,9 @@ struct Suite : cursiv::GrammarSpec {
              (lit<"slots:"> + ref<Slots::Root>) |
              (lit<"headed:"> + ref<Headed::Root>) |
              (lit<"scripted:"> + ref<Scripted::Root>) |
+             (lit<"islands:"> + ref<Islands::Root>) |
+             (lit<"markedlist:"> + ref<MarkedList::Root>) |
+             (lit<"furtherarms:"> + ref<FurtherArms::Root>) |
              (lit<"spelt:"> + ref<Spelt::Root>) |
              (lit<"commaed:"> + ref<Commaed::Root>) |
              (lit<"counting:"> + ref<Counting::Root>) |
@@ -1986,7 +2080,9 @@ struct Suite : cursiv::GrammarSpec {
              (lit<"levels:"> + ref<Levels::Root>) |
              (lit<"refusedlevels:"> + ref<RefusedLevels::Root>) |
              (lit<"alikelevels:"> + ref<AlikeLevels::Root>) |
+             (lit<"braces:"> + ref<Braces::Root>) |
              (lit<"tworeaders:"> + ref<TwoReaders::Root>) |
+             (lit<"onereader:"> + ref<OneReader::Root>) |
              (lit<"endings:"> + ref<Endings::Root>) |
              (lit<"qualified:"> + ref<Qualified::Root>) |
              (lit<"behind:"> + ref<Behind::Root>) |

@@ -272,21 +272,45 @@ struct Base : cursiv::GrammarSpec {
   struct Marked : rule<create<Document>(
                       (lit<"marked:"> + marked<decltype(&kw<"ab">)>) |
                       (lit<"unmarked:"> + marked<decltype(!kw<"ab">)>))> {};
+  // A node that may read nothing, before a token it may read last, at the head
+  // of its caller's region and of one of its own.
+  struct Lead : rule<create<Document>((option(lit<"+">) | item) +
+                                      option(lit<"-">) + option(lit<"=">))> {};
+  // The same with a repetition.
+  struct RunLead : rule<create<Document>((option(lit<"+">) | many(item)) +
+                                         option(lit<"-">) + option(lit<"=">))> {
+  };
+  // The same behind a condition on a token the node may begin with.
+  struct TestedLead
+      : rule<create<Document>(!lit<"\"%"> + (option(lit<"+">) | item |
+                                             lit<"\"%">)+option(lit<"=">))> {};
+  template <typename First>
+  struct Led : rule<create<Document>(assign<&Document::in>(ref<First>) +
+                                     option(item) + lit<";">)> {};
+  struct Leads
+      : rule<(lit<"lead:"> + ref<Led<Lead>>) |
+             (lit<"tight-lead:"> + tight(ref<Led<Lead>>)) |
+             (lit<"run-lead:"> + ref<Led<RunLead>>) |
+             (lit<"tight-run-lead:"> + tight(ref<Led<RunLead>>)) |
+             (lit<"tested-lead:"> + ref<Led<TestedLead>>) |
+             (lit<"tight-tested-lead:"> + tight(ref<Led<TestedLead>>))> {};
   struct Root
-      : rule<
-            (lit<"gap-cache:"> + ref<GapCache>) |
-            create<Document>(lit<"host:"> + kw<"foo"> + (lit<"$"> | lit<"_">)) |
-            ref<Required> | ref<Nonempty> | ref<AtLeastTwo> | ref<Optional> |
-            ref<Fixed> | ref<ClosingInside> | ref<Called> |
-            ref<CalledOptional> | ref<CalledEntry> | ref<CalledTail> |
-            ref<CalledMany> | ref<CalledUnordered> | ref<CalledNullable> |
-            ref<Same> | ref<SameHead> | ref<PatternHead> | ref<ShortItem> |
-            ref<LongItem> | ref<NestHead> | ref<CommitTail> | ref<CommitNote> |
-            ref<LeadingRuns> | ref<SkipHas> | ref<SkipNot> | ref<SkipNested> |
-            ref<SkipRecord> | ref<Lines> | ref<Hashed> | ref<Slashed> |
-            ref<Barred> | ref<Worded> | ref<Nested> | ref<Quoted> | ref<Calls> |
-            ref<Names> | ref<Runs> | ref<Signs> | ref<Touching> | ref<Untils> |
-            ref<Marked> | create<Document>(lit<"groups:"> + ref<Body>)> {};
+      : rule<(lit<"gap-cache:"> + ref<GapCache>) |
+             create<Document>(lit<"host:"> + kw<"foo"> +
+                              (lit<"$"> | lit<"_">)) |
+             create<Document>(lit<"^"> + gap::none + lit<"%%">) |
+             ref<Required> | ref<Nonempty> | ref<AtLeastTwo> | ref<Optional> |
+             ref<Fixed> | ref<ClosingInside> | ref<Called> |
+             ref<CalledOptional> | ref<CalledEntry> | ref<CalledTail> |
+             ref<CalledMany> | ref<CalledUnordered> | ref<CalledNullable> |
+             ref<Same> | ref<SameHead> | ref<PatternHead> | ref<ShortItem> |
+             ref<LongItem> | ref<NestHead> | ref<CommitTail> | ref<CommitNote> |
+             ref<LeadingRuns> | ref<SkipHas> | ref<SkipNot> | ref<SkipNested> |
+             ref<SkipRecord> | ref<Lines> | ref<Hashed> | ref<Slashed> |
+             ref<Barred> | ref<Worded> | ref<Nested> | ref<Quoted> |
+             ref<Calls> | ref<Names> | ref<Runs> | ref<Signs> | ref<Touching> |
+             ref<Untils> | ref<Marked> | ref<Leads> |
+             create<Document>(lit<"groups:"> + ref<Body>)> {};
   using entry = Root;
   using ignored = WS;
   using hidden = NOTE;

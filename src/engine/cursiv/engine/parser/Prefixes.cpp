@@ -27,11 +27,10 @@ const PrefixPredictions::Actions& one_actions(PrefixPredictions::Cache& cache,
     const auto t = s.actions[i].terminal;
     const auto first = i++;
     while (i < s.actions.size() && s.actions[i].terminal == t) ++i;
-    row[t] = (i == first + 1 ||
-              s.actions[first + 1].kind == PackedAction::Kind::reread)
+    row[t] = (i == first + 1 || s.actions[first + 1].again)
                  ? static_cast<std::uint32_t>(first)
                  : kUncertain;
-    if (s.doubts(t)) doubted.set(t);
+    if (s.actions[i - 1].again) doubted.set(t);
   }
   for (const auto t : s.passes) row[t] = kUncertain;
   cache.tied[s.mode].each([&](std::size_t t) { row[t] = kUncertain; });
@@ -61,9 +60,8 @@ Bits line_ends(const Cfg& cfg, const Packed& p) {
 
 PrefixPredictions::PrefixPredictions(
     const Packed& packed,
-    const std::vector<std::vector<std::uint32_t>>& predecessors,
-    const std::vector<bool>& givesBack)
-    : predecessors(predecessors), givesBack(givesBack) {
+    const std::vector<std::vector<std::uint32_t>>& predecessors)
+    : predecessors(predecessors) {
   for (const auto& gotos : packed.gotos)
     singleGoto.push_back(!gotos.empty() &&
                          std::ranges::all_of(gotos, [&](const auto& site) {
@@ -166,11 +164,11 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
                         std::uint32_t state, std::uint32_t cell,
                         std::span<const PackedAction> actions,
                         std::span<const std::uint16_t> told) {
-  // Reread arms are decided on the held token. Other arms reach a new reader.
-  const bool rereads = actions.back().kind == PackedAction::Kind::reread;
   const auto terminal = actions.front().terminal;
-  // The runtime starts a prediction only after a nonempty held token.
-  if (terminal == kEndOfInput || terminal == cfg.dedent) return;
+  // The runtime starts a prediction only after a nonempty held token, and asks
+  // the stack where the text of that token may be read again.
+  if (terminal == kEndOfInput || terminal == cfg.dedent || actions.back().again)
+    return;
   if (out.cache.tied.empty()) {
     out.cache.tied.assign(p.modeCount(), Bits(cfg.terminals.size() + 1));
     for (std::uint16_t mode = 0; mode < p.modeCount(); ++mode)
@@ -184,9 +182,9 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     for (const PackedState& reader : p.states)
       // The raw mode cannot reproduce a line synthesized from trivia.
       out.cache.reads.push_back(
-          (cfg.newlineIn.empty() ||
+          (p.newlineIn == kNoToken ||
            std::ranges::none_of(reader.actions, [&](const PackedAction& a) {
-             return std::ranges::binary_search(cfg.lines, a.terminal);
+             return cfg.terminals[a.terminal].endsLine();
            })));
     // The column for an unknown caller holds the common destination. Two
     // different states may reach it by the same unconditional reduction.
@@ -287,13 +285,11 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
       return true;
     }
 
-    // Reduces `production`, which takes `count` frames off. A test may give the
-    // held token back to the text.
+    // Reduces `production`, which takes `count` frames off.
     bool reduce(std::uint32_t production, std::uint32_t count, bool held) {
       const Production& rule = cfg.productions[production];
       if (rule.start || rule.implied) return false;
       tested |= rule.tested();
-      doubted |= held && predictions.givesBack[production];
       const auto height = size();
       kept = std::min(kept, height - std::min(count, height));
       if (count >= height) {
@@ -347,6 +343,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
           push(action.value);
           return true;
         }
+        doubted |= action.gives;
         if (action.kind != PackedAction::Kind::reduce ||
             !reduce(action.value, action.frames, true) || !on(terminal, action))
           return false;
@@ -402,14 +399,15 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     const auto& actions = p.states[reader].actions;
     const auto& columns = one_actions(out.cache, cfg, p, reader).one;
     rowShifts.assign(cfg.terminals.size() + 1, 0);
-    for (const auto line : cfg.lines) rowShifts[line] = 1;
+    for (std::size_t t = 1; t < cfg.terminals.size(); ++t)
+      rowShifts[t] = cfg.terminals[t].endsLine();
     for (std::size_t i = 0; i < actions.size(); ++i) {
       const auto& action = actions[i];
       const auto t = action.terminal;
       if (cfg.dedent && t == cfg.dedent) rowShifts[kEndOfInput] = 1;
-      if (action.kind == reread) continue;
+      if (action.again) continue;
       row.direct = row.direct || action.kind == shift;
-      if (t == kEndOfInput || std::ranges::binary_search(cfg.lines, t)) {
+      if (t == kEndOfInput || cfg.terminals[t].endsLine()) {
         rowShifts[t] = 1;
       } else {
         rowShifts[t] = 2;
@@ -662,25 +660,11 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
   };
   std::vector<Branch> pending;
   VisitMarks forks;
-  w.push(state);
+  w.push(from.root);
   const auto cellStack = w.stack();
   // The plan under the known states. `needed` receives the depth of a state
   // that has to be known too.
   const auto plan_under = [&](std::uint32_t& needed) -> PrefixPlan {
-    if (rereads) {
-      // The stack takes the token where one action's walk shifts it and the
-      // others' are refused; none of them where every walk is refused.
-      auto taker = static_cast<std::uint32_t>(actions.size()) - 1;
-      for (std::uint32_t a = 0; a + 1 < actions.size(); ++a) {
-        w.begin(cellStack, under);
-        const bool shifts = w.shift(terminal, actions[a]);
-        if (!shifts && w.refused()) continue;
-        if (!shifts) needed = w.missing;
-        if (!shifts || w.tested || taker + 1 != actions.size()) return {};
-        taker = a;
-      }
-      return {taker, kPlanArm};
-    }
     // The stacks each action's walks read the next token with, through every
     // split on the held one. A refused walk leaves the split; one that stops
     // unproven is open.
@@ -696,7 +680,6 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
         pending.pop_back();
         for (const auto& action : choices) {
           w.resume(head, below);
-          w.doubted = from.doubts(t);
           const auto stack = reads_on(w.shift(t, action), t);
           if ((needed = w.missing)) return {};
           if (!stack && w.refused()) continue;
@@ -735,7 +718,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
     const auto over = under.lower_bound(needed);
     const auto above =
         over == under.begin()
-            ? std::pair{0u, state}
+            ? std::pair{0u, from.root}
             : std::pair<std::uint32_t, std::uint32_t>(*std::prev(over));
     const bool nearest = under.empty();
     const auto sources = out.ancestors(above.second, needed - above.first,

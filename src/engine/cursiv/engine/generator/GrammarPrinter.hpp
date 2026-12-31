@@ -38,19 +38,15 @@ struct GrammarDump {
   std::vector<Rule> rules;
 };
 
-// The dump folded for review: long rules broken at their top-level
-// alternatives and filled to a column.
-[[nodiscard]] std::string dump_wrapped(std::string_view text,
-                                       std::size_t width = 92);
-
 // Rules are named in order of first appearance, never two alike: the second
 // `Dup` gets its qualified name, or that name spelled from the global scope.
 class GrammarPrinter {
  public:
   explicit GrammarPrinter(GrammarImage& image) : _image(image) {}
 
-  // The whole grammar, a rule per line.
-  [[nodiscard]] GrammarDump dump() &&;
+  // The whole grammar, a rule per line: one longer than `width` is broken at
+  // its top-level alternatives and filled.
+  [[nodiscard]] GrammarDump dump(std::size_t width = 92) &&;
   std::string spell(ImageId node);
 
  private:
@@ -62,14 +58,18 @@ class GrammarPrinter {
   const std::string& reference_name(std::uint32_t rule);
   void name_list(std::string& out, ImageRules rules);
   void trivia(std::string& out, const ImageTrivia& scope);
+  void hold(std::string& out, std::string_view text);
+  void refer(std::string& out, std::uint32_t rule);
+  void fold(std::string& out, std::string_view line, std::size_t width) const;
   void line(std::string& out, std::uint32_t rule);
   void infix_line(std::string& out, std::uint32_t rule);
 
   Prec prec(ImageId node) const;
-  detail::Descent<void> emit(std::string& out, ImageId node);
+  detail::Descent<void> emit(std::string& out, ImageId node, bool top = false);
   detail::Descent<void> item(std::string& out, ImageId node, Prec here);
   detail::Descent<void> emit_lit(std::string& out, const ImageNode& n);
-  detail::Descent<void> emit_choice(std::string& out, const ImageNode& n);
+  detail::Descent<void> emit_choice(std::string& out, const ImageNode& n,
+                                    bool top);
   detail::Descent<void> emit_repeat(std::string& out, const ImageNode& n);
   detail::Descent<void> emit_write(std::string& out, const ImageNode& n,
                                    std::string_view op);
@@ -86,6 +86,10 @@ class GrammarPrinter {
                      std::equal_to<>>
       _names;
   std::uint32_t _current = kNoImage;
+  // In the line being printed: where its body begins, and the spaces of the
+  // body where it may not break.
+  std::size_t _head = 0;
+  std::vector<std::size_t> _held;
   std::size_t _synth = 0;
 };
 

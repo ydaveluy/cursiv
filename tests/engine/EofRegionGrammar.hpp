@@ -40,7 +40,26 @@ struct ChainBase : cursiv::GrammarSpec {
             (lit<"more"> +
              skip(ignore<WS>, hide<>, lit<":"> + tight(!eof) + eof)) |
             (lit<"node"> + skip(ignore<WS>, hide<>, eof) +
-             assign<&ChainDocument::empty>(ref<EmptyRule>)))> {};
+             assign<&ChainDocument::empty>(ref<EmptyRule>)) |
+            (lit<"implied"> +
+             skip(ignore<WS>, hide<>,
+                  lit<":"> + implied(lit<";">, gap::has(lit<"#">) | eof))) |
+            (lit<"closed"> +
+             skip(ignore<WS>, hide<>,
+                  lit<":"> + implied(lit<";">, &lit<"}"> | eof)) +
+             option(lit<"}">)) |
+            (lit<"first"> +
+             skip(ignore<WS>, hide<>, (lit<":"> + eof) | lit<":">)) |
+            (lit<"second"> +
+             skip(ignore<WS>, hide<>, lit<":"> | (lit<":"> + eof))) |
+            (lit<"gap"> +
+             skip(ignore<WS>, hide<>,
+                  lit<":"> +
+                      tight(implied(lit<";">, (!gap::none) | eof) + eof))) |
+            (lit<"after"> + skip(ignore<WS>, hide<>, eof) +
+             gap::has(lit<" ">)) |
+            (lit<"twice"> + skip(ignore<WS>, hide<>, eof) +
+             implied(lit<";">, &lit<"}"> | eof)))> {};
   using entry = Root;
 };
 

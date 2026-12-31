@@ -85,6 +85,7 @@ struct Main : cursiv::GrammarSpec {
                  (kw<"argv"> + &kw<"ARGV"> + assign<&Holder::name>(ref<ID>)) |
                  (kw<"first"> + lit<"a"> + &lit<"b"> + lit<"bc">) |
                  (kw<"phrase"> + &(lit<"a"> + lit<"b">)+lit<"a"> + lit<"bc">) |
+                 (kw<"given"> + &(lit<"ab"> + lit<"x">)+lit<"a"> + lit<"bx">) |
                  (kw<"made"> + !(lit<"ab"> + lit<"x">)+lit<"a"> + lit<"b">) |
                  (kw<"blank"> + !lit<" a"> + assign<&Holder::name>(ref<ID>)) |
                  (kw<"closea"> + &cr<"})"> + lit<"}">) |
@@ -480,6 +481,38 @@ struct WordAgain : cursiv::GrammarSpec {
   struct Root : rule<create<Names>(some(append<&Names::of>(ref<One>)))> {};
 };
 
+// An alternative whose condition refuses a word is not asked again about the
+// letter that begins it, wherever its condition stands.
+struct Letters : cursiv::GrammarSpec {
+  struct WORD : terminal<some(cr<"abc">)> {};
+  struct OTHER : terminal<some(cr<"ac">)> {};
+  struct Letter : rule<create<Sum>(assign<&Sum::name>(lit<"d">))> {};
+  struct Before : rule<ref<Letter> + &lit<"b">> {};
+  struct Ended : rule<create<Names>(
+                     (append<&Names::of>(ref<Before>) + ref<WORD> + lit<"d">) |
+                     (append<&Names::of>(ref<Letter>) + !ref<WORD> +
+                      ref<OTHER> + lit<"d">))> {};
+  struct Denied
+      : rule<create<Holder>(!ref<WORD> + assign<&Holder::name>(lit<"b">) +
+                            lit<"c"> + lit<"d">) |
+             create<Sum>(&lit<"b"> + assign<&Sum::name>(ref<WORD>) +
+                         lit<"d">)> {};
+};
+
+// The mark before a `c` tells which word follows it: the condition between
+// them starts from the word that its own mark lets come.
+struct Numbered : cursiv::GrammarSpec {
+  struct WORD : terminal<some(cr<"cd">)> {};
+  template <auto Test>
+  struct Name : rule<create<Sum>(assign<&Sum::name>(lit<"c">) + Test)> {};
+  template <auto Test>
+  static constexpr auto marked = create<Names>(
+      (lit<"1"> + append<&Names::of>(ref<Name<Test>>) + ref<WORD>) |
+      (lit<"2"> + append<&Names::of>(ref<Name<Test>>) + lit<"cc"> + lit<"cc">));
+  struct Pair : rule<marked<&(lit<"cc"> + lit<"cc">)>> {};
+  struct NoWord : rule<marked<!(lit<"cc"> + ref<WORD>)>> {};
+};
+
 // A block that never closes is no token: the condition that reads one holds.
 struct Unclosed : cursiv::GrammarSpec {
   struct BLOCK : terminal<lit<"{"> + many(ref<BLOCK> | cr<"^{}">) + lit<"}">> {
@@ -581,6 +614,131 @@ struct Lined : cursiv::GrammarSpec {
   struct Root : rule<create<Names>(some(append<&Names::of>(ref<Stmt>)))> {};
 };
 
+// The word after a `d` may end its item, begin the next, or be the letter that
+// a condition refuses before another word.
+struct Linked : cursiv::GrammarSpec {
+  struct AS : terminal<some(cr<"a">)> {};
+  struct WORD : terminal<some(cr<"ac">)> {};
+  struct Leaf : rule<create<Sum>(assign<&Sum::name>(lit<"d">))> {};
+  struct Word : rule<create<Holder>(assign<&Holder::name>(ref<WORD>))> {};
+  static constexpr auto leaf = append<&Names::of>(ref<Leaf>);
+  static constexpr auto word = append<&Names::of>(ref<Word>);
+  struct Marked : rule<create<Sum>(option(&(ref<AS> + lit<"d">)+lit<"c">) +
+                                   assign<&Sum::left>(ref<Leaf>)) |
+                       create<Names>(option(word) + leaf + word)> {};
+  struct Lettered : rule<create<Sum>(!ref<AS> + assign<&Sum::op>(lit<"a">)) |
+                         create<Names>(word + leaf + option(word))> {};
+  struct Ended : rule<create<Names>(option(word) + leaf +
+                                    option(!ref<WORD> + lit<"c">))> {};
+  struct Root : rule<create<Names>(some(append<&Names::of>(ref<Marked>)))> {};
+  struct Endings : rule<create<Names>(some(append<&Names::of>(ref<Ended>)))> {};
+  struct Letters
+      : rule<create<Names>(some(append<&Names::of>(ref<Lettered>)))> {};
+};
+
+// A condition refuses a text to its own alternative only: the one beside it
+// reads that text otherwise.
+struct Beside : cursiv::GrammarSpec {
+  struct ID : terminal<some(cr<"a-z">)> {};
+  struct WS : terminal<some(s)> {};
+  static constexpr auto name = assign<&Holder::name>(lit<"b">);
+  struct Choice
+      : rule<create<Holder>(((!lit<"ab"> + lit<"+">) | lit<"a">)+name)> {};
+  struct Optional
+      : rule<create<Holder>(option(!lit<"ab"> + lit<"+">) + lit<"a"> + name)> {
+  };
+  struct Turns : rule<create<Holder>(many(!lit<"--"> + lit<"+">) +
+                                     some(lit<"-">) + name)> {};
+  struct Word
+      : rule<create<Holder>(option(!ref<ID> + lit<"b">) + lit<"bc"> + name)> {};
+  // `Test` holds on a name, and what follows may read it in parts.
+  template <auto Test>
+  struct Parts
+      : rule<create<Holder>(
+            (Test + (!lit<"ab"> + ref<ID> | lit<"a"> + name) + lit<"(">) |
+            (lit<"a"> + lit<"x">))> {};
+  struct Named
+      : rule<create<Holder>(option(&ref<ID> + lit<"bc">) + some(lit<"b">))> {};
+  struct Both : rule<create<Holder>(option((&ref<ID> + lit<"-">) | name) +
+                                    !lit<"ba"> + ref<ID>)> {};
+  // A refusal holds first in a condition, and first in a scope.
+  struct Refusing : rule<create<Holder>(
+                        &(!lit<"ab"> + lit<"a"> + lit<"b">)+lit<"a"> + name)> {
+  };
+  struct Unended : rule<create<Holder>(lit<"a"> + tight(!eof + name))> {};
+  // A condition may start with a repetition and end with the text.
+  struct ToEnd : rule<create<Holder>(ref<ID> + &(many(lit<";">) + eof) +
+                                     many(lit<";"> | ref<ID>))> {};
+  struct NotToEnd
+      : rule<create<Holder>(!(many(lit<"a">) + eof) + some(ref<ID>))> {};
+  // A name may follow: a word only the condition names inserts nothing.
+  struct Implying
+      : rule<create<Holder>((ref<ID> + option(ref<ID> + lit<"!">) +
+                             implied(lit<";">, gap::line | &kw<"end"> | eof) +
+                             option(name)) |
+                            (lit<"-"> + kw<"end">))> {};
+  // What a refused token begins is not offered after the text before it.
+  struct Pairing : rule<create<Holder>(!(ref<ID> + ref<ID>)+lit<"ab"> +
+                                       option(lit<"ba"> | lit<"-">))> {};
+  struct Joining
+      : rule<create<Holder>(!lit<"+"> + !(lit<"+-"> | lit<"->">)+lit<"-"> +
+                            (lit<">>"> | lit<"--">))> {};
+};
+
+// The text after a `d` ends the item where the next one begins with a mark a
+// condition then refuses: the item is read again with that text.
+struct Resumed : cursiv::GrammarSpec {
+  struct WS : terminal<some(s)> {};
+  struct DASH : terminal<lit<"-">> {};
+  struct LINK : terminal<through(lit<"-">, lit<"-">)> {};
+  struct NINES : terminal<some(cr<"9">)> {};
+  struct AS : terminal<some(cr<"a">)> {};
+  struct WORD : terminal<some(cr<"ab">)> {};
+  struct NUM : terminal<some(cr<"89">)> {};
+  struct DASHED : terminal<lit<"-"> + some(cr<"a">)> {};
+  struct DASHES : terminal<some(cr<R"(\-a)">)> {};
+  struct OTHER : terminal<!kw<"a"> + some(cr<"ab">)> {};
+  struct LAST : terminal<lit<"-"> + eof> {};
+  struct Leaf : rule<create<Sum>(assign<&Sum::name>(lit<"d">))> {};
+  static constexpr auto leaf = append<&Names::of>(ref<Leaf>);
+  template <auto Mark, auto Test, auto Rest>
+  struct Item
+      : rule<create<Sum>(option(Mark) + assign<&Sum::left>(ref<Leaf>) + !Test) |
+             create<Names>(leaf + Rest)> {};
+  template <typename Of>
+  struct List : rule<create<Names>(some(append<&Names::of>(ref<Of>)))> {};
+  // A trivia stands before the token refused.
+  using Dashed = List<Item<lit<"-a">, lit<"a">, ref<DASHED>>>;
+  // The mark is told past its end.
+  using Late =
+      List<Item<lit<"a", &lit<"b">> + lit<"b">, ref<AS>, ref<AS> + lit<"b">>>;
+  using Guarded = List<Item<lit<"a">, lit<"a">, ref<OTHER>>>;
+  // The condition reads the text of the mark as another token.
+  using Last = List<Item<ref<LAST>, (lit<"-"> + eof), ref<DASHES>>>;
+  // The condition may read nothing.
+  using Lined = List<Item<kw<"b">, (lit<"-"> | gap::line), ref<WORD>>>;
+  using Blank = List<Item<kw<"b">, (option(lit<"-">) + gap::line), ref<WORD>>>;
+  // A word one alternative reads as its own is a name for the other, whose
+  // condition names it and holds.
+  template <auto Own, auto Name>
+  struct Contextual : rule<create<Sum>(assign<&Sum::left>(ref<Leaf>) + Own) |
+                           create<Names>(leaf + Name)> {};
+  static constexpr auto call = kw<"b"> + lit<"-">;
+  static constexpr auto pair = kw<"b"> + ref<WORD>;
+  using Called = List<Contextual<&call + call, !call + ref<WORD>>>;
+  using Broken = List<
+      Contextual<!gap::line + kw<"b">, ((!kw<"b">) | gap::line) + ref<WORD>>>;
+  using Paired =
+      List<Contextual<!pair + kw<"b">, &pair + ref<WORD> + ref<WORD>>>;
+  // A trivia is read again, then a token whose text is another trivia.
+  struct Tight
+      : rule<create<Sum>(tight(assign<&Sum::left>(ref<Leaf>) + !lit<"--">)) |
+             create<Names>(leaf + ref<NUM>)> {};
+  struct Linked
+      : rule<create<Names>(append<&Names::of>(ref<Tight>) + ref<DASHES>) |
+             ref<Leaf>> {};
+};
+
 }  // namespace tcondcontract
 
 // A template tail opens on `}`, as a block's end does: it is lexed only
@@ -643,6 +801,10 @@ struct Suite : Main {
              (lit<"keyahead:"> + ref<KeyAhead::Root>) |
              (lit<"keyedword:"> + ref<KeyedWord::Root>) |
              (lit<"askedword:"> + ref<AskedWord::Root>) |
+             (lit<"ended:"> + ref<Letters::Ended>) |
+             (lit<"denied:"> + ref<Letters::Denied>) |
+             (lit<"numbered:"> + ref<Numbered::Pair>) |
+             (lit<"noword:"> + ref<Numbered::NoWord>) |
              (lit<"unclosed:"> + ref<Unclosed::Root>) |
              (lit<"wordagain:"> + ref<WordAgain::Root>) |
              (lit<"dashed:"> + ref<Dashed::Root>) |
@@ -652,6 +814,38 @@ struct Suite : Main {
              (lit<"stretched:"> + ref<Stretched::Root>) |
              (lit<"flagged:"> + ref<Flagged::Root>) |
              (lit<"lined:"> + ref<Lined::Root>) |
+             (lit<"linked:"> + ref<Linked::Root>) |
+             (lit<"letters:"> + ref<Linked::Letters>) |
+             (lit<"finals:"> + ref<Linked::Endings>) |
+             (lit<"choice:"> + ref<Beside::Choice>) |
+             (lit<"signed:"> + ref<Beside::Optional>) |
+             (lit<"turns:"> + ref<Beside::Turns>) |
+             (lit<"word:"> + ref<Beside::Word>) |
+             (lit<"parts:"> +
+              ref<Beside::Parts<&(ref<Beside::ID> + lit<"(">)>>) |
+             (lit<"partsone:"> + ref<Beside::Parts<&ref<Beside::ID>>>) |
+             (lit<"partsnot:"> + ref<Beside::Parts<!lit<"cd">>>) |
+             (lit<"onlynamed:"> + ref<Beside::Named>) |
+             (lit<"bothrefuse:"> + ref<Beside::Both>) |
+             (lit<"refusing:"> + ref<Beside::Refusing>) |
+             (lit<"unended:"> + ref<Beside::Unended>) |
+             (lit<"toend:"> + ref<Beside::ToEnd>) |
+             (lit<"nottoend:"> + ref<Beside::NotToEnd>) |
+             (lit<"implying:"> + ref<Beside::Implying>) |
+             (lit<"pairing:"> + ref<Beside::Pairing>) |
+             (lit<"joining:"> + ref<Beside::Joining>) |
+             (lit<"dashes:"> + skip(ignore<Resumed::WS, Resumed::DASH>, hide<>,
+                                    ref<Resumed::Dashed> + eof)) |
+             (lit<"late:"> + ref<Resumed::Late>) |
+             (lit<"guarded:"> + ref<Resumed::Guarded>) |
+             (lit<"last:"> + ref<Resumed::Last>) |
+             (lit<"called:"> + ref<Resumed::Called>) |
+             (lit<"broken:"> + ref<Resumed::Broken>) |
+             (lit<"twowords:"> + ref<Resumed::Paired>) |
+             (lit<"onlines:"> + ref<Resumed::Lined>) |
+             (lit<"voids:"> + ref<Resumed::Blank>) |
+             (lit<"links:"> + skip(ignore<Resumed::LINK>, hide<Resumed::NINES>,
+                                   ref<Resumed::List<Resumed::Linked>> + eof)) |
              skip(ignore<Remark::WS>, hide<Remark::REMARK>,
                   ref<Remark::Root> + eof)> {};
   using entry = Root;

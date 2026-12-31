@@ -65,6 +65,7 @@ void a_capture_is_set_on_every_path() {
   CHECK((shared_capture_is_defined<first | second>()));
   CHECK((!shared_capture_is_defined<first | missing>()));
   CHECK((!shared_capture_is_defined<missing | first>()));
+  CHECK((!shared_capture_is_defined<M::same<M::Tag>>()));
 }
 
 void the_lexer_distinguishes_all_256_bytes() {
@@ -309,6 +310,23 @@ void an_unbounded_condition_is_read_beside_its_token() {
   CHECK(ends_after(cfg, dfa, " ") == "WS");
 }
 
+// A keyword whose condition reads past it, beside one that asks nothing.
+struct TestedKeyword : cursiv::GrammarSpec {
+  struct Mark : terminal<(!(kw<"end"> + lit<"!">)+kw<"end">) | kw<"stop">> {};
+  struct Root : rule<create<Postfix>(ref<Mark>)> {};
+  using entry = Root;
+};
+
+void a_keyword_reads_on_only_for_its_own_condition() {
+  auto [image, cfg] = lowered<TestedKeyword>();
+  const auto dfa = lexer_of(image, cfg);
+  CHECK(ends_after(cfg, dfa, "end ") == "Mark");
+  CHECK(ends_after(cfg, dfa, "end!").empty());
+  CHECK(ends_after(cfg, dfa, "ends").empty());
+  CHECK(ends_after(cfg, dfa, "stop") == "Mark");
+  CHECK(ends_after(cfg, dfa, "stop ").empty());
+}
+
 // A chain of terminals, each reading the one before, and a terminal that
 // reads any of them: each call is followed to the literal once, so the lexer
 // is built in time linear in the chain, well within the bound.
@@ -433,6 +451,7 @@ void a_closer_reads_as_its_literal() {
 struct Unread : cursiv::GrammarSpec {
   struct WS : terminal<some(s)> {};
   struct Loop : terminal<!lit<"x"> + ref<Loop>> {};
+  struct Left : terminal<ref<Left> + lit<"a">> {};
   struct Glued : terminal<lit<"a"> + gap::none + lit<"b">> {};
   template <int>
   struct Tag {};
@@ -441,6 +460,15 @@ struct Unread : cursiv::GrammarSpec {
   struct MarkedRun
       : terminal<repeat<100>(mark<Tag<0>>(lit<"a">)) + same<Tag<0>>> {};
   struct Never : terminal<lit<"a"> + cr<"">> {};
+  static constexpr auto Echoed = mark<Tag<0>>(many(lit<"a">)) + same<Tag<0>>;
+  struct OnlyEcho : terminal<Echoed> {};
+  struct EchoFirst : terminal<Echoed + lit<"b">> {};
+  struct OnlyTurns : terminal<some(option(lit<"a"> + ref<OnlyTurns>))> {};
+  struct TurnsFirst
+      : terminal<some(option(lit<"a"> + ref<TurnsFirst>)) + lit<"b">> {};
+  struct OpenFirst
+      : terminal<through(option(lit<"a">), lit<"]"> + option(ref<OpenFirst>))> {
+  };
   struct Empty : rule<ref<Never>> {};
   struct Gap
       : rule<lit<"a"> + gap::has(through(lit<"/">, lit<"/">)) + lit<"b">> {};
@@ -462,6 +490,8 @@ struct UnreadGrammar : Unread {
 void what_the_lexer_cannot_read_is_refused() {
   CHECK(refused<UnreadToken<Unread::Loop>>(
       "Loop cannot be read (a terminal that only reads itself)"));
+  CHECK(refused<UnreadToken<Unread::Left>>(
+      "Left cannot be read (a terminal that only reads itself)"));
   CHECK(refused<UnreadToken<Unread::Glued>>(
       "Glued cannot be read (a construct only a rule reads)"));
   CHECK(
@@ -478,6 +508,16 @@ void what_the_lexer_cannot_read_is_refused() {
       "a gap test's pattern is not regular"));
 }
 
+// What reads nothing before the first byte leaves the token to what follows.
+void a_token_reads_some_text() {
+  constexpr std::string_view why = "reads no text";
+  CHECK(refused<UnreadToken<Unread::OnlyEcho>>(why));
+  CHECK(!refused<UnreadToken<Unread::EchoFirst>>(why));
+  CHECK(refused<UnreadToken<Unread::OnlyTurns>>(why));
+  CHECK(!refused<UnreadToken<Unread::TurnsFirst>>(why));
+  CHECK(!refused<UnreadToken<Unread::OpenFirst>>(why));
+}
+
 }  // namespace
 
 int main() {
@@ -492,9 +532,11 @@ int main() {
   conditions_that_read_far_add_their_states();
   a_repetition_starts_with_its_item();
   an_unbounded_condition_is_read_beside_its_token();
+  a_keyword_reads_on_only_for_its_own_condition();
   a_chain_of_terminal_calls_is_followed_once();
   a_cycle_of_terminals_is_read_once();
   a_closer_reads_as_its_literal();
   what_the_lexer_cannot_read_is_refused();
+  a_token_reads_some_text();
   return cursiv::test::report("LexAutomaton_test");
 }

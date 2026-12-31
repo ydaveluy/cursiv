@@ -11,6 +11,7 @@ compiler while it builds the generator or the generated module.
 |---|---|
 | `the entry is a terminal`, `the entry builds no node` | Declare an entry rule that builds a node, such as `rule<assign<&ast::Model::name>(ref<ID>)>`. |
 | `a cycle of rules reads no input` | Make the cycle consume a token. For an optional list use `many(ref<Item>)` with a nonempty item. |
+| `a condition asks for itself before it reads a token` | Two rules test each other where they begin. Test the tokens they start with instead, such as `&kw<"if">`, in one of them. |
 | `stands before a call that starts its rule again` | A left-recursive call comes first in its alternative. Put the condition, the `implied` token or the empty node after it, or in a rule that calls this one. |
 | `an unordered group has too many items` | Use at most eleven items. For larger sets, parse a list and check duplicates in validation. |
 | `a counted repetition in an unordered group` | Use `option(x)` or `many(x)` for an optional item. Put a bounded run in a separate rule if the group needs one. |

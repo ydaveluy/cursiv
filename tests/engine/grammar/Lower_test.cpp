@@ -82,9 +82,10 @@ void shared_bracket_choices_keep_each_terminal_once() {
     choices = image.group(ImageKind::choice, std::array{choices, choices});
   image.indentOpen = choices;
   const auto cfg = lower(image);
-  CHECK(cfg.opens.size() == 2);
-  CHECK(cfg.terminals[cfg.opens.front()].text == "{" &&
-        cfg.terminals[cfg.opens.back()].text == "(");
+  std::vector<std::string_view> opens;
+  for (const Terminal& t : cfg.terminals)
+    if (t.nesting == cursiv::engine::Nesting::open) opens.push_back(t.text);
+  CHECK(opens == std::vector<std::string_view>{"{", "("});
 }
 
 // Each word terminal calls the one below through two aliases: the words of a
@@ -283,6 +284,27 @@ struct NewlineInAToken : Bracketed {
   static constexpr auto indent_newline_in = ref<ID>;
 };
 
+// The grammar's own scope passes the line's terminal, which its rule reads
+// under another.
+struct ScopedLine : Bracketed {
+  struct Root : rule<skip(ignore<WS>, hide<>, ref<ID> + ref<NL> + eof)> {};
+  using entry = Root;
+  using ignored = NL;
+  using indent_newline = NL;
+};
+
+void the_line_terminal_is_the_token_rules_read() {
+  auto [image, cfg] = lowered<ScopedLine>();
+  std::size_t ends = 0;
+  for (const auto& production : cfg.productions)
+    for (const auto symbol : production.rhs)
+      if (is_terminal(symbol) && cfg.terminals[symbol].endsLine()) {
+        CHECK(symbol == cfg.newline);
+        ++ends;
+      }
+  CHECK(ends == 1);
+}
+
 void a_misdeclared_grammar_is_refused() {
   CHECK(refused<LineIndent>("Line is not a terminal"));
   CHECK(refused<TwiceTrivia>("WS is both ignored and hidden"));
@@ -371,6 +393,7 @@ int main() {
   shared_bracket_choices_keep_each_terminal_once();
   shared_words_are_listed_once();
   a_write_needs_a_value_its_member_holds();
+  the_line_terminal_is_the_token_rules_read();
   a_misdeclared_grammar_is_refused();
   a_level_opens_with_an_indentation_token_once();
   too_many_actions_are_refused();

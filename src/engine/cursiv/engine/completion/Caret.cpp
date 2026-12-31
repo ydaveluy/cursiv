@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
-#include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "cursiv/engine/ast/AstBuilder.hpp"
@@ -227,6 +228,8 @@ class CutLexer {
 // The text before a caret read as far as it goes: the stacks left where the
 // caret stands, and what may be written there.
 class Stand : private Machine::CaretTests {
+  struct Root;
+
  public:
   // Reads `cst` up to `cut` from the last edit before `from` that the text
   // before `forced` made: one reading up to `from`, then all of them; `loose`,
@@ -237,6 +240,7 @@ class Stand : private Machine::CaretTests {
       : _language(language),
         t(language.tables),
         _stop(cancelToken),
+        _cst(cst),
         _held(held),
         _gap(gap),
         _cut(cut),
@@ -249,29 +253,21 @@ class Stand : private Machine::CaretTests {
     _edited = m.stand(CstBuilder::stands(cst), from, forced);
     _began = static_cast<TextOffset>(m.at - m.src);
     if (loose) from = _edited ? _began : cut;
-    // The end of the text read stands for a token no state acts on, so the
-    // stack is left as the tokens made it.
-    m.read_to(m.src + from, t.terminalCount);
+    // Where the run stops stands for a token no state acts on, so the stack is
+    // left as the tokens made it; these read the text up to the caret.
+    m.read_to(m.src + cut, t.terminalCount);
+    m.cut_at(m.src + from);
     const NodeCount stood = m.tape.records();
     // An edit that stands at `from` leaves nothing to read up to there.
     const bool begun = _edited && !loose && _began == from;
     const Exit exit = begun ? Exit::refused : run(m);
-    // Truncation can change the last token's guard even before the caret.
-    // Resume at the earlier boundary when its reading differs from the tree.
+    // A token that read on to the caret may be another once more is written
+    // there: every reading is kept from the last one on.
     if (!loose && exit == Exit::refused && m.endReads &&
         m.tok.terminal() == t.terminalCount) {
       m.forked = std::min(m.forked, m.tok.begin());
-      if (m.tape.records() != stood && m.forked == from) {
-        const auto& last = _before[_before.leafBefore(_before.size())];
-        const auto id = cst.leafAfter(from - 1);
-        const auto rule = [&](const CstNode& leaf) {
-          const auto* e = language.grammar.element(leaf.element());
-          return e && e->terminal ? e->rule : 0;
-        };
-        if (last.end == from && id < cst.size() && !cst[id].isRecovered() &&
-            (last.begin != cst[id].begin || rule(last) != rule(cst[id])))
-          m.forked = std::min({m.forked, last.begin, cst[id].begin});
-      }
+      if (m.tape.records() != stood && m.forked == from)
+        m.forked = _before[_before.leafBefore(_before.size())].begin;
     }
     if ((!loose && m.forked < from) || exit != Exit::refused ||
         (!begun && m.tok.begin() < from))
@@ -279,15 +275,262 @@ class Stand : private Machine::CaretTests {
     _capture = true;
     _stacks.clear(std::span<const Frame>(m.frames, m.top));
     const auto top = static_cast<std::uint32_t>(m.top - m.frames) - 1;
-    const char* const past = m.at;
-    if (from == cut) {
-      _roots.push_back({top, past, kNoStack, m.indented});
-      return;
+    if (from == cut)
+      _left.found[{}] = {{top, m.at, m.indented}};
+    else
+      answered(_left, nullptr, nullptr, Fit::fits, [&] { return walk(); });
+  }
+
+  // Where the first split began whose readings the text before the caret
+  // did not tell apart; past every offset for none.
+  [[nodiscard]] TextOffset forked() const { return _m.forked; }
+  // Where the reading set out from, and whether past an edit.
+  [[nodiscard]] TextOffset began() const { return _began; }
+  [[nodiscard]] bool edited() const { return _edited; }
+  [[nodiscard]] bool stands() const {
+    return !_left.found.empty() && !_left.found.begin()->second.empty();
+  }
+
+  // Offer terminals that can replace the text up to `resume` while
+  // preserving the reading before the caret.
+  void offer(TextOffset resume, std::vector<NextFeature>& out) {
+    const auto text = _before.text();
+    Machine& m = _m;
+    const AstTables& ast = _language.ast;
+    const auto replaced = text.substr(_cut, resume - _cut);
+    _suffix = text.substr(resume);
+    // By lexer mode, and whether a bracket mutes line ends.
+    std::map<std::pair<std::uint16_t, bool>, Mode> modes;
+    std::vector<std::uint64_t> candidates(t.followWords);
+    const auto site = [&](const Root& root) -> const Mode& {
+      const auto reader = t.stateMode[_stacks.state(root.node)];
+      const Indented in = root.indented;
+      auto [it, added] = modes.try_emplace({reader, in.muted()}, reader);
+      if (added && (!replaced.empty() || _gap < _cut)) {
+        Mode& mode = it->second;
+        Machine source(t, text, _builder.stream(), _stop);
+        if (!replaced.empty()) {
+          const auto begin = source.src + _cut;
+          mode.replaced = source.walk(begin, reader, 1, begin);
+          mode.scanReach = source.scanReach;
+        }
+        if (_gap < _cut) {
+          source.ended = t.terminalCount;
+          mode.trivia = trivia_at(source, _gap, mode.mode, in);
+          const auto* cut = text.data() + _cut;
+          if (mode.trivia.end && mode.trivia.end > cut) {
+            const auto width = t.word_width(cut, text.data() + text.size());
+            source.read_to(source.src + _cut + width, t.terminalCount);
+            mode.inside =
+                trivia_at(source, mode.trivia.begin, mode.mode, in).end != cut;
+          }
+        }
+      }
+      return it->second;
+    };
+    // Where every condition passes, the empty way to answer them.
+    const std::vector<Root>& roots = _left.found.begin()->second;
+    for (const Root& root : roots) {
+      const auto* follow = t.setOf(t.followOf[_stacks.state(root.node)]);
+      for (std::uint32_t w = 0; w < t.followWords; ++w)
+        candidates[w] |= follow[w];
     }
-    // From there on every reading is kept: each action of a split, to the
-    // caret. The token that touches the caret is told with the mode of the
-    // state that read it.
-    m.read_to(m.src + cut, m.ended);
+    struct Continuation {
+      std::uint32_t fresh;
+      Routes::Again again;
+    };
+    Walk<Continuation> paths;
+    auto& open = paths.open;
+    Routes routes;
+    // Each feature offered once, in the order first found.
+    using Key = std::tuple<std::uint16_t, const PropertyMetaData*,
+                           const ReferenceFilter*, bool>;
+    const auto key = [](const NextFeature& f) {
+      return Key{f.feature, f.property, f.narrow, f.entered};
+    };
+    std::set<Key> offered;
+    candidates[0] &= ~std::uint64_t{1};
+    std::vector<std::uint16_t> terminals;
+    for (std::uint32_t w = 0; w < t.followWords; ++w)
+      for (auto bits = candidates[w]; bits != 0; bits &= bits - 1)
+        terminals.push_back(
+            static_cast<std::uint16_t>(64 * w + std::countr_zero(bits)));
+    std::ranges::sort(terminals, {}, [&](std::uint16_t terminal) {
+      return t.terminalOrder[terminal];
+    });
+    for (const std::uint16_t terminal : terminals) {
+      // Indentation is made by the parse, never written.
+      if (t.terminalTrivia[terminal] != Trivia::none ||
+          terminal == t.indentTerminal || terminal == t.dedentTerminal)
+        continue;
+      throwIfCancelled(_stop);
+      // The text ends at the caret in the token tried: a state that reads
+      // the text again there reads it.
+      m.read_to(m.end, terminal);
+      const Token pinned = token(_cut, m.src + _cut, terminal);
+      // What `root` reads the terminal for.
+      const auto explore = [&](const Root& root) {
+        std::vector<NextFeature> next;
+        const std::uint32_t state = _stacks.state(root.node);
+        Explorer::Closure closure;
+        paths.clear();
+        routes.pins.clear();
+        open.push_back(
+            {{root.node, 2 * state + 1, root.at, pinned, root.indented},
+             {0, {}}});
+        // Each way down the stacks the readings share.
+        while (!open.empty()) {
+          throwIfCancelled(_stop);
+          const auto r = open.back().reading;
+          const auto [fresh, way] = open.back().context;
+          open.pop_back();
+          Explorer x(
+              m, _stacks, r,
+              {.routes = &routes, .closure = &closure, .keepShift = false});
+          x.fresh = fresh;
+          const Exit exit = step_down(x, way);
+          for (const Routes::Entry& other : routes.entries)
+            open.push_back({other.reading, {fresh, other.again}});
+          routes.entries.clear();
+          if (exit == Exit::split) {
+            if (paths.first(x, x.fresh)) {
+              const Continuation arms{x.fresh, {.pin = routes.tail}};
+              paths.branch(x, followed(m, _stacks, x, x.arms), arms);
+            }
+            continue;
+          }
+          if (exit != Exit::shifted || x.taken.terminal() != terminal) continue;
+          // The member the token is read for: the write its own leaf
+          // carries, else that of the innermost rule it begins.
+          const std::uint32_t below = x.node;
+          bool named = false;
+          const auto each = [&](std::uint32_t state, auto&& visit) {
+            if (const std::uint32_t list = ast.caretOf[state]; list != 0)
+              for (std::uint32_t k = ast.caretAt[list - 1];
+                   k != ast.caretAt[list]; ++k)
+                visit(ast.caretWord[k]);
+          };
+          // Offers `write` told at `node`, `above` frames under the token:
+          // its node begins with the token where its rule's state is reached
+          // through frames this reading made of no text and repetitions.
+          const auto add = [&](std::uint32_t write, std::uint32_t node,
+                               std::uint32_t above) {
+            NextFeature& one = next.emplace_back();
+            one.feature = terminal;
+            one.property = &ast.meta->fields[ast.memberOf[write]];
+            if (ast.meta->narrowOf != nullptr)
+              one.narrow = ast.meta->narrowOf[write];
+            for (; node != kNoStack && !one.entered;
+                 node = _stacks.parent(node), ++above) {
+              bool turn = false;
+              each(_stacks.state(node), [&](std::uint32_t word) {
+                one.entered = one.entered || word == (kCaretNode | write << 16);
+                turn = turn || word == kCaretTurn;
+              });
+              if (above >= x.fresh && !turn) break;
+            }
+            named = true;
+          };
+          each(x.under(), [&](std::uint32_t word) {
+            if (word >> 30 == 0 && (word & 0xFFFF) == terminal)
+              add(word >> 16, below, 0);
+          });
+          for (std::uint32_t node = below, above = 0;
+               !named && node != kNoStack;
+               node = _stacks.parent(node), ++above) {
+            each(_stacks.state(node), [&](std::uint32_t word) {
+              if (word >> 30 != kCaretRule >> 30) return;
+              const std::uint64_t* const set =
+                  ast.caretSets + std::size_t{word & 0xFFFF} * t.followWords;
+              if (((set[terminal / 64] >> (terminal % 64)) & 1) != 0)
+                add((word >> 16) & 0x3FFF, node, above);
+            });
+            if (above >= x.fresh) break;
+          }
+          if (!named) next.emplace_back().feature = terminal;
+        }
+        return next;
+      };
+      // What each root left is read for, where the conditions fare in `written`
+      // at least as `least`, the candidate ending at `end`.
+      std::map<const std::vector<Root>*, Answered<std::vector<Offers>>> runs;
+      const auto read_for = [&](Machine* written, const char* end,
+                                Fit least) -> const std::vector<Offers>& {
+        const auto& left =
+            answered(_left, written, end, least, [&] { return walk(); });
+        return answered(runs[&left], written, end, least, [&] {
+          std::vector<Offers> found;
+          for (const Root& root : left)
+            if (t.inSet(t.followOf[_stacks.state(root.node)], terminal))
+              found.push_back({root, explore(root)});
+          return found;
+        });
+      };
+      const auto known = [&](const NextFeature& f) {
+        return offered.contains(key(f));
+      };
+      const auto offer_where = [&](const std::vector<Offers>& found,
+                                   auto&& fits) {
+        for (const auto& [root, next] : found)
+          if (!std::ranges::all_of(next, known) && fits(root))
+            for (const NextFeature& f : next)
+              if (offered.insert(key(f)).second) out.push_back(f);
+      };
+      const auto& all = read_for(nullptr, nullptr, Fit::fits);
+      const auto done = [&] {
+        return std::ranges::all_of(all, [&](const Offers& found) {
+          return std::ranges::all_of(found.next, known);
+        });
+      };
+      if (done()) continue;
+      any_text(terminal, replaced, [&](const Text& word) {
+        std::optional<Written> m(std::in_place, *this, word);
+        const Fit least = takes_open(terminal, word) ? Fit::open : Fit::fits;
+        // Each end the text may have, and whether one is not decided.
+        std::set<TextOffset> ends;
+        bool opaque = false;
+        for (const Offers& found : all) {
+          const auto [read, end] =
+              reads(*m, terminal, word, site(found.root), found.root);
+          if (end)
+            ends.insert(static_cast<TextOffset>(end - m->src));
+          else
+            opaque |= read == Fit::opaque && !word.current;
+        }
+        for (const TextOffset end : ends)
+          offer_where(read_for(&*m, m->src + end, least),
+                      [&](const Root& root) {
+                        const Mode& mode = site(root);
+                        return reads(*m, terminal, word, mode, root).second ==
+                                   m->src + end &&
+                               keeps_before(*m, word.text, mode, root) >= least;
+                      });
+        if (!opaque) return done();
+        // The conditions may pass where nothing tells the text.
+        const auto& found =
+            read_for(&*m, m->src + _cut + word.text.size(), Fit::open);
+        offer_where(found, [&](const Root& root) {
+          const Mode& mode = site(root);
+          return reads(*m, terminal, word, mode, root).first == Fit::opaque &&
+                 keeps_before(*m, word.text, mode, root) != Fit::refused;
+        });
+        return done();
+      });
+    }
+  }
+
+ private:
+  // From where the run stopped every reading is kept: each action of a split,
+  // to the caret. The token that touches the caret is told with the mode of the
+  // state that read it.
+  std::vector<Root> walk() {
+    std::vector<Root> roots;
+    Machine& m = _m;
+    const TextOffset held = _held, gap = _gap, cut = _cut;
+    const auto top = static_cast<std::uint32_t>(m.top - m.frames) - 1;
+    const char* const past = m.at;
+    const auto ended = m.ended;
+    m.read_to(m.end, t.terminalCount);
     // A terminal can end here after looking further ahead. A matcher may have
     // taken over earlier.
     std::vector<std::uint64_t> words(t.followWords);
@@ -322,208 +565,133 @@ class Stand : private Machine::CaretTests {
       TextOffset invented;
       Routes::Again again;
       Root context;
-      bool alone = false;
     };
-    // The readings to come, by the place of their round and the order of its
-    // first reading, in the order a reading at a time would meet them; and the
-    // number of the round to come of each place and context, in that order.
-    std::map<std::pair<const char*, std::uint32_t>, std::vector<Live>> later;
-    std::map<std::pair<const char*, std::uint64_t>, std::uint32_t> rounds;
-    std::uint32_t numbered = 1;
-    later[{past, 0}].push_back(
+    // The readings to come, by place, in the order a reading at a time would
+    // meet them.
+    std::map<const char*, std::vector<Live>> later;
+    later[past].push_back(
         {{top, 2 * m.under(), past, Token{nullptr, 0}, m.indented}, 0, {}, {}});
     std::vector<Live> open, made, ways;
     Routes routes;
-    std::set<std::tuple<SplitSite, std::uint64_t, std::uint32_t>> splits;
+    std::set<std::tuple<SplitSite, TextOffset, std::uint32_t>> splits;
     std::unordered_set<Root, Root::Hash> known;
     // The spans of the tokens whose reading read the caret.
     std::unordered_set<std::uint64_t> reached;
-    // Per node a shift made, the tokens held by the reading that made it.
-    std::unordered_map<std::uint32_t, std::uint32_t> shiftedBy;
-    const auto context = [](const Root& r) {
-      return std::uint64_t{r.held} << 32 | r.tests;
-    };
-    // The rounds one place may take: the readings of any further one are lost.
-    constexpr unsigned kMaxRounds = 128;
+    // The stacks that read a token the candidate does not keep, by place: they
+    // take their step apart, so that no other goes on from what it makes.
+    std::set<std::pair<std::uint32_t, TextOffset>> lost;
+    for (std::size_t k = 0; k < _answers->size(); ++k)
+      if (const auto* held = std::get_if<Holder>(_asks->values[k]);
+          held != nullptr && !(*_answers)[k])
+        lost.emplace(held->start, held->from);
     const char* here = past;
-    std::uint64_t round = 0;
-    unsigned spent = 0;
+    TextOffset round = 0;
     // The readings a step made, in that order: those in the round's context
-    // and place take their tokens next, the first first; any other in its own
+    // and place take their tokens next, the first first; any other in a later
     // round.
     const auto add = [&] {
-      const auto mid =
-          std::ranges::stable_partition(made, [&](const Live& l) {
-            return l.reading.at != here || context(l.context) != round;
-          }).begin();
-      for (auto l = made.begin(); l != mid; ++l) {
-        const auto [at, fresh] =
-            rounds.try_emplace({l->reading.at, context(l->context)}, numbered);
-        numbered += fresh ? 1 : 0;
-        later[{l->reading.at, at->second}].push_back(*l);
-      }
+      const auto mid = std::ranges::stable_partition(made, [&](const Live& l) {
+                         return l.reading.at != here || l.context.kept != round;
+                       }).begin();
+      for (auto l = made.begin(); l != mid; ++l)
+        later[l->reading.at].push_back(*l);
       for (auto l = made.end(); l != mid;) open.push_back(*--l);
       made.clear();
     };
-    // Of the readings made that differ by the tokens they hold alone, the first
-    // goes on, holding the tokens of any.
-    std::map<std::tuple<std::uint32_t, TextOffset, Indented, std::uint32_t,
-                        TextOffset>,
-             std::size_t>
+    // Of the readings made that go on alike, the first goes on.
+    std::set<std::tuple<SplitSite, TextOffset, TextOffset, std::uint32_t>>
         waits;
     const auto meet = [&] {
       waits.clear();
-      std::size_t count = 0;
-      for (const Live& l : made) {
-        const auto held = l.context.held;
-        if (held != kNoStack) {
-          const TextOffset begin = holder(held).begin;
-          const auto [first, fresh] =
-              waits.try_emplace({alike(l.reading.node), l.invented,
-                                 l.reading.indented, l.context.tests, begin},
-                                count);
-          if (!fresh) {
-            auto& any = made[first->second].context.held;
-            if (any != held)
-              any = static_cast<std::uint32_t>(_readers.intern(
-                  {kNoStack, 0, {}, kNoToken, begin, begin, any, held}));
-            continue;
-          }
-        }
-        made[count++] = l;
-      }
-      made.resize(count);
+      std::erase_if(made, [&](const Live& l) {
+        if (l.again.step != nullptr) return false;
+        Reading r = l.reading;
+        r.node = alike(r.node);
+        return !waits
+                    .emplace(r.site(r.resume), l.invented, l.context.kept,
+                             l.again.pin)
+                    .second;
+      });
     };
     // A repaired leaf can span several tokens of the reading.
-    const auto lastLeaf = cst.leafAfter(held);
-    const bool repaired = lastLeaf < cst.size() && cst[lastLeaf].isRecovered();
-    // A speculative token is held once at its reader, before any split or
-    // reduction.
-    const auto holds_after = [&](const Live& o, Token taken,
-                                 std::uint32_t node) {
-      if (taken.head & kReplaced) return o.context.held;
-      const auto begin = taken.begin();
-      const auto mode = t.stateMode[_stacks.state(node)];
-      const bool touches =
-          taken.end == m.end &&
-          (begin == held || (repaired && begin > held && begin < cut));
-      if (!touches && !reads_on(taken, reached, mode, _chain))
-        return o.context.held;
-      const auto from = static_cast<TextOffset>(o.reading.at - m.src);
-      const auto end = static_cast<TextOffset>(taken.end - m.src);
-      // One in hand is held already, where it was read.
-      if (o.reading.tok.end != nullptr && o.context.held != kNoStack &&
-          holder(o.context.held).begin == begin) {
-        Holder kept = holder(o.context.held);
-        kept.terminal = taken.terminal();
-        kept.end = end;
-        return static_cast<std::uint32_t>(_readers.intern(std::move(kept)));
-      }
-      return static_cast<std::uint32_t>(
-          _readers.intern({node, from, o.reading.indented, taken.terminal(),
-                           begin, end, o.context.held, kNoStack}));
+    const auto lastLeaf = _cst.leafAfter(held);
+    const bool repaired =
+        lastLeaf < _cst.size() && _cst[lastLeaf].isRecovered();
+    // Whether the reading of `tok` reached the caret.
+    const auto touches = [&](Token tok) {
+      const auto begin = tok.begin();
+      return (tok.end == m.end &&
+              (begin == held || (repaired && begin > held && begin < cut))) ||
+             reads_on(tok, reached);
+    };
+    // Whether `node` reads `tok` with the candidate too, a token `o` read
+    // there: one that reached the caret must be kept.
+    const auto keeps = [&](Live& o, Token tok, std::uint32_t node) {
+      if (!touches(tok)) return true;
+      o.context.kept = tok.begin();
+      return passes(Holder{alike(o.reading.node), alike(node),
+                           static_cast<TextOffset>(o.reading.at - m.src),
+                           o.reading.indented, tok.terminal(), tok.begin(),
+                           static_cast<TextOffset>(tok.end - m.src)});
     };
     while (!later.empty()) {
-      if (const char* const at = later.begin()->first.first; at != here) {
-        here = at;
-        spent = 0;
-        const auto rest = later.upper_bound({here, ~std::uint32_t{0}});
-        if (std::next(later.begin()) != rest) {
-          for (auto l = later.begin(); l != rest; l = later.erase(l)) {
-            rounds.erase({here, context(l->second.front().context)});
-            made.insert(made.end(), l->second.begin(), l->second.end());
-          }
-          meet();
-          round = ~std::uint64_t{0};
-          add();
-        }
-      }
       auto next = later.extract(later.begin());
-      if (++spent > kMaxRounds) continue;
-      open = std::move(next.mapped());
-      round = context(open.front().context);
-      rounds.erase({here, round});
-      std::ranges::reverse(open);
+      here = next.key();
+      made.swap(next.mapped());
+      if (made.size() > 1) meet();
+      round = made.front().context.kept;
+      add();
       _stacks.round();
       while (!open.empty()) {
         throwIfCancelled(_stop);
         Live o = open.back();
         open.pop_back();
-        if (o.alone) _stacks.round();
+        const Root before = o.context;
+        // Whether the step reads its token.
+        const bool lexes = o.reading.tok.end == nullptr;
+        const bool apart =
+            lexes && !lost.empty() &&
+            lost.contains({alike(o.reading.node),
+                           static_cast<TextOffset>(o.reading.at - m.src)});
+        if (apart) _stacks.round();
         const auto state = _stacks.state(o.reading.node);
-        const std::uint16_t mode = t.stateMode[state];
-        _chain = o.context.tests;
         Explorer x(m, _stacks, o.reading, {.routes = &routes});
         x.invented = o.invented;
         const auto reads = m.endReads;
-        _sharing = &routes;
         const Exit exit = step_down(x, o.again);
-        _sharing = nullptr;
-        // The first state that reads after unconditional reductions owns the
-        // token.
-        const auto node = mode != kNoToken       ? o.reading.node
-                          : x.reader != kNoStack ? x.reader
-                          : x.taken.end          ? _stacks.parent(x.node)
-                                                 : x.node;
+        // The last state that reads the token owns it.
+        const auto node = x.reader != kNoStack ? x.reader : o.reading.node;
         Token seen = x.taken.end != nullptr ? x.taken : x.tok;
-        // A step with no token in hand reads the one it acts on.
-        if (o.reading.tok.end == nullptr && seen.end != nullptr &&
-            m.endReads != reads)
+        if (lexes && seen.end != nullptr && m.endReads != reads)
           reached.insert(span(m, seen));
-        // Met where its token's shift made a node another reading went on
-        // from, it takes its step again alone if it holds other tokens; met
-        // before, if it holds the token it read.
-        if (exit == Exit::joined && !o.alone && _turns.empty()) {
-          auto maker = shiftedBy.find(x.node);
-          if (maker == shiftedBy.end())
-            maker = shiftedBy.find(_stacks.first_of(x.node));
-          if (x.taken.end != nullptr
-                  ? maker == shiftedBy.end() ||
-                        maker->second != holds_after(o, seen, node)
-                  : mode != kNoToken && o.reading.tok.end == nullptr &&
-                        o.again.step == nullptr && seen.terminal() != m.ended &&
-                        holds_after(o, seen, node) != o.context.held) {
-            routes.entries.clear();
-            o.alone = true;
-            open.push_back(o);
-            continue;
-          }
+        const bool goes = exit != Exit::refused || !routes.entries.empty();
+        const bool kept = !lexes || seen.end == nullptr || !goes ||
+                          seen.terminal() == m.ended || keeps(o, seen, node);
+        // The other ways down, from before the token or with it.
+        for (const Routes::Entry& way : routes.entries) {
+          const bool holds = way.reading.tok.end != nullptr;
+          if (kept || !holds)
+            ways.push_back({way.reading, way.invented, way.again,
+                            holds ? o.context : before});
         }
-        const bool turned = !_turns.empty();
-        each_way(
-            routes, o.context.tests,
-            [&](const Routes::Entry& way, std::uint32_t tests) {
-              Root parted = o.context;
-              parted.tests = tests;
-              ways.push_back({way.reading, way.invented, way.again, parted});
-            });
-        const Root before = o.context;
-        o.context.tests = _chain;
-        if (exit == Exit::split) {
-          if (splits
-                  .emplace(x.site(x.arms.first), context(o.context),
-                           routes.tail)
+        routes.entries.clear();
+        if (kept && exit == Exit::split) {
+          if (splits.emplace(x.site(x.arms.first), o.context.kept, routes.tail)
                   .second) {
             const Followed arms = followed(m, _stacks, x, x.arms);
             Reading r = x.reading();
-            if (o.reading.tok.end == nullptr && r.tok.end != nullptr)
-              o.context.held = holds_after(o, r.tok, node);
             for (std::uint32_t arm = arms.begin; arm != arms.end; ++arm) {
               r.resume = arm;
               made.push_back({r, x.invented, {.pin = routes.tail}, o.context});
             }
           }
-        } else if (exit == Exit::shifted) {
-          // The tokens read on to the caret, the one touching it last, are
-          // held.
-          o.context.held = holds_after(o, x.taken, node);
-          shiftedBy.emplace(x.node, o.context.held);
+        } else if (kept && exit == Exit::shifted) {
           Reading next = x.reading();
           next.tok = {nullptr, 0};
           made.push_back({next, x.invented, {}, o.context});
         } else if (exit == Exit::refused && x.tok.terminal() == m.ended &&
-                   (held == cut || (o.context.held != kNoStack &&
-                                    holder(o.context.held).begin >= held))) {
+                   (held == cut || (o.context.kept != Root::kNone &&
+                                    o.context.kept >= held))) {
           // A guard may need the candidate to finish reading the gap.
           const auto at = x.tok.begin();
           o.context.pendingGap = at < cut && held == cut &&
@@ -534,7 +702,7 @@ class Stand : private Machine::CaretTests {
           o.context.indented = x.indented;
           if ((at == cut || o.context.pendingGap) &&
               known.insert(o.context).second)
-            _roots.push_back(o.context);
+            roots.push_back(o.context);
         }
         // The cut may shorten the preceding token or turn it into trivia.
         // Try its other readings at the original boundary and validate them on
@@ -563,19 +731,17 @@ class Stand : private Machine::CaretTests {
         if (reading && seen.terminal() != t.indentTerminal &&
             seen.terminal() != t.dedentTerminal &&
             o.reading.at <= m.src + begin && begin < cut &&
-            seen.end != nullptr &&
-            (begin == held || reads_on(seen, reached, lexer, _chain))) {
+            seen.end != nullptr && (begin == held || reads_on(seen, reached))) {
           auto end = m.end;
           if (begin < held) {
-            const auto leaf = cst.leafAfter(begin);
+            const auto leaf = _cst.leafAfter(begin);
             end = seen.end;
-            if (begin < gap && leaf < cst.size() && cst[leaf].begin == begin)
-              end = m.src + (cst[leaf].isRecovered() ? gap : cst[leaf].end);
+            if (begin < gap && leaf < _cst.size() && _cst[leaf].begin == begin)
+              end = m.src + (_cst[leaf].isRecovered() ? gap : _cst[leaf].end);
             end = std::min(end, m.src + held);
             reached.insert(span(m, token(begin, end, 0)));
           }
           const auto follow = t.setOf(t.followOf[initial]);
-          o.context = before;
           // The other terminals, the highest first.
           const auto others = [&](const char* to) {
             const auto reach = possible(begin, to);
@@ -590,10 +756,10 @@ class Stand : private Machine::CaretTests {
                 other.node = node;
                 other.resume = 2 * initial + 1;
                 other.tok = token(begin, to, term);
-                Root pending = before;
-                pending.held = holds_after(o, other.tok, node);
+                o.context = before;
+                if (!keeps(o, other.tok, node)) continue;
                 other.tok.head |= kReplaced | kTold;
-                made.push_back({other, o.invented, {}, pending});
+                made.push_back({other, o.invented, {}, o.context});
               }
           };
           others(end);
@@ -605,274 +771,49 @@ class Stand : private Machine::CaretTests {
         made.insert(made.end(), ways.begin(), ways.end());
         ways.clear();
         add();
-        if (turned || o.alone) _stacks.round();
+        if (apart) _stacks.round();
       }
     }
+    m.read_to(m.end, ended);
+    return roots;
   }
 
-  // Where the first split began whose readings the text before the caret
-  // did not tell apart; past every offset for none.
-  [[nodiscard]] TextOffset forked() const { return _m.forked; }
-  // Where the reading set out from, and whether past an edit.
-  [[nodiscard]] TextOffset began() const { return _began; }
-  [[nodiscard]] bool edited() const { return _edited; }
-  [[nodiscard]] bool stands() const { return !_roots.empty(); }
-
-  // Offer terminals that can replace the text up to `resume` while
-  // preserving the reading before the caret.
-  void offer(TextOffset resume, std::vector<NextFeature>& out) {
-    const auto text = _before.text();
-    Machine& m = _m;
-    const AstTables& ast = _language.ast;
-    const auto replaced = text.substr(_cut, resume - _cut);
-    _suffix = text.substr(resume);
-    // By lexer mode, and whether a bracket mutes line ends.
-    std::map<std::pair<std::uint16_t, bool>, Mode> modes;
-    std::vector<std::uint64_t> candidates(t.followWords);
-    for (const Root& root : _roots) {
-      const auto state = _stacks.state(root.node);
-      const auto reader = t.stateMode[state];
-      const Indented in = root.indented;
-      auto [it, added] = modes.try_emplace({reader, in.muted()}, reader);
-      if (added && (!replaced.empty() || _gap < _cut)) {
-        Mode& mode = it->second;
-        Machine source(t, text, _builder.stream(), _stop);
-        if (!replaced.empty()) {
-          const auto begin = source.src + _cut;
-          mode.replaced = source.walk(begin, reader, 1, begin);
-          mode.scanReach = source.scanReach;
-        }
-        if (_gap < _cut) {
-          source.ended = t.terminalCount;
-          mode.trivia = trivia_at(source, _gap, mode.mode, in);
-          const auto* cut = text.data() + _cut;
-          if (mode.trivia.end && mode.trivia.end > cut) {
-            const auto width = t.word_width(cut, text.data() + text.size());
-            source.read_to(source.src + _cut + width, t.terminalCount);
-            mode.inside =
-                trivia_at(source, mode.trivia.begin, mode.mode, in).end != cut;
-          }
-        }
-      }
-      const auto* follow = t.setOf(t.followOf[state]);
-      for (std::uint32_t w = 0; w < t.followWords; ++w)
-        candidates[w] |= follow[w];
-    }
-    struct Continuation {
-      std::uint32_t tests, fresh;
-      Routes::Again again;
-    };
-    Walk<Continuation> paths;
-    auto& open = paths.open;
-    Routes routes;
-    std::map<std::uint32_t, bool> fits;
-    // Each feature offered once, in the order first found.
-    using Key = std::tuple<std::uint16_t, const PropertyMetaData*,
-                           const ReferenceFilter*, bool>;
-    const auto key = [](const NextFeature& f) {
-      return Key{f.feature, f.property, f.narrow, f.entered};
-    };
-    std::set<Key> offered;
-    candidates[0] &= ~std::uint64_t{1};
-    std::vector<std::uint16_t> terminals;
-    for (std::uint32_t w = 0; w < t.followWords; ++w)
-      for (auto bits = candidates[w]; bits != 0; bits &= bits - 1)
-        terminals.push_back(
-            static_cast<std::uint16_t>(64 * w + std::countr_zero(bits)));
-    std::ranges::sort(terminals, {}, [&](std::uint16_t terminal) {
-      return t.terminalOrder[terminal];
-    });
-    for (const std::uint16_t terminal : terminals) {
-      // Indentation is made by the parse, never written.
-      if (t.terminalTrivia[terminal] != Trivia::none ||
-          terminal == t.indentTerminal || terminal == t.dedentTerminal)
-        continue;
-      throwIfCancelled(_stop);
-      // The text ends at the caret in the token tried: a state that reads
-      // the text again there reads it.
-      m.read_to(m.end, terminal);
-      const Token pinned = token(_cut, m.src + _cut, terminal);
-      Explorer::Closure closure{_chain};
-      for (const Root& root : _roots) {
-        // A terminal the root's state has no action for is refused there.
-        const std::uint32_t state = _stacks.state(root.node);
-        if (!t.inSet(t.followOf[state], terminal)) continue;
-        const Mode& mode =
-            modes.at({t.stateMode[state], root.indented.muted()});
-        fits.clear();
-        const auto fits_text = [&](std::uint32_t tests) {
-          const auto [fit, fresh] = fits.try_emplace(tests);
-          if (fresh)
-            fit->second = written(terminal, mode, root, tests, replaced);
-          return fit->second;
-        };
-        // Validate a spelling only for a shift that can add a distinct
-        // feature.
-        const auto keep = [&](const NextFeature& f) {
-          const auto item = key(f);
-          if (offered.contains(item)) return;
-          if (!fits_text(root.tests))
-            open.clear();
-          else if (_chain == root.tests || fits_text(_chain)) {
-            offered.insert(item);
-            out.push_back(f);
-          }
-        };
-        closure.context = std::uint64_t{mode.mode} << 32 | root.held;
-        paths.clear();
-        routes.pins.clear();
-        open.push_back(
-            {{root.node, 2 * state + 1, root.at, pinned, root.indented},
-             {root.tests, 0, {}}});
-        // Each way down the stacks the readings share.
-        while (!open.empty()) {
-          throwIfCancelled(_stop);
-          const auto r = open.back().reading;
-          const auto [tests, fresh, way] = open.back().context;
-          _chain = tests;
-          open.pop_back();
-          Explorer x(
-              m, _stacks, r,
-              {.routes = &routes, .closure = &closure, .keepShift = false});
-          x.fresh = fresh;
-          _sharing = &routes;
-          const Exit exit = step_down(x, way);
-          _sharing = nullptr;
-          each_way(
-              routes, tests,
-              [&](const Routes::Entry& other, std::uint32_t parted) {
-                open.push_back({other.reading, {parted, fresh, other.again}});
-              });
-          if (exit == Exit::split) {
-            if (paths.first(x, std::uint64_t{_chain} << 32 | x.fresh)) {
-              // The arms go on with the tests before `takes` probes them.
-              const Continuation arms{_chain, x.fresh, {.pin = routes.tail}};
-              paths.branch(x, followed(m, _stacks, x, x.arms), arms);
-            }
-            continue;
-          }
-          if (exit != Exit::shifted || x.taken.terminal() != terminal) continue;
-          // The member the token is read for: the write its own leaf
-          // carries, else that of the innermost rule it begins.
-          const std::uint32_t below = x.node;
-          bool named = false;
-          const auto each = [&](std::uint32_t state, auto&& visit) {
-            if (const std::uint32_t list = ast.caretOf[state]; list != 0)
-              for (std::uint32_t k = ast.caretAt[list - 1];
-                   k != ast.caretAt[list]; ++k)
-                visit(ast.caretWord[k]);
-          };
-          // Offers `write` told at `node`, `above` frames under the token:
-          // its node begins with the token where its rule's state is reached
-          // through frames this reading made of no text and repetitions.
-          const auto add = [&](std::uint32_t write, std::uint32_t node,
-                               std::uint32_t above) {
-            NextFeature next;
-            next.feature = terminal;
-            next.property = &ast.meta->fields[ast.memberOf[write]];
-            if (ast.meta->narrowOf != nullptr)
-              next.narrow = ast.meta->narrowOf[write];
-            for (; node != kNoStack && !next.entered;
-                 node = _stacks.parent(node), ++above) {
-              bool turn = false;
-              each(_stacks.state(node), [&](std::uint32_t word) {
-                next.entered =
-                    next.entered || word == (kCaretNode | write << 16);
-                turn = turn || word == kCaretTurn;
-              });
-              if (above >= x.fresh && !turn) break;
-            }
-            keep(next);
-            named = true;
-          };
-          each(x.under(), [&](std::uint32_t word) {
-            if (word >> 30 == 0 && (word & 0xFFFF) == terminal)
-              add(word >> 16, below, 0);
-          });
-          for (std::uint32_t node = below, above = 0;
-               !named && node != kNoStack;
-               node = _stacks.parent(node), ++above) {
-            each(_stacks.state(node), [&](std::uint32_t word) {
-              if (word >> 30 != kCaretRule >> 30) return;
-              const std::uint64_t* const set =
-                  ast.caretSets + std::size_t{word & 0xFFFF} * t.followWords;
-              if (((set[terminal / 64] >> (terminal % 64)) & 1) != 0)
-                add((word >> 16) & 0x3FFF, node, above);
-            });
-            if (above >= x.fresh) break;
-          }
-          if (!named) {
-            NextFeature next;
-            next.feature = terminal;
-            keep(next);
-          }
-        }
-      }
-    }
-  }
-
- private:
-  using Question =
+  // A condition, by its place, the gap before it, the token that comes and the
+  // indentation.
+  using Condition =
       std::tuple<Machine::Predicate, const char*, const char*, const char*,
                  std::uint64_t, std::uint32_t, std::uint32_t>;
-  // A test left to the candidate, and the first place it or one before it
-  // in its chain reads from.
-  struct PendingTest {
-    Machine::Predicate predicate;
-    const char* at;
-    const char* gap;
-    Token token;
-    Indented indent;
-    std::uint32_t prior;
-    const char* first;
-    // What it asks, whatever was asked before it.
-    [[nodiscard]] Question question() const {
-      return {predicate,  at,           gap,           token.end,
-              token.head, indent.level, indent.bracket};
-    }
+  // A token whose reading went on to the caret, from `begin` to `end`: the
+  // stack that read it, the one it set out from, and their place and
+  // indentation.
+  struct Holder {
+    std::uint32_t start, node;
+    TextOffset from;
+    Indented indented;
+    std::uint16_t terminal;
+    TextOffset begin, end;
+    auto operator<=>(const Holder&) const = default;
   };
-
+  // What a run leaves to the candidate: whether a condition passes, and whether
+  // a token is read as before.
+  using Question = std::variant<Condition, Holder>;
+  bool passes(Question&& question) {
+    const auto asked = _asks->intern(std::move(question));
+    return asked >= _answers->size() || (*_answers)[asked];
+  }
   bool test(Machine::Predicate predicate, const char* p, const char* gap,
             Token tok, Indented indent) override {
-    if (!_capture || tok.end != _m.end) {
+    if (!_capture || tok.end < _m.cut) {
       const auto result =
           _m.on_text([&] { return predicate(_m, p, gap, tok, indent); });
-      if (!result.atCut && tok.end != _m.end) return result.value;
+      if (!result.atCut && tok.end < _m.cut) return result.value;
       if (!_capture) {
         _m.forked = std::min(_m.forked, static_cast<TextOffset>(p - _m.src));
         return result.value;
       }
     }
-    PendingTest asked{predicate, p, gap, tok, indent, _chain, std::min(p, gap)};
-    // One its chain asked at this place adds nothing.
-    for (auto k = _chain; k != 0 && _tests[k - 1].at == p;
-         k = _tests[k - 1].prior)
-      if (_tests[k - 1].question() == asked.question()) return true;
-    if (_chain) asked.first = std::min(asked.first, _tests[_chain - 1].first);
-    const auto [number, fresh] = _numberOf.try_emplace(
-        std::pair(asked.question(), _chain), _tests.size() + 1);
-    if (fresh) _tests.push_back(asked);
-    _chain = number->second;
-    // A reading on the shared stacks goes on in a context of its own: it
-    // meets no node made before.
-    if (_sharing != nullptr) {
-      _turns.emplace_back(_sharing->entries.size(), _chain);
-      _stacks.round();
-    }
-    return true;
-  }
-
-  // Visits each way down the last step on the shared stacks parted into, with
-  // the tests it parted in: `tests`, or those the step had left by then.
-  template <class Visit>
-  void each_way(Routes& routes, std::uint32_t tests, Visit&& visit) {
-    for (std::size_t k = 0, turn = 0; k < routes.entries.size(); ++k) {
-      for (; turn < _turns.size() && _turns[turn].first <= k; ++turn)
-        tests = _turns[turn].second;
-      visit(routes.entries[k], tests);
-    }
-    routes.entries.clear();
-    _turns.clear();
+    return passes(Condition{predicate, p, gap, tok.end, tok.head, indent.level,
+                            indent.bracket});
   }
 
   // Keep the longer side of an edit in place across candidates.
@@ -915,33 +856,14 @@ class Stand : private Machine::CaretTests {
     return m.scanReach > _cut ? Fit::open : Fit::refused;
   }
 
-  Fit holds(Machine& m, std::uint32_t tests, std::size_t length) {
-    unsigned checked = 0;
-    Fit held = Fit::fits;
-    for (; tests && held != Fit::refused; tests = _tests[tests - 1].prior) {
-      if ((checked++ & 1023) == 0) throwIfCancelled(_stop);
-      const auto& test = _tests[tests - 1];
-      Token tok = test.token;
-      tok.end = m.src + (tok.end - _m.src);
-      if (tok.begin() == _cut && tok.end == m.src + _cut) tok.end += length;
-      held = std::min(held, judged(m, [&] {
-                        return test.predicate(m, m.src + (test.at - _m.src),
-                                              m.src + (test.gap - _m.src), tok,
-                                              test.indent);
-                      }));
-    }
-    return held;
-  }
-
-  // A stack left at the caret, by its top, with where its last token ends;
-  // and the stack whose state read the token that touches the caret, where
-  // this reading read one.
+  // A stack left at the caret, by its top, with where its last token ends and
+  // where the last one read on to the caret begins, `kNone` without one.
   struct Root {
+    static constexpr auto kNone = std::numeric_limits<TextOffset>::max();
     std::uint32_t node = 0;
     const char* at = nullptr;
-    std::uint32_t held = kNoStack;
     Indented indented{};
-    std::uint32_t tests = 0;
+    TextOffset kept = kNone;
     bool pendingGap = false;
     bool operator==(const Root&) const = default;
     struct Hash {
@@ -949,9 +871,15 @@ class Stand : private Machine::CaretTests {
         return std::hash<std::uint64_t>{}(
             std::uint64_t{r.node} << 32 ^
             reinterpret_cast<std::uintptr_t>(r.at) ^
-            std::uint64_t{r.held} << 40 ^ r.indented.level ^ r.tests);
+            std::uint64_t{r.kept} << 40 ^ r.indented.level);
       }
     };
+  };
+
+  // The features a root is read for.
+  struct Offers {
+    Root root;
+    std::vector<NextFeature> next;
   };
 
   // The trivia that covers the byte before the caret: where it begins and
@@ -968,23 +896,6 @@ class Stand : private Machine::CaretTests {
     TriviaSpan trivia;
     bool inside = false;
   };
-
-  // A token whose reading went on to the caret, from `begin` to `end`: the
-  // stack and indentation that read it, and the one held before it. With no
-  // stack, no token: what `prior` or `other` holds.
-  struct Holder {
-    std::uint32_t node;
-    TextOffset from;
-    Indented indented;
-    std::uint16_t terminal;
-    TextOffset begin, end;
-    std::uint32_t prior, other;
-    auto operator<=>(const Holder&) const = default;
-  };
-
-  [[nodiscard]] const Holder& holder(std::uint32_t held) const {
-    return *_readers.values[held];
-  }
 
   // A node for the stacks of `node`, the same for stacks of the same states.
   std::uint32_t alike(std::uint32_t node) {
@@ -1039,51 +950,68 @@ class Stand : private Machine::CaretTests {
             ends());
   }
 
-  // The candidate's opening must leave the tokens read on to it, and the token
-  // or trivia to its left, intact.
-  Fit keeps_before(Machine& m, std::string_view word, const Mode& site,
-                   const Root& root) {
-    unsigned checked = 0;
-    Fit kept = Fit::refused;
-    std::vector<std::pair<std::uint32_t, Fit>> open{{root.held, Fit::fits}};
-    std::set<std::pair<std::uint32_t, Fit>> met;
-    while (!open.empty() && kept != Fit::fits) {
-      auto [k, fit] = open.back();
-      open.pop_back();
-      if (k == kNoStack) {
-        kept = std::max(kept, fit);
-        continue;
-      }
-      if ((checked++ & 1023) == 0) throwIfCancelled(_stop);
-      if (!met.emplace(k, fit).second) continue;
-      const Holder& held = holder(k);
-      if (held.node == kNoStack)
-        open.emplace_back(held.other, fit);
-      else
-        fit = std::min(fit, judged(m, [&] { return keeps_held(m, held); }));
-      if (fit != Fit::refused) open.emplace_back(held.prior, fit);
-    }
-    if (kept == Fit::refused) return kept;
-    return std::min(
-        kept, judged(m, [&] {
-          if (site.trivia.end || root.pendingGap) {
-            const auto from = root.pendingGap ? _gap : site.trivia.begin;
-            return (!root.pendingGap &&
-                    site.trivia.end != _before.text().data() + _cut &&
-                    !t.word_width(word.data(), word.data() + word.size())) ||
-                   trivia_at(m, from, site.mode, root.indented).end ==
-                       m.src + _cut;
-          }
-          const char* start = m.src + _held;
-          return root.held != kNoStack || _held == _cut ||
-                 m.walk(start, site.mode, 1, start).end <= m.src + _cut;
-        }));
+  // Whether `asked` passes in the text with a candidate that ends at `end`.
+  [[nodiscard]] bool holds(Machine& m, const Condition& asked,
+                           const char* end) const {
+    const auto& [predicate, at, gap, until, head, level, bracket] = asked;
+    const auto here = [&](const char* p) { return m.src + (p - _m.src); };
+    Token tok{here(until), head};
+    if (tok.begin() == _cut && tok.end == here(_m.end)) tok.end = end;
+    return predicate(m, here(at), here(gap), tok, {level, bracket});
   }
 
-  // A pending test can read the token in any mode.
-  std::uint16_t reader(TextOffset begin, std::uint16_t mode,
-                       std::uint32_t tests) const {
-    return tests && _tests[tests - 1].first <= _m.src + begin ? kNoToken : mode;
+  // What a run finds for each way to answer the questions it leaves to the
+  // candidate.
+  template <class Found>
+  struct Answered {
+    ValueIndex<Question> asked;
+    std::map<std::vector<bool>, Found> found;
+  };
+  // What `run` finds where the conditions fare in `m`, the text with a
+  // candidate that ends at `end`, at least as `least`; without a text, where
+  // all pass.
+  template <class Found, class Run>
+  const Found& answered(Answered<Found>& runs, Machine* m, const char* end,
+                        Fit least, Run&& run) {
+    const auto& asked = runs.asked.values;
+    std::vector<bool> answers;
+    while (true) {
+      while (m && answers.size() != asked.size()) {
+        if ((answers.size() & 1023) == 0) throwIfCancelled(_stop);
+        answers.push_back(
+            judged(*m, [&] {
+              const Question& question = *asked[answers.size()];
+              if (const auto* held = std::get_if<Holder>(&question))
+                return keeps_held(*m, *held);
+              return holds(*m, std::get<Condition>(question), end);
+            }) >= least);
+      }
+      const auto [way, fresh] = runs.found.try_emplace(answers);
+      if (fresh) {
+        _asks = &runs.asked;
+        _answers = &way->first;
+        way->second = run();
+      }
+      // An answer may lead to a condition not met before.
+      if (!m || answers.size() == asked.size()) return way->second;
+    }
+  }
+
+  // The candidate must leave the token or trivia to its left intact.
+  Fit keeps_before(Machine& m, std::string_view word, const Mode& site,
+                   const Root& root) {
+    return judged(m, [&] {
+      if (site.trivia.end || root.pendingGap) {
+        const auto from = root.pendingGap ? _gap : site.trivia.begin;
+        return (!root.pendingGap &&
+                site.trivia.end != _before.text().data() + _cut &&
+                !t.word_width(word.data(), word.data() + word.size())) ||
+               trivia_at(m, from, site.mode, root.indented).end == m.src + _cut;
+      }
+      const char* start = m.src + _held;
+      return root.kept != Root::kNone || _held == _cut ||
+             m.walk(start, site.mode, 1, start).end <= m.src + _cut;
+    });
   }
 
   // Where a token begins and ends, as one key.
@@ -1092,72 +1020,82 @@ class Stand : private Machine::CaretTests {
            static_cast<TextOffset>(tok.end - m.src);
   }
 
-  // Whether a token before the one touching the caret is read by a lexer that
-  // goes on to the caret: its span is in `reached`, or it is read for every
-  // terminal and the automaton from it reaches the caret.
-  bool reads_on(Token tok, const std::unordered_set<std::uint64_t>& reached,
-                std::uint16_t mode, std::uint32_t tests) {
+  // Whether a token before the one touching the caret was read by a lexer that
+  // went on to the caret: its span is in `reached`.
+  bool reads_on(Token tok, const std::unordered_set<std::uint64_t>& reached) {
     const TextOffset begin = tok.begin();
     return begin < _held && tok.end > _m.src + begin &&
-           (reached.contains(span(_m, tok)) ||
-            (reader(begin, mode, tests) == kNoToken && _atCut(begin) != 0));
+           reached.contains(span(_m, tok));
   }
 
-  // Whether a spelling can be written between the preceding text and the
-  // suffix.
-  [[nodiscard]] CURSIV_NOINLINE bool written(std::uint16_t terminal,
-                                             const Mode& site, const Root& root,
-                                             std::uint32_t tests,
-                                             std::string_view replaced) {
-    if (site.inside) return false;
-    const auto fits = [&](std::string_view word, bool matcher, bool current) {
-      if (current && site.replaced.terminal() >= t.terminalCount)
-        return Fit::refused;
-      Machine m(t, current ? _before.text() : splice(word), _builder.stream(),
-                _stop);
-      m.levels.base = &_m.levels;
-      const Fit before = keeps_before(m, word, site, root);
-      if (before == Fit::refused) return Fit::refused;
-      const char* begin = m.src + _cut;
-      Token tok;
-      const Fit read = judged(m, [&] {
-        if (current) m.scanReach = site.scanReach;
-        tok = current ? site.replaced : m.walk(begin, site.mode, 1, begin);
-        return tok.terminal() == terminal ||
-               (tok.terminal() < t.terminalCount &&
-                takes(m, _stacks,
-                      {root.node, 0, m.src + (root.at - _m.src), tok,
-                       root.indented},
-                      2 * _stacks.state(root.node) + 1, 1, terminal, &tok));
-      });
-      if (read != Fit::fits)
-        return matcher || read == Fit::open ? Fit::opaque : Fit::refused;
-      const auto length = static_cast<std::size_t>(tok.end - begin);
-      if (current && length != word.size()) return Fit::refused;
-      return std::min(before, holds(m, tests, length));
-    };
-    if (!replaced.empty() && fits(replaced, false, true) == Fit::fits)
-      return true;
-    // The terminal's own spellings, or short texts its lexer reads.
+  // A text tried for a terminal, read by a scanner with `matcher`; the one
+  // after the caret with `current`.
+  struct Text {
+    std::string_view text;
+    bool matcher = false, current = false;
+  };
+
+  // The text with `word` between what precedes the caret and the suffix.
+  struct Written : Machine {
+    Written(Stand& at, const Text& word)
+        : Machine(at.t, word.current ? at._before.text() : at.splice(word.text),
+                  at._builder.stream(), at._stop) {
+      levels.base = &at._m.levels;
+    }
+  };
+
+  // Whether `tried` takes the text after the caret, one of the terminal's own
+  // spellings, or else a short text its lexer reads.
+  template <class Tried>
+  bool any_text(std::uint16_t terminal, std::string_view replaced,
+                Tried&& tried) {
+    if (!replaced.empty() && tried(Text{replaced, false, true})) return true;
     const auto& own = _language.grammar.terminals[terminal].spellings;
-    bool opaque = false;
-    const auto tried = [&](std::string_view word, bool matcher) {
-      const Fit fit = fits(word, matcher, false);
-      opaque |= fit == Fit::opaque;
-      return fit == Fit::fits || (fit == Fit::open && own.empty());
-    };
     for (const std::string_view word : own) {
       std::uint16_t state = 1;
       for (const char& byte : word)
         state = t.transition(state, t.byteClass[byte_at(&byte)]);
       const auto end = ending(terminal, state);
-      if (tried(word, end && end->guard == LexTest::match)) return true;
+      if (tried(Text{word, end && end->guard == LexTest::match})) return true;
     }
-    if (own.empty() && any_sample(terminal, tried)) return true;
-    if (!opaque) return false;
-    Machine m(t, splice({}), _builder.stream(), _stop);
-    m.levels.base = &_m.levels;
-    return holds(m, tests, 0) != Fit::refused;
+    return own.empty() &&
+           any_sample(terminal, [&](std::string_view word, bool matcher) {
+             return tried(Text{word, matcher});
+           });
+  }
+
+  // Whether a scanner may leave open how `word` fares.
+  bool takes_open(std::uint16_t terminal, const Text& word) const {
+    return !word.current &&
+           _language.grammar.terminals[terminal].spellings.empty();
+  }
+
+  // How `root` reads `word`, the text of `m`, as the terminal, and where it
+  // ends, null where that is not decided.
+  std::pair<Fit, const char*> reads(Machine& m, std::uint16_t terminal,
+                                    const Text& word, const Mode& site,
+                                    const Root& root) {
+    if (site.inside ||
+        (word.current && site.replaced.terminal() >= t.terminalCount))
+      return {Fit::refused, nullptr};
+    const char* begin = m.src + _cut;
+    Token tok;
+    const Fit read = judged(m, [&] {
+      if (word.current) m.scanReach = site.scanReach;
+      tok = word.current ? site.replaced : m.walk(begin, site.mode, 1, begin);
+      return tok.terminal() == terminal ||
+             (tok.terminal() < t.terminalCount &&
+              takes(m, _stacks,
+                    {root.node, 0, m.src + (root.at - _m.src), tok,
+                     root.indented},
+                    2 * _stacks.state(root.node) + 1, 1, terminal, &tok));
+    });
+    if (read != Fit::fits)
+      return {word.matcher || read == Fit::open ? Fit::opaque : Fit::refused,
+              nullptr};
+    if (word.current && tok.end != begin + word.text.size())
+      return {Fit::refused, nullptr};
+    return {Fit::fits, tok.end};
   }
 
   // The trivia covering the last byte before the cut, when the whole gap is
@@ -1293,6 +1231,7 @@ class Stand : private Machine::CaretTests {
   const Language& _language;
   const Tables& t;
   const CancellationToken& _stop;
+  const Cst& _cst;
   TextOffset _held;
   TextOffset _gap;
   TextOffset _cut;
@@ -1303,25 +1242,21 @@ class Stand : private Machine::CaretTests {
   TextOffset _began = 0;
   bool _edited = false;
   bool _capture = false;
-  // The ways down of the step under way on the shared stacks, and per test it
-  // left to the candidate, the ways noted before it and the tests from then on.
-  Routes* _sharing = nullptr;
-  std::vector<std::pair<std::size_t, std::uint32_t>> _turns;
-  std::vector<PendingTest> _tests;
-  // Per question and the chain it was asked after, its number.
-  std::map<std::pair<Question, std::uint32_t>, std::uint32_t> _numberOf;
-  std::uint32_t _chain = 0;
+  // The readings left where the run stopped, by the conditions before it.
+  Answered<std::vector<Root>> _left;
+  // The questions of the run under way and how they are answered: those past
+  // the answers pass.
+  ValueIndex<Question>* _asks = nullptr;
+  const std::vector<bool>* _answers = nullptr;
   std::string _spliced;
   std::size_t _wordAt = 0;
   std::string_view _suffix;
   Cactus _stacks;
-  ValueIndex<Holder> _readers;
   // Per node, the one its stack is alike; and the first of each state on each
   // such node.
   std::unordered_map<std::uint32_t, std::uint32_t> _alike;
   std::map<std::pair<std::uint32_t, std::vector<std::uint32_t>>, std::uint32_t>
       _firstOf;
-  std::vector<Root> _roots;
   // The byte written for each class, and per terminal and first lexer state the
   // text tried.
   std::vector<std::pair<std::uint8_t, char>> _bytes;

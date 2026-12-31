@@ -1,6 +1,7 @@
 #include "cursiv/engine/parser/LanguageParser.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -72,10 +73,10 @@ class RecordGrammar final : public Grammar {
                                           : std::string_view{};
   }
   std::string_view spellingDoc(std::string_view text) const noexcept override {
-    return spelled(text).doc;
+    return _f.spelled(text).value_or(GrammarWord{}).doc;
   }
   bool spellingFolds(std::string_view text) const noexcept override {
-    return spelled(text).folded;
+    return _f.spelled(text).value_or(GrammarWord{}).folded;
   }
   std::string_view recordDoc(const CstNode& node) const noexcept override {
     const ElementFacts* const e = element(node);
@@ -122,26 +123,29 @@ class RecordGrammar final : public Grammar {
       }
     return result;
   }
-  // Combine the documentation of every literal that accepts this spelling.
-  [[nodiscard]] GrammarWord spelled(std::string_view text) const noexcept {
-    const auto matches = std::ranges::equal_range(
-        _f.words, GrammarWord::key(text), {},
-        [](const GrammarWord& word) { return GrammarWord::key(word.text); });
-    GrammarWord result{text};
-    for (const auto& word : matches) {
-      const auto kind = detail::name_match(word.text, text);
-      if (kind == detail::NameMatch::Exact ||
-          (word.folded && kind != detail::NameMatch::None))
-        result.merge(word);
-    }
-    return result;
-  }
 
   const GrammarFacts& _f;
   const AstTables& _ast;
 };
 
 }  // namespace
+
+std::optional<GrammarWord> GrammarFacts::spelled(
+    std::string_view text) const noexcept {
+  const auto matches = std::ranges::equal_range(
+      words, GrammarWord::key(text), {},
+      [](const GrammarWord& word) { return GrammarWord::key(word.text); });
+  std::optional<GrammarWord> result;
+  for (const auto& word : matches) {
+    const auto kind = detail::name_match(word.text, text);
+    if (kind != detail::NameMatch::Exact &&
+        (!word.folded || kind == detail::NameMatch::None))
+      continue;
+    if (!result) result.emplace(text);
+    result->merge(word);
+  }
+  return result;
+}
 
 LanguageParser::LanguageParser(const Language& language)
     : _language(language),

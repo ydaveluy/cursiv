@@ -186,6 +186,7 @@ struct BlankHead : cursiv::GrammarSpec {
   struct BANG : terminal<&lit<" "> + some(cr<" ">) + lit<"!">> {};
   struct HEAD : terminal<lit<"<"> + ref<NAME> + lit<">"> +
                          &(many(lit<" ">) + lit<"::=">)> {};
+  struct GET : terminal<lit<"get"> + &(some(lit<" ">) + cr<"a-z">)> {};
   struct NUM : terminal<some(cr<"0-9">)> {};
   struct RAW : terminal<!(lit<"["> + ref<NUM> + lit<":]">)+lit<"["> +
                         some(cr<"0-9:">)> {};
@@ -194,6 +195,8 @@ struct BlankHead : cursiv::GrammarSpec {
                     (ref<KEY> + lit<":"> + ref<NAME>) |
                     (lit<"!"> + ((ref<BREAK> + ref<NAME>) | lit<":">)) |
                     (ref<HEAD> + (lit<"::="> | lit<"=">)+ref<NAME>) |
+                    (lit<"$"> + ((ref<GET> + ref<NAME> + lit<"{">) |
+                                 (ref<NAME> + ref<NAME> + lit<";">))) |
                     (lit<"["> + ref<NUM> + lit<":"> + lit<"]">) |
                     (ref<RAW> + lit<";">) | (lit<"@"> + kw<"if"> + ref<Tail>) |
                     (lit<"#"> + kw<"if"> + ref<Greek>))> {};

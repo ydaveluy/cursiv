@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <map>
 #include <optional>
-#include <set>
 #include <span>
 #include <string_view>
 #include <tuple>
@@ -129,6 +128,15 @@ class LexAutomatonBuilder {
     std::uint32_t in = 0;
     std::uint32_t out = 0;
   };
+  // A place a lead does not reach, or where only the matcher reads on.
+  static constexpr std::uint32_t kStopped = ~std::uint32_t{0};
+  // What a lead reads from `in`: up to `unread` before the first byte of the
+  // token, up to `out` past it.
+  struct Led {
+    std::uint32_t in = kStopped;
+    std::uint32_t unread = kStopped;
+    std::uint32_t out = kStopped;
+  };
   struct NotRegular {
     const char* why = "";
   };
@@ -139,7 +147,6 @@ class LexAutomatonBuilder {
   void eps(std::uint32_t from, std::uint32_t to);
   // `_term` ending as the branch being added reads.
   [[nodiscard]] LexAccept ending(LexTest guard, std::uint16_t entry = 0) const;
-  void accept(std::uint32_t at, LexTest guard);
   void test(std::uint32_t from, std::uint32_t to, std::uint32_t monitor,
             bool unless);
   // The monitor of what condition body `body` reads, read `how`; of one
@@ -163,10 +170,10 @@ class LexAutomatonBuilder {
   // A state where what is read ends as `accept` once no test waits.
   using End = std::pair<std::uint32_t, LexAccept>;
   // Turns the states from `first` on, whose tests are no steps, into states
-  // with the tests that wait beside them. Accepts from `inner` on are the
-  // body's own; ends from `stops` on are a lead's, where the matcher reads on.
+  // with the tests that wait beside them. Ends from `stops` on are a lead's,
+  // where the matcher reads on.
   void expand(std::uint32_t first, const std::vector<End>& ends,
-              std::size_t inner, std::size_t stops);
+              std::size_t stops);
   static constexpr std::size_t kNoLimit = ~std::size_t{0};
   // The automaton read from each NFA state of `starts`, made its own start:
   // dead state 0, the first start 1. With `furthest`, only the furthest end of
@@ -183,7 +190,7 @@ class LexAutomatonBuilder {
   bool enter(ImageId id);
   void leave();
   // Adds one regular terminal body to the automaton.
-  void add_body(std::uint16_t term, ImageId body, bool tail);
+  void add_body(std::uint16_t term, ImageId body);
   // A terminal the matcher may read whole, an open repetition or one with a
   // condition that reads one: its place among the start's steps and its ends,
   // from `ends` to `limit`.
@@ -206,13 +213,17 @@ class LexAutomatonBuilder {
   std::uint8_t needs(ImageId id);
   // The walk of a body keeps its calls on the heap: a grammar's depth costs no
   // native stack. The matcher's own constructs are exits where `_matching`.
-  detail::Descent<Frag> compile(ImageId id, bool tail);
+  detail::Descent<Frag> compile(ImageId id);
   // The bytes of `id` before the constructs only the matcher reads, none where
-  // only it does; `fresh` where no byte comes before `id`, `arm` the choice
+  // only it does; `fresh` before the first byte of a token, `arm` the choice
   // state `id` ends an arm of. A stop's state goes to `_leads`.
-  detail::Descent<Frag> lead(ImageId id, std::uint8_t stops, std::uint32_t arm,
-                             bool fresh);
+  detail::Descent<Led> lead(ImageId id, std::uint8_t stops, std::uint32_t arm,
+                            bool fresh);
+  // `read` before the first byte of a token.
+  Led begins(const Frag& read);
   void stop(std::uint32_t at);
+  // Stops past the byte that follows `at`.
+  void stop_past(std::uint32_t at);
   // `id` as the automaton reads it; none where it cannot, and nothing added.
   detail::Descent<std::optional<Frag>> attempt(ImageId id);
   // A condition on the text that comes, which `body` reads or, with
@@ -239,15 +250,15 @@ class LexAutomatonBuilder {
   std::uint32_t tag(std::string_view name);
   // Reads the bodies `program` asked for, terminal `name` being added.
   void programs(std::string_view name);
-  Frag literal(const ImageNode& n, bool tail);
+  Frag literal(const ImageNode& n);
   Frag char_class(const ImageNode& n);
-  detail::Descent<Frag> parts(ImageNode n, bool tail);
-  detail::Descent<Frag> choice(ImageNode n, bool tail);
+  detail::Descent<Frag> parts(ImageNode n);
+  detail::Descent<Frag> choice(ImageNode n);
   // `item` read `least` times, then up to `most` in all, `kUnbounded` for
   // no bound.
   detail::Descent<Frag> copies(ImageId item, std::uint64_t least,
                                std::uint64_t most);
-  detail::Descent<Frag> through(ImageNode n, bool tail);
+  detail::Descent<Frag> through(ImageNode n);
 
   GrammarImage& _image;
   std::vector<State> _states{State{}};
@@ -296,10 +307,9 @@ class LexAutomatonBuilder {
   // Whether the lead being added passed a condition only the matcher reads.
   bool _passed = false;
   std::vector<std::uint32_t> _leads;
-  // The states the lead reaches with no byte read, and its fragments by node,
-  // choice and freshness: a node that ends arms of one choice is read once.
-  std::set<std::uint32_t> _empty;
-  std::map<std::tuple<ImageId, std::uint32_t, bool>, Frag> _led;
+  // The lead's fragments by node, choice and freshness: a node that ends arms
+  // of one choice is read once.
+  std::map<std::tuple<ImageId, std::uint32_t, bool>, Led> _led;
   // Features per expression, or its local graph index while computing them.
   std::unordered_map<ImageId, std::uint32_t> _needs;
   // The monitors gap tests read, each with its number among them.

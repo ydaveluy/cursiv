@@ -719,8 +719,9 @@ A rule may call itself first, directly or through other rules. It then reads as
 many suffixes as it can: in short notation, with `E := E "!" | "-" E | a`, `-a!`
 reads as `-(a!)`. For `(-a)!`, use two rules, `E := E "!" | N` and
 `N := "-" N | a`. For binary operators, use [infix](#operator-precedence). A
-cycle that reads no input, such as `A := A | x`, is refused, and so is a
-condition or an empty node before the recursive call, as in `E := !"x" E "!"`.
+cycle that reads no input, such as `A := A | x`, is refused. So are a condition
+or an empty node before the recursive call, as in `E := !"x" E "!"`, and a
+condition that asks for itself before a token is read, as in `A := &A "x"`.
 
 ### Derived grammars
 

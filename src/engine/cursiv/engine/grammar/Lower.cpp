@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <initializer_list>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -40,21 +39,14 @@ class Lowering {
     for (auto rule : _image.trivia.hidden)
       _cfg.terminals[terminal_of(_image.rule(*rule))].trivia = Trivia::hidden;
     _region = region_of(_image.trivia);
-    brackets(_image.indentOpen, _cfg.opens);
-    brackets(_image.indentBlock, _cfg.blocks);
-    brackets(_image.indentClose, _cfg.closes);
-    // A bracket opens, opens a block or closes: one of the three.
-    std::vector<std::uint16_t> named(_cfg.opens);
-    named.insert(named.end(), _cfg.blocks.begin(), _cfg.blocks.end());
-    named.insert(named.end(), _cfg.closes.begin(), _cfg.closes.end());
-    std::ranges::sort(named);
-    if (std::ranges::adjacent_find(named) != named.end())
-      throw Refused(
-          "a bracket is named by more than one of indent_open, indent_block "
-          "and "
-          "indent_close");
-    if (_image.indentNewline != kNoImage)
-      _cfg.lines.assign(1, _cfg.newline = terminal_of(_image.indentNewline));
+    brackets(_image.indentOpen, Nesting::open);
+    brackets(_image.indentBlock, Nesting::block);
+    brackets(_image.indentClose, Nesting::close);
+    if (_image.indentNewline != kNoImage) {
+      const std::uint16_t line = terminal_of(_image.indentNewline);
+      _cfg.terminals[line].newline = true;
+      _cfg.newline = twin(line, Trivia::none);
+    }
     const Symbol entry = rule_symbol(0);
     if (is_terminal(entry)) throw Refused("the entry is a terminal");
     _cfg.productions.emplace_back().rhs = {entry};
@@ -110,22 +102,11 @@ class Lowering {
     // that may begin with one: each level reads its own copy of them.
     std::set<std::pair<std::uint32_t, Symbol>> split;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> levels;
-    struct Opening {
-      std::uint32_t last, guard;
-    };
-    struct Read {
-      std::map<Symbol, Opening> starts;
-      std::vector<std::uint32_t> nodes;
-    };
-    std::vector<Read> read(_cfg.infixes.size());
     for (std::uint32_t x = 0; x < _cfg.infixes.size(); ++x) {
       const auto& table = _cfg.infixes[x];
       const auto base = static_cast<std::uint32_t>(levels.size());
-      for (std::uint32_t l = 0; l < table.levels.size(); ++l) {
+      for (std::uint32_t l = 0; l < table.levels.size(); ++l)
         levels.emplace_back(x, l);
-        if (table.levels[l].group != Association::Postfix)
-          read[x].nodes.push_back(l);
-      }
       for (std::uint32_t place = x << 1; place < (x << 1) + 2; ++place) {
         std::map<Symbol, std::uint32_t> opens;
         std::map<Symbol, std::vector<std::uint32_t>> readers;
@@ -167,118 +148,57 @@ class Lowering {
         }
       }
     }
-    // Each level rewrites its own starts. A walk carries the conjunction of
-    // gap-only nonterminals in `tested`; kNone means no common guard.
-    struct Walk {
-      std::uint32_t nt, guard;
-    };
-    std::vector<std::vector<std::uint32_t>> tested;
-    std::map<std::vector<std::uint32_t>, std::uint32_t> listed;
-    const auto and_then = [&](std::uint32_t guard,
-                              std::span<const std::uint32_t> more) {
-      std::span<const std::uint32_t> prior;
-      if (guard != kNone) prior = tested[guard];
-      std::vector<std::uint32_t> list;
-      list.reserve(prior.size() + more.size());
-      std::ranges::set_union(prior, more, std::back_inserter(list));
+    // The nonterminals that read nothing only where their tests hold.
+    std::vector<bool> guarding = blank;
+    _cfg.eachNullable([&](std::uint32_t p) {
+      const Production& q = _cfg.productions[p];
+      if (q.tested() || !guarding[q.lhs]) return false;
+      guarding[q.lhs] = false;
+      return true;
+    });
+    // Each level rewrites its own starts. A walk carries the list in `tested`
+    // of the guarding nonterminals met; list 0 has none.
+    std::vector<std::vector<std::uint32_t>> tested(1);
+    std::map<std::vector<std::uint32_t>, std::uint32_t> listed{{{}, 0}};
+    const auto and_then = [&](std::uint32_t guard, std::uint32_t nt) {
+      std::vector<std::uint32_t> list = tested[guard];
+      if (const auto at = std::ranges::lower_bound(list, nt);
+          at == list.end() || *at != nt)
+        list.insert(at, nt);
       const auto [known, fresh] =
           listed.try_emplace(list, static_cast<std::uint32_t>(tested.size()));
       if (fresh) tested.push_back(std::move(list));
       return known->second;
     };
-    // Gap-only nonterminals keep their conjunction of tests in `tested`;
-    // alternatives stay whole. Other nonterminals are `kSeveral`.
-    constexpr std::uint32_t kUntold = kNone - 2, kOpen = kNone - 3;
-    std::vector<std::uint32_t> gaps, ways, seen(_cfg.nonterminals, kNone),
-        entered(_cfg.nonterminals, kNone);
-    // One condition per nonterminal whose tests a node must negate.
-    std::map<std::uint32_t, std::uint32_t> asks;
-    const auto ask = [&](std::uint32_t nt) {
-      const auto [known, fresh] = asks.try_emplace(nt);
-      if (!fresh) return known->second;
-      const Production& first =
-          _cfg.productions[_cfg.productionsOf[nt].front()];
-      _region = first.region;
-      _rule = first.rule;
-      known->second = condition_of({nonterminal(nt)});
-      _cfg.productionsOf.emplace_back(1, _cfg.conditions.back());
-      return known->second;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> walk;
+    std::set<std::pair<std::uint32_t, std::uint32_t>> seen;
+    const auto enter = [&](std::uint32_t nt, std::uint32_t guard) {
+      if (seen.emplace(nt, guard).second) walk.emplace_back(nt, guard);
     };
-    const auto gaps_of = [&](std::uint32_t nt) {
-      gaps.resize(_cfg.nonterminals, kUntold);
-      for (std::vector<std::uint32_t> open{nt}; !open.empty();) {
-        const std::uint32_t at = open.back();
-        if (gaps[at] != kUntold && gaps[at] != kOpen) {
-          open.pop_back();
-          continue;
-        }
-        gaps[at] = kOpen;
-        const std::size_t waits = open.size();
-        ways.clear();
-        for (const std::uint32_t p : _cfg.productionsOf[at]) {
-          const Production& q = _cfg.productions[p];
-          std::uint32_t list = kSeveral;
-          if (q.rhs.empty() && q.tests.size() == 1 &&
-              q.tests.front().ahead.empty() && q.tests.front().condition == 0 &&
-              q.tests.front().gap != Test::Gap::any) {
-            list = and_then(kNone, std::span(&at, 1));
-          } else if (!q.rhs.empty() && q.tests.empty() &&
-                     std::ranges::all_of(q.rhs, [&](Symbol s) {
-                       return !is_terminal(s) && blank[index_of(s)];
-                     })) {
-            list = kNone;
-            for (const Symbol s : q.rhs) {
-              const std::uint32_t read = gaps[index_of(s)];
-              if (read == kUntold)
-                open.push_back(index_of(s));
-              else if (list != kSeveral)
-                list = read >= kOpen ? kSeveral : and_then(list, tested[read]);
-            }
-          }
-          ways.push_back(list);
-        }
-        if (open.size() != waits) continue;
-        std::uint32_t list = ways.size() == 1 ? ways.front() : kSeveral;
-        if (ways.size() > 1 && std::ranges::none_of(ways, [&](std::uint32_t w) {
-              return w == kSeveral;
-            })) {
-          list = and_then(kNone, std::span(&at, 1));
-        }
-        gaps[at] = list;
-        open.pop_back();
-      }
-      return gaps[nt];
-    };
-    std::vector<Walk> walk;
     std::map<std::pair<Symbol, std::uint32_t>, Symbol> copies;
-    std::map<Symbol, std::uint32_t> guards;
-    // The terminal each operator start is a copy of, or itself.
-    std::map<Symbol, Symbol> spelling;
+    // Per table, the tokens its binary and postfix operators begin with, each
+    // with its level and the lists of the ways to it. Only an operator reads a
+    // copy of a token: no node ends before one.
+    struct Opening {
+      std::uint32_t level;
+      std::set<std::uint32_t> ways;
+    };
+    std::vector<std::map<Symbol, Opening>> openings(_cfg.infixes.size());
+    const std::size_t written = _cfg.terminals.size();
     for (std::uint32_t level = 0; level < levels.size(); ++level) {
       const auto [x, l] = levels[level];
       Infix::Level& told = _cfg.infixes[x].levels[l];
-      const std::uint32_t place =
-          x << 1 | (told.group == Association::Prefix ? 1u : 0u);
-      const bool behind =
-          !read[x].nodes.empty() && told.group != Association::Prefix;
-      const auto nt = told.operators;
-      guards.clear();
-      walk.assign(1, {nt, kNone});
-      seen[nt] = level;
-      entered[nt] = kNone;
+      const bool prefix = told.group == Association::Prefix;
+      const std::uint32_t place = x << 1 | (prefix ? 1u : 0u);
+      seen.clear();
+      enter(told.operators, 0);
       while (!walk.empty()) {
-        const Walk from = walk.back();
+        const auto [nt, entered] = walk.back();
         walk.pop_back();
-        for (std::size_t k = 0; k < _cfg.productionsOf[from.nt].size(); ++k) {
-          const std::uint32_t p = _cfg.productionsOf[from.nt][k];
-          std::uint32_t guard = from.guard;
+        for (std::size_t k = 0; k < _cfg.productionsOf[nt].size(); ++k) {
+          const std::uint32_t p = _cfg.productionsOf[nt][k];
+          std::uint32_t guard = entered;
           leading(p, [&](std::size_t i, Symbol s) {
-            if (const std::uint32_t g =
-                    is_terminal(s) ? kSeveral : gaps_of(index_of(s));
-                g != kSeveral) {
-              guard = and_then(guard, tested[g]);
-              return;
-            }
             Symbol mine = s;
             if (split.contains({place, s})) {
               const auto [copy, made] = copies.try_emplace({s, level});
@@ -288,52 +208,61 @@ class Lowering {
                                    : nonterminal(copy_of(index_of(s)));
                 if (!is_terminal(s)) {
                   blank.push_back(blank[index_of(s)]);
-                  seen.push_back(kNone);
-                  entered.push_back(kNone);
-                } else {
-                  // A copy of a bracket or of the line's terminal holds its
-                  // role too: the newest terminal, it ends each list.
-                  for (auto* named :
-                       {&_cfg.opens, &_cfg.blocks, &_cfg.closes, &_cfg.lines})
-                    if (std::ranges::binary_search(*named, s))
-                      named->push_back(
-                          static_cast<std::uint16_t>(copy->second));
+                  guarding.push_back(guarding[index_of(s)]);
                 }
               }
               mine = copy->second;
               _cfg.productions[p].rhs[i] = mine;
             }
             if (is_terminal(mine)) {
-              if (behind) {
-                spelling.emplace(mine, s);
-                const auto [known, fresh] = guards.try_emplace(mine, guard);
-                if (!fresh && known->second != guard) known->second = kNone;
-              }
+              if (!prefix && mine < written)
+                openings[x]
+                    .try_emplace(mine, Opening{l, {}})
+                    .first->second.ways.insert(guard);
               return;
             }
             const std::uint32_t n = index_of(mine);
-            if (seen[n] != level) {
-              seen[n] = level;
-              entered[n] = guard;
-              walk.push_back({n, guard});
-            } else if (entered[n] != guard && entered[n] != kNone) {
-              entered[n] = kNone;
-              walk.push_back({n, kNone});
-            }
-            guard = kNone;
+            enter(n, guard);
+            if (guarding[n]) guard = and_then(guard, n);
           });
         }
       }
-      if (!behind) continue;
-      for (const auto& [t, guard] : guards) {
-        const auto [entry, fresh] =
-            read[x].starts.try_emplace(t, Opening{l, guard});
-        entry->second.last = l;
-        if (!fresh && entry->second.guard != guard) entry->second.guard = kNone;
-      }
     }
-    // A node may finish before a guarded operator where its tests fail, unless
-    // another operator reads the same spelling there.
+    const auto stand_at = [&](std::uint32_t nt) {
+      const Production& first =
+          _cfg.productions[_cfg.productionsOf[nt].front()];
+      _region = first.region;
+      _rule = first.rule;
+    };
+    // One condition per nonterminal whose tests a node must negate.
+    std::map<std::uint32_t, std::uint32_t> asks;
+    const auto ask = [&](std::uint32_t nt) {
+      const auto [known, fresh] = asks.try_emplace(nt);
+      if (!fresh) return known->second;
+      stand_at(nt);
+      known->second = condition_of({nonterminal(nt)});
+      _cfg.productionsOf.emplace_back(1, _cfg.conditions.back());
+      return known->second;
+    };
+    // The list that holds where one of `ways` does: several are alternatives
+    // of one nonterminal.
+    std::map<std::set<std::uint32_t>, std::uint32_t> choices;
+    const auto one_of = [&](const std::set<std::uint32_t>& ways) {
+      const auto [known, fresh] = choices.try_emplace(ways, *ways.begin());
+      if (!fresh || ways.size() == 1) return known->second;
+      const std::uint32_t made = _cfg.nonterminals++;
+      _cfg.productionsOf.emplace_back();
+      for (const std::uint32_t way : ways) {
+        stand_at(tested[way].front());
+        Alternative read;
+        for (const std::uint32_t nt : tested[way]) put(read, nonterminal(nt));
+        _cfg.productionsOf[made].push_back(
+            static_cast<std::uint32_t>(_cfg.productions.size()));
+        produce(made, std::move(read));
+      }
+      return known->second = and_then(0, made);
+    };
+    // A node may finish before a guarded operator where its tests fail.
     std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> past;
     const auto finish = [&](Infix::Level& level, Symbol t,
                             std::uint32_t guard) {
@@ -341,11 +270,20 @@ class Lowering {
       if (made) {
         Production node = _cfg.productions[level.node];
         node.tests.clear();
-        for (const std::uint32_t g : tested[guard]) {
+        // A nonterminal that is one sequence stands for its parts.
+        std::vector<std::uint32_t> asked = tested[guard];
+        for (std::size_t i = 0; i < asked.size(); ++i) {
+          const std::uint32_t g = asked[i];
           const auto& of = _cfg.productionsOf[g];
           const Production& q = _cfg.productions[of.front()];
+          if (of.size() == 1 && !q.tested()) {
+            for (const Symbol s : q.rhs)
+              if (guarding[index_of(s)]) asked.push_back(index_of(s));
+            continue;
+          }
           Test& fails = node.tests.emplace_back();
-          if (of.size() == 1 && q.rhs.empty() && q.tests.size() == 1)
+          if (of.size() == 1 && q.tests.size() == 1 &&
+              q.tests.front().ahead.empty())
             fails = q.tests.front();
           else
             fails.condition = ask(g);
@@ -358,19 +296,13 @@ class Lowering {
       level.past.emplace_back(static_cast<std::uint16_t>(t), copy->second);
     };
     for (std::uint32_t x = 0; x < _cfg.infixes.size(); ++x) {
-      Infix& table = _cfg.infixes[x];
-      const auto& nodes = read[x].nodes;
-      if (nodes.empty()) continue;
-      std::map<Symbol, unsigned> alike;
-      for (const auto& [t, opening] : read[x].starts) ++alike[spelling.at(t)];
-      for (const auto& [t, opening] : read[x].starts) {
-        if (opening.guard == kNone || alike.at(spelling.at(t)) > 1) continue;
-        for (auto at = std::ranges::lower_bound(nodes, opening.last);
-             at != nodes.end(); ++at) {
-          Infix::Level& level = table.levels[*at];
-          if (*at != opening.last || level.group != Association::Left)
-            finish(level, t, opening.guard);
-        }
+      auto& all = _cfg.infixes[x].levels;
+      for (const auto& [t, opening] : openings[x]) {
+        if (opening.ways.contains(0)) continue;
+        for (std::uint32_t l = opening.level; l < all.size(); ++l)
+          if (all[l].group != Association::Postfix &&
+              (l != opening.level || all[l].group != Association::Left))
+            finish(all[l], t, one_of(opening.ways));
       }
     }
     for (Infix& table : _cfg.infixes)
@@ -571,15 +503,10 @@ class Lowering {
     if (stage.kind == ImageRuleKind::terminal) {
       const std::uint16_t t = terminal_of(rule);
       const Region& scope = _cfg.regions[_region];
-      const auto passed = [&](const auto& tokens, Trivia role) {
-        if (tokens.empty()) return false;
-        if (std::ranges::binary_search(tokens, t)) return true;
-        const auto copy = _twins.find({t, role});
-        return copy != _twins.end() &&
-               std::ranges::binary_search(tokens, copy->second);
-      };
-      if (passed(scope.ignored, Trivia::ignored) ||
-          passed(scope.hidden, Trivia::hidden))
+      if (std::ranges::binary_search(scope.ignored,
+                                     known_twin(t, Trivia::ignored)) ||
+          std::ranges::binary_search(scope.hidden,
+                                     known_twin(t, Trivia::hidden)))
         throw Refused(
             "a rule reads " + _cfg.terminals[t].name +
             ", which its trivia scope passes: it never comes as a token there");
@@ -633,66 +560,67 @@ class Lowering {
   // The terminal of an indent, or of a dedent, made where it is new.
   std::uint16_t indentation(bool indent) {
     std::uint16_t& made = indent ? _cfg.indent : _cfg.dedent;
-    if (made == 0) made = add_terminal({.name = indent ? "indent" : "dedent"});
+    if (made == 0)
+      made =
+          add_terminal({.name = indent ? "indent" : "dedent",
+                        .nesting = indent ? Nesting::indent : Nesting::dedent});
     return made;
   }
 
-  // The trivia `indent_newline_in` names, as every scope passes them: each
-  // a terminal, trivia in one scope at least.
+  // Marks the trivia `indent_newline_in` names, as every scope passes them:
+  // each a terminal, trivia in one scope at least.
   void newline_trivia() {
     if (_image.indentNewlineIn == kNoImage) return;
     if (_cfg.newline == 0)
       throw Refused(
           "indent_newline_in names trivia, but indent_newline names no line "
           "terminal");
-    std::vector<std::uint16_t> named;
     const auto choice = [](const ImageNode& n) {
       return n.kind == ImageKind::choice;
     };
     walk(_image.indentNewlineIn, choice, [&](ImageId, const ImageNode& n) {
-      if (n.kind != ImageKind::ref ||
-          _image.stage(n.a).kind != ImageRuleKind::terminal)
+      bool passed = false;
+      if (n.kind == ImageKind::ref &&
+          _image.stage(n.a).kind == ImageRuleKind::terminal)
+        for (const Trivia role : {Trivia::ignored, Trivia::hidden})
+          if (const auto t = known_twin(terminal_of(n.a), role); t != 0)
+            passed = _cfg.terminals[t].newlineIn = true;
+      if (!passed)
         throw Refused("indent_newline_in names a token that is not trivia");
-      named.push_back(terminal_of(n.a));
       return true;
     });
-    std::ranges::sort(named);
-    for (std::uint16_t t = 1,
-                       end = static_cast<std::uint16_t>(_cfg.terminals.size());
-         t < end; ++t) {
-      const Terminal& x = _cfg.terminals[t];
-      if (x.trivia != Trivia::none &&
-          (std::ranges::binary_search(named, t) ||
-           std::ranges::binary_search(named, x.twin)))
-        _cfg.newlineIn.push_back(t);
-    }
-    // Each named token is trivia itself or through a twin some scope passes.
-    for (const std::uint16_t n : named)
-      if (_cfg.terminals[n].trivia == Trivia::none &&
-          !_twins.contains({n, Trivia::ignored}) &&
-          !_twins.contains({n, Trivia::hidden}))
-        throw Refused("indent_newline_in names a token that is not trivia");
   }
 
-  // The tokens `id` names as brackets: each one token.
-  void brackets(ImageId id, std::vector<std::uint16_t>& out) {
+  // Marks the tokens `id` names as brackets of one kind: each one token, which
+  // opens, opens a block or closes.
+  void brackets(ImageId id, Nesting kind) {
     if (id == kNoImage) return;
-    if (!named(id, out))
+    std::vector<std::uint16_t> tokens;
+    if (!named(id, tokens))
       throw Refused("an indentation bracket is not one token");
+    for (const std::uint16_t t : tokens) {
+      if (std::exchange(_cfg.terminals[t].nesting, kind) != Nesting::none)
+        throw Refused(
+            "a bracket is named by more than one of indent_open, indent_block "
+            "and indent_close");
+      _brackets.push_back(t);
+    }
   }
 
   // Terminal `t` as a scope passes it with `role`: a twin of it where the
   // grammar passes it otherwise.
   std::uint16_t twin(std::uint16_t t, Trivia role) {
+    if (const auto known = known_twin(t, role); known != 0) return known;
+    Terminal copy = _cfg.terminals[t];
+    copy.trivia = role;
+    copy.twin = t;
+    return _twins[{t, role}] = add_terminal(std::move(copy));
+  }
+  // The same where some scope passes it so, else 0.
+  [[nodiscard]] std::uint16_t known_twin(std::uint16_t t, Trivia role) const {
     if (_cfg.terminals[t].trivia == role) return t;
-    const auto [at, fresh] = _twins.try_emplace({t, role});
-    if (fresh) {
-      Terminal copy = _cfg.terminals[t];
-      copy.trivia = role;
-      copy.twin = t;
-      at->second = add_terminal(std::move(copy));
-    }
-    return at->second;
+    const auto known = _twins.find({t, role});
+    return known == _twins.end() ? std::uint16_t{0} : known->second;
   }
 
   // An infix rule reads its primary, itself around a binary operator, or itself
@@ -942,19 +870,16 @@ class Lowering {
         Alternative read;
         co_await emit(_image.children[n.first], read);
         // A bracket changes how the lines after it read: the text spells it.
-        const auto spelled = [&](std::uint16_t b, Symbol s) {
-          const Terminal& x = _cfg.terminals[b];
-          const Terminal& y = _cfg.terminals[s];
-          return b == s || (x.literal() && x.text == y.text);
-        };
         for (const Symbol s : read.symbols)
-          for (const auto* named : {&_cfg.opens, &_cfg.blocks, &_cfg.closes})
-            if (is_terminal(s) &&
-                std::ranges::any_of(
-                    *named, [&](std::uint16_t b) { return spelled(b, s); }))
-              throw Refused(
-                  "an implied token cannot be a bracket named by indent_open, "
-                  "indent_block or indent_close");
+          if (is_terminal(s) &&
+              std::ranges::any_of(_brackets, [&](std::uint16_t b) {
+                const Terminal& x = _cfg.terminals[b];
+                return b == s ||
+                       (x.literal() && x.text == _cfg.terminals[s].text);
+              }))
+            throw Refused(
+                "an implied token cannot be a bracket named by indent_open, "
+                "indent_block or indent_close");
         produce(nt, std::move(read));
         std::vector<Test> tests = co_await asked(_image.children[n.first + 1]);
         produce(nt, {}, kNone, 1);
@@ -1607,6 +1532,8 @@ class Lowering {
   std::vector<Scope> _scopes = std::vector<Scope>(1);
   // Per terminal and role, its twin.
   std::map<std::pair<std::uint16_t, Trivia>, std::uint16_t> _twins;
+  // The brackets of the indentation.
+  std::vector<std::uint16_t> _brackets;
   // Per image node in postorder, whether it holds a nest of its own context.
   std::vector<std::uint8_t> _wraps;
   VisitMarks _expanded;

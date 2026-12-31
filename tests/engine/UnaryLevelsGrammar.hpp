@@ -209,6 +209,51 @@ struct EitherRule : Gapped {
                      eof> {};
 };
 
+// Operators that tests of their own let begin in several ways: the same token
+// through another rule or not, one way within another, and behind a token that
+// a test may stand for.
+struct Ways : Gapped {
+  static constexpr auto blank = gap::has(lit<" ">);
+  struct Sign : rule<some(lit<"~">) | lit<"-">> {};
+  struct Minus : rule<(!gap::line + ref<Sign>) | (blank + ref<Sign>)> {};
+  struct Times : rule<(!gap::line + lit<"*">) |
+                      (!gap::line + blank + lit<"*"> + lit<">">)> {};
+  struct Over : rule<(blank | lit<"!">)+lit<"/">> {};
+  struct Modulo : rule<(!gap::line + !(lit<"%"> + lit<"=">)+lit<"%">) |
+                       (blank + lit<"%"> + lit<"%">)> {};
+  struct E : infix<Name, ast::Binary,
+                   levels(left(ref<Times>), left(ref<Over>), left(ref<Modulo>),
+                          left(ref<Minus>), nonassoc(ref<Lined<lit<"<">>>),
+                          left(lit<"|">))> {};
+  static constexpr auto opening =
+      lit<"-"> | lit<"~"> | lit<"*"> | lit<"/"> | (lit<"%"> + option(lit<"=">));
+  struct Statement
+      : rule<ref<E> |
+             create<ast::Signed>(assign<&ast::Unary::op>(opening) +
+                                 assign<&ast::Unary::operand>(ref<E>))> {};
+  struct Root : rule<create<ast::Lines>(many(
+                         append<&ast::Lines::items>(ref<Statement>) + eos)) +
+                     eof> {};
+};
+
+// Guarded operators of three levels that begin alike: where the guard fails,
+// their first token begins a statement.
+struct Shifted : Gapped {
+  static constexpr auto gt = lit<">">;
+  struct E : infix<Name, ast::Binary,
+                   levels(left(ref<Lined<gt + gap::none + gt>>), left(lit<"+">),
+                          nonassoc(ref<Lined<gt>>),
+                          left(ref<Lined<gt + gap::none + lit<"=">>>),
+                          left(lit<"|">))> {};
+  struct Statement
+      : rule<ref<E> |
+             create<ast::Signed>(assign<&ast::Unary::op>(gt) +
+                                 assign<&ast::Unary::operand>(ref<E>))> {};
+  struct Root : rule<create<ast::Lines>(many(
+                         append<&ast::Lines::items>(ref<Statement>) + eos)) +
+                     eof> {};
+};
+
 // A table its primary reaches at its left edge.
 struct Cyclic : Base {
   struct E;
@@ -288,6 +333,36 @@ struct Unassigned : Base {
   static constexpr auto eos = implied(lit<";">, gap::line | eof);
   struct Root : rule<create<ast::Lines>(
                          many(append<&ast::Lines::items>(ref<E>) + eos)) +
+                     eof> {};
+};
+
+// Operators that conditions guard, alone, behind a gap test, and before a token
+// that may be left out. Where one does not begin, its first token goes on with
+// the statement.
+struct Compound : Base {
+  struct Name : rule<create<ast::Name>(assign<&ast::Name::name>(ref<ID>))> {};
+  template <auto Op>
+  struct Lone : rule<!(Op + lit<"=">)+Op> {};
+  struct Minus
+      : rule<!gap::line + !(lit<"-"> + lit<"=">)+many(lit<"!">) + lit<"-">> {};
+  struct Word : rule<&kw<"mod"> + ref<ID>> {};
+  struct E : infix<Name, ast::Binary,
+                   levels(left(ref<Word>), left(ref<Lone<lit<"%">>>),
+                          left(ref<Minus>), left(lit<"+">),
+                          nonassoc(ref<Lone<lit<"<">>>))> {};
+  static constexpr auto eos = implied(lit<";">, gap::line | eof);
+  struct Statement
+      : rule<create<ast::Binary>(assign<&ast::Binary::left>(ref<E>) +
+                                 assign<&ast::Binary::op>((lit<"%"> | lit<"-"> |
+                                                           lit<"<">)+lit<"=">) +
+                                 assign<&ast::Binary::right>(ref<E>)) |
+             create<ast::Block>(append<&ast::Block::items>(ref<E>) +
+                                append<&ast::Block::items>(ref<Name>)) |
+             create<ast::Signed>(assign<&ast::Unary::op>(lit<"-">) +
+                                 assign<&ast::Unary::operand>(ref<E>)) |
+             ref<E>> {};
+  struct Root : rule<create<ast::Lines>(many(
+                         append<&ast::Lines::items>(ref<Statement>) + eos)) +
                      eof> {};
 };
 
@@ -458,6 +533,18 @@ struct Lines : cursiv::GrammarSpec {
                     (item(ref<Ends>) + item(ref<Name>) + ref<NEWLINE> +
                      item(ref<Name>)) |
                     (item(ref<Runs>) + item(ref<Name>) + item(ref<Name>)))> {};
+  // A line end that the next line's operator or `else` takes back: what it
+  // closed goes on, but for a comparison, which does not chain.
+  struct Compared
+      : infix<Name, ast::Binary, levels(nonassoc(lit<"<">), left(lit<"+">))> {};
+  struct Branch
+      : rule<create<ast::Binary>(
+            kw<"if"> + assign<&ast::Binary::left>(ref<Compared>) +
+            option(commit(assign<&ast::Binary::op>(lit<";">) + kw<"else">,
+                          assign<&ast::Binary::right>(ref<Compared>))))> {};
+  struct Ended : rule<create<ast::Lines>(
+                     some((item(ref<Compared>) + !lit<"<"> + ref<NEWLINE>) |
+                          (item(ref<Branch>) + ref<NEWLINE>)))> {};
   // Two postfix levels a bracket opens, and one alone: inside them a line
   // end is a blank, which a test of the gap does not see.
   struct Indexed
@@ -588,10 +675,13 @@ struct Suite : Base {
              (lit<"factored:"> + ref<Factored::Root>) |
              (lit<"either:"> + ref<Either::Root>) |
              (lit<"eitherrule:"> + ref<EitherRule::Root>) |
+             (lit<"ways:"> + ref<Ways::Root>) |
+             (lit<"shifted:"> + ref<Shifted::Root>) |
              (lit<"spaced:"> + ref<Spaced::Root>) |
              (lit<"between:"> + ref<Between::Root>) |
              (lit<"declared:"> + ref<Declared::Root>) |
              (lit<"unassigned:"> + ref<Unassigned::Root>) |
+             (lit<"compound:"> + ref<Compound::Root>) |
              (lit<"tagged:"> + ref<Tagged::Root>) |
              (lit<"numbered:"> + ref<Numbered::Root>) |
              (lit<"worded:"> + ref<Worded::Root>) |
@@ -617,6 +707,8 @@ struct Suite : Base {
                                    ref<Lines::Joined> + eof)) |
              (lit<"told:"> + skip(ignore<Lines::WS, Lines::NL>,
                                   hide<Lines::NOTE>, ref<Lines::Told> + eof)) |
+             (lit<"ended:"> + skip(ignore<Lines::WS, Lines::NL>, hide<>,
+                                   ref<Lines::Ended> + eof)) |
              (lit<"indexed:"> + skip(ignore<Lines::WS, Lines::NL>, hide<>,
                                      ref<Lines::Indexes> + eof)) |
              (lit<"indented:"> +

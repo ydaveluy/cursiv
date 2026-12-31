@@ -229,6 +229,14 @@ void a_word_is_read_as_its_stack_expects() {
         "clean be= =be be= if= be= ", other);
 }
 
+void a_condition_answers_for_the_words_that_may_follow() {
+  const auto other = [](const ast::Item& i) { return std::string(i.other); };
+  built("asked: (=bebe (=ace", "clean =bebe =ace ", other);
+  CHECK(
+      !parser().parse("asked: [=bebe", cursiv::kNoCancel).diagnostics.empty());
+  built("parts: ab( cd( ax", "clean =b = =x ", other);
+}
+
 // A word that starts a line follows the `;` implied before it, and is not read
 // as another one.
 void a_word_follows_an_implied_token() {
@@ -266,6 +274,7 @@ void run() {
   a_conversion_reads_a_text_or_its_parts();
   a_left_recursion_keeps_its_record();
   a_word_is_read_as_its_stack_expects();
+  a_condition_answers_for_the_words_that_may_follow();
   a_word_follows_an_implied_token();
   a_sum_is_built_alike_whatever_its_words();
 }

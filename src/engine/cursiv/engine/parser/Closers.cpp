@@ -4,6 +4,7 @@
 #include <functional>
 #include <limits>
 #include <queue>
+#include <ranges>
 #include <utility>
 
 namespace cursiv::engine::gen {
@@ -44,10 +45,7 @@ Closers closers(const Cfg& cfg, const LrAutomaton& automaton) {
   Cheapest cheapest;
   const auto price = [&](std::uint32_t p) {
     if (prods[p].implied) return;
-    const bool ends =
-        std::ranges::any_of(prods[p].tests, [&](const Test& test) {
-          return std::ranges::find(test.ahead, kEndOfInput) != test.ahead.end();
-        });
+    const bool ends = std::ranges::any_of(prods[p].tests, &Test::namesEnd);
     std::uint64_t cost = prods[p].testedOnly() && !ends ? 1 : 0;
     for (const Symbol s : prods[p].rhs) cost = add(cost, yield_of(s));
     if (cost != kInf) cheapest.emplace(cost, prods[p].lhs);
@@ -93,8 +91,9 @@ Closers closers(const Cfg& cfg, const LrAutomaton& automaton) {
   // Each state's kernel, its items followed by those past the symbols passed
   // at their dots, and the nonterminals each production begins with, past
   // those it passes.
-  out.kernels.reserve(automaton.states.size());
-  for (const auto& state : automaton.states) {
+  out.kernels.reserve(automaton.stacked);
+  for (const auto& state :
+       automaton.states | std::views::take(automaton.stacked)) {
     std::vector<std::uint64_t>& kernel = out.kernels.emplace_back();
     kernel.reserve(state.kernel.size());
     for (const auto& [prod, from, frames] : state.kernel) {

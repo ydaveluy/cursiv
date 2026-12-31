@@ -102,9 +102,9 @@ class Matching {
   [[nodiscard]] bool found() const { return _furthest != kNoMark; }
   [[nodiscard]] TextOffset furthest() const { return _furthest; }
 
-  // Counts `steps` against the token's budget.
-  void watch(std::uint32_t steps = 1) {
-    if ((_steps += steps) >= 0x400) charge();
+  // Counts a step, and reads the stop once in 1024.
+  void watch() {
+    if ((++_steps & 0x3FF) == 0) throwIfCancelled(_machine->stop);
   }
   MatchThread take() {
     const MatchThread th = _todo.back();
@@ -148,23 +148,25 @@ class Matching {
   [[nodiscard]] static bool alone(Machine& m, std::uint32_t entry,
                                   const char* begin, const char*& found,
                                   Alone& stopped);
-  // The place past `p` where a thread stops to be watched and weighed: a
-  // stride of the text on.
+  // The place past `p` where a thread stops to be watched: a stride of the
+  // text on.
   [[nodiscard]] static const char* stride(const Machine& m, const char* p) {
     return p + std::min(m.watchedTo - p,
                         kQuietSpan - ((p - m.src) & (kQuietSpan - 1)));
   }
-  // At a stride, charges the bytes from `from` to the stride's end and reuses
-  // a known suffix for a markless thread. Called rules need every end. The
-  // root needs only the furthest one.
+  // At a stride, a thread stops where another of its call has read on alike,
+  // or, markless, where the suffix is known: called rules need every end, the
+  // root only the furthest one.
   bool passes(Machine& m, const MatchThread& th, std::uint32_t state,
-              const char* p, const char*& from, const char*& limit) {
+              const char* p, const char*& limit) {
     if (p >= m.watchedTo) m.watch(p);
-    if (limit > from) watch(static_cast<std::uint32_t>(limit - from));
-    from = p;
+    watch();
     limit = stride(m, p);
-    if (th.marks != decltype(th.marks){}) return true;
     const auto at = static_cast<TextOffset>(p - m.src);
+    if (_made == kUnchecked && at != th.at &&
+        !_seen.try_emplace({state, at, th.call, th.marks}, {}).second)
+      return false;
+    if (th.marks != decltype(th.marks){}) return true;
     const auto key = stretch_place(kMatchState, state, at);
     if (const auto* known = m.matched(key, th.call == 0)) {
       if (known->end != kNoMark) end(0, known->end, known->end);
@@ -199,9 +201,6 @@ class Matching {
     std::uint32_t next;
     Ranges pending{};
   };
-  // Reads the stop, and charges the token read the steps counted since the
-  // last charge.
-  void charge();
   template <class Each>
   void add(Ranges& ranges, TextOffset first, TextOffset last, Each each);
   // The bytes the scanner of exit `e` reads from `at`: none where it refuses.

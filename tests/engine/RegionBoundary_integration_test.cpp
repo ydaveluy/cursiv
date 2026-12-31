@@ -188,6 +188,29 @@ void a_nest_at_the_head_keeps_the_callers_gap(const cursiv::Parser& parser) {
     rejects(parser, source);
 }
 
+// The first alternative of the node is preferred, whatever region it opens.
+void a_node_at_the_head_keeps_its_choice(const cursiv::Parser& parser) {
+  for (const std::string prefix :
+       {"lead:", "tight-lead:", "run-lead:", "tight-run-lead:", "tested-lead:",
+        "tight-tested-lead:"}) {
+    const bool runs = prefix.ends_with("run-lead:");
+    const auto items = [&](std::string_view text) {
+      const auto result = read_clean(parser, prefix + std::string(text));
+      const auto* doc = result.valueAs<Document>();
+      CHECK(doc && doc->in);
+      return doc && doc->in
+                 ? std::pair(doc->in->items.size(), doc->items.size())
+                 : std::pair<std::size_t, std::size_t>();
+    };
+    CHECK(items(";") == std::pair(std::size_t{0}, std::size_t{0}));
+    CHECK(items("x;") == std::pair(std::size_t{0}, std::size_t{1}));
+    CHECK(items("xx;") == (runs ? std::pair(std::size_t{2}, std::size_t{0})
+                                : std::pair(std::size_t{1}, std::size_t{1})));
+    CHECK(items("x=;") == std::pair(std::size_t{1}, std::size_t{0}));
+    rejects(parser, prefix + "\"%;");
+  }
+}
+
 void a_commit_at_the_tail_keeps_the_callers_gap(const cursiv::Parser& parser) {
   for (const std::string_view source :
        {"commit-tail:;", "commit-tail: ;", "commit-tail:~;"})
@@ -553,6 +576,19 @@ void a_run_takes_all_it_can(const cursiv::Parser& parser) {
   }
 }
 
+// The first token left out stands past the notes that open the text, where the
+// next one touches it.
+void a_token_left_out_first_stands_past_the_notes(
+    const cursiv::Parser& parser) {
+  accepts(parser, "~^%%", 0);
+  for (const std::string_view text : {"%%", "~%%", "~ ~%%"}) {
+    const auto r = parser.parse(text, cursiv::kNoCancel);
+    CHECK(r.accepted && r.diagnostics.size() == 1 &&
+          r.diagnostics[0].kind == cursiv::DiagnosticKind::Inserted &&
+          r.diagnostics[0].begin == text.size() - 2);
+  }
+}
+
 void a_keyword_ends_at_a_word_boundary(const cursiv::Parser& parser) {
   accepts(parser, "host:foo$", 0);
   rejects(parser, "host:foo_");
@@ -567,6 +603,7 @@ int main() {
   a_sign_refused_by_its_gap_is_read_again(*parser);
   a_run_takes_all_it_can(*parser);
   a_keyword_ends_at_a_word_boundary(*parser);
+  a_token_left_out_first_stands_past_the_notes(*parser);
   required_tail_keeps_the_callers_boundary(*parser);
   a_refused_gap_is_deleted_alone(*parser);
   each_refused_blank_goes_alone_and_the_closers_stay(*parser);
@@ -588,6 +625,7 @@ int main() {
   a_long_run_keeps_the_same_boundaries(*parser);
   distinct_tokens_may_share_a_prefix(*parser);
   a_nest_at_the_head_keeps_the_callers_gap(*parser);
+  a_node_at_the_head_keeps_its_choice(*parser);
   a_commit_at_the_tail_keeps_the_callers_gap(*parser);
   leading_runs_keep_their_writes(*parser);
   a_caret_crosses_the_gap_under_each_candidates_alphabet(*parser);

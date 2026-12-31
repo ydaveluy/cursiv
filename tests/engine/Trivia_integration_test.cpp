@@ -165,6 +165,28 @@ void empty_rules_keep_hidden_trivia_once(const cursiv::Parser& parser) {
   }
 }
 
+// An empty rule closed on a token a repair drops stands before that token, and
+// so does the end of the rule around it.
+void an_empty_rule_stands_before_a_dropped_token(const cursiv::Parser& parser) {
+  const std::string_view source = "closedearly:a  );a;";
+  const auto dropped = source.find(')');
+  const auto r = parser.parse(source, cursiv::kNoCancel);
+  CHECK(r.diagnostics.size() == 1 &&
+        r.diagnostics[0].kind == cursiv::DiagnosticKind::Deleted &&
+        r.diagnostics[0].begin == dropped);
+  const auto* const root = r.valueAs<ttrivia::ast::Node>();
+  CHECK(root != nullptr && root->body.size() == 2);
+  if (root == nullptr || root->body.size() != 2) return;
+  const auto& cst = r.cst();
+  const auto after = cst.leafAfter(dropped);
+  CHECK(cst[after].element() == cursiv::kSkippedElement);
+  // The item ends the records before it: its word, the blanks, its empty rule.
+  const auto& item = cst[after - 1];
+  CHECK(item.end == dropped && item.subtreeSize == 4);
+  CHECK(cst[after - 2].begin == dropped && cst[after - 3].isHidden());
+  CHECK(cursiv::test::detail::tree_fault(r, source).empty());
+}
+
 // Blanks read on past a run's last byte: a splice, and a continuation whose
 // first byte may also begin a word. Every gap reads the same, at the end of a
 // run or not, and completion crosses it too.
@@ -255,6 +277,14 @@ void a_trivia_taken_as_a_token_stays_a_candidate(const cursiv::Parser& p) {
     read_clean(p, text);
 }
 
+// A token only a condition names does not hide the trivia it begins with.
+void a_token_only_named_leaves_the_trivia(const cursiv::Parser& p) {
+  for (const std::string_view text :
+       {"named:a;", "named:a#1;", "named:a#1!;", "named:a#1#1!;"})
+    read_clean(p, text);
+  rejects(p, "named:a!;");
+}
+
 // A region that ends on items the text leaves out hands the blank behind it
 // to the region that called it.
 void a_region_end_leaves_the_blank_to_its_caller(const cursiv::Parser& parser) {
@@ -311,12 +341,14 @@ void run(const cursiv::Parser& parser) {
   a_run_of_blanks_reads_on_from_its_last_byte(parser);
   a_tie_stands_only_behind_its_first_byte(parser);
   a_trivia_taken_as_a_token_stays_a_candidate(parser);
+  a_token_only_named_leaves_the_trivia(parser);
   each_open_comment_is_skipped(parser);
   a_region_head_is_its_callers(parser);
   a_region_end_leaves_the_blank_to_its_caller(parser);
   an_implied_condition_reads_the_trivia_of_its_place(parser);
   a_tight_shift_leaves_a_spaced_token_implied(parser);
   empty_rules_keep_hidden_trivia_once(parser);
+  an_empty_rule_stands_before_a_dropped_token(parser);
   a_newline_between_delimiters_is_a_blank_to_the_caret(parser);
 }
 

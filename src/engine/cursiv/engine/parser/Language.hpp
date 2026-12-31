@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -50,6 +51,9 @@ struct GrammarFacts {
   const std::string_view* names = nullptr;
   std::span<const TerminalFacts> terminals = {};
   std::span<const GrammarWord> words = {};
+  // What the literals that read `text` say together, none where none does.
+  [[nodiscard]] std::optional<GrammarWord> spelled(
+      std::string_view text) const noexcept;
   // What element `e` says, null past the last.
   [[nodiscard]] const ElementFacts* element(std::uint32_t e) const noexcept {
     return e < elementCount ? &elements[elementOf[e]] : nullptr;

@@ -86,6 +86,14 @@ inline Packed plain_tables(GrammarImage& image, Cfg& cfg) {
   return pack(cfg, std::move(dfa), std::move(rivals));
 }
 
+// No text that two terminals of `cfg` share.
+inline LexRivals no_rivals(const Cfg& cfg) {
+  const std::vector<RivalRow> none(cfg.terminals.size());
+  LexRivals rivals;
+  rivals.reads = rivals.takes = rivals.tells = none;
+  return rivals;
+}
+
 template <class G>
 Packed plain_tables() {
   auto [image, cfg] = lowered<G>();

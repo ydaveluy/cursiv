@@ -235,6 +235,51 @@ struct SkipDerived : cursiv::extends<SkipBase> {
 };
 }  // namespace Q5
 
+// Rules longer than the width a dump is folded to.
+namespace Folds {
+// A doc's apostrophe is prose, not a quote.
+struct Docs : cursiv::GrammarSpec {
+  struct Keyword
+      : rule<kw<"state">.doc<"opens the machine's block">() |
+             kw<"end">.doc<"closes the block">() |
+             kw<"initialState">.doc<"names the start">() | kw<"events">> {};
+  using entry = Keyword;
+};
+struct Prose : cursiv::GrammarSpec {
+  struct Item : rule<kw<"x">.doc<"a long doc here">() + kw<"y">> {};
+  using entry = Item;
+};
+struct Blank : cursiv::GrammarSpec {
+  struct Item : rule<create<ast::Node>(kw<"first">) | create<ast::Node> |
+                     create<ast::Node>(kw<"second">)> {};
+  using entry = Item;
+};
+struct Quotes : cursiv::GrammarSpec {
+  struct Item
+      : rule<lit<"one two"> + cr<"\\t "> + lit<"say 'hi there'"> + kw<"tail">> {
+  };
+  using entry = Item;
+};
+struct Classes : cursiv::GrammarSpec {
+  struct Item : rule<(~cr<" \""> + kw<"x">) | ((uc::L | cr<" ">)+kw<"y">) |
+                     ~cr<"}😀"> | ((kw<"a"> | kw<"b">)+kw<"c">)> {};
+  using entry = Item;
+};
+// Two rules of one name are told apart by their arguments, quotes included.
+struct Names : cursiv::GrammarSpec {
+  template <str S>
+  struct Word : rule<(lit<S> + kw<"first">) | kw<"second">> {};
+  struct Root : rule<ref<Word<"x">> + ref<Word<": (">>> {};
+  using entry = Root;
+};
+
+template <class G>
+std::string rule(std::size_t width, std::size_t index = 0) {
+  const auto dump = support::dump_indexed<G>(width);
+  return dump.text.substr(dump.rules[index].begin, dump.rules[index].size);
+}
+}  // namespace Folds
+
 void run() {
   expect(support::dump_expr<decltype(GrammarSpec::kw<"let"> +
                                      GrammarSpec::lit<"x"> +
@@ -252,11 +297,8 @@ void run() {
   expect(support::dump_expr<decltype(!GrammarSpec::byte)>(), "!\\C", "no byte");
   expect(support::dump_expr<decltype(~GrammarSpec::cr<"a">)>(), "\\p{^a}",
          "complemented scalars");
-  const auto braced = support::dump_expr<decltype(~GrammarSpec::cr<"}😀">)>();
-  expect(braced, R"(\p{^\}\u{1f600}})", "literal and escape closing braces");
-  expect(cursiv::engine::gen::dump_wrapped("Item: " + braced + " | 'a';", 12),
-         "Item: " + braced + "\n    | 'a';\n",
-         "alternative after a closing brace");
+  expect(support::dump_expr<decltype(~GrammarSpec::cr<"}😀">)>(),
+         R"(\p{^\}\u{1f600}})", "literal and escape closing braces");
   expect(
       support::dump_expr<decltype(GrammarSpec::uc::L | GrammarSpec::cr<"|">)>(),
       R"(\p{L\|})", "literal property separator");
@@ -318,7 +360,7 @@ void run() {
          "grammar Dg skip WS word [0-9A-Z_a-z];\n"
          "entry Item returns Node: {Node} \"item\" name=ID;\n"
          "terminal WS: \\s+;\n"
-         "terminal ID: [a-z] [0-9A-Z_a-z]*;",
+         "terminal ID: [a-z] [0-9A-Z_a-z]*;\n",
          "declared grammar");
 
   // The override's body stands under the same rule name.
@@ -452,41 +494,46 @@ void run() {
          "terminal ID: [a-z]+;",
          "overridden skipper");
 
-  // Folding: stable, in the library, shared with the golden.
-  expect(cursiv::engine::gen::dump_wrapped("Item: 'a' / 'b';\n", 92),
-         "Item: 'a' / 'b';\n", "wrap short");
-  // A doc's apostrophe is prose, not a quote.
-  expect(cursiv::engine::gen::dump_wrapped(
-             "Keyword: /** opens the machine's block */ 'state' | /** closes "
-             "the block */ 'end' | /** names the start */ 'initialState' | "
-             "'events';\n"),
-         "Keyword: /** opens the machine's block */ 'state'\n"
-         "    | /** closes the block */ 'end'\n"
-         "    | /** names the start */ 'initialState'\n"
-         "    | 'events';\n",
-         "wrap past a doc's apostrophe");
-  // A space a quote or a class spells is never a break; a doc's prose is.
-  expect(cursiv::engine::gen::dump_wrapped(
-             "Item: 'one two' [\\t ] \"say \\\"hi there\\\"\" tail;\n", 12),
-         "Item: 'one two'\n"
+  // Each top-level alternative starts a line.
+  expect(Folds::rule<Folds::Docs>(92),
+         "entry data Keyword: /** opens the machine's block */ \"state\"\n"
+         "    | /** closes the block */ \"end\"\n"
+         "    | /** names the start */ \"initialState\"\n"
+         "    | \"events\";",
+         "fold past a doc's apostrophe");
+  expect(Folds::rule<Folds::Prose>(16),
+         "entry data Item: /**\n"
+         "      a long doc\n"
+         "      here */\n"
+         "      \"x\" \"y\";",
+         "fold fills a doc's prose");
+  expect(Folds::rule<Folds::Blank>(40),
+         "entry Item returns Node: {Node} \"first\"\n"
+         "    | {Node}\n"
+         "    | {Node} \"second\";",
+         "fold an alternative that reads nothing");
+  // A space a quote or a class spells is never a break.
+  expect(Folds::rule<Folds::Quotes>(12),
+         "entry data Item: 'one two'\n"
          "      [\\t ]\n"
-         "      \"say \\\"hi there\\\"\"\n"
-         "      tail;\n",
-         "wrap keeps quotes and classes whole");
-  // A class of properties spells its scalars bare, a quote and a space too.
-  expect(cursiv::engine::gen::dump_wrapped(
-             "Item: \\p{^\\x0a\"\\x5c} x | \\p{L \\xa0} 'y';\n", 16),
-         "Item: \\p{^\\x0a\"\\x5c}\n"
-         "      x\n"
-         "    | \\p{L \\xa0}\n"
-         "      'y';\n",
-         "wrap keeps property classes whole");
-  expect(cursiv::engine::gen::dump_wrapped("Item: /** a long doc here */ x;\n",
-                                           16),
-         "Item: /** a long\n"
-         "      doc here\n"
-         "      */ x;\n",
-         "wrap fills a doc's prose");
+         "      'say \\'hi there\\''\n"
+         "      \"tail\";",
+         "fold keeps quotes and classes whole");
+  expect(Folds::rule<Folds::Classes>(16),
+         "entry data Item: \\p{^ \"}\n"
+         "      \"x\"\n"
+         "    | \\p{L } \"y\"\n"
+         "    | \\p{^\\}\\u{1f600}}\n"
+         "    | (\"a\" |\n"
+         "      \"b\") \"c\";",
+         "fold keeps property classes whole");
+  const auto named = support::dump_indexed<Folds::Names>().rules[2].name;
+  expect(Folds::rule<Folds::Names>(20),
+         "entry data Root: Word\n      " + named + ";",
+         "fold keeps the quotes of a name whole");
+  expect(Folds::rule<Folds::Names>(20, 2),
+         "data " + named + ": ': ('\n      \"first\"\n    | \"second\";",
+         "fold past a colon in a name");
   expect(support::dump_expr<
              decltype(GrammarSpec::kw<"close">.doc<"Ends */ here.">())>(),
          R"(/** Ends *\/ here. */ "close")",

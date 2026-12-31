@@ -7,7 +7,6 @@
 #include <deque>
 #include <iterator>
 #include <limits>
-#include <utility>
 
 namespace cursiv::engine {
 
@@ -39,11 +38,6 @@ struct Machine::Matchings {
   };
   std::map<std::uint64_t, Known> known;
   std::uint64_t reads = 0;
-  // The steps the token's searches took, from `from`, and the furthest place
-  // a thread of theirs read to.
-  std::uint64_t spent = 0;
-  TextOffset from = 0;
-  TextOffset reach = 0;
 };
 
 Machine::MatchCache& Machine::matches() {
@@ -63,27 +57,6 @@ const Machine::Answer* Machine::matched(std::uint64_t key, bool longest) {
   observe_end(known->second.atCut);
   scanReach = std::max(scanReach, known->second.reach);
   return &known->second;
-}
-
-namespace {
-
-// The work the matcher spends on one terminal at one place: steps per byte of
-// the text its threads read, and steps for any text. A terminal that needs
-// more, as one whose calls each end at many places can, is not read there.
-constexpr std::uint64_t kStepsPerByte = 64;
-constexpr std::uint64_t kSteps = std::uint64_t{1} << 20;
-struct Overspent {};
-
-}  // namespace
-
-void Matching::charge() {
-  throwIfCancelled(_machine->stop);
-  const std::uint32_t steps = std::exchange(_steps, 0);
-  if (Machine::Matchings* const all = _machine->matchings.get();
-      all != nullptr &&
-      (all->spent += steps) >
-          kStepsPerByte * (all->reach - all->from + 1) + kSteps)
-    throw Overspent{};
 }
 
 // Every mark from one start is a prefix of the text there: its Z-function, read
@@ -247,7 +220,6 @@ void Matching::step(Machine& m, const MatchThread& th, const Alone* stopped) {
     state = stopped->state;
     p = src + stopped->at;
   }
-  const char* from = p;
   const char* limit = stride(m, p);
   while (state != 0) {
     const MatchState& here = a.states[state];
@@ -272,15 +244,10 @@ void Matching::step(Machine& m, const MatchThread& th, const Alone* stopped) {
       if (!here.leads) break;
     }
     if (p >= limit) [[unlikely]] {
-      m.matchings->reach =
-          std::max(m.matchings->reach, static_cast<TextOffset>(p - src));
-      if (m.observe_end(p == end) || !passes(m, th, state, p, from, limit))
-        break;
+      if (m.observe_end(p == end) || !passes(m, th, state, p, limit)) break;
     }
     state = a.next.at(state, a.byteClass[byte_at(p++)]);
   }
-  m.matchings->reach =
-      std::max(m.matchings->reach, static_cast<TextOffset>(p - src));
 }
 
 CURSIV_ALWAYS_INLINE inline bool Matching::alone(Machine& m,
@@ -493,7 +460,7 @@ void Matching::remember(Machine& m) {
 }
 
 const char* Machine::match(std::uint32_t entry, const char* begin,
-                           const char* exact) try {
+                           const char* exact) {
   const auto reads = endReads;
   Matching::Alone stopped{};
   if (!exact) {
@@ -510,8 +477,6 @@ const char* Machine::match(std::uint32_t entry, const char* begin,
   matchings->echoes.clear();
   matchings->known.clear();
   matchings->reads = reads;
-  matchings->spent = 0;
-  matchings->from = matchings->reach = from;
   auto& searches = matchings->searches;
   Matching* s = &searches.front();
   const MatchThread first{
@@ -525,19 +490,16 @@ const char* Machine::match(std::uint32_t entry, const char* begin,
   std::size_t top = 0;
   // The level of the search under way that asks what `asked` asks, else 0. Each
   // search starts at or past the start of the one below, so those at one place
-  // are on top. The searches compared count against the budget.
+  // are on top.
   const auto under_way = [&](const Matching::Asked& asked) {
-    std::size_t found = 0, level = top;
-    for (; level > 0; --level) {
+    for (std::size_t level = top; level > 0; --level) {
+      s->watch();
       const Matching::Asked& below = searches[level - 1].asked.back();
       if (below.then.at != asked.then.at) break;
-      if (below.entry == asked.entry && below.then.marks == asked.then.marks) {
-        found = level;
-        break;
-      }
+      if (below.entry == asked.entry && below.then.marks == asked.then.marks)
+        return level;
     }
-    s->watch(static_cast<std::uint32_t>(top - level + 1));
-    return found;
+    return std::size_t{0};
   };
   for (;;) {
     while (s->runs()) s->step(*this, s->take());
@@ -597,18 +559,9 @@ const char* Machine::match(std::uint32_t entry, const char* begin,
     }
   }
   if (exact) return s->found() ? src + s->furthest() : nullptr;
-  // A failed search counts its root among the failures it records.
-  if (!s->found()) s->watch();
   s->remember(*this);
   answers.try_emplace(place, s->furthest(), endReads != reads, scanReach);
   return s->found() ? src + s->furthest() : nullptr;
-} catch (const Overspent&) {
-  if (exact) return nullptr;
-  // Read no further, the terminal is not read at this place again.
-  const auto from = static_cast<TextOffset>(begin - src);
-  matches().try_emplace(stretch_place(kMatchEntry, entry, from), kNoMark,
-                        endReads != matchings->reads, scanReach);
-  return nullptr;
 }
 
 }  // namespace cursiv::engine

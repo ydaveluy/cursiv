@@ -973,6 +973,42 @@ void a_line_ends_what_its_operators_leave(const cursiv::Parser& p) {
   check(p, "eitherrule:", "a < b \n-c", "(a < (b - c))");
 }
 
+// An operator that may begin in several ways begins where the tests of one
+// hold; a node ends before it where those of none do.
+void an_operator_begins_in_any_of_its_ways(const cursiv::Parser& p) {
+  check(p, "ways:", "a < b - c", "(a < (b - c))");
+  check(p, "ways:", "a < b \n- c", "(a < (b - c))");
+  check(p, "ways:", "a < b\n- c", "(a < b) ; (-c)");
+  check(p, "ways:", "a < b ~~ c", "(a < (b ~~ c))");
+  check(p, "ways:", "a < b\n~ c", "(a < b) ; (~c)");
+  check(p, "ways:", "a < b*c", "(a < (b * c))");
+  check(p, "ways:", "a < b *> c", "(a < (b *> c))");
+  check(p, "ways:", "a < b*> c", "<refused>");
+  check(p, "ways:", "a < b \n* c", "(a < b) ; (*c)");
+  check(p, "ways:", "a < b / c", "(a < (b / c))");
+  check(p, "ways:", "a < b!/c", "(a < (b !/ c))");
+  check(p, "ways:", "a < b\n/c", "(a < b) ; (/c)");
+  check(p, "ways:", "a < b%c", "(a < (b % c))");
+  check(p, "ways:", "a < b \n%% c", "(a < (b %% c))");
+  check(p, "ways:", "a < b\n%= c", "(a < b) ; (%=c)");
+  check(p, "ways:", "a | b < c\n% d", "(a | (b < c)) ; (%d)");
+}
+
+// Where the operators of several levels begin alike, a node ends before the
+// token they share where none of them begins.
+void a_line_ends_what_operators_that_begin_alike_leave(
+    const cursiv::Parser& p) {
+  check(p, "shifted:", "a + b >> c", "(a + (b >> c))");
+  check(p, "shifted:", "a + b > c", "((a + b) > c)");
+  check(p, "shifted:", "a | b > c", "(a | (b > c))");
+  check(p, "shifted:", "a | b >= c", "(a | (b >= c))");
+  check(p, "shifted:", "a > b > c", "<refused>");
+  check(p, "shifted:", "a + b\n> c", "(a + b) ; (>c)");
+  check(p, "shifted:", "a >= b\n> c", "(a >= b) ; (>c)");
+  check(p, "shifted:", "a | b\n> c", "(a | b) ; (>c)");
+  check(p, "shifted:", "a > b\n> c", "(a > b) ; (>c)");
+}
+
 // An operator two gap tests guard leaves its left operand to the looser
 // node wherever one of them fails.
 void an_operator_guarded_twice_ends_where_one_fails(const cursiv::Parser& p) {
@@ -980,6 +1016,23 @@ void an_operator_guarded_twice_ends_where_one_fails(const cursiv::Parser& p) {
   check(p, "spaced:", "a * b \n -c", "(a * b) ; (-c)");
   check(p, "spaced:", "a * b\n-c", "(a * b) ; (-c)");
   check(p, "spaced:", "a * b-c", "<refused>");
+}
+
+// Whatever condition guards an operator, a node ends before its first token
+// where it does not begin, and gives way to it where it does.
+void a_node_ends_where_an_operator_does_not_begin(const cursiv::Parser& p) {
+  check(p, "compound:", "a % = c", "(a %= c)");
+  check(p, "compound:", "a + b % = c", "((a + b) %= c)");
+  check(p, "compound:", "a < b % = c + d", "((a < b) %= (c + d))");
+  check(p, "compound:", "a + b % c % = d", "((a + (b % c)) %= d)");
+  check(p, "compound:", "a + b % c", "(a + (b % c))");
+  check(p, "compound:", "a < b < = c", "((a < b) <= c)");
+  check(p, "compound:", "a < b < c", "<refused>");
+  check(p, "compound:", "a + b - = c", "((a + b) -= c)");
+  check(p, "compound:", "a + b\n- c", "(a + b) ; (-c)");
+  check(p, "compound:", "a + b !! - c", "(a + (b !!- c))");
+  check(p, "compound:", "a + b mod c", "(a + (b mod c))");
+  check(p, "compound:", "a + b c", "[(a + b) c]");
 }
 
 // A sign between blanks goes on with the statement, which has one operator at
@@ -1064,6 +1117,11 @@ void a_block_brings_line_ends_back(const cursiv::Parser& p) {
   check(p, "told:", "x c", "{} ; x ; c");
   check(p, "told:", "x\nc", "[] ; x ; c");
   check(p, "told:", "x /*\n*/ c", "[] ; x ; c");
+  check(p, "ended:", "a\n<b\n", "(a < b)");
+  check(p, "ended:", "a+b\n<c\n", "(a + (b < c))");
+  check(p, "ended:", "a<b\n<c\n", "<refused>");
+  check(p, "ended:", "a<b\nc\n", "(a < b) ; c");
+  check(p, "ended:", "if a<b\n;else c\nd\n", "((a < b) ; c) ; d");
   check(p, "gapped:", "[a\n- b]", "[(a - b)]");
   check(p, "gapped:", "[a\n< b]\n-c", "[(a < b)] ; (-c)");
   check(p, "gapped:", "{a\n-b\n}", "{a ; (-b)}");
@@ -1173,7 +1231,10 @@ void run() {
   levels_that_open_a_line_group(p);
   indented_operators_keep_their_level(p);
   a_line_ends_what_its_operators_leave(p);
+  an_operator_begins_in_any_of_its_ways(p);
+  a_line_ends_what_operators_that_begin_alike_leave(p);
   an_operator_guarded_twice_ends_where_one_fails(p);
+  a_node_ends_where_an_operator_does_not_begin(p);
   an_operator_between_blanks_reads_on(p);
   each_place_keeps_the_order_of_its_rules(p);
   a_token_behind_an_implied_one_leaves_the_operator(p);

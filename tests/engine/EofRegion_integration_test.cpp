@@ -69,17 +69,22 @@ void the_end_closes_an_island(const cursiv::Parser& parser) {
 // says.
 void the_end_is_read_in_the_region_that_names_it(const cursiv::Parser& parser) {
   for (const std::string_view source :
-       {"chain:inner", "chain:inner   ", "chain:ref-inner   ", "chain:node   ",
-        "chain:directx", "chain:callx", "chain:choice:", "chain:choice:x",
-        "chain:choice:#", "chain:choice:x##", "chain:choice: y",
-        "chain:more: "}) {
+       {"chain:inner",      "chain:inner   ",  "chain:ref-inner   ",
+        "chain:node   ",    "chain:directx",   "chain:callx",
+        "chain:choice:",    "chain:choice:x",  "chain:choice:#",
+        "chain:choice:x##", "chain:choice: y", "chain:more: ",
+        "chain:implied:  ", "chain:implied:;", "chain:closed:  ",
+        "chain:closed:}",   "chain:first:  ",  "chain:first:",
+        "chain:second:  ",  "chain:second:",   "chain:gap:",
+        "chain:after ",     "chain:twice  "}) {
     const auto r = read_clean(parser, source);
     CHECK(r.valueAs<teofregion::ChainDocument>());
   }
   for (const std::string_view source :
        {"chain:outer   ", "chain:ref-outer   ", "chain:directx   ",
         "chain:callx   ", "chain:choice: ", "chain:choice:# ",
-        "chain:choice: #", "chain:choice:y ", "chain:more:"})
+        "chain:choice: #", "chain:choice:y ", "chain:more:", "chain:implied:; ",
+        "chain:closed:} ", "chain:gap: ", "chain:after"})
     rejects(parser, source);
 }
 

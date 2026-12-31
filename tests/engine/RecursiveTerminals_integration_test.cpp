@@ -70,6 +70,17 @@ void a_group_is_repeated(const cursiv::Parser& parser) {
          "emptyopen:", "emptyopen:x"});
 }
 
+void a_part_may_read_nothing_before_the_first_byte(
+    const cursiv::Parser& parser) {
+  check(parser,
+        {"emptyturn:x!", "emptyturn:axx!", "emptyturn:axaaxxx!",
+         "emptyturns:;!", "emptyturns:-;!", "emptyturns:/**//**//* /**/ */;!",
+         "emptymark:x!", "emptymark:==x!", "emptymark:bbx!", "emptyopener:]!",
+         "emptyopener:a]!", "emptyopener:==a]==!", "emptyopener:b{}!"},
+        {"emptyturn:ax!", "emptyturn:!", "emptyturns:/**/!", "emptymark:=x!",
+         "emptymark:b!", "emptyopener:a!"});
+}
+
 void a_condition_asks_for_a_group(const cursiv::Parser& parser) {
   check(
       parser,
@@ -140,7 +151,7 @@ void an_open_group_is_repaired_as_one(const cursiv::Parser& parser) {
 void a_long_group_is_read(const cursiv::Parser& parser) {
   check(parser,
         "comment:" + repeated("/*", 100000) + repeated("*/", 100000) + "!");
-  // One thread reads a long comment within the work bound of its bytes.
+  // One thread reads a long comment.
   check(parser, "comment:/*" + repeated("a*", 600000) + "*/!");
   check(parser, "unicode:" + repeated("λ", 2000) + repeated("ω", 2000) + "!");
   const std::string mark(2048, '-');
@@ -215,6 +226,7 @@ void run(const cursiv::Parser& parser) {
   a_group_nests_in_itself(parser);
   a_call_leaves_its_caller_what_it_needs(parser);
   a_group_is_repeated(parser);
+  a_part_may_read_nothing_before_the_first_byte(parser);
   a_condition_asks_for_a_group(parser);
   a_group_closes_with_what_its_opening_marked(parser);
   the_delimiters_of_a_group_may_overlap(parser);
@@ -319,17 +331,17 @@ void each_call_keeps_its_own_marks_and_guards(const cursiv::Parser& parser) {
     refuses(parser, text);
 }
 
-void a_terminal_is_read_within_its_work_bound(const cursiv::Parser& parser) {
+// However many places its calls end at, a terminal reads its furthest one.
+void a_terminal_that_ends_at_many_places_is_read_whole(
+    const cursiv::Parser& parser) {
   check(parser, "odd:", "aaa");
   refuses(parser, "odd:aa");
-  check(parser, "odd:", std::string(1001, 'a'));
-  // Every call ends at every other place: past its work bound, the terminal
-  // is not read.
-  refuses(parser, "odd:" + std::string(16001, 'a'));
-  // Each end of the capture reads the rest again: the bytes it reads count.
-  const std::string few = repeated("ab", 500), many = repeated("ab", 4000);
-  check(parser, "recapture:", few + "z" + few);
-  refuses(parser, "recapture:" + many + "z" + many);
+  check(parser, "odd:", std::string(2001, 'a'));
+  check(parser, "loose:", "^" + repeated("^a$ b ", 150) + "$");
+  refuses(parser, "loose:^" + repeated("^a", 150));
+  const std::string half = repeated("ab", 4000);
+  check(parser, "recapture:", half + "z" + half);
+  refuses(parser, "recapture:" + half + "z" + half + "a");
 }
 
 // A condition asked again where its terminal is being read does not hold.
@@ -359,7 +371,7 @@ void run(const cursiv::Parser& parser) {
   the_furthest_branch_gives_the_token(parser);
   terminals_on_a_cycle_read_their_other_arms(parser);
   each_call_keeps_its_own_marks_and_guards(parser);
-  a_terminal_is_read_within_its_work_bound(parser);
+  a_terminal_that_ends_at_many_places_is_read_whole(parser);
   a_condition_may_ask_for_its_own_terminal(parser);
 }
 

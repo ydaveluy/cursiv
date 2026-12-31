@@ -155,6 +155,23 @@ struct Suite : cursiv::GrammarSpec {
                                 assign<&ast::Item::name>(ref<LOW>)) |
                                (lit<"#"> + assign<&ast::Item::link>(ref<Mark>) +
                                 assign<&ast::Item::name>(lit<"be">)))> {};
+  // The answer of a condition turns on the words that may follow: its states
+  // are joined only where they agree on it.
+  struct Asked : rule<create<ast::Link>(lit<"="> + !(lit<"be"> + ref<LOW>))> {};
+  struct AskedItem : rule<create<ast::Item>(
+                         (lit<"("> + assign<&ast::Item::link>(ref<Asked>) +
+                          assign<&ast::Item::other>(ref<LOW>)) |
+                         (lit<"["> + assign<&ast::Item::link>(ref<Asked>) +
+                          assign<&ast::Item::other>(lit<"be">) + lit<"be">))> {
+  };
+  // The condition holds, and what follows reads its word in parts.
+  struct PartsItem
+      : rule<create<ast::Item>(
+            (&(ref<ID> +
+               lit<"(">)+((!lit<"ab"> + ref<ID>) |
+                          (lit<"a"> + assign<&ast::Item::other>(lit<"b">))) +
+             lit<"(">) |
+            (lit<"a"> + assign<&ast::Item::other>(lit<"x">)))> {};
   // The state after a name also ends the one a `;` implied at a line end
   // follows.
   struct Called : rule<create<ast::Link>(assign<&ast::Link::name>(ref<ID>)) |
@@ -209,6 +226,8 @@ struct Suite : cursiv::GrammarSpec {
              many(append<&ast::Items::items>(ref<GatedInlineItem>))) |
             (lit<"count:"> + many(append<&ast::Items::items>(ref<CountItem>))) |
             (lit<"mark:"> + many(append<&ast::Items::items>(ref<MarkItem>))) |
+            (lit<"asked:"> + many(append<&ast::Items::items>(ref<AskedItem>))) |
+            (lit<"parts:"> + many(append<&ast::Items::items>(ref<PartsItem>))) |
             (lit<"link:"> + many(append<&ast::Items::items>(ref<LinkItem>))))> {
   };
   using entry = Root;

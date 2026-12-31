@@ -450,7 +450,7 @@ enum : unsigned {
   kMayStay = 32,
   // Records of its symbols take an entry over.
   kTakes = 64,
-  // A positive end test settles the trailing trivia for subsequent end tests.
+  // The token is the end of the text, which one of its tests names.
   kSettlesEnd = 128,
   // Some call site leads to a state that reads a held token again.
   kMayReread = 256
@@ -638,17 +638,14 @@ struct Tables {
                                               : 0};
     return hit.list;
   }
-  // Per state, the one production that reduces the symbol read into it;
-  // `kNoProduction` where several may.
-  const std::uint32_t* soleOf = nullptr;
+  // Per state, the list of what surely made the symbol read into it, zero
+  // where nothing tells.
+  const std::uint32_t* madeBy = nullptr;
   // The set of `terminalSets` of the trivia whose line ends end a line.
   std::uint16_t newlineIn = 0;
   // Per terminal, its place where terminals are listed for a reader: the
   // named ones, then the tokens written in the rules.
   const std::uint16_t* terminalOrder = nullptr;
-  // Whether some terminal is kept beside the tree: the states then write
-  // what waits before each token they shift.
-  bool hides = false;
   // Sets of terminals, a set being `followWords` words; per state, the set of
   // those it has an action for.
   const std::uint64_t* terminalSets = nullptr;

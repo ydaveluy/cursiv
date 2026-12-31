@@ -10,6 +10,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <type_traits>
@@ -68,8 +69,6 @@ inline constexpr std::uint64_t kMixedIndent = std::uint64_t{1} << 19;
 
 // A repair read this source token as a terminal its bytes may not spell.
 inline constexpr std::uint64_t kReplaced = std::uint64_t{1} << 20;
-// The token read again from a text that a longer one may read.
-inline constexpr std::uint64_t kReread = std::uint64_t{1} << 23;
 
 CURSIV_ALWAYS_INLINE inline Token token(TextOffset begin, const char* end,
                                         std::uint16_t terminal) {
@@ -346,14 +345,17 @@ struct Machine {
   // Room for what one step of the states writes: a frame, a record, or both.
   // A step without it makes it out of line, then is taken again.
   CURSIV_ALWAYS_INLINE bool roomy(bool frame, bool record) const {
-    return (!frame || top != limit) && (!record || tape.room());
+    return (!frame || top != limit) && (!record || tape.room() != 0);
   }
   CURSIV_COLD CURSIV_NOINLINE void make_room() {
     if (top == limit) grow();
-    if (!tape.room()) tape.makeRoom(tape.records() + 1);
+    if (tape.room() == 0) tape.makeRoom(tape.records() + 1);
   }
-  // Whether no hidden trivia waits to be written.
-  CURSIV_ALWAYS_INLINE bool flushed() const { return pending.empty(); }
+  // Room for a token's leaf, and for its frame with `frame`, where nothing
+  // waits to be written before it.
+  CURSIV_ALWAYS_INLINE bool ready(bool frame) const {
+    return (!frame || top != limit) && tape.records() < leafRoom;
+  }
 
   // Pushes a frame after `roomy`. The token in hand serves readings ahead.
   CURSIV_ALWAYS_INLINE void push(std::uint32_t state, NodeCount open,
@@ -370,7 +372,8 @@ struct Machine {
     return first;
   }
 
-  // The next state rereads the trivia of the token, keeping skipped text.
+  // The text is read again from `from`: the trivia read since is let go but
+  // for skipped text, and the records past it wait for the next token.
   void forget(const char* from) {
     const auto at = static_cast<TextOffset>(from - src);
     const auto first = pending_from(at);
@@ -379,7 +382,7 @@ struct Machine {
                                    return x.entry != kSkippedElement;
                                  }),
                   pending.end());
-    before_leaf(at);
+    if (written() > at) leafRoom = 0;
   }
 
   // Whether `p` begins a line.
@@ -424,12 +427,15 @@ struct Machine {
     if (at.bracket != 0) at.bracket = levels.outer(at.bracket);
   }
 
-  // The number of records after writing pending trivia.
-  CURSIV_ALWAYS_INLINE NodeCount settle() {
-    if (!pending.empty()) [[unlikely]]
-      return flush();
-    return tape.records();
+  // Where the last record written ends.
+  CURSIV_ALWAYS_INLINE TextOffset written() const {
+    return tape.empty() ? 0 : tape.at(tape.records() - 1).end;
   }
+  // The first of the records that wait with the trivia for the token at `at`:
+  // the empty ones closed with a token in hand, and those they end.
+  [[nodiscard]] NodeCount waiting(TextOffset at) const;
+  // Writes the trivia read before the token at `at`, then what waits with it.
+  void settle(TextOffset at);
 
   // A token's leaf: where it stands.
   CURSIV_ALWAYS_INLINE NodeCount leaf(std::uint32_t entry, Token token) {
@@ -445,31 +451,29 @@ struct Machine {
   }
 
   // Close the records since `open`, fusing a lone record in place.
-  // An empty record stands at the lookahead after pending trivia.
+  // An empty record stands at `at`, past the trivia read.
   template <unsigned Shapes, class Fuse = std::nullptr_t>
-  CURSIV_ALWAYS_INLINE NodeCount close(NodeCount open, std::uint32_t entry,
-                                       [[maybe_unused]] const char* at,
-                                       [[maybe_unused]] Fuse&& fuse = nullptr) {
+  CURSIV_ALWAYS_INLINE void close(NodeCount open, std::uint32_t entry,
+                                  [[maybe_unused]] const char* at,
+                                  [[maybe_unused]] Fuse&& fuse = nullptr) {
     const NodeCount records = tape.records();
     const NodeCount count = records - open;
     if constexpr ((Shapes & kRecordEmpty) != 0) {
       if (Shapes == kRecordEmpty || count == 0) {
-        const NodeCount stands = settle();
-        auto here = static_cast<TextOffset>(at - src);
-        if (stands != 0) here = std::max(here, tape.at(stands - 1).end);
+        auto here = std::max(static_cast<TextOffset>(at - src), written());
+        if (!pending.empty()) here = std::max(here, pending.back().end);
         tape.leaf(here, here, entry);
-        return stands;
+        return;
       }
     }
     CstNode& last = tape.at(records - 1);
     if constexpr ((Shapes & kRecordLone) != 0) {
       if ((Shapes & kRecordSeveral) == 0 || last.subtreeSize == count) {
         last.setElement(fuse(last.element()));
-        return open;
+        return;
       }
     }
     tape.close<true>(tape.at(open).begin, last.end, count + 1, entry);
-    return open;
   }
 
   // The one record of symbol `at` among the `size` just popped takes an
@@ -493,16 +497,14 @@ struct Machine {
                                  std::uint32_t entry) {
     detail::append(pending,
                    Hidden{begin, static_cast<TextOffset>(until - src), entry});
+    leafRoom = 0;
   }
 
-  // The text is read: the last record written is the root, and the trivia
-  // after the last token follows it. The root holds the text skipped around
-  // it; one that read nothing else stands at the end of the text.
+  // The text is read and settled: the trivia after the last token follows the
+  // root. The root holds the text skipped around it; one that read nothing else
+  // stands at the end of the text.
   void accept();
 
-  // Write pending trivia before frames that start there and return the new
-  // record count.
-  NodeCount flush();
   // Doubles the stack. A popped frame is read once more after the pop, so
   // the room past the top is kept.
   void grow();
@@ -527,12 +529,25 @@ struct Machine {
   // The text read up to `to`, which reads as `ending`: the failed walks and
   // the conditions read of the text as it ended before are let go.
   void read_to(const char* to, std::uint16_t ending);
-  // Set the cut to `to`, which reads as `ending`, and return what it was.
-  std::pair<const char*, std::uint16_t> cut_at(const char* to,
-                                               std::uint16_t ending) {
+  // Set the cut to `to` and return where it was.
+  const char* cut_at(const char* to) {
     mark = std::min(mark, to);
-    return {std::exchange(cut, to), std::exchange(ended, ending)};
+    return std::exchange(cut, to);
   }
+  // What is read ahead goes on past the cut, to the end of the text, while this
+  // lives. A text read up to a caret tells nothing past it.
+  class WholeText {
+   public:
+    explicit WholeText(Machine& m)
+        : _m(m), _cut(m.cut_at(m.ended == kEndOfInput ? m.end : m.cut)) {}
+    WholeText(const WholeText&) = delete;
+    WholeText& operator=(const WholeText&) = delete;
+    ~WholeText() { _m.cut_at(_cut); }
+
+   private:
+    Machine& _m;
+    const char* _cut;
+  };
   CURSIV_ALWAYS_INLINE bool allows(LexTest test, std::uint8_t back,
                                    std::uint16_t entry, const char* q) {
     const char* const at = q - back;
@@ -565,7 +580,8 @@ struct Machine {
                                   const char* exact = nullptr);
   // Whether the states of a condition, from `state` on, read all the text it
   // names past `from`, whatever follows, where the last token ended at
-  // indentation `indented`. `tok`, the token that comes, is its first.
+  // indentation `indented`. The first reads the whole of `tok`, the one that
+  // comes.
   [[nodiscard]] bool reads(std::uint32_t state, const char* from, Token tok,
                            Indented indented);
   // The DFA state after the line ending a trivia carries to the next token.
@@ -591,7 +607,7 @@ struct Machine {
   [[nodiscard]] Token as_tied(Token tok, std::uint16_t terminal) const {
     const bool literal = (rank(tok) & 1) == 0;
     tok.head = (std::uint64_t{tok.begin()} << 32) | terminal | kTold |
-               (tok.head & (Token::kCR | Token::kLF | kReplaced | kReread)) |
+               (tok.head & (Token::kCR | Token::kLF | kReplaced)) |
                (literal ? kLiteralBranch : 0);
     return tok;
   }
@@ -653,9 +669,7 @@ struct Machine {
   CURSIV_ALWAYS_INLINE void offer(Held& held, const LexResolution& r,
                                   const char* q) const {
     if (r.token == kNoToken ||
-        (held.keyword && t.terminalTrivia[r.token] != Trivia::none) ||
-        (r.named && held.terminal != t.terminalCount &&
-         t.terminalTrivia[held.terminal] != Trivia::none))
+        (held.keyword && t.terminalTrivia[r.token] != Trivia::none))
       return;
     held.offered = held.quietSince = q;
     const char* const at = q - r.back;
@@ -699,6 +713,12 @@ struct Machine {
     bool atCut = false;
   };
   std::array<Walked, 8> walked{};
+  // The last token of the text read again from `at` in mode `mode`.
+  struct Again {
+    const char* at = nullptr;
+    Token token{nullptr, 0};
+    std::uint16_t mode = kNoToken;
+  } again{};
 
   struct Hidden {
     TextOffset begin;
@@ -707,14 +727,6 @@ struct Machine {
   };
   void copy_pending(std::vector<Hidden>& into, const std::vector<Hidden>& from);
 
-  // Places the empty leaves between the bytes around them.
-  void place_records();
-  // Text written or read again from `begin` may stand before an empty
-  // record's lookahead anchor.
-  CURSIV_ALWAYS_INLINE void before_leaf(TextOffset begin) {
-    if (!tape.empty() && begin < tape.at(tape.records() - 1).end) [[unlikely]]
-      disordered = true;
-  }
   // The id and word of the one record of each stacked symbol that has one: a
   // later reduction may write over that word in place.
   using Words = std::vector<std::pair<NodeCount, std::uint32_t>>;
@@ -724,10 +736,11 @@ struct Machine {
     std::vector<Frame> frames{{0, 0}};
     Words words;
     std::vector<Hidden> pending;
+    // The records past the first `records`, which wait with the trivia.
+    std::vector<CstNode> waiting;
     std::vector<std::uint32_t> plan;
     NodeCount records = 0;
     TextOffset at = 0;
-    TextOffset triviaEnd = 0;
     Token tok{nullptr, 0};
     std::uint32_t resume = 0;
     Indented indented{};
@@ -778,8 +791,8 @@ struct Machine {
   const Tables& t;
   const char* src;
   const char* end;
-  // Where a run stops: a token that begins there or past it is the end of the
-  // text, which the tokens and the conditions before it read on.
+  // Where a run stops: a token that begins there or past it is one no state
+  // acts on, but at the end of the text, which reads as `ended`.
   const char* cut;
   const char* mark;
   const char* watchedTo;
@@ -792,8 +805,10 @@ struct Machine {
   Frame* limit = small + kSmallStack;
   // Hidden trivia read and not yet written.
   std::vector<Hidden> pending;
-  TextOffset triviaEnd = 0;
   NodeCount keptPending = 0;
+  // The records up to which a token's leaf has room; 0 where something may wait
+  // to be written before it.
+  std::size_t leafRoom = 0;
   std::unique_ptr<Frame[]> wide;
   // Where lexer walks and byte runs end, by place, for range lookups.
   std::map<std::uint64_t, TextOffset> stretches;
@@ -856,7 +871,6 @@ struct Machine {
   // read up to a caret one no state acts on; and where the first split
   // began whose readings such a text ended before telling apart.
   std::uint16_t ended = kEndOfInput;
-  bool disordered = false;
   TextOffset forked = ~TextOffset{0};
 
  private:
@@ -887,7 +901,7 @@ struct Machine {
     return {value, endReads != before};
   }
   Token observed(Token tok) {
-    observe_end(tok.end == end);
+    observe_end(tok.end >= cut);
     return tok;
   }
   template <class Test>

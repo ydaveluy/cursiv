@@ -121,7 +121,7 @@ bool key_names(std::string_view key, std::string_view word) {
 std::vector<GrammarWord> textmate_keywords(const Cfg& cfg,
                                            const Packed& packed) {
   std::vector<bool> shifted(cfg.terminals.size());
-  for (const PackedState& state : packed.states)
+  for (const PackedState& state : packed.stacked())
     for (const PackedAction& action : state.actions)
       if (action.kind == PackedAction::Kind::shift)
         shifted[action.terminal] = true;

@@ -65,7 +65,7 @@ struct Cell {
   std::uint16_t element = 0;
   std::uint16_t extra = 0;
   // Of a reduction, the cell that reads the token's text again where its tests
-  // refuse it; 0 for none.
+  // refuse it, 0 for none; of a doubt, the split that may read it otherwise.
   std::uint32_t otherwise = 0;
   auto operator<=>(const Cell&) const = default;
 };
@@ -75,12 +75,15 @@ class Emitter {
   Emitter(const Cfg& cfg, const Packed& packed)
       : _cfg(cfg),
         _p(packed),
-        _predecessors(packed.states.size()),
-        _givesBack(cfg.productions.size()),
+        _predecessors(packed.rests.size()),
         _ordered(!packed.ties.empty() ||
                  std::ranges::any_of(packed.states, &PackedState::splits)) {
-    _hides = std::ranges::find(cfg.terminals, Trivia::hidden,
-                               &Terminal::trivia) != cfg.terminals.end();
+    for (std::size_t t = 0; t < cfg.terminals.size(); ++t) {
+      const Terminal& x = cfg.terminals[t];
+      _hides |= x.trivia == Trivia::hidden;
+      _mutes |= x.nesting == Nesting::open;
+      if (x.endsLine()) _lines.push_back(static_cast<std::uint16_t>(t));
+    }
     // An end names its branch by `literal` and `keyword`. A branch is read by
     // one program, which reads every text the branch ends.
     _forms.resize(cfg.terminals.size());
@@ -96,24 +99,14 @@ class Emitter {
             form.late = std::max(form.late, a.back);
           }
         }
-    using enum PackedAction::Kind;
-    for (std::uint32_t s = 0; s < packed.states.size(); ++s) {
-      // A state may reduce a single production apart from rereads.
-      std::uint32_t only = kNone;
-      bool alone = true;
-      for (const PackedAction& action : packed.states[s].actions) {
-        if (action.kind == shift) _predecessors[action.value].push_back(s);
-        if (action.kind == reread) continue;
-        alone &=
-            action.kind == reduce && (only == kNone || action.value == only);
-        only = action.value;
-      }
-      if (alone && only != kNone) _givesBack[only] = true;
-    }
+    for (std::uint32_t s = 0; s < packed.rests.size(); ++s)
+      for (const PackedAction& action : packed.states[s].actions)
+        if (action.kind == PackedAction::Kind::shift)
+          _predecessors[action.value].push_back(s);
     for (const auto& gotos : packed.gotos)
       for (const PackedGoto& site : gotos)
         _predecessors[site.target].push_back(site.from);
-    _prefixes.emplace(packed, _predecessors, _givesBack);
+    _prefixes.emplace(packed, _predecessors);
     // Per nonterminal, the turns its sites end: one for all of them where they
     // lead to one state, none of the lists' states reading a held token again.
     _ends.resize(packed.gotos.size());
@@ -145,14 +138,6 @@ class Emitter {
       }
       if (!all || (ends.all.list == kSomeList && ends.rereads)) ends.all = {};
     }
-    // A positive test names a token to reread. A condition alone also gives it
-    // back where an immediate reduction may change its context.
-    for (std::size_t p = 0; p < _givesBack.size(); ++p) {
-      const Production& rule = cfg.productions[p];
-      _givesBack[p] =
-          std::ranges::any_of(rule.tests, &Test::rereads) ||
-          (_givesBack[p] && _ends[rule.lhs].reduces && rule.conditionedOnly());
-    }
     std::vector<std::vector<std::array<std::uint32_t, 3>>> leads(
         packed.gotos.size());
     for (std::uint32_t nt = 0; nt < packed.gotos.size(); ++nt)
@@ -167,29 +152,23 @@ class Emitter {
   void run(const LanguageNames& names, WriteSource write) {
     const auto ns = names.ns;
     _read.resize(_p.modeCount());
+    _reread.resize(_p.modeCount());
     // The steps of every language.
     for (const std::string_view fixed :
-         {"newline", "dedent_at_end", "tie", "split", "doubt", "reread",
-          "tied_arm", "refuse", "accepted", "pass"})
+         {"newline", "dedent_at_end", "tie", "doubt", "split", "reread", "pass",
+          "tied_arm", "refuse", "accepted"})
       _steps.number("&Drive<L>::template " + std::string(fixed) + "<M>");
-    // Cell 0 refuses, and those that accept follow it.
+    // Cell 0 refuses.
     numbered({.step = kRefuse});
-    for (const PackedState& state : _p.states)
-      for (const PackedAction& a : state.actions)
-        if (a.kind == PackedAction::Kind::accept)
-          numbered({.step = kAccepted, .extra = a.gap});
-    _lastAccept = _cells.size() - 1;
     // The rows of the states, then the reductions they reach: each asks for
     // more steps.
-    const bool again = std::ranges::any_of(
-        _p.states, [](const auto& s) { return s.again != kNoMode; });
-    _rows.resize((again ? 2 : 1) * _p.states.size());
-    _enters.resize(_p.states.size());
+    _rows.resize(_p.states.size());
+    _enters.resize(_p.rests.size());
     // The machine's reads and shifts are written per state where the cells
     // of all states fit in a budget.
     constexpr std::size_t kStateCells = std::size_t{1} << 15;
     std::size_t cells = 0;
-    for (const PackedState& state : _p.states) {
+    for (const PackedState& state : _p.stacked()) {
       if (state.reduce == kNone) cells += state.actions.size() + 1;
       for (const PackedAction& a : state.actions)
         if (a.gap < kNoGap) _read[a.gap] = true;
@@ -198,14 +177,14 @@ class Emitter {
     for (const Production& prod : _cfg.productions)
       for (const Test& test : prod.tests)
         if (!test.shadows.empty()) _read[test.alphabet] = true;
-    for (std::uint32_t s = 0; s < _p.states.size(); ++s) rows_of(s);
+    for (std::uint32_t s = 0; s < _p.states.size(); ++s) row_of(s);
     _prefixes->cache = {};
     lone_states();
     pack();
     // The step that enters each state that reads a token, or that accepts
     // without one: a token in hand is still read in its mode.
     std::set<std::uint16_t> reading;
-    for (std::uint32_t s = 0; s < _p.states.size(); ++s)
+    for (std::uint32_t s = 0; s < _enters.size(); ++s)
       if (_p.states[s].reduce == kNone) {
         _enters[s] = entered(s);
         reading.insert(_enters[s]);
@@ -285,33 +264,28 @@ class Emitter {
     line("struct L {");
     append("  static ");
     array("Take", "takes", _takes, 8, "{}");
-    line("  static constexpr ::std::uint32_t states = ", _p.states.size(), ";");
+    line("  static constexpr ::std::uint32_t states = ", _p.rests.size(), ";");
     line("  static constexpr bool splits = ", _arms.empty() ? "false" : "true",
          ";");
     line("  static constexpr ::std::uint16_t dedent = ", _cfg.dedent, ";");
     line("  static constexpr bool mutedLines = ",
-         _cfg.newline && !_cfg.opens.empty() ? "true" : "false", ";");
+         _cfg.newline && _mutes ? "true" : "false", ";");
     line("  static constexpr bool linesIn = ",
-         _cfg.newlineIn.empty() ? "false" : "true", ";");
-    line("  static constexpr bool hides = ", _hides ? "true" : "false", ";");
+         _p.newlineIn == kNoToken ? "false" : "true", ";");
     line("  static constexpr ::std::uint32_t entries = ", _entering.all.size(),
          ";");
-    line("  static constexpr ::std::uint32_t lastAccept = ", _lastAccept, ";");
     line("  static constexpr bool wholeRows = ",
          _blockOf.empty() ? "true" : "false", ";");
     // The steps of the cells that share theirs, each with the number after its
-    // last cell; those that ask of the token come first.
+    // last cell.
     std::string shared;
-    std::size_t asks = 0;
     for (std::size_t at = _lone; at < _cells.size(); ++at) {
       const auto step = _cells[at].step;
-      asks += step <= kTie;
       if (at + 1 == _cells.size() || _cells[at + 1].step != step)
         shared += ", " + _steps.all[step] + ", " + std::to_string(at + 1);
     }
     line("  static constexpr ::std::uint32_t lone = ", _lone, ";");
     line("  static constexpr ::std::uint32_t cellCount = ", _cells.size(), ";");
-    line("  static constexpr ::std::uint32_t asks = ", asks, ";");
     line("  static constexpr ::std::uint32_t rereads = ", _rereads, ";");
     line("  static constexpr GotoCells gotos{kSteps.gotoWords};");
     _out += _stepNames;
@@ -322,7 +296,7 @@ class Emitter {
         "  static constexpr ::std::size_t fuseSlots = sizeof kSteps.fuseMap / "
         "sizeof *kSteps.fuseMap;");
     line("  static constexpr Reader keep = full<true>;");
-    if (!_p.conditions.empty()) {
+    if (!_p.conditions.empty() || _rereads != 0) {
       if (noToken == kNoToken)
         line("  static bool starts(unsigned, unsigned) { return true; }");
       else
@@ -458,7 +432,7 @@ class Emitter {
   // those they have second, and of `others`, those the matcher reads apart.
   std::uint32_t tie_set(std::uint16_t held, const Bits& others) {
     std::array<ByteSet, 2> bytes;
-    for (const auto& [one, other, of] : _p.shared)
+    for (const auto& [one, other, of] : _p.rivals.shared)
       if ((one.test(held) && other.intersects(others)) ||
           (other.test(held) && one.intersects(others)))
         for (std::size_t i = 0; i < bytes.size(); ++i) bytes[i] |= of[i];
@@ -473,20 +447,24 @@ class Emitter {
     return _tieSetAt.at(set);
   }
 
+  // The token a reduction is made with: none, one that stays in hand, or one
+  // that goes back to the text.
+  enum Hand : std::uint8_t { kFree, kHeld, kReturned, kHands };
   // `number` tells it apart by its order too, `step` by what it does alone.
   struct Reduction {
     std::uint32_t number = kNone, step = kNone;
-    bool reached[2]{};
-    std::uint16_t steps[2]{kNoToken, kNoToken};
+    bool reached[kHands]{};
+    // Per hand, then with an end of the text that its tests settle.
+    std::uint16_t steps[kHands + 1]{kNoToken, kNoToken, kNoToken, kNoToken};
   };
 
   // Number what a production reduced over `frames` frames does on first use and
-  // visit each of its two token contexts once.
+  // visit it once per hand.
   Reduction& reached(std::uint32_t production, std::uint32_t frames,
-                     bool held) {
+                     Hand hand) {
     auto& reduction = _reduced[{production, frames}];
-    if (!std::exchange(reduction.reached[held], true))
-      _reduces.emplace_back(production, held);
+    if (!std::exchange(reduction.reached[hand], true))
+      _reduces.emplace_back(production, hand);
     if (reduction.number == kNone) {
       auto key = does(production, frames);
       const auto next = static_cast<std::uint32_t>(_reductionsMade.size());
@@ -661,7 +639,7 @@ class Emitter {
       field(name + "At", known.offsets());
       field(name + "Word", words);
     };
-    lists("insert", std::views::transform(_p.states, &PackedState::inserts));
+    lists("insert", std::views::transform(_p.stacked(), &PackedState::inserts));
     values.clear();
     for (const LexResolution& r : _p.resolutions)
       values.push_back(initializer(r.token, r.otherwise, r.back,
@@ -725,7 +703,7 @@ class Emitter {
         }
         field("enteredBy",
               std::views::iota(std::uint32_t{0},
-                               static_cast<std::uint32_t>(_p.states.size())) |
+                               static_cast<std::uint32_t>(_p.rests.size())) |
                   std::views::transform(
                       [&](std::uint32_t s) { return by[_p.lr(s)]; }));
       }
@@ -737,7 +715,7 @@ class Emitter {
       if (_p.hops.size() > 1) {
         std::vector<std::uint32_t> number;
         field("unitWord", _p.unitWords(number));
-        std::vector<std::vector<std::uint64_t>> rows(_p.states.size());
+        std::vector<std::vector<std::uint64_t>> rows(_p.rests.size());
         for (std::uint32_t s = 0; s < rows.size(); ++s)
           for (const PackedAction& a : _p.states[s].actions)
             if (a.hops)
@@ -750,27 +728,14 @@ class Emitter {
                   std::uint64_t{_cfg.symbolNumber(nonterminal(nt))} << 32 |
                   number[site.hops]);
         lists("derivation", rows);
+        field("madeBy", std::views::transform(_p.madeBy, [&](std::uint32_t c) {
+                return number[c];
+              }));
       }
-      constexpr std::uint32_t kSeveral = kNoProduction - 1;
-      std::vector<std::uint32_t> soleOf(_p.states.size(), kNoProduction);
-      for (std::size_t nt = 0; nt < _p.gotos.size(); ++nt) {
-        const auto& ways = _cfg.productionsOf[nt];
-        for (const PackedGoto& site : _p.gotos[nt]) {
-          std::uint32_t& sole = soleOf[site.target];
-          if (ways.size() != 1 ||
-              (sole != kNoProduction && sole != ways.front()))
-            sole = kSeveral;
-          else
-            sole = ways.front();
-        }
-      }
-      std::ranges::replace(soleOf, kSeveral, kNoProduction);
-      field("soleOf", soleOf);
     }
     line("constexpr LexMode kModes[] = {");
     for (std::uint16_t mode = 0; mode < _p.modeCount(); ++mode)
-      line("  {",
-           _read[mode] ? (_hides ? "full<false>" : "full<true>") : "nullptr",
+      line("  {", _hides ? "full<false>" : "full<true>",
            ", {kLexWin, kWinBlocks + ", _p.winOf[mode], "}, kLexOnward + ",
            _p.onwardOf[mode], "},");
     line("};");
@@ -801,11 +766,10 @@ class Emitter {
     if (_cfg.indent != 0) line("  t.indentTerminal = ", _cfg.indent, ";");
     if (_cfg.dedent != 0) line("  t.dedentTerminal = ", _cfg.dedent, ";");
     if (_cfg.newline != 0) line("  t.lines = ", _p.lines, ";");
-    if (!_cfg.newlineIn.empty()) line("  t.newlineIn = ", _p.newlineIn, ";");
-    if (_cfg.indent == 0 && _cfg.newline == 0 && _cfg.opens.empty())
+    if (_p.newlineIn != kNoToken) line("  t.newlineIn = ", _p.newlineIn, ";");
+    if (_cfg.indent == 0 && _cfg.newline == 0 && !_mutes)
       line("  t.stackTellsAll = true;");
     line("  t.terminalCount = ", _p.terminalElement.size(), ";");
-    line("  t.hides = ", _hides ? "true" : "false", ";");
     line("  return t;");
     line("}");
     line("");
@@ -892,7 +856,7 @@ class Emitter {
     line("}");
     line("Prediction predict(Machine& m) {");
     line("  const auto* const split = &kSteps.arms[m.arms.first - ",
-         2 * _p.states.size() + 2, "];");
+         2 * _p.rests.size() + 2, "];");
     line("  return predict_arm(m, kPrefixes, split[1], alive(m, split[0]));");
     line("}");
     line("");
@@ -1659,8 +1623,7 @@ class Emitter {
       return path.spelled.empty() &&
              (path.walked.words[0] | path.walked.words[1]) != 0;
     };
-    for (std::uint16_t mode = 0; mode < _p.modeCount(); ++mode) {
-      if (!_read[mode]) continue;
+    const auto write = [&](std::uint16_t mode) {
       std::vector<std::uint16_t> row(256);
       std::map<std::uint32_t, std::vector<unsigned>> byState;
       // By what the bytes read, and the state a word without a spelling goes
@@ -1739,18 +1702,29 @@ class Emitter {
         for (const unsigned b : bytes) row[b] = id;
       }
       rowAt[mode] = rowOf.at(row);
+    };
+    for (std::uint16_t mode = 0; mode < _p.modeCount(); ++mode)
+      if (_read[mode]) write(mode);
+    // The lexer stands in each step that reads a token while its copies hold
+    // at most `kInlineArms` arms, and is called otherwise. No step holds the
+    // arms that only a text read again enters.
+    constexpr std::size_t kInlineArms = 16384;
+    const bool inlined =
+        copies != 0 && (bodies.size() + 2) * copies <= kInlineArms;
+    for (std::uint16_t mode = 0; mode < _p.modeCount(); ++mode) {
+      if (_read[mode]) continue;
+      if (_reread[mode])
+        write(mode);
+      else
+        rowAt[mode] = rowOf.at(std::vector<std::uint16_t>(256));
     }
+    const auto count = bodies.size() + 2;
     if (skips && _p.resumed.any()) {
       std::array<std::uint8_t, 256> resumed;
       for (unsigned b = 0; b < resumed.size(); ++b)
         resumed[b] = _p.resumed.has(b);
       array("::std::uint8_t", "kResumed", resumed);
     }
-    // The lexer stands in each step that reads a token while its copies hold
-    // at most `kInlineArms` arms; it is called otherwise.
-    constexpr std::size_t kInlineArms = 16384;
-    const auto count = bodies.size() + 2;
-    const bool inlined = copies != 0 && count * copies <= kInlineArms;
     // A shared lexer returns unconditional one-byte tokens from one table.
     // Keep their arms together after the cases that need code.
     std::vector<std::uint16_t> singles;
@@ -1907,29 +1881,24 @@ class Emitter {
   // The steps of every language, in the order `run` names them. Those before
   // `kRefuse` ask of the token.
   static constexpr std::uint16_t kNewline = 0, kDedentAtEnd = 1, kTie = 2,
-                                 kSplit = 3, kDoubt = 4, kReread = 5,
-                                 kTiedArm = 6, kRefuse = 7, kAccepted = 8,
-                                 kPass = 9;
+                                 kDoubt = 3, kSplit = 4, kReread = 5, kPass = 6,
+                                 kTiedArm = 7, kRefuse = 8, kAccepted = 9;
 
   // The step that reduces a production over `frames` frames with its record
   // form and tests.
   std::string reduction_step(std::uint32_t production, std::uint32_t frames,
-                             bool held, std::uint32_t reduction) {
+                             Hand hand, bool settles, std::uint32_t reduction) {
     const Production& prod = _cfg.productions[production];
+    const bool held = hand != kFree;
     unsigned form = 0;
     if (frames == 0) form |= kReadsNothing;
     if (_ends[prod.lhs].single) {
       form |= kOneSite;
       if (held && _ends[prod.lhs].reduces) form |= kThenReduces;
     }
-    if (held && _givesBack[production]) form |= kGivesBack;
+    if (hand == kReturned) form |= kGivesBack;
     if (held && _ends[prod.lhs].rereads) form |= kMayReread;
-    if (held && _cfg.regions.size() > 1 && !prod.tests.empty() &&
-        std::ranges::all_of(prod.tests, [](const Test& t) {
-          return !t.unless && t.ahead.size() == 1 &&
-                 t.ahead.front() == kEndOfInput;
-        }))
-      form |= kSettlesEnd;
+    if (settles) form |= kSettlesEnd;
     if (!prod.takes.empty()) form |= kTakes;
     // Sites that end a turn of a list: all, or some.
     if (_ends[prod.lhs].all.list != kNone)
@@ -2007,16 +1976,19 @@ class Emitter {
     return {under.front(), state.height - 1};
   }
   // The cell of a step that reduces `production` over `frames` frames: its
-  // value numbers the reduction.
-  Cell reduce_cell(std::uint32_t production, std::uint32_t frames, bool held) {
-    auto& reduction = reached(production, frames, held);
-    auto& step = reduction.steps[held];
+  // value numbers the reduction. `ends`: the token in hand is the end.
+  Cell reduce_cell(std::uint32_t production, std::uint32_t frames, Hand hand,
+                   bool ends = false) {
+    auto& reduction = reached(production, frames, hand);
+    const bool settles =
+        ends && _cfg.settlesEnd(_cfg.productions[production].tests);
+    auto& step = reduction.steps[settles ? kHands : hand];
     if (step == kNoToken) {
       step = _steps.number(
-          reduction_step(production, frames, held, reduction.step));
+          reduction_step(production, frames, hand, settles, reduction.step));
     }
     const bool unit =
-        held && frames == 1 && !_cfg.productions[production].tested();
+        hand == kHeld && frames == 1 && !_cfg.productions[production].tested();
     return {.value = reduction.number,
             .step = step,
             .extra = unit ? kUnitGap : kAnyGap};
@@ -2090,7 +2062,7 @@ class Emitter {
       shift += std::to_string(
           to.reduce == kNone
               ? entered(action.value)
-              : entering(reduce_cell(to.reduce, to.height, false).step));
+              : entering(reduce_cell(to.reduce, to.height, kFree).step));
     }
     return {.value = action.value,
             .step = _steps.number(shift + ">()"),
@@ -2102,41 +2074,29 @@ class Emitter {
                                                      "open", "block",  "close"};
     return std::string(action.gap != kAnyGap ? ", true" : ", false") +
            ", Nesting::" +
-           std::string(
-               kNestings[static_cast<unsigned>(_cfg.nesting(action.terminal))]);
+           std::string(kNestings[static_cast<unsigned>(
+               _cfg.terminals[action.terminal].nesting)]);
   }
-  // The cell that reads the text again in `mode` for row `row` of state `s`:
-  // its first and its second row are not named, for states to share the cell.
-  Cell reread_cell(std::uint32_t s, std::uint32_t row,
-                   std::uint16_t mode) const {
-    return {.value = row == s               ? kNone
-                     : row == second_row(s) ? kNone - 1
-                                            : row,
-            .step = kReread,
-            .element = mode};
-  }
-  // The row of state `s` once its tests refused a token, where not its first.
-  std::uint32_t second_row(std::uint32_t s) const {
-    return static_cast<std::uint32_t>(_p.states.size()) + s;
-  }
-  // The cell of one action of state `s`; `rows` names its row per mode.
-  Cell action_cell(std::uint32_t s, const PackedAction& action,
-                   const std::map<std::uint16_t, std::uint32_t>& rows) {
+  // The cell of one action over state `root`. One that reads the text again
+  // tells its state from the root's first, for states to share the cell.
+  Cell action_cell(std::uint32_t root, const PackedAction& action) {
     switch (action.kind) {
       case PackedAction::Kind::shift:
-        return shift_cell(s, action);
+        return shift_cell(root, action);
       case PackedAction::Kind::reduce: {
-        Cell cell = reduce_cell(action.value, action.frames, true);
+        Cell cell = reduce_cell(action.value, action.frames,
+                                action.gives ? kReturned : kHeld,
+                                action.terminal == kEndOfInput);
         if (action.gap != kAnyGap) cell.extra = action.gap;
         return cell;
       }
       case PackedAction::Kind::accept:
         return {.step = kAccepted, .extra = action.gap};
       case PackedAction::Kind::reread:
+        if (action.value == root) return {.step = kPass};
         break;
     }
-    const auto mode = static_cast<std::uint16_t>(action.value);
-    return reread_cell(s, rows.at(mode), mode);
+    return {.value = action.value - _p.rests[root], .step = kReread};
   }
 
   // An arm a run goes on from: `action` on the token in hand, read first as
@@ -2154,144 +2114,88 @@ class Emitter {
     const std::size_t count = _arms.size() - first;
     if (count > UINT16_MAX)
       throw Refused("a state has too many actions on one token");
-    return {.value = static_cast<std::uint32_t>(2 * _p.states.size() + first),
+    return {.value = static_cast<std::uint32_t>(2 * _p.rests.size() + first),
             .step = kSplit,
             .element = static_cast<std::uint16_t>(count),
             .extra = static_cast<std::uint16_t>(rereads)};
   }
 
-  // The rows of state `s`, and those it takes once its tests refused the token:
-  // without the terminals they name.
-  void rows_of(std::uint32_t s) {
+  // The row of state `s`: what it does with the token in hand, by the ties of
+  // its mode.
+  void row_of(std::uint32_t s) {
     const PackedState& state = _p.states[s];
     if (state.reduce != kNone) return;
-    if (state.again == kNoMode) return rows_of(s, state, s);
-    PackedState own = state;
-    own.again = kNoMode;
-    rows_of(s, state.untested(), second_row(s));
-    rows_of(s, own, s, state.again);
-  }
-
-  // The rows of state `s` where it acts as `state`, row `home` the first: what
-  // it does with the token in hand, by the ties of the mode that read it. Its
-  // second row, for mode `again`, is written already where `again` is given.
-  void rows_of(std::uint32_t s, const PackedState& state, std::uint32_t home,
-               std::uint16_t again = kNoMode) {
     const std::vector<PackedAction>& actions = state.actions;
-    // A row per set of ties its modes tell apart, its own mode's first.
-    std::vector<std::pair<std::vector<Tied>, std::uint32_t>> variants;
-    std::map<std::uint16_t, std::uint32_t> rowOf;
-    state.eachMode([&](std::uint16_t mode) {
-      if (rowOf.contains(mode)) return;
-      _read[mode] = true;
-      auto ties = ties_of(_cfg, _p, state, mode);
-      auto known = std::ranges::find(
-          variants, ties, [](const auto& v) -> const auto& { return v.first; });
-      if (known == variants.end()) {
-        std::uint32_t row = home;
-        if (!variants.empty()) {
-          row = static_cast<std::uint32_t>(_rows.size());
-          _rows.emplace_back();
-        }
-        variants.emplace_back(std::move(ties), row);
-        known = variants.end() - 1;
-      }
-      rowOf.emplace(mode, known->second);
-    });
-    // Its tests may refuse a token: cell `otherwise` reads its text again then.
-    const auto tested_cell = [&](const PackedAction& a, const Cell& otherwise) {
-      Cell made = action_cell(s, a, rowOf);
-      made.otherwise = numbered(otherwise);
-      return made;
-    };
-    const auto cell_of = [&](const PackedAction& a) {
-      if (again == kNoMode || a.kind != PackedAction::Kind::reduce ||
-          !std::ranges::binary_search(state.tested, a.terminal))
-        return action_cell(s, a, rowOf);
-      return tested_cell(a, reread_cell(s, second_row(s), again));
-    };
+    (s < _p.rests.size() ? _read : _reread)[state.mode] = true;
     // The cells of the tokens it acts on. A cell of several actions stops the
-    // run on arms: its actions, then its fallbacks: its implied tokens, the
-    // terminals its fallback lexer left out, and that lexer.
-    std::map<std::uint16_t, Cell> plain;
+    // run on arms: its actions, then its fallbacks, which are its implied
+    // tokens and the text read again.
+    std::map<std::uint16_t, Cell> cells;
     const auto implies = [&](const PackedAction& a) { return a.implies(_cfg); };
-    // Per left-out terminal, the cell that reads the text again as it alone.
-    std::map<std::uint16_t, Cell> alone;
-    const auto fall_back = [&](const PackedAction& reread,
-                               std::uint16_t terminal = kNoToken) {
-      for (const auto rival : _p.retryTerminals[reread.rivals])
-        if (const auto found = alone.find(rival); found != alone.end())
-          arm(found->second, terminal);
-      arm(action_cell(s, reread, rowOf), terminal);
+    const auto rereads = [](std::span<const PackedAction> cell) {
+      return std::ranges::count(cell, true, &PackedAction::again);
     };
     const auto split_of = [&](std::span<const PackedAction> cell) {
       const std::size_t first = _arms.size();
-      const bool rereads = cell.back().kind == PackedAction::Kind::reread;
-      for (const PackedAction& a : cell.first(cell.size() - rereads))
-        arm(cell_of(a));
-      const std::size_t lexical = _arms.size();
-      if (rereads) fall_back(cell.back());
-      const bool doubt = rereads && _arms.size() == first + 2;
-      Cell made = split_cell(
-          first, std::ranges::count_if(cell, implies) + _arms.size() - lexical);
-      if (doubt) made.step = kDoubt;
-      if (_arms.size() - first == cell.size()) {
-        prefix_predictions(*_prefixes, _cfg, _p, s, made.value, cell);
-        guard(made.value, first, cell);
-      }
+      for (const PackedAction& a : cell) arm(action_cell(state.root, a));
+      const Cell made = split_cell(
+          first, static_cast<std::size_t>(std::ranges::count_if(cell, implies) +
+                                          rereads(cell)));
+      prefix_predictions(*_prefixes, _cfg, _p, s, made.value, cell);
+      guard(made.value, cell);
       return made;
     };
-    for (const PackedAction& a : actions)
-      for (const auto rival : _p.retryTerminals[a.rivals]) {
-        const auto acts = state.acts(rival);
-        if (acts.empty() || alone.contains(rival)) continue;
-        const std::uint32_t only =
-            numbered(acts.size() == 1 ? cell_of(acts.front()) : split_of(acts));
-        alone[rival] = reread_cell(s, static_cast<std::uint32_t>(_rows.size()),
-                                   _p.solo[rival]);
-        _read[_p.solo[rival]] = true;
-        _rows.emplace_back().cells.emplace_back(rival, only);
-      }
     for (std::size_t i = 0; i < actions.size();) {
       std::size_t end = i + 1;
       while (end != actions.size() &&
              actions[end].terminal == actions[i].terminal)
         ++end;
       const std::uint16_t terminal = actions[i].terminal;
-      const auto cell = std::span(actions).subspan(i, end - i);
+      auto cell = std::span(actions).subspan(i, end - i);
+      // The split where its text may be read otherwise, asked before the rest.
+      // The tests of a lone reduction ask for themselves.
+      std::uint32_t otherwise = 0;
+      const auto again = static_cast<std::size_t>(rereads(cell));
+      if (cell.size() > 1 && again != 0 &&
+          (cell.size() > 2 || !cell.back().settled)) {
+        otherwise = numbered(split_of(cell));
+        cell = cell.first(cell.size() - again);
+      }
       const auto taken = cell.subspan(1);
       const PackedAction& lone = cell.front();
       const bool asks =
           lone.kind == PackedAction::Kind::reduce && tested(lone.value);
-      if (asks && taken.size() == 1 &&
-          taken.front().kind == PackedAction::Kind::reread &&
-          _p.retryTerminals[taken.front().rivals].empty() &&
-          std::ranges::binary_search(state.lr->settled, terminal)) {
-        plain[terminal] =
-            tested_cell(lone, action_cell(s, taken.front(), rowOf));
+      if (taken.size() == 1 && taken.front().settled) {
+        Cell& made = cells[terminal] = action_cell(state.root, lone);
+        if (asks)
+          made.otherwise = numbered(action_cell(state.root, taken.front()));
       } else if (!taken.empty() && std::ranges::all_of(taken, implies) &&
                  !implies(lone) && lone.gap != kAnyGap &&
                  lone.kind != PackedAction::Kind::accept && !asks) {
         // Its gap alone may refuse it, for the implied tokens.
-        const std::uint32_t otherwise =
-            numbered(taken.size() == 1 ? action_cell(s, taken.front(), rowOf)
+        const std::uint32_t implied =
+            numbered(taken.size() == 1 ? action_cell(state.root, taken.front())
                                        : split_of(taken));
         PackedAction free = lone;
         free.gap = kAnyGap;
-        Cell& made = plain[terminal] = action_cell(s, free, rowOf);
+        Cell& made = cells[terminal] = action_cell(state.root, free);
         made.extra = lone.gap;
         made.step = _steps.number("&Drive<L>::template guarded<M, " +
                                   _steps.all[made.step] + ", @" +
-                                  std::to_string(otherwise) + ";>");
+                                  std::to_string(implied) + ";>");
       } else if (cell.size() > 1) {
-        plain[terminal] = split_of(cell);
+        cells[terminal] = split_of(cell);
       } else {
-        plain[terminal] = cell_of(lone);
+        cells[terminal] = action_cell(state.root, lone);
       }
+      if (otherwise != 0)
+        cells[terminal] = {.value = numbered(cells[terminal]),
+                           .step = kDoubt,
+                           .otherwise = otherwise};
       i = end;
     }
     for (const std::uint16_t terminal : state.passes)
-      plain[terminal] = {.step = kPass};
+      cells[terminal] = {.step = kPass};
     // Tied terminals try their ordinary actions before a matching terminal's
     // lexical fallback, first those all of them have: a later state then tells
     // the terminal.
@@ -2312,7 +2216,7 @@ class Emitter {
         std::vector<PackedAction> taken;
         std::vector<std::uint16_t> told;
         const auto take = [&](const PackedAction& a, std::uint16_t terminal) {
-          arm(cell_of(a), terminal);
+          arm(action_cell(state.root, a), terminal);
           taken.push_back(a);
           told.push_back(terminal);
         };
@@ -2328,7 +2232,8 @@ class Emitter {
         }
         const std::size_t lexical = _arms.size();
         for (const auto t : _p.ties[id])
-          if (state.retries(t)) fall_back(state.on(t).back(), t);
+          for (const PackedAction& a : state.retries(t))
+            arm(action_cell(state.root, a), t);
         const Cell split = split_cell(first, implied + _arms.size() - lexical);
         if (_arms.size() == lexical)
           prefix_predictions(*_prefixes, _cfg, _p, s, split.value, taken, told);
@@ -2341,75 +2246,73 @@ class Emitter {
         std::ranges::any_of(actions, [&](const PackedAction& a) {
           return a.terminal == _cfg.dedent;
         });
-    for (const auto& [ties, row] : variants) {
-      std::map<std::uint16_t, Cell> cells = plain;
-      // A cell that asks of the token stands before what its terminal held.
-      const auto ask = [&](std::uint16_t terminal, std::uint16_t asking,
-                           std::size_t operand) {
-        const auto held = cells.find(terminal);
-        cells[terminal] = {
-            .value = held == cells.end() ? 0 : numbered(held->second),
-            .step = asking,
-            .element = static_cast<std::uint16_t>(operand),
-            .extra = static_cast<std::uint16_t>(operand >> 16)};
-      };
-      for (const auto& [held, id, others] : ties) {
-        TieCheck& made = _ties.emplace_back(branch(id));
-        made.others = tie_set(held, others);
-        ask(held, kTie, _ties.size() - 1);
-      }
-      if (dedents) ask(kEndOfInput, kDedentAtEnd, row);
-      for (const auto line : _cfg.lines) ask(line, kNewline, 0);
-      Row& made = _rows[row];
-      for (const auto& [terminal, cell] : cells)
-        made.cells.emplace_back(terminal, numbered(cell));
+    // A cell that asks of the token stands before what its terminal held.
+    const auto ask = [&](std::uint16_t terminal, std::uint16_t asking,
+                         std::size_t operand) {
+      const auto held = cells.find(terminal);
+      cells[terminal] = {
+          .value = held == cells.end() ? 0 : numbered(held->second),
+          .step = asking,
+          .element = static_cast<std::uint16_t>(operand),
+          .extra = static_cast<std::uint16_t>(operand >> 16)};
+    };
+    for (const auto& [held, id, others] : ties_of(_cfg, _p, state)) {
+      TieCheck& made = _ties.emplace_back(branch(id));
+      made.others = tie_set(held, others);
+      ask(held, kTie, _ties.size() - 1);
     }
+    if (dedents) ask(kEndOfInput, kDedentAtEnd, s);
+    for (const auto line : _lines) ask(line, kNewline, 0);
+    for (const auto& [terminal, cell] : cells)
+      _rows[s].cells.emplace_back(terminal, numbered(cell));
   }
 
   // A state that only reduces is entered by its reduction: with no token
   // where a shift or a reduction made with none leads to it, with one in
   // hand where a reduction made with one does. Entered otherwise, it refuses.
   void lone_states() {
-    const auto enter = [&](std::uint32_t state, bool held) {
+    const auto enter = [&](std::uint32_t state, Hand hand) {
       const PackedState& to = _p.states[state];
-      if (to.reduce != kNone) reached(to.reduce, to.height, held);
+      if (to.reduce != kNone) reached(to.reduce, to.height, hand);
     };
-    enter(0, false);
-    // A condition starts with the caller's lookahead already in hand.
-    for (const std::uint32_t reads : _p.conditions) enter(reads, true);
-    for (const PackedState& state : _p.states)
+    enter(0, kFree);
+    // A condition reads its first token, or takes one that has no text of its
+    // own from the caller.
+    for (const std::uint32_t reads : _p.conditions)
+      for (const Hand hand : {kFree, kHeld}) enter(reads, hand);
+    for (const PackedState& state : _p.stacked())
       for (const PackedAction& action : state.actions)
         if (action.kind == PackedAction::Kind::shift)
-          enter(action.value, false);
-    std::vector<std::array<std::array<bool, 2>, 2>> followed(_p.gotos.size());
+          enter(action.value, kFree);
+    std::vector<std::array<bool, kHands>> followed(_p.gotos.size());
     for (std::size_t r = 0; r < _reduces.size(); ++r) {
-      const auto [production, held] = _reduces[r];
+      const auto [production, hand] = _reduces[r];
       const Production& prod = _cfg.productions[production];
-      const bool gives = !held || _givesBack[production];
-      if (std::exchange(followed[prod.lhs][held][gives], true)) continue;
+      if (std::exchange(followed[prod.lhs][hand], true)) continue;
+      // A token a repair wrote stays in hand.
       for (const PackedGoto& site : _p.gotos[prod.lhs]) {
-        if (gives || _p.states[site.target].rereads())
-          enter(site.target, false);
-        if (held) enter(site.target, true);
+        if (hand != kHeld || _p.states[site.target].rereads())
+          enter(site.target, kFree);
+        if (hand != kFree) enter(site.target, kHeld);
       }
     }
-    for (std::uint32_t s = 0; s < _p.states.size(); ++s) {
+    for (std::uint32_t s = 0; s < _enters.size(); ++s) {
       const PackedState& state = _p.states[s];
       if (state.reduce == kNone) continue;
       const auto found = _reduced.find({state.reduce, state.height});
       const bool reached =
-          found != _reduced.end() && found->second.reached[false];
+          found != _reduced.end() && found->second.reached[kFree];
       _enters[s] =
-          entering(reached ? reduce_cell(state.reduce, state.height, false).step
+          entering(reached ? reduce_cell(state.reduce, state.height, kFree).step
                            : kRefuse);
       if (found == _reduced.end()) continue;
       const Reduction& lone = found->second;
       if (lone.number > UINT16_MAX)
         throw Refused("the grammar has too many distinct reductions");
       _rows[s].reduction = static_cast<std::uint16_t>(lone.number);
-      if (lone.reached[true])
+      if (lone.reached[kHeld])
         _rows[s].otherwise =
-            numbered(reduce_cell(state.reduce, state.height, true));
+            numbered(reduce_cell(state.reduce, state.height, kHeld));
     }
   }
 
@@ -2491,7 +2394,7 @@ class Emitter {
   // by step.
   void settle_cells() {
     // A cell names only cells and arms numbered before it.
-    const auto from = static_cast<std::uint32_t>(2 * _p.states.size());
+    const auto from = static_cast<std::uint32_t>(2 * _p.rests.size());
     std::vector<std::uint32_t> same;
     Interned<std::vector<std::uint32_t>> lists(_armNumbers);
     // Before the arms of a split stand its guard and the way of its prediction,
@@ -2516,7 +2419,7 @@ class Emitter {
       split = from + at + leading;
     };
     const auto names_cell = [](const Cell& cell) {
-      return cell.step <= kTie || cell.step == kTiedArm;
+      return cell.step <= kDoubt || cell.step == kTiedArm;
     };
     std::vector<TieCheck> checks;
     Interned checkOf(checks);
@@ -2525,7 +2428,7 @@ class Emitter {
       Cell& cell = _cells[at];
       if (names_cell(cell)) cell.value = same[cell.value];
       cell.otherwise = same.empty() ? 0 : same[cell.otherwise];
-      if (cell.step == kSplit || cell.step == kDoubt) place(cell.value);
+      if (cell.step == kSplit) place(cell.value);
       if (cell.step == kTie) {
         TieCheck check = _ties[cell.element | std::uint32_t{cell.extra} << 16];
         place(check.first);
@@ -2558,7 +2461,11 @@ class Emitter {
     for (const auto at : order) {
       Cell cell = _cells[at];
       if (names_cell(cell)) cell.value = _placeOf[cell.value];
-      if (cell.otherwise != 0) {
+      if (cell.step == kDoubt) {
+        const std::uint32_t split = _placeOf[cell.otherwise];
+        cell.element = static_cast<std::uint16_t>(split);
+        cell.extra = static_cast<std::uint16_t>(split >> 16);
+      } else if (cell.otherwise != 0) {
         const std::uint32_t number = _placeOf[cell.otherwise] - _rereads + 1;
         if (number > 0xFFFF)
           throw Refused("the grammar takes too many kinds of steps");
@@ -2631,8 +2538,11 @@ class Emitter {
     narrow("rows", _bases);
     narrow("enters", _enters);
     narrow("reductionOf",
-           std::views::transform(std::span(_rows).first(_p.states.size()),
+           std::views::transform(std::span(_rows).first(_p.rests.size()),
                                  &Row::reduction));
+    narrow("rests", _p.states.size() == _p.rests.size()
+                        ? std::span<const std::uint32_t>{}
+                        : std::span(_p.rests));
 
     // Per nonterminal, where it leads from each state it is reduced over.
     using Lead = std::pair<std::uint32_t, std::array<std::uint64_t, 2>>;
@@ -2661,7 +2571,7 @@ class Emitter {
     std::ranges::stable_sort(order, std::greater{}, [&](std::uint32_t nt) {
       return _alike[nt] == nt ? ledFrom[nt].size() : 0;
     });
-    std::vector<std::vector<Lead>> leads(_p.states.size());
+    std::vector<std::vector<Lead>> leads(_p.rests.size());
     for (std::uint32_t column = 0; column < order.size(); ++column) {
       const std::uint32_t nt = order[column];
       columnOf[nt] = column;
@@ -2787,7 +2697,7 @@ class Emitter {
       return t.condition != 0 || !t.shadows.empty();
     });
     const std::string m = ahead ? "m" : "m.lexing()";
-    const char* gapFrom = _cfg.newline && !_cfg.opens.empty() ? "m.at" : "p";
+    const char* gapFrom = _cfg.newline && _mutes ? "m.at" : "p";
     for (const Test& test : prod.tests) {
       std::vector<std::string> parts;
       const std::string from = m + ".src + tok.begin()";
@@ -2916,10 +2826,9 @@ class Emitter {
     return !at->second.empty();
   }
 
-  // The code that leaves out the arms of `cell`, those from `first` on, whose
-  // own test fails, where that can leave a single one.
-  void guard(std::uint32_t cell, std::size_t first,
-             std::span<const PackedAction> arms) {
+  // The code that leaves out the arms of `cell` whose own test fails, where
+  // that can leave a single one.
+  void guard(std::uint32_t cell, std::span<const PackedAction> arms) {
     if (arms.size() > 31) return;
     std::string tests;
     std::uint32_t implied = 0, reread = 0;
@@ -2927,10 +2836,8 @@ class Emitter {
     for (std::size_t a = 0; a < arms.size(); ++a) {
       const std::uint32_t bit = 1u << a;
       if (arms[a].implies(_cfg)) implied |= bit;
-      if (arms[a].kind == PackedAction::Kind::reread) reread |= bit;
-      // One whose test fails may read the text again.
-      if (arms[a].kind == PackedAction::Kind::reduce && tested(arms[a].value) &&
-          _cells[_arms[first + a]].otherwise == 0)
+      if (arms[a].again) reread |= bit;
+      if (arms[a].kind == PackedAction::Kind::reduce && tested(arms[a].value))
         std::format_to(std::back_inserter(tests),
                        "      if (!holds{}(m, p, tok)) arms &= ~{}u;\n",
                        arms[a].value, bit);
@@ -2969,8 +2876,6 @@ class Emitter {
   std::map<std::uint32_t, std::uint32_t> _guardOf;
   // Per state, the states a step enters it from.
   std::vector<std::vector<std::uint32_t>> _predecessors;
-  // Per production, whether the token read for its tests goes back to the text.
-  std::vector<bool> _givesBack;
   // Per production asked, its tests as function `holds` writes them: empty
   // for none.
   std::map<std::uint32_t, std::string> _holds;
@@ -2984,7 +2889,7 @@ class Emitter {
   // and the reductions in the order they were first reached, with and
   // without a token in hand.
   Steps _steps, _entering;
-  std::vector<std::pair<std::uint32_t, bool>> _reduces;
+  std::vector<std::pair<std::uint32_t, Hand>> _reduces;
   // Reductions by production and frame count, their numbers by what they do,
   // and the first pair of each number.
   std::map<std::pair<std::uint32_t, std::uint32_t>, Reduction> _reduced;
@@ -2995,7 +2900,7 @@ class Emitter {
   const bool _ordered;
   // The symbols that take an entry, shared across reductions.
   std::vector<std::string> _takes;
-  // The rows of cells, the states' first; the arms of the cells with several
+  // The rows of cells, one per state; the arms of the cells with several
   // actions.
   struct Row {
     // Each terminal and the number of its cell.
@@ -3011,7 +2916,6 @@ class Emitter {
   // The cells, each once, the arms by number, the slots of the rows, and per
   // row its base.
   std::vector<Cell> _cells;
-  std::size_t _lastAccept = 0;
   // The first cell whose step is shared; per number given, the final one.
   std::size_t _lone = 0;
   // The first cell that reads a text again.
@@ -3039,10 +2943,14 @@ class Emitter {
   std::vector<Ends> _ends;
   // Per nonterminal, the first that leads alike; they share a goto column.
   std::vector<std::uint32_t> _alike;
-  // Whether the language hides trivia: a shift then writes what was read.
+  // Whether the language hides trivia.
   bool _hides = false;
-  // The modes a lexer is written for.
-  std::vector<bool> _read;
+  // Whether a bracket mutes the line ends inside it, and the tokens that end a
+  // line.
+  bool _mutes = false;
+  std::vector<std::uint16_t> _lines;
+  // The modes the steps read a token in, and those that read a text again.
+  std::vector<bool> _read, _reread;
   // The functions that read a token by the automaton's first steps: each
   // body once, numbered in the order met.
   std::map<std::string, std::size_t, std::less<>> _openings;

@@ -81,7 +81,10 @@ void run() {
   expect(plain, "argv argv", false);
   expect(plain, "first a bc", false);
   expect(plain, "phrase a bc", true);
-  expect(plain, "made ab", false);
+  expect(plain, "given abx", true);
+  expect(plain, "given ab", false);
+  expect(plain, "made ab", true);
+  expect(plain, "made abx", false);
   expect(plain, "made a b", true);
   reads_as("blank a", "I:a");
   expect(plain, "closea }", true);
@@ -131,14 +134,14 @@ void run() {
   expect(plain, "seplist x:1,end", false);
   expect(plain, "expand <<", true);
   expect(plain, "expand < x <<", true);
-  // A condition at the head of an operand lengthens the token for a sibling
-  // arm, however the operand is called.
+  // A condition at the head of an operand leaves a sibling arm its own tokens,
+  // however the operand is called.
   expect(plain, "direct - x", true);
   expect(plain, "direct - >", true);
-  expect(plain, "direct ->", false);
+  expect(plain, "direct ->", true);
   expect(plain, "climbed - x + y", true);
   expect(plain, "climbed - >", true);
-  expect(plain, "climbed ->", false);
+  expect(plain, "climbed ->", true);
   // A name its test refuses further on is read again as an `a` then a name.
   for (const std::string rule : {"split", "splittext"}) {
     expect(plain, rule + " x ab", true);
@@ -146,6 +149,21 @@ void run() {
     expect(plain, rule + " x a b c", true);
     expect(plain, rule + " x a", false);
   }
+  expect(plain, "ended:dbd", true);
+  expect(plain, "ended:dacd", false);
+  expect(plain, "ended:dbcd", false);
+  expect(plain, "ended:d bc d", false);
+  expect(plain, "denied:bd", true);
+  expect(plain, "denied:bcd", false);
+  expect(plain, "denied:bc d", false);
+  expect(plain, "numbered:2c cccc", true);
+  expect(plain, "numbered:2c cc cc", true);
+  expect(plain, "numbered:1c cccc", false);
+  expect(plain, "numbered:1c cc cc", false);
+  expect(plain, "noword:2c cccc", false);
+  expect(plain, "noword:2c cc cc", false);
+  expect(plain, "noword:1c cccc", true);
+  expect(plain, "noword:1c cd", true);
   reads_as("abc", "abc");
   expect(plain, "classed:{a}", true);
   expect(plain, "classed:{a b}", false);
@@ -244,6 +262,23 @@ void run() {
                sum->right != nullptr && sum->right->op == "+";
       });
   expect(plain, "lined:a++\nb", true);
+  // The word refused for one item is read again by the item after it.
+  conformance_test::tree<tcondcontract::Names>(
+      plain, "linked:dcda", [](const tcondcontract::Names& n) {
+        return n.of.size() == 2 &&
+               cursiv::ast_cast<tcondcontract::Sum>(n.of.front()) != nullptr;
+      });
+  conformance_test::tree<tcondcontract::Names>(
+      plain, "letters:adad", [](const tcondcontract::Names& n) {
+        return n.of.size() == 2 &&
+               cursiv::ast_cast<tcondcontract::Names>(n.of.front()) != nullptr;
+      });
+  // The very terminal a condition names may read what it refuses.
+  conformance_test::tree<tcondcontract::Names>(
+      plain, "finals:cdcd", [](const tcondcontract::Names& n) {
+        const auto* last = cursiv::ast_cast<tcondcontract::Names>(n.of.back());
+        return n.of.size() == 2 && last != nullptr && last->of.size() == 2;
+      });
   for (const std::string_view text : {"spaced:-a a;", "spaced:-a\nb;"})
     expect(plain, text, true);
   expect(plain, "spaced:-a a a;", false);
@@ -285,13 +320,31 @@ void run() {
   expect(plain, "keyedword:bd", true);
   expect(plain, "keyedword:bcd", false);
   expect(plain, "askedword:cb", true);
-  expect(plain, "askedword:ab", false);
+  expect(plain, "askedword:ab", true);
+  expect(plain, "askedword:abb", true);
+  for (const std::string_view text :
+       {"choice:ab",       "choice:a b",     "choice:+b",     "signed:ab",
+        "signed:+ab",      "turns:--b",      "turns:+--b",    "turns:- -b",
+        "word:bcb",        "word:bc b",      "parts:ab(",     "parts:cd(",
+        "parts:ax",        "partsone:ab(",   "partsone:cd(",  "partsnot:ab(",
+        "onlynamed:bb",    "onlynamed:bcbb", "bothrefuse:ba", "bothrefuse:bba",
+        "bothrefuse:a",    "refusing:a b",   "unended:ab",    "unended:a b",
+        "implying:a end!", "toend:a",        "toend:a;",      "toend:a;;",
+        "nottoend:b",      "nottoend:a b"})
+    expect(plain, text, true);
+  for (const std::string_view text :
+       {"choice:+ab", "turns:+b", "word:bbcb", "parts:ab", "partsone:ab",
+        "partsnot:cd(", "refusing:ab", "unended:a", "implying:a end",
+        "toend:a;b", "nottoend:a", "nottoend:a a"})
+    expect(plain, text, false);
   expect(plain, "wordagain:bada", true);
   expect(plain, "unclosed:{ab;", true);
   expect(plain, "unclosed:{x.", true);
   expect(plain, "unclosed:{ab}.", false);
   expect(plain, "lettered:- ab;", true);
   expect(plain, "lettered:-\nab c;", true);
+  caret_offers::check_offers(parser(), "pairing:ab <|>", {"-"});
+  caret_offers::check_offers(parser(), "joining:-<|>", {"--"});
   caret_offers::check_offers(parser(), "lettered:- ab<|>", {";"});
   caret_offers::check_offers(parser(), "lettered:- a<|>", {";", "b"});
   // A word too many is no token left open, though a state could read it on.
@@ -304,6 +357,18 @@ void run() {
   // A condition that reads far waits for what is still to be written.
   for (const std::string_view text : {"flagged:<|>", "flagged:<ab <|>"})
     caret_offers::check_offers(parser(), text, {"<", ">", "FLAG", "ID"});
+  // The text a condition refuses is read again whatever hides it: a trivia
+  // before the refused token, a token told past its end, a condition that reads
+  // nothing.
+  for (const std::string_view text :
+       {"dashes:d-a", "late:dab", "guarded:dad", "last:d-", "onlines:d\nb",
+        "voids:d\nb", "links:d--9-", "called:d b", "broken:d\nb",
+        "twowords:d b a"})
+    conformance_test::tree<tcondcontract::Names>(
+        plain, text, [](const tcondcontract::Names& n) {
+          return cursiv::ast_cast<tcondcontract::Names>(n.of.front()) !=
+                 nullptr;
+        });
   // No token ends the last operand: it is given up, and the text before it
   // keeps its tree.
   expect(plain, "stranded:a + b", true);

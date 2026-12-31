@@ -8,106 +8,16 @@
 #include "cursiv/text/ClassRanges.hpp"
 #include "cursiv/text/scalar_at.hpp"
 #include "cursiv/text/unicode/UnicodeProperty.hpp"
+#include "cursiv/utils/TypeName.hpp"
 
 namespace cursiv::engine::gen {
 namespace {
-
-// Where a byte of a printed line is: plain, in a doc's prose, or in a quote, a
-// class or an escape.
-enum class Place : unsigned char { plain, doc, quoted };
 
 // Past the escape at `i`: `\u{...}` reads to its brace, any other is two bytes.
 std::size_t escape_end(std::string_view line, std::size_t i) {
   if (!line.substr(i).starts_with("\\u{")) return i + 2;
   const std::size_t close = line.find('}', i + 3);
   return close == std::string_view::npos ? line.size() : close + 1;
-}
-
-void mark_places(std::string_view line, std::vector<Place>& out) {
-  out.assign(line.size(), Place::plain);
-  for (std::size_t i = 0; i < line.size();) {
-    const char c = line[i];
-    std::size_t end;
-    Place at;
-    if (const bool props = line.substr(i).starts_with("\\p{");
-        props || c == '"' || c == '\'' || c == '[') {
-      // A quote or a class reads to its close: a class of properties holds
-      // bare scalars, quotes and spaces included.
-      const char close = props ? '}' : c == '[' ? ']' : c;
-      end = props ? i + 3 : i + 1;
-      while (end < line.size() && line[end] != close)
-        end = line[end] == '\\' ? escape_end(line, end) : end + 1;
-      ++end;
-      at = Place::quoted;
-    } else if (c == '\\') {
-      end = escape_end(line, i);
-      at = Place::quoted;
-    } else if (line.substr(i).starts_with("/**")) {
-      // An apostrophe in a doc's prose is no quote.
-      const std::size_t close = line.find("*/", i + 3);
-      end = close == std::string_view::npos ? line.size() : close + 2;
-      at = Place::doc;
-    } else {
-      ++i;
-      continue;
-    }
-    end = std::min(end, line.size());
-    std::fill(out.begin() + static_cast<std::ptrdiff_t>(i),
-              out.begin() + static_cast<std::ptrdiff_t>(end), at);
-    i = end;
-  }
-}
-
-// Fill each top-level alternative to width, keeping quoted words intact.
-void wrap_line(std::string& out, std::string_view line, std::size_t width,
-               std::vector<Place>& marks) {
-  const auto colon = line.find(": ");
-  const bool split = colon != std::string_view::npos;
-  auto prefix = split ? line.substr(0, colon + 2) : std::string_view{};
-  const auto body = line.substr(prefix.size());
-  mark_places(body, marks);
-  std::size_t begin = 0;
-  const auto fill = [&](std::size_t end) {
-    if (split) {
-      while (begin < end && body[begin] == ' ') ++begin;
-      while (end > begin && body[end - 1] == ' ') --end;
-    }
-    auto start = out.size();
-    out += prefix;
-    for (auto word = begin, i = begin; i <= end; ++i) {
-      if (i < end && (body[i] != ' ' || marks[i] == Place::quoted)) continue;
-      if (word != begin) {
-        if (out.size() - start + 1 + (i - word) > width) {
-          out += '\n';
-          start = out.size();
-          out += "      ";
-        } else {
-          out += ' ';
-        }
-      }
-      out += body.substr(word, i - word);
-      word = i + 1;
-    }
-    out += '\n';
-  };
-  if (split) {
-    int depth = 0;
-    for (std::size_t i = 0; i < body.size(); ++i) {
-      if (marks[i] != Place::plain) continue;
-      const char c = body[i];
-      if (c == '(' || c == '{')
-        ++depth;
-      else if (c == ')' || c == '}')
-        --depth;
-      else if (depth == 0 && c == '|' && i && body[i - 1] == ' ' &&
-               body.substr(i).starts_with("| ")) {
-        fill(i);
-        begin = i + 1;
-        prefix = "    | ";
-      }
-    }
-  }
-  fill(body.size());
 }
 
 // Keep the prose inside its comment and on the rule's source line.
@@ -134,29 +44,23 @@ const std::string& white_space_spelling() {
   return spelled;
 }
 
-// Print a scalar class in its ASCII, shorthand or Unicode-property form.
-void emit_class(std::string& out, const ImageClassDesc& cls) {
+// A scalar class in its ASCII, shorthand or Unicode-property form.
+std::string class_text(const ImageClassDesc& cls) {
   const std::uint64_t props = cls.props;
   const bool complement = cls.complement;
   const std::string_view scalars = cls.scalars;
-  if (props == 0 && complement && scalars.empty()) {
-    out += '.';
-    return;
-  }
+  if (props == 0 && complement && scalars.empty()) return ".";
   if (props == 0 && !complement && !scalars.empty()) {
     const detail::ClassRanges set = detail::ClassRanges::of(scalars);
     if (set.r.empty() || set.r.back().hi < 0x80) {
-      out += '[';
+      std::string out = "[";
       append_class_ranges(out, set.r, R"(]\-^)");
-      out += ']';
-      return;
+      return out + ']';
     }
   }
-  if (props == 0 && scalars == white_space_spelling()) {
-    out += complement ? "\\S" : "\\s";
-    return;
-  }
-  out += "\\p{";
+  if (props == 0 && scalars == white_space_spelling())
+    return complement ? "\\S" : "\\s";
+  std::string out = "\\p{";
   if (complement) out += '^';
   bool first = true;
   for (unsigned i = 0; i < static_cast<unsigned>(unicode::Property::Count); ++i)
@@ -172,7 +76,7 @@ void emit_class(std::string& out, const ImageClassDesc& cls) {
     out += scalars.substr(i, end - i);
     i = end;
   }
-  out += '}';
+  return out + '}';
 }
 
 }  // namespace
@@ -201,22 +105,56 @@ void append_class_ranges(std::string& out,
   }
 }
 
-std::string dump_wrapped(std::string_view text, std::size_t width) {
-  std::string out;
-  std::vector<Place> marks;
-  while (!text.empty()) {
-    const auto end = text.find('\n');
-    const auto line = text.substr(0, end);
-    if (line.size() > width) {
-      wrap_line(out, line, width, marks);
-    } else if (!line.empty()) {
-      out += line;
-      out += '\n';
-    }
-    if (end == std::string_view::npos) break;
-    text.remove_prefix(end + 1);
+// Prints a text that stays on its line.
+void GrammarPrinter::hold(std::string& out, std::string_view text) {
+  for (const char c : text) {
+    if (c == ' ') _held.push_back(out.size());
+    out += c;
   }
-  return out;
+}
+
+// A name with template arguments may break between them, not in a literal.
+void GrammarPrinter::refer(std::string& out, std::uint32_t rule) {
+  std::string_view name = reference_name(rule);
+  while (!name.empty()) {
+    const std::size_t literal = detail::cpp_literal_end(name, 0);
+    hold(out, name.substr(0, literal));
+    if (literal == 0) out += name.front();
+    name.remove_prefix(std::max<std::size_t>(literal, 1));
+  }
+}
+
+// Adds a printed line. One longer than `width` breaks before each top-level
+// alternative and, to fill the width, at the spaces of its body not held.
+void GrammarPrinter::fold(std::string& out, std::string_view line,
+                          std::size_t width) const {
+  std::size_t start = out.size();
+  std::size_t word = 0;
+  auto held = _held.begin();
+  for (std::size_t i = line.size() > width ? _head : line.size();
+       i <= line.size(); ++i) {
+    if (i < line.size() && line[i] != ' ') continue;
+    if (held != _held.end() && *held == i) {
+      ++held;
+      continue;
+    }
+    const auto text = line.substr(word, i - word);
+    word = i + 1;
+    if (text.empty()) continue;
+    const bool first = out.size() == start;
+    // Only the bar of a top-level alternative holds the space after it.
+    const bool alternative = text.starts_with("| ");
+    if (alternative ||
+        (!first && out.size() - start + 1 + text.size() > width)) {
+      out += '\n';
+      start = out.size();
+      out += alternative ? "    " : "      ";
+    } else if (!first) {
+      out += ' ';
+    }
+    out += text;
+  }
+  out += '\n';
 }
 
 std::size_t GrammarPrinter::index_for(std::uint32_t rule) {
@@ -254,7 +192,7 @@ const std::string& GrammarPrinter::reference_name(std::uint32_t rule) {
 void GrammarPrinter::name_list(std::string& out, ImageRules rules) {
   for (std::size_t i = 0; i < rules.size(); ++i) {
     if (i != 0) out += ", ";
-    out += reference_name(_image.rule(*rules[i]));
+    refer(out, _image.rule(*rules[i]));
   }
 }
 
@@ -316,7 +254,7 @@ detail::Descent<void> GrammarPrinter::emit_lit(std::string& out,
                                                const ImageNode& n) {
   const bool expression = n.count != 0;
   const bool guarded = expression || _image.wordGuarded(n);
-  out += cursiv::quote(n.text, guarded ? '"' : '\'');
+  hold(out, cursiv::quote(n.text, guarded ? '"' : '\''));
   if (n.flags & kLitFolded) out += '~';
   if (!expression) co_return;
 
@@ -333,16 +271,20 @@ detail::Descent<void> GrammarPrinter::emit_lit(std::string& out,
       _image.nodes[_image.children[guard.first]].characterClass();
   if (bound != _image.bound) {
     out += "\\b";
-    emit_class(out, bound);
+    hold(out, class_text(bound));
   }
 }
 
 detail::Descent<void> GrammarPrinter::emit_choice(std::string& out,
-                                                  const ImageNode& n) {
+                                                  const ImageNode& n,
+                                                  bool top) {
   bool first = true;
   for (std::uint32_t arm = 0; arm < n.count; ++arm) {
     if (printed_by_next(n, arm)) continue;
-    if (!first) out += " | ";
+    if (!first) {
+      out += " | ";
+      if (top) _held.push_back(out.size() - 1);
+    }
     first = false;
     co_await item(out, _image.children[n.first + arm], Prec::Sequence);
   }
@@ -393,7 +335,8 @@ detail::Descent<void> GrammarPrinter::emit_write(std::string& out,
                                                               : Prec::Prefix);
 }
 
-detail::Descent<void> GrammarPrinter::emit(std::string& out, ImageId id) {
+detail::Descent<void> GrammarPrinter::emit(std::string& out, ImageId id,
+                                           bool top) {
   const ImageNode n = _image.nodes[id];
   const auto child = [&](std::uint32_t i) {
     return _image.children[n.first + i];
@@ -409,10 +352,10 @@ detail::Descent<void> GrammarPrinter::emit(std::string& out, ImageId id) {
       out += "/** ";
       one_line(out, n.text);
       out += " */ ";
-      co_await emit(out, child(0));
+      co_await emit(out, child(0), top);
       co_return;
     case ImageKind::cpset:
-      emit_class(out, n.characterClass());
+      hold(out, class_text(n.characterClass()));
       co_return;
     case ImageKind::byte:
       out += "\\C";
@@ -468,7 +411,7 @@ detail::Descent<void> GrammarPrinter::emit(std::string& out, ImageId id) {
       }
       co_return;
     case ImageKind::choice:
-      co_await emit_choice(out, n);
+      co_await emit_choice(out, n, top);
       co_return;
     case ImageKind::unordered:
       out += "unordered(";
@@ -482,10 +425,10 @@ detail::Descent<void> GrammarPrinter::emit(std::string& out, ImageId id) {
       co_await item(out, child(0), Prec::Prefix);
       co_return;
     case ImageKind::trigger:
-      co_await emit(out, child(0));
+      co_await emit(out, child(0), top);
       co_return;
     case ImageKind::ref:
-      out += reference_name(n.a);
+      refer(out, n.a);
       co_return;
     case ImageKind::create:
       out += '{';
@@ -554,6 +497,7 @@ void GrammarPrinter::infix_line(std::string& out, std::uint32_t rule) {
   out += ") on ";
   out += reference_name(_image.rule(*stage.primary));
   out += ": ";
+  _head = out.size();
   // A single level prints without `levels(...)`, as it is written.
   if (stage.levels.size() > 1) out += "levels(";
   for (std::uint32_t i = 0; i < stage.levels.size(); ++i) {
@@ -611,26 +555,29 @@ void GrammarPrinter::line(std::string& out, std::uint32_t rule) {
     out += stage.returns;
   }
   out += ": ";
-  const ImageId body = _image.node(*stage.body);
-  descend(emit(out, body));
+  _head = out.size();
+  descend(emit(out, _image.node(*stage.body), true));
   out += ';';
 }
 
-GrammarDump GrammarPrinter::dump() && {
+GrammarDump GrammarPrinter::dump(std::size_t width) && {
   index_for(0);
-  std::string text = "grammar ";
-  text += _image.name;
-  trivia(text, _image.trivia);
-  text += " word ";
-  emit_class(text, _image.bound);
-  text += ";\n";
+  std::string text;
+  std::string printed = "grammar ";
+  printed += _image.name;
+  trivia(printed, _image.trivia);
+  printed += " word ";
+  hold(printed, class_text(_image.bound));
+  printed += ';';
+  fold(text, printed, width);
   for (std::uint32_t i = 0; i < _entries.size(); ++i) {
-    if (i != 0) text += '\n';
-    _entries[i].begin = text.size();
-    if (i == 0) text += "entry ";
+    printed = i == 0 ? "entry " : "";
+    _held.clear();
     _current = i;
-    line(text, _entries[i].imageRule);
-    _entries[i].size = text.size() - _entries[i].begin;
+    line(printed, _entries[i].imageRule);
+    _entries[i].begin = text.size();
+    fold(text, printed, width);
+    _entries[i].size = text.size() - 1 - _entries[i].begin;
   }
   return {std::move(text), std::move(_entries)};
 }

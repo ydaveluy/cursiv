@@ -106,11 +106,6 @@ class Bits {
   void merge(const RivalRow& row) {
     for (const auto& [i, word] : row) _words[i] |= word;
   }
-  [[nodiscard]] bool intersects(const RivalRow& row) const {
-    return std::ranges::any_of(row, [&](const auto& entry) {
-      return (_words[entry.first] & entry.second) != 0;
-    });
-  }
   // Keeps the numbers `o` holds too. `o` may hold fewer numbers.
   CURSIV_ALWAYS_INLINE Bits& operator&=(const Bits& o) {
     const auto count = std::min(_size, o._size);

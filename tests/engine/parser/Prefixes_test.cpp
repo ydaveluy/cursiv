@@ -35,7 +35,6 @@ struct Hand {
   // The state of the grammar's automaton behind each, empty where not given.
   std::vector<LrState> lr;
   std::vector<std::vector<std::uint32_t>> predecessors;
-  std::vector<bool> givesBack;
 
   explicit Hand(std::size_t terminals) {
     cfg.terminals.resize(terminals);
@@ -49,20 +48,22 @@ struct Hand {
                             std::span<const std::uint16_t> told = {}) {
     lr.resize(packed.states.size());
     predecessors.assign(packed.states.size(), {});
-    givesBack.assign(cfg.productions.size(), false);
     for (std::uint32_t s = 0; s < packed.states.size(); ++s) {
       packed.states[s].lr = &lr[s];
-      for (const PackedAction& action : packed.states[s].actions)
-        if (action.kind == PackedAction::Kind::shift)
+      packed.states[s].root = s;
+      for (PackedAction& action : packed.states[s].actions)
+        if (action.kind == PackedAction::Kind::reread)
+          action.again = true;
+        else if (action.kind == PackedAction::Kind::shift)
           predecessors[action.value].push_back(s);
+        else if (action.kind == PackedAction::Kind::reduce)
+          action.gives = std::ranges::any_of(
+              cfg.productions[action.value].tests, &Test::rereads);
     }
     for (const auto& gotos : packed.gotos)
       for (const PackedGoto& site : gotos)
         predecessors[site.target].push_back(site.from);
-    for (std::size_t p = 0; p < givesBack.size(); ++p)
-      givesBack[p] =
-          std::ranges::any_of(cfg.productions[p].tests, &Test::rereads);
-    PrefixPredictions out(packed, predecessors, givesBack);
+    PrefixPredictions out(packed, predecessors);
     prefix_predictions(out, cfg, packed, state, cell,
                        packed.states[state].actions, told);
     return out;
@@ -104,31 +105,34 @@ std::optional<std::uint32_t> open_arm(const PrefixPredictions& out) {
 // be told, never ruled out.
 void a_doubted_condition_refuses_no_token() {
   Hand hand(4);
-  auto& [cfg, p, lr, before, back] = hand;
-  p.states.resize(4);
+  auto& [cfg, p, lr, before] = hand;
+  cfg.productions.resize(2);
+  cfg.productions[1].lhs = 1;
+  p.states.resize(6);
+  p.gotos = {{{0, 4}}, {{0, 5}}};
   using enum PackedAction::Kind;
-  p.states[0].actions = {{1, shift, 1}, {1, shift, 2}};
-  p.states[0].actions[0].gap = cursiv::engine::kNoGap;
+  p.states[0].actions = {{1, reduce, 0}, {1, reduce, 1}};
   p.states[1].actions = {{2, shift, 3}};
   p.states[2].actions = {{3, shift, 3}};
-  const auto predict = [&] { return hand.predict(0, 8); };
+  p.states[4].actions = {{1, shift, 1}};
+  p.states[4].actions[0].gap = cursiv::engine::kNoGap;
+  p.states[5].actions = {{1, shift, 2}};
+  const auto predict = [&] { return hand.predict(0, 12); };
   CHECK(!open_arm(predict()));
-  p.states[0].tested = {1};
-  CHECK(!open_arm(predict()));
-  p.states[0].again = 0;
+  for (const auto s : {4, 5}) p.states[s].actions.push_back({1, reread});
   const auto out = predict();
   CHECK(open_arm(out) == 0u);
   const auto& arms = out.looks.front().arms;
   CHECK(arms.size() == 2 && shift_of(out, arms[0], 2) == 0 &&
         shift_of(out, arms[1], 2) == 2 && shift_of(out, arms[1], 3) == 2);
   // Two arms that may take any token leave nothing to tell.
-  p.states[0].actions[1].gap = cursiv::engine::kNoGap;
+  p.states[5].actions[0].gap = cursiv::engine::kNoGap;
   CHECK(predict().cells.empty());
 }
 
 void an_arm_of_tied_terminals_names_the_one_it_takes() {
   Hand hand(5);
-  auto& [cfg, p, lr, before, back] = hand;
+  auto& [cfg, p, lr, before] = hand;
   p.states.resize(4);
   using enum PackedAction::Kind;
   p.states[0].actions = {{1, shift, 1}, {2, shift, 2}, {2, shift, 2}};
@@ -142,7 +146,7 @@ void an_arm_of_tied_terminals_names_the_one_it_takes() {
 
 void a_refused_arm_leaves_the_split() {
   Hand hand(4);
-  auto& [cfg, p, lr, before, back] = hand;
+  auto& [cfg, p, lr, before] = hand;
   cfg.productions.resize(1);
   p.states.resize(6);
   p.gotos = {{{4, 2}, {5, 3}}};
@@ -161,7 +165,7 @@ void a_refused_arm_leaves_the_split() {
 
 void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
   Hand hand(5);
-  auto& [cfg, p, lr, before, back] = hand;
+  auto& [cfg, p, lr, before] = hand;
   p.states.resize(4);
   using enum PackedAction::Kind;
   p.states[0].actions = {{1, shift, 1}, {1, shift, 2}};
@@ -173,7 +177,8 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
   const auto guarded = predict();
   CHECK(guarded.looks.size() == 1 &&
         decision_of(guarded, 8).fallback.kind == cursiv::engine::kPlanLook);
-  cfg.lines.assign(1, cfg.newline = 2);
+  cfg.newline = 2;
+  cfg.terminals[2].newline = true;
   const auto tied = predict();
   CHECK(tied.cells.empty() && tied.looks.empty() && tied.shifts.empty());
   p.states[1].actions.push_back({4, shift, 3});
@@ -189,7 +194,7 @@ void a_shared_reader_needs_a_terminal_that_separates_its_arms() {
   for (auto state : {1, 2})
     for (auto& a : p.states[state].actions) a = {a.terminal, reduce, 0};
   CHECK(predict().cells.empty());
-  cfg.lines.clear();
+  cfg.terminals[2].newline = false;
   cfg.newline = 0;
   CHECK(decision_of(predict(), 8).fallback.kind == cursiv::engine::kPlanLook);
 }
@@ -210,8 +215,7 @@ void indentation_depends_on_the_shift_and_the_next_reader() {
   auto [image, grammar] = lowered<LayoutEndings>();
   const auto tables = plain_tables(image, grammar);
   const std::vector<std::vector<std::uint32_t>> before(tables.states.size());
-  const std::vector<bool> back(grammar.productions.size());
-  PrefixPredictions read(tables, before, back);
+  PrefixPredictions read(tables, before);
   prefix_predictions(read, grammar, tables, 0, 0,
                      std::span(tables.states[0].actions).first(1));
   const Bits& endsLine = read.cache.endsLine;
@@ -226,12 +230,13 @@ void indentation_depends_on_the_shift_and_the_next_reader() {
   }
 
   Hand hand(9);
-  auto& [cfg, p, lr, entered, given] = hand;
+  auto& [cfg, p, lr, entered] = hand;
   cfg.indent = 4;
   cfg.dedent = 5;
   cfg.newline = 3;
-  cfg.lines = {3, 7};
-  cfg.newlineIn = {8};
+  for (const int line : {3, 7}) cfg.terminals[line].newline = true;
+  cfg.terminals[8].newlineIn = true;
+  p.newlineIn = 0;
   p.states.resize(4);
   using enum PackedAction::Kind;
   p.states[0].actions = {{1, shift, 1}, {1, shift, 2}};
@@ -255,7 +260,7 @@ void indentation_depends_on_the_shift_and_the_next_reader() {
 
 void a_uniform_goto_can_predict_below_the_known_stack() {
   Hand hand(5);
-  auto& [cfg, p, lr, before, back] = hand;
+  auto& [cfg, p, lr, before] = hand;
   auto& rule = cfg.productions.emplace_back();
   rule.lhs = 0;
   rule.rhs = {4, 4};
@@ -306,7 +311,7 @@ void a_uniform_goto_can_predict_below_the_known_stack() {
 
 void a_prediction_reads_each_state_its_reductions_uncover() {
   Hand hand(5);
-  auto& [cfg, p, lr, before, back] = hand;
+  auto& [cfg, p, lr, before] = hand;
   cfg.productions.resize(2);
   cfg.productions[1].lhs = 1;
   p.states.resize(13);
@@ -342,7 +347,7 @@ void a_prediction_reads_each_state_its_reductions_uncover() {
 
 void nested_choices_keep_their_outer_arm() {
   Hand hand(7);
-  auto& [cfg, p, lr, before, back] = hand;
+  auto& [cfg, p, lr, before] = hand;
   cfg.productions.resize(4);
   for (std::uint32_t i = 0; i < 4; ++i) cfg.productions[i].lhs = i;
   cfg.productions[3].tests.emplace_back().ahead = {5};
@@ -438,7 +443,7 @@ void nested_choices_keep_their_outer_arm() {
 
 void a_look_steps_past_the_tokens_its_arms_share() {
   Hand hand(5);
-  auto& [cfg, p, lr, before, back] = hand;
+  auto& [cfg, p, lr, before] = hand;
   p.states.resize(10);
   p.gotos.resize(3);
   using enum PackedAction::Kind;

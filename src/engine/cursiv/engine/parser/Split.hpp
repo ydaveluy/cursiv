@@ -66,7 +66,7 @@ struct Walk {
 // one way of a shared stack.
 struct Explorer::Closure {
   struct Step {
-    std::uint32_t node, fresh, reduction, guards;
+    std::uint32_t node, fresh, reduction;
     TextOffset at, end;
     std::uint64_t token, context;
     Indented indent;
@@ -76,13 +76,10 @@ struct Explorer::Closure {
         return (std::uint64_t{s.node} * 0x9E3779B97F4A7C15ull) ^ s.token ^
                (std::uint64_t{s.reduction} << 32) ^ s.at ^
                (std::uint64_t{s.fresh} << 48) ^ s.indent.level ^
-               s.indent.bracket ^ s.end ^ s.context ^
-               (std::uint64_t{s.guards} * 0xC2B2AE3D27D4EB4Full);
+               s.indent.bracket ^ s.end ^ s.context;
       }
     };
   };
-  // The tests the reading has met.
-  const std::uint32_t& guards;
   std::unordered_set<Step, Step::Hash> seen{};
   std::uint64_t context = 0;
 };
