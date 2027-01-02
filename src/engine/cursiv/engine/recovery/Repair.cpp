@@ -573,7 +573,6 @@ class Repair {
     SplitSite site{};
     std::vector<std::uint32_t> arms;
   };
-  Plan _scratch;
   std::unordered_map<std::uint64_t, Plan> _plans;
   // Each candidate owns the edit at the same index.
   std::vector<Candidate> _readings;
@@ -906,14 +905,9 @@ Exit Repair::step(Candidate& r, Token* taken,
     // edit.
     if (plan.empty() || !x.arms.has(plan.front())) {
       const auto site = x.site(x.arms.first);
-      // Share only on an interned stack past the search origin, where
-      // the held token advances the reading in the full text.
-      const bool shared =
-          x.at > m.at && x.tok.end > x.at && x.node >= _stacks.base();
-      auto& saved = shared ? _plans[std::uint64_t{_stacks.state(x.node)} << 32 |
-                                    offset(x.at)]
-                           : _scratch;
-      if (!shared || saved.site != site) {
+      auto& saved =
+          _plans[std::uint64_t{_stacks.state(x.node)} << 32 | offset(x.at)];
+      if (saved.site != site) {
         _above.clear();
         std::uint32_t n = x.node;
         for (; n != kNoStack && n >= _stacks.base(); n = _stacks.parent(n))
@@ -924,7 +918,8 @@ Exit Repair::step(Candidate& r, Token* taken,
         resolve(m, stack, _above, x.at, x.tok, x.indented, x.arms, saved.arms,
                 room());
         _work += (stack.size() + _above.size()) / kWorkBytes;
-        saved.site = site;
+        // One the share cut short is no decision.
+        saved.site = spent() ? SplitSite{} : site;
       }
       plan = saved.arms;
       if (plan.empty()) break;
@@ -2072,9 +2067,11 @@ void Repair::plan_path(std::uint32_t reading) {
   _plan.clear();
   for (; _links[reading].parent != kNoLink; reading = _links[reading].parent) {
     const Edit& edit = _links[reading];
-    // The actions taken past the last edit are the parse's own to choose.
+    // The actions taken past the token of the last edit are the parse's own to
+    // choose.
     if (edit.kind == Edit::arm && _plan.empty() &&
-        _readings[reading].edits != 0)
+        _readings[reading].edits != 0 &&
+        _readings[edit.parent].pin == Pin::none)
       continue;
     _plan.push_back({edit, closes, cost - edit.cost});
     cost = edit.cost;
@@ -2129,17 +2126,18 @@ void Repair::note() {
   f = Fault{};
 }
 
-// `token` written in place of the one in hand, with the reductions it makes: a
-// split whose actions the text refuses all goes on from the first. False where
-// the states refuse it: the token in hand is back.
+// `token` written in place of the one in hand, with the reductions it makes.
+// False where the states or the text past it refuse it: the token in hand is
+// back.
 bool Repair::write_token(Token token) {
   const Token held = m.tok;
   m.tok = token;
   m.resume = 2 * m.under() + 1;
   Exit exit = t.repair(m);
-  for (; exit == Exit::split; exit = t.repair(m)) {
-    const std::uint32_t arm = split_arm();
-    m.resume = arm != kNoStack ? arm : m.arms.first;
+  while (exit == Exit::split) {
+    m.resume = split_arm();
+    if (m.resume == kNoStack) break;
+    exit = t.repair(m);
   }
   if (exit == Exit::shifted) return true;
   m.tok = held;

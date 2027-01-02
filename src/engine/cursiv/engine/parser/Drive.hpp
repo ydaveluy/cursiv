@@ -116,7 +116,6 @@ struct Drive {
                                            std::uint32_t at, Token tok) {
     Machine& x = m.lexing();
     const std::uint16_t gap = L::cells[at].extra();
-    if constexpr (L::mutedLines) p = m.at;
     if (gap == kAnyGap || p == x.src + tok.begin()) return tok;
     if (gap == kNoGap)
       return token(static_cast<TextOffset>(p - x.src), p, x.t.terminalCount);
@@ -150,13 +149,12 @@ struct Drive {
     m.accept();
     return Exit::accepted;
   }
-  // Resume at p, or at the end of the last shift when p crossed a muted
-  // newline.
+  // Resume at the end of the last shift.
   template <class M>
   CURSIV_COLD CURSIV_NOINLINE CURSIV_PRESERVE_NONE static Exit refuse(
       M& m, const char* p, NodeCount, const char* tokenEnd,
       std::uint64_t tokenHead) {
-    if constexpr (!L::mutedLines) m.at = p;
+    m.at = p;
     return refused(m, {tokenEnd, tokenHead});
   }
   // Room made for a step's writes, what waits for the token written first with
@@ -352,9 +350,6 @@ struct Drive {
       if constexpr (To == kNoStack) state = L::cells[at].value;
       m.shift(state, entry, tok);
     }
-    // A muted newline advances the lexer alone. Its gap still begins after this
-    // shift.
-    if constexpr (L::mutedLines && !M::kSteps) m.at = tok.end;
     if constexpr (Nest == Nesting::indent) m.lexing().indent(m.indented, tok);
     if constexpr (Nest == Nesting::dedent) m.lexing().dedent(m.indented);
     if constexpr (Nest == Nesting::open || Nest == Nesting::block)
@@ -392,7 +387,7 @@ struct Drive {
   CURSIV_PRESERVE_NONE static Exit split(M& m, const char* p, NodeCount at,
                                          const char* tokenEnd,
                                          std::uint64_t tokenHead) {
-    if constexpr (!L::mutedLines) m.at = p;
+    m.at = p;
     const ActionCell arms = L::cells[at];
     return split_on(m, {tokenEnd, tokenHead},
                     Arms{arms.value, arms.element(), arms.extra()});
@@ -451,30 +446,32 @@ struct Drive {
   CURSIV_PRESERVE_NONE static Exit newline(M& m, const char* p, NodeCount at,
                                            const char* tokenEnd,
                                            std::uint64_t tokenHead) {
-    const Token tok{tokenEnd, tokenHead};
+    Token tok{tokenEnd, tokenHead};
     if (m.indented.muted() && of_text(m, tok)) [[unlikely]] {
-      const auto state = m.under();
-      CURSIV_MUSTTAIL return L::template steps<M>.of[L::enters[state]](
-          m, tok.end, state, tokenEnd, tokenHead);
+      if constexpr (std::is_same_v<M, Explorer>) m.reader = m.node;
+      if (Memo* const memo = memo_of(m)) memo->lose();
+      const std::uint32_t state = m.under();
+      tok = lexed(m, tok.end, m.lexing().t.stateMode[state]);
+      const std::uint32_t next = cell(state, tok.terminal());
+      CURSIV_MUSTTAIL return retake<M>(m, p, next, tok.end, tok.head);
     }
     const std::uint32_t next = L::cells[at].value;
     CURSIV_MUSTTAIL return retake<M>(m, p, next, tokenEnd, tokenHead);
   }
 
   // The end of the text closes the levels still open: the row the cell's
-  // operands name acts on a dedent.
+  // operands name acts on it as on a dedent.
   template <class M>
   CURSIV_PRESERVE_NONE static Exit dedent_at_end(M& m, const char* p,
                                                  NodeCount at,
                                                  const char* tokenEnd,
                                                  std::uint64_t tokenHead) {
-    Token tok{tokenEnd, tokenHead};
-    std::uint32_t next = L::cells[at].value;
-    if (m.indented.level != 0) {
-      tok = token(tok.begin(), tok.end, L::dedent);
-      next = cell(L::cells[at].operands, L::dedent);
+    while (m.lexing().leave_muted(m.indented)) {
     }
-    CURSIV_MUSTTAIL return retake<M>(m, p, next, tok.end, tok.head);
+    const std::uint32_t next = m.indented.level != 0
+                                   ? cell(L::cells[at].operands, L::dedent)
+                                   : L::cells[at].value;
+    CURSIV_MUSTTAIL return retake<M>(m, p, next, tokenEnd, tokenHead);
   }
 
   // The bytes and the terminals the tie check of cell `at` asks of.
@@ -506,7 +503,7 @@ struct Drive {
     const Token tok{tokenEnd, tokenHead};
     if (read_by_another(m.lexing(), tok, static_cast<std::uint32_t>(at))) {
       const TieCheck& check = L::ties[L::cells[at].operands];
-      if constexpr (!L::mutedLines) m.at = p;
+      m.at = p;
       return split_on(m, tok, Arms{check.first, check.count, check.rereads});
     }
     const std::uint32_t next = L::cells[at].value;

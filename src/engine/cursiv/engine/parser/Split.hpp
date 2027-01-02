@@ -16,11 +16,13 @@
 namespace cursiv::engine {
 
 // The actions a split reads on with: its ordinary ones where one `takes` the
-// token in hand, else its fallbacks: its implied tokens, then its lexical
-// ones.
+// token in hand, else its fallbacks: those that read the text again, else its
+// implied tokens. `apart` is a node standing for others, if any, whose stacks
+// answer otherwise.
 struct Followed {
   std::uint32_t begin, end;
   bool fallback;
+  std::uint32_t apart = kNoStack;
   [[nodiscard]] constexpr bool single() const { return end - begin == 1; }
 };
 constexpr Followed followed(Arms arms, bool takes) {
@@ -95,25 +97,23 @@ const char* resolve(Machine& text, std::span<const Frame> stack,
                     std::vector<std::uint32_t>& plan,
                     std::uint64_t work = ~std::uint64_t{0}, bool brief = false);
 
-// Whether an arm takes the held token or, given `terminal`, shifts a token of
-// it there, the longest of which `shifted` then holds. `plan` receives the arm
-// and those after it that are the only way to the held token.
+// Whether an arm takes the held token, any token with `kAnyToken` or, given
+// another `terminal`, shifts a token of it there, the longest of which
+// `shifted` then holds. `plan` receives the arm and those after it that are the
+// only way to the held token. `apart` receives the first node met that stands
+// for others, where their stacks answer otherwise and one of the `rereads` arms
+// that follow goes on.
+inline constexpr std::uint16_t kAnyToken = kNoToken - 1;
 bool takes(Machine& text, Cactus& stacks, const Reading& from,
            std::uint32_t first, std::uint32_t count,
            std::uint16_t terminal = kNoToken, Token* shifted = nullptr,
-           std::vector<std::uint32_t>* plan = nullptr);
+           std::vector<std::uint32_t>* plan = nullptr,
+           std::uint32_t* apart = nullptr, std::uint32_t rereads = 0);
 
 // The actions a split of `from` reads on with, its ordinary ones asked of
 // `takes`.
-inline Followed followed(Machine& text, Cactus& stacks, const Reading& from,
-                         Arms arms,
-                         std::vector<std::uint32_t>* plan = nullptr) {
-  const bool taken = arms.rereads == 0 ||
-                     takes(text, stacks, from, arms.first,
-                           arms.count - arms.rereads, kNoToken, nullptr, plan);
-  if (!taken) stacks.asked(from.node);
-  return followed(arms, taken);
-}
+Followed followed(Machine& text, Cactus& stacks, const Reading& from, Arms arms,
+                  std::vector<std::uint32_t>* plan = nullptr);
 
 // The arm proved at the split the machine stopped at: the only one of `alive`,
 // or the only one that reads the tokens that come, as way `way` of `table` less

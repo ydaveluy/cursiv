@@ -856,7 +856,7 @@ class Lowering {
         const auto [nt, made] = auxiliary(scope().nodes, id);
         put(out, nonterminal(nt));
         if (!made) co_return;
-        std::vector<Test> tests = co_await asks(id);
+        std::vector<Test> tests = co_await asked(id);
         produce(nt, {});
         _cfg.productions.back().tests = std::move(tests);
         co_return;
@@ -978,63 +978,17 @@ class Lowering {
     }
   }
 
-  // The tests one of which holds where the condition or gap test `id` does.
-  // An `&` of a choice that tests a gap asks each alternative: the gap reads
-  // no text.
-  Descent<std::vector<Test>> asks(ImageId id) {
-    const ImageNode n = _image.nodes[id];
-    if (n.kind != ImageKind::andOf) co_return co_await asked(id);
-    const ImageNode tested = _image.nodes[_image.children[n.first]];
-    const auto alternatives =
-        std::span(_image.children).subspan(tested.first, tested.count);
-    if (tested.kind != ImageKind::choice ||
-        std::ranges::none_of(alternatives,
-                             [&](ImageId child) { return is_gap(child); }))
-      co_return co_await asked(id);
-    std::vector<Test> all;
-    std::size_t groups[2]{alternatives.size(), alternatives.size()};
-    for (std::uint32_t i = 0; i < tested.count; ++i) {
-      // Read by its place: lowering an alternative may grow the children.
-      const ImageId child = _image.children[tested.first + i];
-      if (is_gap(child)) {
-        gap_of(child, all.emplace_back());
-        continue;
-      }
-      ImageNode alternative;
-      alternative.kind = ImageKind::andOf;
-      alternative.first = tested.first + i;
-      alternative.count = 1;
-      Test test = co_await condition(alternative);
-      // Positive token alternatives share their first test in each election
-      // mode; a negated one stands apart.
-      auto& group = groups[test.elected];
-      const bool tokens = test.condition == 0 && !test.unless;
-      if (tokens && group < all.size()) {
-        auto& ahead = all[group].ahead;
-        ahead.insert(ahead.end(), test.ahead.begin(), test.ahead.end());
-      } else {
-        if (tokens) group = all.size();
-        all.push_back(std::move(test));
-      }
-    }
-    for (const auto group : groups) {
-      if (group == alternatives.size()) continue;
-      auto& ahead = all[group].ahead;
-      sort_unique(ahead);
-    }
-    co_return all;
-  }
-
-  // What the condition `n`, an `&e` or a `!e`, asks of the text that comes.
-  Descent<Test> condition(ImageNode n) {
+  // What an `&` of `body`, or with `unless` a `!`, asks of the text that comes.
+  Descent<Test> condition(ImageId body, bool unless) {
     Test test;
+    test.unless = unless;
     // Nested lookaheads test the same input. Only their polarity composes.
-    ImageId body;
-    do {
+    ImageNode n = _image.nodes[body];
+    while (n.kind == ImageKind::notOf || n.kind == ImageKind::andOf) {
       test.unless ^= n.kind == ImageKind::notOf;
       body = _image.children[n.first];
       n = _image.nodes[body];
-    } while (n.kind == ImageKind::notOf || n.kind == ImageKind::andOf);
+    }
     test.elected = n.kind == ImageKind::trigger;
     if (named(body, test.ahead)) co_return test;
     // What it reads is more than a token: a production of its own reads
@@ -1057,22 +1011,23 @@ class Lowering {
   }
 
   // The tests of a condition or gap. A choice needs one, a sequence all.
-  Descent<std::vector<Test>> asked(ImageId id) {
+  // `alone` where no other part of a sequence asks something of the same text.
+  Descent<std::vector<Test>> asked(ImageId id, bool alone = true) {
     const ImageNode n = _image.nodes[id];
     std::vector<Test> all;
     switch (n.kind) {
       case ImageKind::doc:
-        co_return co_await asked(_image.children[n.first]);
+        co_return co_await asked(_image.children[n.first], alone);
       case ImageKind::choice:
         for (std::uint32_t i = 0; i < n.count; ++i)
-          for (Test& test : co_await asked(_image.children[n.first + i]))
+          for (Test& test : co_await asked(_image.children[n.first + i], alone))
             all.push_back(std::move(test));
         co_return all;
       case ImageKind::seq: {
         all.emplace_back();
         for (std::uint32_t i = 0; i < n.count; ++i) {
           const std::vector<Test> more =
-              co_await asked(_image.children[n.first + i]);
+              co_await asked(_image.children[n.first + i], false);
           std::vector<Test> both;
           for (const Test& a : all)
             for (const Test& b : more) {
@@ -1102,10 +1057,28 @@ class Lowering {
       case ImageKind::gapIs:
       case ImageKind::notOf:
       case ImageKind::andOf:
-        if (Test gap; gap_of(id, gap))
+        if (Test gap; gap_of(id, gap)) {
           all.push_back(std::move(gap));
-        else
-          all.push_back(co_await condition(n));
+        } else if (const ImageNode tested =
+                       _image.nodes[_image.children[n.first]];
+                   alone && n.kind == ImageKind::andOf &&
+                   tested.kind == ImageKind::choice &&
+                   std::ranges::any_of(
+                       std::span(_image.children)
+                           .subspan(tested.first, tested.count),
+                       [&](ImageId child) { return is_gap(child); })) {
+          // A gap reads no text: each alternative is asked by itself.
+          for (std::uint32_t i = 0; i < tested.count; ++i) {
+            const ImageId child = _image.children[tested.first + i];
+            if (is_gap(child))
+              gap_of(child, all.emplace_back());
+            else
+              all.push_back(co_await condition(child, false));
+          }
+        } else {
+          all.push_back(co_await condition(_image.children[n.first],
+                                           n.kind == ImageKind::notOf));
+        }
         co_return all;
       default:
         unsupported("this condition of an implied token");

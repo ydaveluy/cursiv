@@ -104,10 +104,22 @@ void a_line_comes_back_to_a_level(const Parser& plain) {
   check(plain, "a:\n  b:\n    c\nd\n", "a(b(c)) d");
   check(plain, "a:\n  b:\n    c\n", "a(b(c))");
   check(plain, "a:\n  b:\n    c", "a(b(c))");
+  check(plain, "nested a:\n  b\n  c", "a(b c)");
+  check(plain, "nested a:\n  b:\n    c", "a(b(c))");
+  check(plain, "nested a:\n  b:\n    c\n  d\n", "a(b(c) d)");
+  // A condition reads the closing of a block, which is no end of the text.
+  check(plain, "tested a:\n  b\n  *\n", "a(b() *)");
+  check(plain, "tested a:\n  b:\n    c\n  *\n", "a(b(c) *)");
+  check(plain, "tested a:\n  b:\n    c\n*\n", "a(b(c)) *");
+  check(plain, "tested a:\n  b:\n    c\n", "a(b(c()))");
+  for (const auto* const text :
+       {"led a:\n  b\n", "led a:\n  b\n\n", "led a:\n  b:\n    c\n"})
+    read_clean(plain, text);
   // A line back to no level that was opened is no dedent the grammar takes,
   // and a deeper line where no suite opens is an error too.
   read_repaired(plain, "a:\n    b\n  c\n");
   read_repaired(plain, "a\n  b\nc\n");
+  CHECK(read_repaired(plain, "  a").diagnostics.size() == 1);
 }
 
 // The run is compared as text: any run deeper than the enclosing one opens,
@@ -315,6 +327,15 @@ void a_refused_dedent_at_the_end_leaves_the_implied_token(
   check(synthetic, "ending x:\n  a", "x(a)");
 }
 
+// The end that closes a block still is the end to a condition.
+void a_condition_tells_the_end_from_a_dedent(const Parser& synthetic) {
+  check(synthetic, "shut a:\n  b", "a(b )");
+  check(synthetic, "shut a:\n  b:\n    c\n", "a(b(c ) )");
+  check(synthetic, "shut a:\n  b\nc\n", "a(b ()) c");
+  check(synthetic, "shut a*\n  b\nc\n", "a(b) c");
+  read_repaired(synthetic, "shut a*\n  b");
+}
+
 // A token is implied where no other arm takes the dedent, not where the one
 // that takes it fails later.
 void a_dedent_an_arm_takes_implies_no_token(const Parser& synthetic) {
@@ -438,10 +459,13 @@ void a_gap_holds_the_line_ends_a_bracket_mutes(const Parser& folded) {
   check(folded, "touch (x\n?)\n", "x ");
   check(folded, "touch (x~\n?)\n", "x ~");
   check(folded, "touch (x~/*a*/\n/*b*/;)\n", "x ~");
-  // So does the gap a condition is tested with.
+  // So does the gap a condition is tested with, or begins with.
   check(folded, "touch (x\n%%)\n", "x ");
+  check(folded, "parted (x )\n", "x");
+  check(folded, "parted (x\n)\n", "x");
   for (const auto* const text :
-       {"touch (x\n!)\n", "touch (x ?)\n", "touch (x~\n!)\n", "touch (x %%)\n"})
+       {"touch (x\n!)\n", "touch (x ?)\n", "touch (x~\n!)\n", "touch (x %%)\n",
+        "parted (x)\n"})
     read_repaired(folded, text);
   for (const std::string gap : {"\n", " "}) {
     const auto text = "touch (x/*a*/" + gap + "/*b*/;)\n";
@@ -579,6 +603,7 @@ int main() {
   a_suite_is_offered_its_keywords(*synthetic);
   an_indent_resolves_a_cell(*synthetic);
   a_refused_dedent_at_the_end_leaves_the_implied_token(*synthetic);
+  a_condition_tells_the_end_from_a_dedent(*synthetic);
   a_dedent_an_arm_takes_implies_no_token(*synthetic);
   tied_readings_share_the_levels_a_line_start_dropped(*synthetic);
   a_dropped_level_closes_in_the_graph(*synthetic);

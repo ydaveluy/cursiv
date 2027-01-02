@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -218,8 +220,42 @@ void fix(RgramExpr& e, const std::vector<char>& null, Drawer& d) {
   }
 }
 
-std::string cond_text(const RgramExpr& e) {
-  const std::string lit = std::string("lit<\"") + e.tok + "\">";
+// Four words of a few letters. Two fixed ones never read the same text: the
+// grammar does not say which wins.
+void overlap(std::map<char, RgramWord>& words, RgramRandom r) {
+  using enum RgramWord::Kind;
+  const RgramWord pool[] = {{literal, "a"},   {literal, "b"},   {literal, "c"},
+                            {literal, "ab"},  {literal, "bc"},  {literal, "ba"},
+                            {literal, "abc"}, {keyword, "a"},   {keyword, "ab"},
+                            {keyword, "bc"},  {keyword, "abc"}, {run, "a"},
+                            {run, "ab"},      {run, "bc"},      {run, "abc"}};
+  for (const char x : kToks) {
+    const auto taken = [&](const RgramWord& w) {
+      return std::ranges::any_of(kToks, [&](char y) {
+        return y < x && words[y].chars == w.chars &&
+               (words[y].kind == run) == (w.kind == run);
+      });
+    };
+    do words[x] = pool[r.below(std::size(pool))];
+    while (taken(words[x]));
+  }
+}
+
+std::string word_text(const RgramGrammar& g, char tok) {
+  const RgramWord& w = g.words.at(tok);
+  switch (w.kind) {
+    case RgramWord::Kind::literal:
+      return "lit<\"" + w.chars + "\">";
+    case RgramWord::Kind::keyword:
+      return "kw<\"" + w.chars + "\">";
+    case RgramWord::Kind::run:
+      return std::string("ref<W") + tok + ">";
+  }
+  return "";
+}
+
+std::string cond_text(const RgramGrammar& g, const RgramExpr& e) {
+  const std::string lit = e.tok == 0 ? "" : word_text(g, e.tok);
   switch (e.cond) {
     case RgramCond::notTok:
       return "(!" + lit + ")";
@@ -243,29 +279,30 @@ std::string cond_text(const RgramExpr& e) {
   return "eof";
 }
 
-std::string text(const RgramExpr& e, bool ast) {
+std::string text(const RgramGrammar& g, const RgramExpr& e) {
+  const bool ast = g.features.ast;
   const auto joined = [&](std::string_view sep) {
-    if (e.children.size() == 1) return text(e.children[0], ast);
+    if (e.children.size() == 1) return text(g, e.children[0]);
     std::string out = "(";
     for (std::size_t i = 0; i < e.children.size(); ++i) {
       if (i != 0) out += sep;
-      out += text(e.children[i], ast);
+      out += text(g, e.children[i]);
     }
     return out + ")";
   };
   const auto call = [&](std::string_view name) {
     if (!e.committed)
-      return std::string(name) + "(" + text(e.children[0], ast) + ")";
+      return std::string(name) + "(" + text(g, e.children[0]) + ")";
     RgramExpr rest{.kind = RgramKind::seq};
     rest.children.assign(e.children[0].children.begin() + 1,
                          e.children[0].children.end());
-    return std::string(name) + "(commit(" +
-           text(e.children[0].children[0], ast) + ", " + text(rest, ast) + "))";
+    return std::string(name) + "(commit(" + text(g, e.children[0].children[0]) +
+           ", " + text(g, rest) + "))";
   };
   const std::string ref = "ref<R" + std::to_string(e.ref) + ">";
   switch (e.kind) {
     case RgramKind::tok:
-      return std::string("lit<\"") + e.tok + "\">";
+      return word_text(g, e.tok);
     case RgramKind::tokNode:
       return std::string("append<&ast::Node::children>(ref<T") + e.tok + ">)";
     case RgramKind::ref:
@@ -277,14 +314,14 @@ std::string text(const RgramExpr& e, bool ast) {
     case RgramKind::some:
       return call("some");
     case RgramKind::sep:
-      return "many(" + text(e.children[0], ast) + ", lit<\",\">)";
+      return "many(" + text(g, e.children[0]) + ", lit<\",\">)";
     case RgramKind::rep:
       return "repeat<" + std::to_string(e.lo) + ", " + std::to_string(e.hi) +
-             ">(" + text(e.children[0], ast) + ")";
+             ">(" + text(g, e.children[0]) + ")";
     case RgramKind::cond:
-      return cond_text(e);
+      return cond_text(g, e);
     case RgramKind::skip:
-      return "tight(" + text(e.children[0], ast) + ")";
+      return "tight(" + text(g, e.children[0]) + ")";
     case RgramKind::seq:
       return joined(" + ");
     case RgramKind::alt:
@@ -295,11 +332,14 @@ std::string text(const RgramExpr& e, bool ast) {
 
 }  // namespace
 
-RgramGrammar RgramGrammar::draw(unsigned seed) {
+RgramGrammar RgramGrammar::draw(unsigned seed, bool overlapping) {
   constexpr auto kCount = sizeof(kFamilies) / sizeof(kFamilies[0]);
   const Family& family = kFamilies[seed % kCount];
-  RgramGrammar g{
-      .seed = seed, .family = family.name, .features = family.features};
+  RgramGrammar g{.seed = seed,
+                 .family = family.name,
+                 .features = family.features,
+                 .overlapping = overlapping};
+  if (overlapping) overlap(g.words, {.state = ~std::uint64_t{seed}});
   Drawer d{.r = {.state = std::uint64_t{seed} * 0x2545f4914f6cdd1dull},
            .f = family.features};
   d.k = d.r.range(2, 5);
@@ -311,11 +351,15 @@ RgramGrammar RgramGrammar::draw(unsigned seed) {
   return g;
 }
 
+std::string RgramGrammar::name() const {
+  return std::to_string(seed) + (overlapping ? "w" : "");
+}
+
 std::string RgramGrammar::header() const {
-  const std::string ns = "rgram" + std::to_string(seed);
+  const std::string ns = "rgram" + name();
   const bool ast = features.ast;
-  std::string out = "// Drawn by rgram_write from seed " +
-                    std::to_string(seed) + " (" + std::string(family) +
+  std::string out = "// Drawn by rgram_write from seed " + name() + " (" +
+                    std::string(family) +
                     ").\n"
                     "#pragma once\n"
                     "#include \"cursiv/grammar/GrammarSpec.hpp\"\n"
@@ -336,14 +380,18 @@ std::string RgramGrammar::header() const {
   out +=
       "}  // namespace ast\nstruct G : cursiv::GrammarSpec {\n"
       "  struct WS : terminal<some(s)> {};\n";
+  for (const auto& [x, word] : words)
+    if (word.kind == RgramWord::Kind::run)
+      out += std::string("  struct W") + x + " : terminal<some(cr<\"" +
+             word.chars + "\">)> {};\n";
   for (std::size_t i = 0; i < rules.size(); ++i)
     out += "  struct R" + std::to_string(i) + ";\n";
   if (ast)
     for (const char x : kToks)
       out += std::string("  struct T") + x + " : rule<create<ast::T" + x +
-             ">(lit<\"" + x + "\">)> {};\n";
+             ">(" + word_text(*this, x) + ")> {};\n";
   for (std::size_t i = rules.size(); i-- > 0;) {
-    const std::string body = text(rules[i], ast);
+    const std::string body = text(*this, rules[i]);
     out +=
         "  struct R" + std::to_string(i) + " : rule<" +
         (ast ? "create<ast::N" + std::to_string(i) + ">(" + body + ")" : body) +

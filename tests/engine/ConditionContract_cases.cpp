@@ -257,10 +257,12 @@ void run() {
   expect(plain, "marked:a [[x]]\nb;", true);
   conformance_test::tree<tcondcontract::Names>(
       plain, "lined:a\n++b", [](const tcondcontract::Names& n) {
-        const auto* sum = cursiv::ast_cast<tcondcontract::Sum>(n.of.front());
-        return n.of.size() == 1 && sum != nullptr && sum->op == "+" &&
-               sum->right != nullptr && sum->right->op == "+";
+        const auto* next = cursiv::ast_cast<tcondcontract::Sum>(n.of.back());
+        return n.of.size() == 2 && next != nullptr && next->op == "++";
       });
+  conformance_test::tree<tcondcontract::Names>(
+      plain, "lined:a\n+b",
+      [](const tcondcontract::Names& n) { return n.of.size() == 1; });
   expect(plain, "lined:a++\nb", true);
   // The word refused for one item is read again by the item after it.
   conformance_test::tree<tcondcontract::Names>(
@@ -322,20 +324,48 @@ void run() {
   expect(plain, "askedword:cb", true);
   expect(plain, "askedword:ab", true);
   expect(plain, "askedword:abb", true);
-  for (const std::string_view text :
-       {"choice:ab",       "choice:a b",     "choice:+b",     "signed:ab",
-        "signed:+ab",      "turns:--b",      "turns:+--b",    "turns:- -b",
-        "word:bcb",        "word:bc b",      "parts:ab(",     "parts:cd(",
-        "parts:ax",        "partsone:ab(",   "partsone:cd(",  "partsnot:ab(",
-        "onlynamed:bb",    "onlynamed:bcbb", "bothrefuse:ba", "bothrefuse:bba",
-        "bothrefuse:a",    "refusing:a b",   "unended:ab",    "unended:a b",
-        "implying:a end!", "toend:a",        "toend:a;",      "toend:a;;",
-        "nottoend:b",      "nottoend:a b"})
+  for (const std::string_view text : {"choice:ab",
+                                      "choice:a b",
+                                      "choice:+b",
+                                      "signed:ab",
+                                      "signed:+ab",
+                                      "turns:--b",
+                                      "turns:+--b",
+                                      "turns:- -b",
+                                      "word:bcb",
+                                      "word:bc b",
+                                      "parts:ab(",
+                                      "parts:cd(",
+                                      "parts:ax",
+                                      "partsone:ab(",
+                                      "partsone:cd(",
+                                      "partsnot:ab(",
+                                      "onlynamed:bb",
+                                      "onlynamed:bcbb",
+                                      "bothrefuse:ba",
+                                      "bothrefuse:bba",
+                                      "bothrefuse:a",
+                                      "refusing:a b",
+                                      "unended:ab",
+                                      "unended:a b",
+                                      "implying:a end!",
+                                      "toend:a",
+                                      "toend:a;",
+                                      "toend:a;;",
+                                      "implyingtwice:a end;b",
+                                      "implyingtwice:[a end",
+                                      "implyingtwice:[a b end",
+                                      "wantedtwice:(cbx",
+                                      "wantedtwice:(x",
+                                      "wantedtwice:[cb",
+                                      "nottoend:b",
+                                      "nottoend:a b"})
     expect(plain, text, true);
   for (const std::string_view text :
        {"choice:+ab", "turns:+b", "word:bbcb", "parts:ab", "partsone:ab",
         "partsnot:cd(", "refusing:ab", "unended:a", "implying:a end",
-        "toend:a;b", "nottoend:a", "nottoend:a a"})
+        "implyingtwice:a end", "implyingtwice:[a end end", "toend:a;b",
+        "nottoend:a", "nottoend:a a"})
     expect(plain, text, false);
   expect(plain, "wordagain:bada", true);
   expect(plain, "unclosed:{ab;", true);

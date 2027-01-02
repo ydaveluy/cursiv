@@ -90,7 +90,6 @@ void a_group_replays_only_the_parents_it_added_in_order() {
   Cactus graph;
   graph.clear(frames);
   Routes routes;
-  routes.propagates = true;
   const auto head = graph.push(2, 0, {1}, 0, Cactus::kNoHeldEnd, {}).node;
   CHECK(graph.down(head, 1, &routes) == 0);
   const auto top = head + 1;
@@ -113,6 +112,28 @@ void a_group_replays_only_the_parents_it_added_in_order() {
   CHECK(parents == (std::vector<std::uint32_t>{1, 2, 3}));
 }
 
+void a_closed_stack_is_joined_by_no_other() {
+  const std::array<Frame, 2> frames{};
+  Cactus graph;
+  graph.clear(frames);
+  const auto push = [&](std::uint32_t state, std::uint32_t parent) {
+    return graph.push(state, parent, {1}, 0, Cactus::kNoHeldEnd, {}).node;
+  };
+  const auto fork = push(1, 0), member = push(1, 1);
+  const auto top = push(2, fork);
+  const auto alone = graph.alone(top, member);
+  CHECK(alone != top && graph.state(alone) == graph.state(top));
+  CHECK(graph.state(graph.parent(alone)) == 1 &&
+        graph.parent(graph.parent(alone)) == 1);
+  CHECK(!graph.whole(top) && graph.whole(alone));
+  graph.close(top);
+  CHECK(graph.whole(top) && graph.whole(fork) && graph.whole(member));
+  const auto other = push(1, top);
+  CHECK(graph.first_of(other) == other && !graph.whole(other));
+  graph.round();
+  CHECK(graph.whole(other));
+}
+
 void repeated_reductions_register_each_stack_path_once() {
   const std::array<Frame, 2> frames{{{0, 0}, {1, 0}}};
   Cactus graph;
@@ -132,7 +153,6 @@ void repeated_reductions_register_each_stack_path_once() {
   const Tables tables{};
   CstRun tape;
   Machine text(tables, "ab", tape, kNoCancel);
-  routes.propagates = true;
   Explorer x(text, graph, {.node = 1, .at = text.src + 1}, {.routes = &routes});
   x.here();
   x.push(1, 0);
@@ -213,6 +233,7 @@ void the_way_followed_links_its_pins_forward() {
 int main() {
   a_group_only_replays_members_with_a_different_goto_state();
   a_group_replays_only_the_parents_it_added_in_order();
+  a_closed_stack_is_joined_by_no_other();
   repeated_reductions_register_each_stack_path_once();
   the_way_followed_links_its_pins_forward();
   return cursiv::test::report("Routes_test");

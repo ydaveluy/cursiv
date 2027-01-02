@@ -412,8 +412,7 @@ Token Machine::indentation(const char* p, Indented& at) {
       return t.indentTerminal != 0 && blanks.data() < cut
                  ? token(from, q, t.indentTerminal)
                  : Token{nullptr, 0};
-    if (at.level == 0 || !levels[at.level].muted) break;
-    at.level = levels[at.level].outer;
+    if (!leave_muted(at)) break;
   }
   for (auto l = at.level; l;) {
     const auto outer = levels[l].outer;

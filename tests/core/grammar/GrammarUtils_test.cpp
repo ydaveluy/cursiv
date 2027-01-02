@@ -601,6 +601,22 @@ static_assert(one_head<detail::mat::headed<
 static_assert(
     !one_head<detail::mat::headed<Inner, Inner, detail::Ref<Flat::Sub>>>);
 
+// What a member stores is one node too, wherever the directive stands.
+template <class... Es>
+using Stores = detail::Create<
+    Wrap, detail::Seq<detail::Lit<"a">, detail::Assign<&Wrap::inner, Es...>>>;
+using Call = detail::Ref<Flat::Sub>;
+using Write = detail::Assign<&Inner::name, detail::Ref<G::ID>>;
+static_assert(one_head<Stores<detail::Seq<Call, Write>>>);
+static_assert(one_head<Stores<detail::Choice<Call, Write>>>);
+static_assert(!one_head<Stores<detail::Seq<Call, detail::Lit<",">, Call>>>);
+static_assert(
+    !one_head<detail::Seq<
+        Write,
+        detail::Nest<Wrap, &Wrap::inner,
+                     detail::Assign<&Wrap::inner, detail::Seq<Call, Call>>>>>);
+static_assert(detail::mat::look<Stores<detail::Seq<Write, Call>>>::late);
+
 // ...or stands where only some of the texts reach it, or in any order.
 static_assert(
     !one_head<detail::mat::headed<

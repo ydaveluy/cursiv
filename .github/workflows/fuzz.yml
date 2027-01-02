@@ -47,11 +47,12 @@ jobs:
         run: |
           ctest --preset clang-release -L rgram-long --output-on-failure --no-tests=error && exit
           failed=$(sed -n 's/.*:rgram_long_//p' build-clang/Testing/Temporary/LastTestsFailed.log | paste -sd ' ')
+          seed=${failed%% *}
           tee -a "$GITHUB_STEP_SUMMARY" << EOF
 
           Failed: $failed. Add these seeds to the fixed list in \`tests/oracle/CMakeLists.txt\`. To replay one:
 
-              cmake --preset clang-release -DCURSIV_RGRAM_SEED=${failed%% *} -DCURSIV_RGRAM_COUNT=1
+              cmake --preset clang-release -DCURSIV_RGRAM_SEED=${seed%w} -DCURSIV_RGRAM_COUNT=1
               cmake --build --preset clang-release --target rgram-long
               ctest --preset clang-release -L rgram-long --output-on-failure
           EOF

@@ -56,17 +56,6 @@ void joined_readings_retain_only_a_previous_survivor() {
   }
 }
 
-void a_lexical_fallback_cannot_elect_its_own_cycle() {
-  Lexer lexer;
-  lexer.tables.explore = [](Explorer& x) {
-    return x.resume == 2 ? refused(x, x.tok) : split_on(x, x.tok, {2, 2, 1});
-  };
-  Reading input(lexer.tables, "a", cursiv::kNoCancel);
-  auto& m = input.machine;
-  split_on(m, token(0, m.end, 1), {2, 2, 1});
-  CHECK(arm(m) == kNoStack);
-}
-
 void a_split_keeps_the_bytes_consumed_by_a_repair() {
   Lexer lexer;
   Reading reading(lexer.tables, "abc", cursiv::kNoCancel);
@@ -586,30 +575,31 @@ void a_predicate_leaves_a_cyclic_reread_and_tries_its_sibling() {
   CHECK(m.reads(0, m.src, token(0, m.end, 1), {}));
 }
 
-void a_reread_keeps_the_parent_that_reached_the_split() {
+void a_reread_goes_on_once_for_the_stacks_that_refuse() {
   Lexer lexer;
+  static unsigned rereads;
   lexer.tables.explore = [](Explorer& x) {
     if (x.resume == 4) return refused(x, x.tok);
     if (x.resume == 5) {
-      x.pop(1);
-      CHECK(x.under() == 2);
+      ++rereads;
+      CHECK(x.stacks.forks(x.node));
       return Exit::joined;
     }
-    if (x.resume == 3) makes(x, 2);
-    makes(x, 1, x.tok);
-    if (x.resume == 2) {
-      x.pop(1);
+    if (x.resume == 3) {
+      makes(x, 2);
+      makes(x, 6, x.tok);
       return Exit::joined;
     }
-    CHECK(!x.parted(nullptr, x.at, 0, nullptr, 0));
+    if (x.resume == 2) makes(x, 6, x.tok);
     return split_on(x, x.tok, {4, 2, 1});
   };
   const std::array<Frame, 1> frames{};
   CstRun tape;
   Machine text(lexer.tables, "a", tape, kNoCancel);
+  rereads = 0;
   resolve(text, frames, {}, text.src, token(0, text.end, 1), {}, {2, 2},
           text.plan);
-  CHECK(text.explored == 8);
+  CHECK(rereads == 1);
 }
 
 }  // namespace
@@ -617,7 +607,6 @@ void a_reread_keeps_the_parent_that_reached_the_split() {
 int main() {
   a_forced_reread_stops_at_the_next_grammar_choice();
   joined_readings_retain_only_a_previous_survivor();
-  a_lexical_fallback_cannot_elect_its_own_cycle();
   a_split_keeps_the_bytes_consumed_by_a_repair();
   refused_readings_keep_the_preferred_derivation();
   a_refused_reading_keeps_the_split_past_its_last_node();
@@ -637,6 +626,6 @@ int main() {
   a_predicate_can_read_the_whole_suffix();
   nested_predicates_settle_each_request_before_retrying_the_step();
   a_predicate_leaves_a_cyclic_reread_and_tries_its_sibling();
-  a_reread_keeps_the_parent_that_reached_the_split();
+  a_reread_goes_on_once_for_the_stacks_that_refuse();
   return cursiv::test::report("Split_test");
 }

@@ -343,20 +343,23 @@ struct blank {
 template <class E>
 struct look : blank {};
 
+// An operand builds a node of its own, by the same rules as an alternative.
+template <class E>
+struct operand : blank {
+  static constexpr bool writes = true, touches = true, inside = look<E>::inside,
+                        late = look<E>::late;
+};
+template <auto Sp, class E>
+struct look<Assign<Sp, E>> : operand<E> {};
+template <auto Sp, class E>
+struct look<Append<Sp, E>> : operand<E> {};
+
 // A create absorbs what surrounds it, so a second head ends up inside it.
 template <class T, class E>
 struct look<Create<T, E>> : blank {
   static constexpr bool heads = true, may = true, touches = true,
-                        inside = look<E>::may;
-};
-
-template <auto Sp, class E>
-struct look<Assign<Sp, E>> : blank {
-  static constexpr bool writes = true, touches = true;
-};
-template <auto Sp, class E>
-struct look<Append<Sp, E>> : blank {
-  static constexpr bool writes = true, touches = true;
+                        inside = look<E>::may || look<E>::inside,
+                        late = look<E>::late;
 };
 template <auto P, class E>
 struct look<Flag<P, E>> : look<E> {
@@ -374,7 +377,9 @@ struct look<Ref<R>> : blank {
 // wrapper's, and a head inside it replaces the wrapper.
 template <class T, auto P, class E>
 struct look<Nest<T, P, E>> : blank {
-  static constexpr bool wraps = true, touches = true, inside = look<E>::may;
+  static constexpr bool wraps = true, touches = true,
+                        inside = look<E>::may || look<E>::inside,
+                        late = look<E>::late;
 };
 
 // A sequence heads with its head region, wherever the algebra put it.

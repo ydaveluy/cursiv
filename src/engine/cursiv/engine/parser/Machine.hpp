@@ -307,12 +307,11 @@ struct LexWork {
 
 struct Machine {
   // Completion keeps a predicate that inspected the cut with the reading that
-  // asked it: where it reads on from, where its gap begins, its token.
-  using Predicate = bool (*)(Machine&, const char*, const char*, Token,
-                             Indented);
+  // asked it: where its gap begins, its token.
+  using Predicate = bool (*)(Machine&, const char*, Token, Indented);
   struct CaretTests {
-    virtual bool test(Predicate predicate, const char* p, const char* gap,
-                      Token tok, Indented indent) = 0;
+    virtual bool test(Predicate predicate, const char* p, Token tok,
+                      Indented indent) = 0;
   };
   Machine(const Tables& tables, std::string_view text, CstRun& tape,
           const CancellationToken& stop, CaretTests* tests = nullptr)
@@ -417,6 +416,13 @@ struct Machine {
   void indent(Indented& at, Token tok, bool muted = false);
   void dedent(Indented& at) const {
     if (at.level != 0) at.level = levels[at.level].outer;
+  }
+  // Leaves the innermost level where it is muted, which closes without a
+  // dedent.
+  bool leave_muted(Indented& at) const {
+    if (at.level == 0 || !levels[at.level].muted) return false;
+    at.level = levels[at.level].outer;
+    return true;
   }
   // A reading past the shift of a bracket that opens, line ends blanks
   // inside it where it `mutes`, or of one that closes.
@@ -905,11 +911,10 @@ struct Machine {
     return tok;
   }
   template <class Test>
-  bool check(Test predicate, const char* p, const char* gap, Token tok,
-             Indented indent) {
+  bool check(Test predicate, const char* p, Token tok, Indented indent) {
     if (_caretTests && ended != kEndOfInput) [[unlikely]]
-      return _caretTests->test(predicate, p, gap, tok, indent);
-    return predicate(*this, p, gap, tok, indent);
+      return _caretTests->test(predicate, p, tok, indent);
+    return predicate(*this, p, tok, indent);
   }
   // An opening belongs to its outer level. A muted level closes without a
   // dedent.

@@ -457,7 +457,7 @@ void prefix_predictions(PrefixPredictions& out, const Cfg& cfg, const Packed& p,
   };
   // The stack the last walk left to read the next token, 0 where unproven.
   const auto reads_on = [&](bool shifted, std::uint16_t t) {
-    return shifted && w.reader(t) && !p.states[w.state()].whole ? w.stack() : 0;
+    return shifted && w.reader(t) ? w.stack() : 0;
   };
   // That stack once `stack` shifted `t`.
   const auto after = [&](std::uint32_t stack, std::uint16_t t) {

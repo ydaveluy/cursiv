@@ -164,6 +164,24 @@ struct Suite : cursiv::GrammarSpec {
                          (lit<"["> + assign<&ast::Item::link>(ref<Asked>) +
                           assign<&ast::Item::other>(lit<"be">) + lit<"be">))> {
   };
+  // A word read only to be refused keeps states apart too.
+  struct AS : terminal<some(cr<"a">)> {};
+  struct Barred
+      : rule<create<ast::Link>(lit<"="> + !ref<AS> + option(kw<"bc">))> {};
+  struct BarredItem
+      : rule<create<ast::Item>(
+            (lit<"("> + assign<&ast::Item::link>(ref<Barred>) +
+             option(ref<AS> + kw<"bc">) + assign<&ast::Item::other>(kw<"ab">)) |
+            (lit<"["> + assign<&ast::Item::link>(ref<Barred>) +
+             assign<&ast::Item::other>(lit<"abc">)))> {};
+  // After `bc`, `abc` is one word, never `a` then `bc`.
+  struct CutTail;
+  struct Cut : rule<option(kw<"bc"> + ref<CutTail>) |
+                    (ref<AS> + ref<Cut> + ref<Cut>)> {};
+  struct CutTail : rule<option(kw<"ab">) + ref<Cut> + option(lit<"abc">)> {};
+  struct CutItem
+      : rule<create<ast::Item>(lit<"("> + assign<&ast::Item::other>(ref<Cut>) +
+                               lit<")">)> {};
   // The condition holds, and what follows reads its word in parts.
   struct PartsItem
       : rule<create<ast::Item>(
@@ -185,6 +203,99 @@ struct Suite : cursiv::GrammarSpec {
              create<ast::Item>(
                  kw<"do"> + assign<&ast::Item::link>(ref<Called>) + lit<";">)> {
   };
+  // A `;` implied before `be` comes before a name that reads the same.
+  struct StopItem : rule<create<ast::Item>(
+                        lit<"x"> + option(assign<&ast::Item::other>(ref<LOW>)) +
+                        implied(lit<";">, gap::line | &kw<"be">))> {};
+  // A word that may follow `Two` in brackets is no reason to keep the `;` out
+  // between parentheses.
+  struct Two : rule<create<ast::Link>(
+                   assign<&ast::Link::name>(ref<LOW>) +
+                   option(implied(lit<";">, &ref<LOW>) + ref<LOW>))> {};
+  struct TwoItem
+      : rule<create<ast::Item>(
+            (lit<"("> + assign<&ast::Item::link>(ref<Two>) + lit<")">) |
+            (lit<"["> + assign<&ast::Item::link>(ref<Two>) +
+             assign<&ast::Item::other>(ref<LOW>) + lit<"]">))> {};
+  // Two alternatives read the same words: the first one is built.
+  struct Late : rule<create<ast::Link>(option(implied(lit<";">, &kw<"be">)))> {
+  };
+  struct LateItem
+      : rule<create<ast::Item>(lit<"<"> +
+                               ((implied(lit<";">, gap::line) +
+                                 assign<&ast::Item::link>(ref<Late>)) |
+                                implied(lit<";">, gap::line)) +
+                               assign<&ast::Item::other>(ref<LOW>))> {};
+  // A `c` may follow where a longer word of the condition does not.
+  struct BC : terminal<some(cr<"bc">)> {};
+  struct Tail : rule<lit<"c"> | (option(lit<"bc"> + ref<Tail> + ref<Tail>) +
+                                 implied(lit<";">, &(ref<BC> | lit<")">)))> {};
+  struct TailItem
+      : rule<create<ast::Item>(lit<"("> + assign<&ast::Item::other>(ref<Tail>) +
+                               option(lit<"bc">) + lit<")">)> {};
+  // Two readings of a text may share a stack where only one may go on with the
+  // next word.
+  struct Shared;
+  struct SharedOn : rule<ref<Shared> + kw<"a">> {};
+  struct Shared : rule<(implied(lit<";">, gap::line | &ref<AS>) + kw<"abc">) |
+                       (many(kw<"a">) + many(ref<AS> + option(ref<BC>))) |
+                       (kw<"abc"> + ref<Shared> + ref<SharedOn>)> {};
+  struct SharedItem
+      : rule<create<ast::Item>(
+            lit<"("> + assign<&ast::Item::other>(ref<Shared>) + lit<";">)> {};
+  // One stack may read a word past its condition where another one may not.
+  struct Apart;
+  struct ApartOn;
+  struct ApartIn : rule<(ref<AS> + ref<ApartOn> + ref<Apart>) | many(ref<AS>)> {
+  };
+  struct Apart : rule<many(ref<AS>) | (lit<"("> + ref<ApartIn> + ref<ApartOn>) |
+                      (lit<"("> + ref<ApartIn> + many(ref<HEX>) + kw<"b">)> {};
+  struct ApartOn : rule<many(ref<HEX>) |
+                        (ref<HEX> + ref<ApartOn> +
+                         implied(lit<";">, gap::line | &ref<AS>) + kw<"b">) |
+                        (ref<AS> + ref<Apart> + kw<"b">)> {};
+  struct ApartItem
+      : rule<create<ast::Item>(
+            lit<"("> + assign<&ast::Item::other>(ref<Apart>) + lit<")">)> {};
+  // A word past a condition is chosen like any other, also where a called rule
+  // ends before the condition.
+  struct Loop : rule<lit<"["> + many(ref<AS>) + ref<AS>> {};
+  struct Past : rule<lit<"("> + ref<Loop> + implied(lit<";">, &ref<HEX>) +
+                     option(kw<"b">)> {};
+  struct PastItem
+      : rule<create<ast::Item>(assign<&ast::Item::other>(ref<Past>) +
+                               option(kw<"a">) + lit<")">)> {};
+  // A word that only a later condition asks for does not keep a `;` out.
+  struct Deep : rule<ref<AS>> {};
+  struct Nest
+      : rule<(ref<AS> + implied(lit<";">, &kw<"aa">)) |
+             (lit<"("> + ref<Deep> + implied(lit<";">, &kw<"aa">)) |
+             (lit<"("> + ref<Nest> + implied(lit<";">, !kw<"ab">) + ref<AS>)> {
+  };
+  struct NestItem
+      : rule<create<ast::Item>(lit<"("> + assign<&ast::Item::other>(ref<Nest>) +
+                               kw<"ab">)> {};
+  // A condition of a `;` that no text reaches changes no answer.
+  struct Back;
+  struct BackIn
+      : rule<(lit<"("> + ref<BackIn> + ref<Back>) |
+             (lit<"("> + ref<BackIn> + implied(lit<";">, gap::line | &kw<"b">) +
+              implied(lit<";">, &ref<BC> | eof)) |
+             kw<"abc">> {};
+  struct Back : rule<(ref<BC> + many(ref<BC> + option(kw<"abc">))) |
+                     (ref<BC> + option(kw<"abc">) + ref<BackIn> + ref<HEX>)> {};
+  struct BackItem
+      : rule<create<ast::Item>(lit<"("> + assign<&ast::Item::other>(ref<Back>) +
+                               lit<")">)> {};
+  // A second `a` is refused, whatever follows the operators elsewhere.
+  struct One : rule<create<ast::Link>(assign<&ast::Link::name>(lit<"1">))> {};
+  struct Once
+      : infix<One, ast::Link, levels(nonassoc(ref<AS>), right(ref<HEX>))> {};
+  struct OnceItem
+      : rule<create<ast::Item>((lit<"("> + assign<&ast::Item::link>(ref<Once>) +
+                                assign<&ast::Item::other>(ref<HEX>)) |
+                               (lit<"["> + assign<&ast::Item::link>(ref<Once>) +
+                                assign<&ast::Item::other>(lit<"a">)))> {};
   // Two readings of a sum meet on one state, and the word after the second one
   // tells that the first was read too far.
   struct Sum;
@@ -213,6 +324,20 @@ struct Suite : cursiv::GrammarSpec {
       : rule<create<ast::Items>(
             (lit<"sum:"> + many(append<&ast::Items::items>(ref<SumItem>))) |
             (lit<"ended:"> + many(append<&ast::Items::items>(ref<EndedItem>))) |
+            (lit<"two:"> + many(append<&ast::Items::items>(ref<TwoItem>))) |
+            (lit<"late:"> + many(append<&ast::Items::items>(ref<LateItem>))) |
+            (lit<"tail:"> + many(append<&ast::Items::items>(ref<TailItem>))) |
+            (lit<"shared:"> +
+             many(append<&ast::Items::items>(ref<SharedItem>))) |
+            (lit<"once:"> + many(append<&ast::Items::items>(ref<OnceItem>))) |
+            (lit<"apart:"> + many(append<&ast::Items::items>(ref<ApartItem>))) |
+            (lit<"past:"> + many(append<&ast::Items::items>(ref<PastItem>))) |
+            (lit<"nest:"> + many(append<&ast::Items::items>(ref<NestItem>))) |
+            (lit<"back:"> + many(append<&ast::Items::items>(ref<BackItem>))) |
+            (lit<"stop:"> +
+             ((many(append<&ast::Items::items>(ref<StopItem>)) + kw<"be">) |
+              (lit<"["> + append<&ast::Items::items>(ref<StopItem>) +
+               ref<LOW>))) |
             (lit<"doc:"> +
              many(append<&ast::Items::items>(ref<DocumentedItem>))) |
             (lit<"rule:"> + many(append<&ast::Items::items>(ref<RuleItem>))) |
@@ -227,6 +352,9 @@ struct Suite : cursiv::GrammarSpec {
             (lit<"count:"> + many(append<&ast::Items::items>(ref<CountItem>))) |
             (lit<"mark:"> + many(append<&ast::Items::items>(ref<MarkItem>))) |
             (lit<"asked:"> + many(append<&ast::Items::items>(ref<AskedItem>))) |
+            (lit<"barred:"> +
+             many(append<&ast::Items::items>(ref<BarredItem>))) |
+            (lit<"cut:"> + many(append<&ast::Items::items>(ref<CutItem>))) |
             (lit<"parts:"> + many(append<&ast::Items::items>(ref<PartsItem>))) |
             (lit<"link:"> + many(append<&ast::Items::items>(ref<LinkItem>))))> {
   };

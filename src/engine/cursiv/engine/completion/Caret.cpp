@@ -778,11 +778,9 @@ class Stand : private Machine::CaretTests {
     return roots;
   }
 
-  // A condition, by its place, the gap before it, the token that comes and the
-  // indentation.
-  using Condition =
-      std::tuple<Machine::Predicate, const char*, const char*, const char*,
-                 std::uint64_t, std::uint32_t, std::uint32_t>;
+  // A condition, by its place, the token that comes and the indentation.
+  using Condition = std::tuple<Machine::Predicate, const char*, const char*,
+                               std::uint64_t, std::uint32_t, std::uint32_t>;
   // A token whose reading went on to the caret, from `begin` to `end`: the
   // stack that read it, the one it set out from, and their place and
   // indentation.
@@ -801,18 +799,18 @@ class Stand : private Machine::CaretTests {
     const auto asked = _asks->intern(std::move(question));
     return asked >= _answers->size() || (*_answers)[asked];
   }
-  bool test(Machine::Predicate predicate, const char* p, const char* gap,
-            Token tok, Indented indent) override {
+  bool test(Machine::Predicate predicate, const char* p, Token tok,
+            Indented indent) override {
     if (!_capture || tok.end < _m.cut) {
       const auto result =
-          _m.on_text([&] { return predicate(_m, p, gap, tok, indent); });
+          _m.on_text([&] { return predicate(_m, p, tok, indent); });
       if (!result.atCut && tok.end < _m.cut) return result.value;
       if (!_capture) {
         _m.forked = std::min(_m.forked, static_cast<TextOffset>(p - _m.src));
         return result.value;
       }
     }
-    return passes(Condition{predicate, p, gap, tok.end, tok.head, indent.level,
+    return passes(Condition{predicate, p, tok.end, tok.head, indent.level,
                             indent.bracket});
   }
 
@@ -953,11 +951,11 @@ class Stand : private Machine::CaretTests {
   // Whether `asked` passes in the text with a candidate that ends at `end`.
   [[nodiscard]] bool holds(Machine& m, const Condition& asked,
                            const char* end) const {
-    const auto& [predicate, at, gap, until, head, level, bracket] = asked;
+    const auto& [predicate, at, until, head, level, bracket] = asked;
     const auto here = [&](const char* p) { return m.src + (p - _m.src); };
     Token tok{here(until), head};
     if (tok.begin() == _cut && tok.end == here(_m.end)) tok.end = end;
-    return predicate(m, here(at), here(gap), tok, {level, bracket});
+    return predicate(m, here(at), tok, {level, bracket});
   }
 
   // What a run finds for each way to answer the questions it leaves to the

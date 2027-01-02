@@ -437,7 +437,8 @@ void nested_choices_keep_their_outer_arm() {
   CHECK(open_arm(predict()) == 1u);
   lr[1].named = {1};
   CHECK(open_arm(predict()) == 1u);
-  p.states[3].whole = true;
+  p.states[3].reduce = static_cast<std::uint32_t>(cfg.productions.size());
+  cfg.productions.emplace_back().start = true;
   CHECK(predict().cells.empty());
 }
 

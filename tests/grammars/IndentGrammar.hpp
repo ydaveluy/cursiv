@@ -276,6 +276,68 @@ struct G : Words {
 };
 }  // namespace joined
 
+// Statements that only blocks hold: the end of the text stands for the last
+// one's newline, then closes the blocks.
+namespace nested {
+struct G : joined::Words {
+  struct Run : rule<create<ast::Node>(assign<&ast::Node::name>(ref<ID>) +
+                                      (ref<NEWLINE> | eof))> {};
+  struct Task;
+  struct Task
+      : rule<create<ast::Node>(
+            assign<&ast::Node::name>(ref<ID>) + lit<":"> + ref<NEWLINE> +
+            ref<INDENT> + some(append<&ast::Node::body>(ref<Run> | ref<Task>)) +
+            ref<DEDENT>)> {};
+  struct Root
+      : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Task>)))> {};
+};
+}  // namespace nested
+
+// What a condition reads where blocks close. A last statement holds an empty
+// node before a star or the end of the text. Behind `led`, a line may begin
+// with what closed the one before.
+namespace tested {
+struct G : joined::Words {
+  static constexpr auto star = lit<"*">;
+  struct Last : rule<create<ast::Node>(&(star | eof))> {};
+  struct Stmt;
+  struct Stmt
+      : rule<create<ast::Node>(assign<&ast::Node::name>(star) + ref<NEWLINE>) |
+             create<ast::Node>(
+                 assign<&ast::Node::name>(ref<ID>) +
+                 ((lit<":"> + ref<NEWLINE> + ref<INDENT> +
+                   some(append<&ast::Node::body>(ref<Stmt>)) + ref<DEDENT>) |
+                  (ref<NEWLINE> +
+                   (append<&ast::Node::body>(ref<Last>) | !(star | eof)))))> {};
+  struct Root
+      : rule<create<ast::Node>(many(append<&ast::Node::body>(ref<Stmt>)))> {};
+  struct Mark : rule<create<ast::Node>((!lit<";">) | lit<";">)> {};
+  struct Lead : rule<create<ast::Node>(option(ref<NEWLINE>) +
+                                       append<&ast::Node::body>(ref<Mark>))> {};
+  struct Led;
+  struct Led : rule<create<ast::Node>(
+                   append<&ast::Node::body>(ref<Lead>) +
+                   assign<&ast::Node::name>(ref<ID>) +
+                   ((lit<":"> + ref<NEWLINE> + ref<INDENT> +
+                     some(append<&ast::Node::body>(ref<Led>)) + ref<DEDENT>) |
+                    lit<";"> | eof))> {};
+  struct No : rule<create<ast::Node>(append<&ast::Node::body>(ref<Mark>))> {};
+  struct Shut;
+  struct Shut
+      : rule<create<ast::Node>(
+            assign<&ast::Node::name>(ref<ID>) +
+            ((lit<":"> + ref<NEWLINE> + ref<INDENT> +
+              some(append<&ast::Node::body>(ref<Shut>)) +
+              option(&eof + append<&ast::Node::body>(ref<Mark>)) +
+              option(!eof + append<&ast::Node::body>(ref<No>)) + ref<DEDENT>) |
+             (lit<"*"> + ref<NEWLINE> + ref<INDENT> +
+              some(append<&ast::Node::body>(ref<Shut>)) + !eof + ref<DEDENT>) |
+             (ref<NEWLINE> | eof)))> {};
+  struct Shuts
+      : rule<create<ast::Node>(some(append<&ast::Node::body>(ref<Shut>)))> {};
+};
+}  // namespace tested
+
 // A bracket a condition guards: `a[b]` is a list, `a [b]` refuses the
 // bracket, which then opens nothing.
 namespace guarded {
@@ -422,6 +484,10 @@ struct G : Plain {
   struct Case
       : rule<ref<Plain::Root> | (kw<"joined"> + ref<joined::G::Root>) |
              (kw<"guarded"> + ref<guarded::G::Root>) |
+             (kw<"nested"> + ref<nested::G::Root>) |
+             (kw<"tested"> + ref<tested::G::Root>) |
+             (kw<"led"> + create<ast::Node>(many(
+                              append<&ast::Node::body>(ref<tested::G::Led>)))) |
              (kw<"single"> + ref<single::G::Root>) |
              (kw<"lead"> + ref<NEWLINE> + option(ref<NEWLINE>) +
               option(ref<LEAD>) + ref<Plain::Root>) |
@@ -433,9 +499,9 @@ struct G : Plain {
 };
 
 namespace folded {
-// Behind `crlf`, a blank that reads CR LF alone, and behind `touch`, tests of
-// the gap, alone or in an implied token's condition: inside brackets a lone LF
-// is a blank all the same, which a gap holds with the comments around it.
+// Behind `crlf`, a blank that reads CR LF alone, and behind `touch` and
+// `parted`, tests of the gap, alone or in a condition: inside brackets a lone
+// LF is a blank all the same, which a gap holds with the comments around it.
 struct Cases : G {
   struct CRLF : terminal<lit<"\r\n">> {};
   struct NOTE : terminal<lit<"/*"> + many(cr<"^*">) + lit<"*/">> {};
@@ -499,6 +565,10 @@ struct Cases : G {
                        many(append<&ast::Node::body>(ref<Word>) + lit<",">)) +
                   append<&ast::Node::body>(ref<Word>) + lit<")"> +
                   ref<NEWLINE>)) |
+             (kw<"parted"> +
+              create<ast::Node>(lit<"("> + append<&ast::Node::body>(ref<Word>) +
+                                !(gap::none + lit<")">)+lit<")"> +
+                                ref<NEWLINE>)) |
              (kw<"touch"> +
               skip(ignore<WS>, hide<COMMENT, NOTE>,
                    create<ast::Node>(
@@ -621,6 +691,7 @@ struct Cases : G {
                      (kw<"picked"> + ref<picked::G::Root>) |
                      (kw<"ending"> + ref<ending::G::Root>) |
                      (kw<"bare"> + ref<bare::G::Root>) |
+                     (kw<"shut"> + ref<tested::G::Shuts>) |
                      (kw<"texts"> + ref<texts::G::Root>)> {};
   using entry = Case;
 };

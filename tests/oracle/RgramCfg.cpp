@@ -1,11 +1,13 @@
 #include "oracle/RgramCfg.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -19,25 +21,66 @@ using Sym = RgramCfg::Sym;
 Sym term(char t) { return {.kind = Sym::Kind::term, .tok = t}; }
 Sym call(unsigned nt) { return {.kind = Sym::Kind::nt, .nt = nt}; }
 
-// The token beyond a region and its gap belong to the caller. EOF uses the
-// scope in which it is tested, including its trailing trivia.
-bool holds(const Sym& s, const RgramDocument& d, unsigned i) {
-  const auto n = static_cast<unsigned>(d.toks.size());
-  const char here = i < n ? d.toks[i] : '\0';
-  const std::string& gap = d.gaps[i];
-  const bool end = i == n && (!s.tight || gap.empty());
-  const bool line = gap.find('\n') != std::string::npos;
+constexpr std::string_view kBlanks = " \n";
+
+// An item of the chart: a production read up to `dot` since the set `from`.
+struct Item {
+  unsigned k = 0, dot = 0, from = 0;
+};
+
+// What is asked about the next token at a place: nothing yet, its conditions,
+// then the stops too, from the tokens read under the conditions.
+enum class Stage : std::uint8_t { open, asked, settled };
+
+// The items at one place of the text whose next token reads `begin` to `end`,
+// after the gap that starts at `gap`. That token is empty at the text's end.
+struct Set {
+  std::size_t gap = 0, begin = 0, end = 0;
+  std::vector<Item> items{};
+  // Those that may read a token past the gap: inside a region, only those a
+  // region that begins here leads to.
+  std::vector<Item> live{};
+  std::unordered_set<std::uint64_t> seen{};
+  // The tokens an item reads there.
+  std::string read{};
+  Stage stage = Stage::open;
+
+  bool reads(char tok) const { return read.find(tok) != std::string::npos; }
+  bool add(const Item& it) {
+    const std::uint64_t key =
+        (std::uint64_t{it.k} << 40) | (std::uint64_t{it.dot} << 20) | it.from;
+    if (!seen.insert(key).second) return false;
+    items.push_back(it);
+    return true;
+  }
+};
+
+// Whether a condition or a stop holds at `at`. A condition asks the whole next
+// token; a stop, the token each reading takes, or the longest alone.
+bool holds(const Sym& s, bool tight, const RgramGrammar& g,
+           std::string_view text, const Set& at, bool longest) {
+  if (s.kind == Sym::Kind::stop)
+    return at.stage != Stage::settled || !at.reads(s.tok) ||
+           (!longest && at.read.size() > 1);
+  const auto token = [&](bool wanted) {
+    const std::size_t end = g.words.at(s.tok).end(text, at.begin);
+    return at.stage == Stage::open ||
+           (end > at.begin && end >= at.end) == wanted;
+  };
+  const std::string_view gap = text.substr(at.gap, at.begin - at.gap);
+  const bool end = at.begin == text.size() && (!tight || gap.empty());
+  const bool line = gap.find('\n') != std::string_view::npos;
   switch (s.cond) {
     case RgramCond::notTok:
-      return here != s.tok;
+      return token(false);
     case RgramCond::andTok:
-      return here == s.tok;
+      return token(true);
     case RgramCond::line:
       return line;
     case RgramCond::noLine:
       return !line;
     case RgramCond::lineOrTok:
-      return line || here == s.tok;
+      return line || token(true);
     case RgramCond::none:
       return gap.empty();
     case RgramCond::notNone:
@@ -50,9 +93,138 @@ bool holds(const Sym& s, const RgramDocument& d, unsigned i) {
   return false;
 }
 
+// An Earley chart of the text. With `longest`, only the longest token an item
+// reads goes on from a place, a fixed one before a pattern; without it, every
+// token does.
+std::vector<Set> chart(const RgramCfg& cfg, const RgramGrammar& g,
+                       std::string_view text, bool longest) {
+  std::vector<Set> sets;
+  std::map<std::size_t, std::vector<Item>> next{{0, {}}};
+  for (; !next.empty(); next.erase(next.begin())) {
+    const auto& [gap, read] = *next.begin();
+    const std::size_t begin =
+        std::min(text.find_first_not_of(kBlanks, gap), text.size());
+    std::set<std::size_t, std::greater<>> ends;
+    for (const auto& [x, word] : g.words) ends.insert(word.end(text, begin));
+    if (begin != text.size()) ends.erase(begin);
+    for (const std::size_t end : ends) {
+      const auto i = static_cast<unsigned>(sets.size());
+      Set& here =
+          sets.emplace_back(Set{.gap = gap, .begin = begin, .end = end});
+      const auto fill = [&] {
+        here.items.clear();
+        here.seen.clear();
+        for (const Item& it : read) here.add(it);
+        if (gap == 0)
+          for (const unsigned k : cfg.of[0]) here.add({k, 0, i});
+        for (bool changed = true; changed;) {
+          changed = false;
+          for (std::size_t q = 0; q < here.items.size(); ++q) {
+            const Item it = here.items[q];
+            const RgramCfg::Prod& p = cfg.prods[it.k];
+            if (it.dot == p.rhs.size()) {
+              const Set& from = sets[it.from];
+              const auto& callers = it.from == i ? from.items : from.live;
+              for (std::size_t c = 0; c < callers.size(); ++c) {
+                const Item up = callers[c];
+                const RgramCfg::Prod& u = cfg.prods[up.k];
+                if (up.dot < u.rhs.size() &&
+                    u.rhs[up.dot].kind == Sym::Kind::nt &&
+                    u.rhs[up.dot].nt == p.lhs)
+                  changed = here.add({up.k, up.dot + 1, up.from}) || changed;
+              }
+              continue;
+            }
+            const Sym& s = p.rhs[it.dot];
+            if (s.kind == Sym::Kind::nt) {
+              for (const unsigned k : cfg.of[s.nt])
+                changed = here.add({k, 0, i}) || changed;
+              // What derives nothing here was completed before this item came.
+              for (std::size_t c = 0; c < here.items.size(); ++c) {
+                const Item e = here.items[c];
+                if (e.from == i && cfg.prods[e.k].lhs == s.nt &&
+                    e.dot == cfg.prods[e.k].rhs.size())
+                  changed = here.add({it.k, it.dot + 1, it.from}) || changed;
+              }
+            } else if (s.kind != Sym::Kind::term &&
+                       holds(s, p.tight, g, text, here, longest)) {
+              changed = here.add({it.k, it.dot + 1, it.from}) || changed;
+            }
+          }
+        }
+      };
+      const auto cross = [&] {
+        here.live.clear();
+        std::set<unsigned> called;
+        std::vector<char> in(here.items.size());
+        for (bool changed = true; std::exchange(changed, false);)
+          for (std::size_t q = 0; q < here.items.size(); ++q) {
+            const Item& it = here.items[q];
+            const RgramCfg::Prod& p = cfg.prods[it.k];
+            if (in[q] != 0 || (p.tight && gap != begin &&
+                               !(it.from == i && called.contains(p.lhs))))
+              continue;
+            in[q] = changed = true;
+            here.live.push_back(it);
+            if (it.dot < p.rhs.size() && p.rhs[it.dot].kind == Sym::Kind::nt)
+              called.insert(p.rhs[it.dot].nt);
+          }
+      };
+      const auto waits = [&](const Item& it) {
+        const std::vector<Sym>& rhs = cfg.prods[it.k].rhs;
+        return begin < end && it.dot < rhs.size() &&
+                       rhs[it.dot].kind == Sym::Kind::term &&
+                       g.words.at(rhs[it.dot].tok).end(text, begin) == end
+                   ? rhs[it.dot].tok
+                   : '\0';
+      };
+      const auto fixed = [&](char x) {
+        return g.words.at(x).kind != RgramWord::Kind::run;
+      };
+      const auto choose = [&] {
+        here.read.clear();
+        cross();
+        for (const Item& it : here.live)
+          if (const char x = waits(it); x != 0 && !here.reads(x))
+            here.read += x;
+        if (longest && std::ranges::any_of(here.read, fixed))
+          std::erase_if(here.read, [&](char x) { return !fixed(x); });
+      };
+      for (const Stage stage : {Stage::open, Stage::asked, Stage::settled}) {
+        here.stage = stage;
+        fill();
+        choose();
+        if (stage == Stage::open && here.read.empty() && begin < end) break;
+      }
+      if (here.stage == Stage::open) {
+        sets.pop_back();
+        continue;
+      }
+      for (const Item& it : here.live)
+        if (const char x = waits(it); x != 0 && here.reads(x))
+          next[end].push_back({it.k, it.dot + 1, it.from});
+      if (longest) break;
+    }
+  }
+  return sets;
+}
+
+// Whether the chart ends on the whole entry.
+bool complete(const RgramCfg& cfg, std::string_view text,
+              const std::vector<Set>& sets) {
+  return std::ranges::any_of(sets, [&](const Set& s) {
+    return s.begin == text.size() &&
+           std::ranges::any_of(s.items, [&](const Item& it) {
+             const RgramCfg::Prod& p = cfg.prods[it.k];
+             return p.lhs == 0 && it.dot == p.rhs.size() &&
+                    sets[it.from].gap == 0;
+           });
+  });
+}
+
 }  // namespace
 
-RgramCfg::RgramCfg(const RgramGrammar& g) : _rules(&g.rules) {
+RgramCfg::RgramCfg(const RgramGrammar& g) : _g(&g) {
   const auto k = static_cast<unsigned>(g.rules.size());
   _tightOf.assign(k, 0);
   _tokOf.assign(256, 0);
@@ -67,16 +239,16 @@ unsigned RgramCfg::fresh(std::string name, bool isRegion) {
   return static_cast<unsigned>(of.size() - 1);
 }
 
-void RgramCfg::push(unsigned lhs, std::vector<Sym> rhs) {
+void RgramCfg::push(unsigned lhs, std::vector<Sym> rhs, bool tight) {
   of[lhs].push_back(static_cast<unsigned>(prods.size()));
-  prods.push_back({lhs, std::move(rhs)});
+  prods.push_back({lhs, std::move(rhs), tight});
 }
 
 void RgramCfg::add(unsigned lhs, const RgramExpr& e, bool tight) {
   if (e.kind == RgramKind::alt) {
-    for (const RgramExpr& x : e.children) push(lhs, syms(x, tight));
+    for (const RgramExpr& x : e.children) push(lhs, syms(x, tight), tight);
   } else {
-    push(lhs, syms(e, tight));
+    push(lhs, syms(e, tight), tight);
   }
 }
 
@@ -92,7 +264,7 @@ std::vector<Sym> RgramCfg::syms(const RgramExpr& e, bool tight) {
     }
     case RgramKind::skip: {
       const unsigned x = fresh({}, true);
-      push(x, syms(e.children[0], true));
+      push(x, syms(e.children[0], true), true);
       return {call(x)};
     }
     case RgramKind::ref:
@@ -101,21 +273,18 @@ std::vector<Sym> RgramCfg::syms(const RgramExpr& e, bool tight) {
       if (_tightOf[e.ref] == 0) {
         const unsigned c = fresh("N" + std::to_string(e.ref));
         _tightOf[e.ref] = c + 1;
-        add(c, (*_rules)[e.ref], true);
+        add(c, _g->rules[e.ref], true);
       }
       return {call(_tightOf[e.ref] - 1)};
     case RgramKind::cond:
-      return {Sym{.kind = Sym::Kind::cond,
-                  .tok = e.tok,
-                  .cond = e.cond,
-                  .tight = tight}};
+      return {Sym{.kind = Sym::Kind::cond, .tok = e.tok, .cond = e.cond}};
     case RgramKind::tok:
       return {term(e.tok)};
     case RgramKind::tokNode: {
       unsigned& t = _tokOf[static_cast<unsigned char>(e.tok)];
       if (t == 0) {
         t = fresh(std::string("T") + e.tok) + 1;
-        push(t - 1, {term(e.tok)});
+        push(t - 1, {term(e.tok)}, true);
       }
       return {call(t - 1)};
     }
@@ -124,14 +293,12 @@ std::vector<Sym> RgramCfg::syms(const RgramExpr& e, bool tight) {
   }
   const unsigned x = fresh();
   if (e.kind == RgramKind::alt) {
-    for (const RgramExpr& a : e.children) push(x, syms(a, tight));
+    for (const RgramExpr& a : e.children) push(x, syms(a, tight), tight);
     return {call(x)};
   }
   const std::vector<Sym> body = syms(e.children[0], tight);
-  const Sym stop{.kind = Sym::Kind::cond,
-                 .tok = e.committed ? e.children[0].children[0].tok : '\0',
-                 .cond = RgramCond::notTok,
-                 .tight = tight};
+  const Sym stop{.kind = Sym::Kind::stop,
+                 .tok = e.committed ? e.children[0].children[0].tok : '\0'};
   const auto self_then_body = [&](unsigned self) {
     std::vector<Sym> out{call(self)};
     out.insert(out.end(), body.begin(), body.end());
@@ -139,25 +306,25 @@ std::vector<Sym> RgramCfg::syms(const RgramExpr& e, bool tight) {
   };
   switch (e.kind) {
     case RgramKind::opt:
-      push(x, e.committed ? std::vector<Sym>{stop} : std::vector<Sym>{});
-      push(x, body);
+      push(x, e.committed ? std::vector<Sym>{stop} : std::vector<Sym>{}, tight);
+      push(x, body, tight);
       break;
     case RgramKind::many:
-      push(x, {});
-      push(x, self_then_body(x));
+      push(x, {}, tight);
+      push(x, self_then_body(x), tight);
       break;
     case RgramKind::some:
-      push(x, body);
-      push(x, self_then_body(x));
+      push(x, body, tight);
+      push(x, self_then_body(x), tight);
       break;
     case RgramKind::sep: {
       const unsigned y = fresh();
-      push(y, body);
+      push(y, body, tight);
       std::vector<Sym> more{call(y), term(',')};
       more.insert(more.end(), body.begin(), body.end());
-      push(y, std::move(more));
-      push(x, {});
-      push(x, {call(y)});
+      push(y, std::move(more), tight);
+      push(x, {}, tight);
+      push(x, {call(y)}, tight);
       break;
     }
     case RgramKind::rep:
@@ -165,7 +332,7 @@ std::vector<Sym> RgramCfg::syms(const RgramExpr& e, bool tight) {
         std::vector<Sym> turns;
         for (unsigned t = 0; t < n; ++t)
           turns.insert(turns.end(), body.begin(), body.end());
-        push(x, std::move(turns));
+        push(x, std::move(turns), tight);
       }
       break;
     default:
@@ -205,13 +372,13 @@ bool RgramCfg::derive(RgramRandom& r, unsigned nt, unsigned depth,
   return true;
 }
 
-std::vector<RgramDocument> RgramCfg::documents(std::uint64_t seed,
-                                               unsigned count) const {
+std::vector<std::string> RgramCfg::documents(std::uint64_t seed,
+                                             unsigned count) const {
   constexpr char kAny[] = {'a', 'b', 'c', 'd', ','};
   const char* const kGaps[] = {"", " ", " ", "\n", "  \n "};
   const char* const kEdges[] = {"", "", "\n"};
   RgramRandom r{.state = seed};
-  std::vector<RgramDocument> out;
+  std::vector<std::string> out;
   std::set<std::string> seen;
   for (unsigned tries = 0; out.size() < count && tries < count * 20; ++tries) {
     std::vector<char> toks, regionGap;
@@ -238,79 +405,36 @@ std::vector<RgramDocument> RgramCfg::documents(std::uint64_t seed,
     gaps.back() = kEdges[r.below(3)];
     std::string text = gaps[0];
     for (std::size_t q = 0; q < toks.size(); ++q) {
-      text += toks[q];
+      const RgramWord& word = _g->words.at(toks[q]);
+      if (word.kind != RgramWord::Kind::run)
+        text += word.chars;
+      else
+        for (unsigned n = r.range(1, 3); n > 0; --n)
+          text += word.chars[r.below(static_cast<unsigned>(word.chars.size()))];
       text += gaps[q + 1];
     }
-    if (!seen.insert(text).second) continue;
-    out.push_back({std::move(text), std::move(toks), std::move(gaps)});
+    if (seen.insert(text).second) out.push_back(std::move(text));
   }
   return out;
 }
 
-RgramVerdict RgramCfg::read(const RgramDocument& d, bool tree) const {
-  struct Item {
-    unsigned k, dot, from;
-  };
-  const auto n = static_cast<unsigned>(d.toks.size());
-  std::vector<std::vector<Item>> sets(n + 1);
-  std::vector<std::unordered_set<std::uint64_t>> seen(n + 1);
-  const auto add = [&](unsigned i, Item it) {
-    const std::uint64_t key =
-        (std::uint64_t{it.k} << 40) | (std::uint64_t{it.dot} << 20) | it.from;
-    if (!seen[i].insert(key).second) return false;
-    sets[i].push_back(it);
-    return true;
-  };
-  // A region's span holds no gap between its own tokens.
-  const auto gapped = [&](unsigned from, unsigned to) {
-    for (unsigned m = from + 1; m < to; ++m)
-      if (!d.gaps[m].empty()) return true;
-    return false;
-  };
-  const auto complete = [&](const Item& it) {
-    return it.dot == prods[it.k].rhs.size();
-  };
-  for (const unsigned k : of[0]) add(0, {k, 0, 0});
-  for (unsigned i = 0; i <= n; ++i) {
-    for (bool changed = true; changed;) {
-      changed = false;
-      for (std::size_t q = 0; q < sets[i].size(); ++q) {
-        const Item it = sets[i][q];
-        const Prod& p = prods[it.k];
-        if (complete(it)) {
-          if (region[p.lhs] != 0 && gapped(it.from, i)) continue;
-          for (std::size_t c = 0; c < sets[it.from].size(); ++c) {
-            const Item up = sets[it.from][c];
-            const Prod& u = prods[up.k];
-            if (up.dot < u.rhs.size() && u.rhs[up.dot].kind == Sym::Kind::nt &&
-                u.rhs[up.dot].nt == p.lhs)
-              changed = add(i, {up.k, up.dot + 1, up.from}) || changed;
-          }
-          continue;
-        }
-        const Sym& s = p.rhs[it.dot];
-        if (s.kind == Sym::Kind::nt) {
-          for (const unsigned k : of[s.nt])
-            changed = add(i, {k, 0, i}) || changed;
-          // What derives nothing here was completed before this item came.
-          for (std::size_t c = 0; c < sets[i].size(); ++c) {
-            const Item e = sets[i][c];
-            if (e.from == i && prods[e.k].lhs == s.nt && complete(e))
-              changed = add(i, {it.k, it.dot + 1, it.from}) || changed;
-          }
-        } else if (s.kind == Sym::Kind::cond) {
-          if (holds(s, d, i))
-            changed = add(i, {it.k, it.dot + 1, it.from}) || changed;
-        } else if (i < n && d.toks[i] == s.tok) {
-          add(i + 1, {it.k, it.dot + 1, it.from});
-        }
-      }
-    }
-  }
+RgramVerdict RgramCfg::read(std::string_view text, bool tree) const {
+  const std::vector<Set> sets = chart(*this, *_g, text, true);
   RgramVerdict v;
-  for (const Item& it : sets[n])
-    if (prods[it.k].lhs == 0 && complete(it) && it.from == 0) v.accepted = true;
-  if (!tree || !v.accepted) return v;
+  v.accepted = complete(*this, text, sets);
+  v.derived =
+      v.accepted || complete(*this, text, chart(*this, *_g, text, false));
+  // Where another pattern reads a commit's prefix, the tree is not told.
+  const auto open = [&](const Set& s) {
+    return s.read.size() > 1 &&
+           std::ranges::any_of(s.items, [&](const Item& it) {
+             const std::vector<Sym>& rhs = prods[it.k].rhs;
+             return it.dot < rhs.size() &&
+                    rhs[it.dot].kind == Sym::Kind::stop &&
+                    s.reads(rhs[it.dot].tok);
+           });
+  };
+  if (!tree || !v.accepted || std::ranges::any_of(sets, open)) return v;
 
   // Every tree over a span, up to a few: more, or a cycle, is no answer.
   constexpr std::size_t kCap = 8;
@@ -318,9 +442,10 @@ RgramVerdict RgramCfg::read(const RgramDocument& d, bool tree) const {
   using Children = std::vector<std::string>;
   using Vals = std::set<Children>;
   std::map<Key, std::vector<unsigned>> done;
+  const auto n = static_cast<unsigned>(sets.size() - 1);
   for (unsigned j = 0; j <= n; ++j)
-    for (const Item& it : sets[j])
-      if (complete(it) && !(region[prods[it.k].lhs] != 0 && gapped(it.from, j)))
+    for (const Item& it : sets[j].items)
+      if (it.dot == prods[it.k].rhs.size())
         done[{prods[it.k].lhs, it.from, j}].push_back(it.k);
   std::map<Key, Vals> memo;
   std::set<Key> busy;
@@ -364,15 +489,17 @@ RgramVerdict RgramCfg::read(const RgramDocument& d, bool tree) const {
     if (dot == p.rhs.size()) return i == j ? Vals{Children{}} : Vals{};
     const Sym& s = p.rhs[dot];
     if (s.kind == Sym::Kind::term)
-      return i < j && d.toks[i] == s.tok ? run(k, dot + 1, i + 1, j) : Vals{};
-    if (s.kind == Sym::Kind::cond)
-      return holds(s, d, i) ? run(k, dot + 1, i, j) : Vals{};
+      return i < j && sets[i].reads(s.tok) ? run(k, dot + 1, i + 1, j) : Vals{};
+    if (s.kind != Sym::Kind::nt)
+      return holds(s, p.tight, *_g, text, sets[i], true) ? run(k, dot + 1, i, j)
+                                                         : Vals{};
     Vals out;
     for (unsigned m = i; m <= j; ++m) {
       if (!done.contains({s.nt, i, m})) continue;
-      const Vals heads = span(s.nt, i, m);
-      if (heads.empty()) continue;
+      // A turn that leaves nothing to the rest is no cycle.
       const Vals rests = run(k, dot + 1, m, j);
+      if (rests.empty()) continue;
+      const Vals heads = span(s.nt, i, m);
       for (const Children& h : heads)
         for (const Children& rest : rests) {
           Children both = h;

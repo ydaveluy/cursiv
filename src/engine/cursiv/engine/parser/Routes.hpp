@@ -22,8 +22,6 @@ struct Routes {
   // split action it had still to derive.
   std::uint32_t top = kNoStack;
   std::uint32_t arm = kNoStack;
-  // Whether a step may follow a new parent.
-  bool propagates = false;
   // A step to take again along the way `pin` ends; with no step, the way a
   // reading goes down as it reads on again.
   struct Again {

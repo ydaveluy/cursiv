@@ -399,13 +399,12 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
   std::vector<std::uint32_t> unit(stacked, kNone);
   for (std::size_t s = 0; s < stacked; ++s) {
     const LrState& state = automaton.states[s];
-    if (!state.gotos.empty() || !state.shifts.empty() ||
-        state.reduces.size() != 1 || !state.barred.empty())
-      continue;
-    const std::uint32_t prod = state.reduces.front().first;
-    if (prod != 0 && cfg.productions[prod].rhs.size() == 1 &&
-        state.height(cfg, prod) == 1 && !cfg.productions[prod].tested() &&
-        !cfg.productions[prod].start && cfg.productions[prod].takes.empty())
+    if (!state.gotos.empty()) continue;
+    const std::uint32_t prod = reduced_alone(cfg, state);
+    if (prod == kNone) continue;
+    const Production& p = cfg.productions[prod];
+    if (p.rhs.size() == 1 && state.height(cfg, prod) == 1 && !p.tested() &&
+        !p.start && p.takes.empty())
       unit[s] = prod;
   }
   struct Hop {
@@ -629,9 +628,9 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
       std::ranges::stable_sort(state.actions, {}, [&](const PackedAction& a) {
         return std::pair(a.terminal, leaves_out(a));
       });
-      // An implied token is left out only where the state has nothing else to
-      // do with the token that comes; beside actions that may refuse it, by
-      // tests or the trivia before it, it stays and is taken where they refuse.
+      // A token that can follow leaves no token out: beside actions that may
+      // refuse it, by tests, the trivia before it or the stack, or that only
+      // lead to a test of it, the implied token stays for where they refuse.
       const auto checks = [&](const PackedAction& a) {
         return a.kind == PackedAction::Kind::reduce &&
                cfg.productions[a.value].checks();
@@ -643,7 +642,14 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
                a.terminal != kEndOfInput && !leaves_out(a) && !checks(a);
       };
       const auto refusable = [&](const PackedAction& a) {
+        const auto rest = std::ranges::lower_bound(from.rests, a.terminal, {},
+                                                   &LrState::Rest::terminal);
         return leaves_out(a) || checks(a) ||
+               (a.kind == PackedAction::Kind::reduce &&
+                automaton.asked[cfg.productions[a.value].lhs].test(
+                    a.terminal)) ||
+               (rest != from.rests.end() && rest->terminal == a.terminal &&
+                !rest->settled) ||
                (a.kind != PackedAction::Kind::reduce && a.gap != kAnyGap) ||
                (trails(a) && own_of(find_key(from.behind, a.value), kNoToken));
       };
@@ -693,12 +699,6 @@ std::vector<bool> reached_states(Cfg& cfg, const LrAutomaton& automaton,
         state.height = from.height(cfg, lone);
         state.actions.clear();
       }
-      // A condition read whole holds whatever token follows: its state reads
-      // none.
-      state.whole = from.shifts.empty() && from.reduces.size() == 1 &&
-                    from.barred.empty() && from.reduces.front().first != 0 &&
-                    cfg.productions[from.reduces.front().first].start &&
-                    !cfg.productions[from.reduces.front().first].tested();
       // The terminals a repair may insert.
       acted.clear();
       for (const PackedAction& action : state.actions)
@@ -987,26 +987,21 @@ void lexer_modes(Cfg& cfg, const LexDfa& dfa, Packed& out,
     read.reset(kEndOfInput);
     Bits named(nterms);
     for (const std::uint16_t terminal : state.lr->named) named.set(terminal);
-    const bool bracketLine =
-        lines && !read.test(cfg.newline) && !named.test(cfg.newline);
+    const auto reads = [&](std::uint16_t t) {
+      return read.test(t) || named.test(t);
+    };
+    const bool layout = read.intersects(passed) || named.intersects(passed) ||
+                        reads(cfg.indent) || reads(cfg.dedent);
+    state.indents = (cfg.indent || cfg.dedent) && layout;
     // A state that reads line ends as an operator's needs no other terminal.
     const bool ownLine =
         std::ranges::any_of(state.actions, [&](const PackedAction& a) {
           return cfg.terminals[a.terminal].endsLine() && read.test(a.terminal);
         });
-    if (lines && !yields && !ownLine) read.set(cfg.newline);
-    if (lines && yields && !ownLine) named.set(cfg.newline);
+    if (lines && !ownLine && (layout || reads(cfg.newline)))
+      (yields ? named : read).set(cfg.newline);
     named.remove(read);
     read.merge(named);
-    if (cfg.indent || cfg.dedent || bracketLine) {
-      const bool layout = read.intersects(passed) || read.test(cfg.indent) ||
-                          read.test(cfg.dedent);
-      state.indents = (cfg.indent || cfg.dedent) && layout;
-      if (bracketLine && !layout) {
-        read.reset(cfg.newline);
-        named.reset(cfg.newline);
-      }
-    }
     trivia_shadows(cfg, state.lr->scopes).each([&](std::size_t t) {
       if (!read.test(t) && !std::ranges::binary_search(
                                state.actions, static_cast<std::uint16_t>(t), {},

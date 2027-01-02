@@ -16,6 +16,7 @@ namespace {
 
 using namespace cursiv::engine::gen;
 using support::stages::lowered;
+using support::stages::Postfix;
 
 void folding_wrappers_preserves_the_entries_already_on_operands() {
   Cfg cfg;
@@ -131,7 +132,8 @@ void alike_productions_become_one() {
       const Production& q = cfg.productions[p];
       auto& [symbols, ahead] = all[q.rank];
       symbols = q.rhs;
-      for (const Test& test : q.tests) ahead.push_back(test.ahead.front());
+      for (const Test& test : q.tests)
+        ahead.insert(ahead.end(), test.ahead.begin(), test.ahead.end());
     }
     return all;
   };
@@ -143,6 +145,27 @@ void alike_productions_become_one() {
   CHECK((reads(6) == Reads{{{}, {1}}}));
   const Production& asks = cfg.productions[cfg.conditions[condition - 1]];
   CHECK(asks.start && asks.rhs == std::vector<Symbol>{nonterminal(8)});
+}
+
+struct MixedGapCondition : cursiv::GrammarSpec {
+  static constexpr auto digit = [](std::string_view text) -> std::size_t {
+    return text.starts_with('1');
+  };
+  static constexpr auto gate = &(lit<"z"> | gap::line | (lit<"a"> + lit<"b">) |
+                                 scan<digit> | lit<"a"> | lit<"z">);
+  struct Root : rule<create<Postfix>(gate + lit<"z">)> {};
+  using entry = Root;
+};
+
+void token_alternatives_keep_their_first_place_among_other_tests() {
+  auto [image, cfg] = lowered<MixedGapCondition>();
+  optimize(cfg);
+  CHECK(std::ranges::any_of(cfg.productions, [](const Production& p) {
+    const auto& t = p.tests;
+    return t.size() == 3 && t[0].ahead.size() == 3 &&
+           t[0].ahead[0] < t[0].ahead[1] && t[0].ahead[1] < t[0].ahead[2] &&
+           t[1].gap == Test::Gap::line && t[2].condition != 0;
+  }));
 }
 
 // Two comments that read one text, the second also passed by a scope, and two
@@ -177,6 +200,7 @@ int main() {
   folding_wrappers_preserves_the_entries_already_on_operands();
   scoped_wrappers_keep_foreign_gaps();
   alike_productions_become_one();
+  token_alternatives_keep_their_first_place_among_other_tests();
   terminals_are_numbered_by_use();
   return cursiv::test::report("Optimize_test");
 }

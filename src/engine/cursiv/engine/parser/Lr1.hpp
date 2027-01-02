@@ -84,12 +84,11 @@ struct LrState {
   Bits scopes;
   std::vector<std::pair<std::uint16_t, Bits>> governs;
   std::vector<std::pair<std::uint32_t, Bits>> behind;
-  // The tokens it reduces on or only a test names, where it may refuse them:
-  // ascending, each with the state that reads its text again for the others:
-  // this one where its lexer does not read the token, kNone where its
-  // reductions give the text back. `settled` where only tests of its own refuse
-  // it, else `again` holds the productions that state leaves out though their
-  // tests may hold: they give the text back too. Ascending.
+  // The tokens its tests or the trivia before them may refuse: ascending, each
+  // with the state that reads its text again for the others, kNone where its
+  // reductions give the text back. `settled` where no later state refuses it,
+  // else `again` holds the productions that state leaves out though their tests
+  // may hold: they give the text back too. Ascending.
   struct Rest {
     std::uint16_t terminal = 0;
     bool settled = false;
@@ -98,9 +97,6 @@ struct LrState {
     bool operator==(const Rest&) const = default;
   };
   std::vector<Rest> rests;
-  // The terminals it reduces on only for a token in hand that a gate let
-  // through: its lexer reads none of them. Ascending.
-  std::vector<std::uint16_t> through;
   // The terminals it reads for itself: those it shifts or refuses, and those
   // that may follow what it reduces on them.
   [[nodiscard]] Bits own(const Cfg& cfg) const {
@@ -111,7 +107,6 @@ struct LrState {
       Bits read = on;
       out.merge(after == nullptr ? read : read &= *after);
     }
-    for (const std::uint16_t t : through) out.reset(t);
     for (const std::uint16_t t : barred) out.set(t);
     for (const auto& [terminal, to] : shifts) out.set(terminal);
     return out;
@@ -133,6 +128,8 @@ struct LrAutomaton {
   std::vector<std::uint32_t> conditions;
   // Per nonterminal, whether it may read nothing.
   std::vector<bool> nullable;
+  // Per nonterminal, the tokens a test may ask for once it is reduced.
+  std::vector<Bits> asked;
   // Per state, those it is entered from.
   [[nodiscard]] std::vector<std::vector<std::uint32_t>> entered() const;
 };
@@ -156,9 +153,10 @@ void shadow_tests(Cfg& cfg, const std::vector<RivalRow>& reads);
 Bits trivia_of(const Cfg& cfg, const Bits& scopes);
 Bits trivia_shadows(const Cfg& cfg, const Bits& scopes);
 
-// The production a state reduces whatever token comes, kNone where the token
-// decides: its one action, with no bar, and no test but conditions, which read
-// the text themselves; a node that reads nothing waits for the token.
+// The production a state reduces or accepts whatever token comes, kNone where
+// the token decides: its one action, with no bar, and no test but conditions,
+// which read the text themselves; a node that reads nothing waits for the
+// token.
 std::uint32_t reduced_alone(const Cfg& cfg, const LrState& state);
 
 // How many states shift each terminal. Those that may read one text count
@@ -166,7 +164,8 @@ std::uint32_t reduced_alone(const Cfg& cfg, const LrState& state);
 std::vector<std::size_t> shift_counts(Cfg& cfg);
 
 // Normalizes left recursions and token bars, then builds.
-// `lalr` splits no state by its lookaheads.
+// `lalr` splits a state by its lookaheads only where they change a choice
+// between its actions or the answer of a test.
 LrAutomaton build_lr1(Cfg& cfg, const LexRivals& rivals, bool lalr = false,
                       std::vector<bool> kept = {});
 

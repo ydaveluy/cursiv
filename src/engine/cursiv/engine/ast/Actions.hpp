@@ -326,10 +326,6 @@ struct RowWrite<Row<K, T, detail::field_tag<P>, N, Src>> {
   using X = typename F::held;
   static constexpr bool valueIsNode =
       Row<K, T, detail::field_tag<P>, N, Src>::node;
-  // The classes of node the member holds, as its alternatives hold them.
-  using Nodes =
-      detail::cond_t<F::content == detail::FieldContent::variant,
-                     typename detail::variant_node_alt<X>::type, TypeList<X>>;
 
   // Puts `node` into the member as the first alternative whose class it is.
   template <class M, class... As>
@@ -342,12 +338,6 @@ struct RowWrite<Row<K, T, detail::field_tag<P>, N, Src>> {
                     true)
                  : false) ||
             ...);
-  }
-
-  static bool takes(const AstTypeTag* type) noexcept {
-    return []<class... As>(const AstTypeTag* t, TypeList<As...>) {
-      return (t->derivesFrom(&kAstTypeTag<std::remove_pointer_t<As>>) || ...);
-    }(type, Nodes{});
   }
 
   static void run(AstBuilder& b, AstNode* owner, const Pending& item,
@@ -386,7 +376,8 @@ struct RowWrite<Row<K, T, detail::field_tag<P>, N, Src>> {
       // A member of one class takes the node as the grammar's types say it
       // is; a variant asks the node which alternative it is.
       if constexpr (F::content == detail::FieldContent::variant) {
-        if (!place_node(member, item.node, Nodes{})) b.broken(item.record);
+        using Alts = typename detail::variant_node_alt<X>::type;
+        if (!place_node(member, item.node, Alts{})) b.broken(item.record);
       } else {
         detail::place<X>(
             member,
@@ -616,14 +607,14 @@ CURSIV_ALWAYS_INLINE inline void apply(AstBuilder& b, NodeId id,
     }(std::make_index_sequence<S::plan.writes[P]>{});
   } else if constexpr (kind == WriteKind::close) {
     Pending* const first = b.inside(id, node, top);
-    held = b.adopt(&kAstTypeTag<typename R::type>, first, top, id);
+    held = b.adopt(first, top, id);
     Does::template fill<I>(b, held, first, std::exchange(top, first));
   } else if constexpr (kind == WriteKind::flag && S::plan.holds[P]) {
     const Pending flag{id, I, M, nullptr};
     RowWrite<R>::run(b, held, flag, &flag + 1);
   } else if constexpr (writes_member(kind) && !S::plan.own[P]) {
     if constexpr (R::node)
-      if (!held) held = b.take(&RowWrite<R>::takes, id, node, top);
+      if (!held) held = b.take(id, node, top);
     top = b.push(top, {id, I, M, R::node ? held : nullptr});
   } else if constexpr (kind == WriteKind::nest) {
     using T = typename R::type;

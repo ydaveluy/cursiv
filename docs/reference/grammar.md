@@ -630,8 +630,9 @@ body is reported right after `p`. This can change the accepted input:
 | `many(commit(ref<ID>, lit<":"> + ref<Value>)) + ref<ID>` | Rejected: `y` matches the prefix, so `:` must follow. |
 
 `many(commit(p, b))` reads like `many(p + b) + !p`, and `option(commit(p, b))`
-like `(p + b) | !p`. So `option(commit(kw<"else">, ref<Statement>))` gives
-each `else` to the nearest `if` and removes the other reading.
+like `(p + b) | !p`, except where `p` is a token: a keyword or literal that
+also reads as `p` may follow. So `option(commit(kw<"else">, ref<Statement>))`
+gives each `else` to the nearest `if` and removes the other reading.
 
 The prefix must consume input.
 

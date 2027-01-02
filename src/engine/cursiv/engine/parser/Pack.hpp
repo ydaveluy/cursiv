@@ -76,8 +76,8 @@ struct PackedAction {
   // Whether it is tried only where the stack takes none of the token's other
   // actions: a reread, or a reduction of theirs that gives the text back.
   bool again = false;
-  // Of a reread, whether only the tests of the token's other actions, asked
-  // there, may lead to it.
+  // Of a reread, whether only the tests or the gap of the token's other
+  // actions, asked there, may lead to it.
   bool settled = false;
 
   // Actions share code when they treat the stack, tree, gap and indentation
@@ -100,12 +100,10 @@ struct PackedState {
   // Its row among the modes.
   std::uint16_t mode = 0;
   bool indents = false;
-  // The production it reduces without reading a token, if any, and the
-  // frames that takes off.
+  // The production it reduces, or accepts, without reading a token, if any,
+  // and the frames that takes off.
   std::uint32_t reduce = kNone;
   std::uint32_t height = 0;
-  // It accepts a condition whatever token follows, without reading one.
-  bool whole = false;
   // Ascending terminals; those of one stand in the order they are tried.
   std::vector<PackedAction> actions;
   // Whether the stack may choose among several actions for one terminal.

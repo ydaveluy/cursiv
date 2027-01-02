@@ -263,6 +263,18 @@ struct Base : cursiv::GrammarSpec {
                                        lit<"+-"> + lit<".">)> {};
   struct Touching : rule<create<Document>(lit<"touching:"> + lit<"+"> +
                                           gap::none + lit<"+"> + lit<".">)> {};
+  // A word that touches its dot or its hash is a keyword, and a name past a
+  // blank. The hash is a rule of its own under both scopes, and ends a region.
+  struct Hash : rule<lit<"#">> {};
+  template <typename Before>
+  static constexpr auto touched =
+      tight(Before{} + kw<"ab">) |
+      (Before{} + append<&Document::items>(ref<NAME>));
+  struct Touched : rule<create<Document>(lit<"touched:"> +
+                                         (touched<decltype(lit<".">)> |
+                                          touched<decltype(ref<Hash>)> |
+                                          tight(lit<"-"> + ref<Hash>)) +
+                                         lit<";">)> {};
   // Regions that begin with a condition: the blanks before are the caller's.
   template <typename Condition>
   static constexpr auto marked =
@@ -309,7 +321,7 @@ struct Base : cursiv::GrammarSpec {
              ref<SkipRecord> | ref<Lines> | ref<Hashed> | ref<Slashed> |
              ref<Barred> | ref<Worded> | ref<Nested> | ref<Quoted> |
              ref<Calls> | ref<Names> | ref<Runs> | ref<Signs> | ref<Touching> |
-             ref<Untils> | ref<Marked> | ref<Leads> |
+             ref<Untils> | ref<Touched> | ref<Marked> | ref<Leads> |
              create<Document>(lit<"groups:"> + ref<Body>)> {};
   using entry = Root;
   using ignored = WS;

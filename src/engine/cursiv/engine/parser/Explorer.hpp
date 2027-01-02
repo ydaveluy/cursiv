@@ -177,9 +177,17 @@ class Cactus {
     if (count) return descend(top, node, count, whole - count, *routes, true);
     return node;
   }
+  // A node like `node` whose stack goes down through `member` alone.
+  CURSIV_NOINLINE std::uint32_t alone(std::uint32_t node, std::uint32_t member);
   // A reading on `top` goes on as the stack under it tells: a parent that
   // stack gains reads it again.
   void asked(std::uint32_t top);
+  // Whether no stack joins those of `node` any more.
+  [[nodiscard]] bool whole(std::uint32_t node) const {
+    return node < _fresh || (_nodes[node - _base].tag & kClosed) != 0;
+  }
+  // Has those that would still join them stand apart.
+  CURSIV_NOINLINE void close(std::uint32_t node);
   // The readings take a token each from here: the nodes made from now on are
   // those a node may still come to stand with.
   void round() {
@@ -328,10 +336,10 @@ class Cactus {
  private:
   // The low bits of `tag`, under the count of tokens of no text its reading
   // took: a reading went down it; it stands for others; it stands with the
-  // node `last` names; `intern` or `probe` made it.
+  // node `last` names; `intern` or `probe` made it; no node joins it.
   static constexpr std::uint32_t kPassed = 1, kStands = 2, kWith = 4,
-                                 kPlain = 8;
-  static constexpr unsigned kTagBits = 4;
+                                 kPlain = 8, kClosed = 16;
+  static constexpr unsigned kTagBits = 5;
   // first holds a cached child or a derivation. A group links its members by
   // next and keeps the tail in last. A lone node names itself as tail once a
   // fork is known below it.

@@ -29,6 +29,7 @@ const cursiv::Parser& parser() {
 }
 
 std::string flag_of(const ast::Item& i) { return i.flag ? "true" : "false"; }
+std::string other_of(const ast::Item& i) { return std::string(i.other); }
 std::string count_of(const ast::Item& i) { return std::to_string(i.count); }
 std::string reading_of(const ast::Item& i) {
   return i.reading.value ? std::to_string(*i.reading.value) : "none";
@@ -221,20 +222,57 @@ void a_left_recursion_keeps_its_record() {
 // A word the state's joined alternatives read otherwise is read as the stack
 // expects it, whatever stands before the mark.
 void a_word_is_read_as_its_stack_expects() {
-  const auto other = [](const ast::Item& i) { return std::string(i.other); };
   built("mark: (12if [12zz <12ab {12gh #12be",
-        "clean if= =zz ab= gh= be= ", other);
-  built("mark: [12if [12be <122be {12be", "clean =if =be be= be= ", other);
+        "clean if= =zz ab= gh= be= ", other_of);
+  built("mark: [12if [12be <122be {12be", "clean =if =be be= be= ", other_of);
   built("mark: #12 be[12 be <12 be (122 if {12 be",
-        "clean be= =be be= if= be= ", other);
+        "clean be= =be be= if= be= ", other_of);
+  built("once: (1a1c [1b1a", "clean =c =a ", other_of);
+  CHECK(
+      !parser().parse("once: (1a1a1c", cursiv::kNoCancel).diagnostics.empty());
 }
 
 void a_condition_answers_for_the_words_that_may_follow() {
-  const auto other = [](const ast::Item& i) { return std::string(i.other); };
-  built("asked: (=bebe (=ace", "clean =bebe =ace ", other);
+  built("asked: (=bebe (=ace", "clean =bebe =ace ", other_of);
   CHECK(
       !parser().parse("asked: [=bebe", cursiv::kNoCancel).diagnostics.empty());
-  built("parts: ab( cd( ax", "clean =b = =x ", other);
+  built("barred: (=ab [=abc (=bc ab", "clean =ab =abc =ab ", other_of);
+  CHECK(!parser()
+             .parse("barred: (=abc ab", cursiv::kNoCancel)
+             .diagnostics.empty());
+  built("parts: ab( cd( ax", "clean =b = =x ", other_of);
+}
+
+void readings_that_share_a_stack_answer_apart() {
+  built("shared: (abc a abc a; (abc abc a a;", "clean =abcaabca =abcabcaa ",
+        other_of);
+  // However many such words follow each other, the stacks stay few.
+  std::string text = "shared: (", words;
+  for (unsigned i = 0; i < 8; ++i) {
+    text += "abc abc a a abc abc ";
+    words += "abcabcaaabcabc";
+  }
+  built(text + "a a;", "clean =" + words + "aa ", other_of);
+  built("apart: ((a a b b)", "clean =(aabb ", other_of);
+  CHECK(!parser()
+             .parse("apart: ((a a b b ()", cursiv::kNoCancel)
+             .diagnostics.empty());
+}
+
+void a_word_past_a_condition_is_chosen_like_any_other() {
+  built("past: ([aa a)([a b a)", "clean =([aa =([ab ", other_of);
+  CHECK(!parser()
+             .parse("past: ([aa a b)", cursiv::kNoCancel)
+             .diagnostics.empty());
+  built("nest: ((a aa ab(((a aa aa ab", "clean =(aaa =((aaaaa ", other_of);
+  built("back: (b c babc)", "clean =bcbabc ", other_of);
+}
+
+void a_word_is_never_read_as_two_others() {
+  built("cut: (a bc abc)(abc ab)", "clean =abcabc =abcab ", other_of);
+  CHECK(!parser()
+             .parse("cut: (a bc abc ab)", cursiv::kNoCancel)
+             .diagnostics.empty());
 }
 
 // A word that starts a line follows the `;` implied before it, and is not read
@@ -243,6 +281,17 @@ void a_word_follows_an_implied_token() {
   built("ended: a\ndo b;c(d)\ne", "clean =a =b =c =e ", [](const ast::Item& i) {
     return i.link == nullptr ? "" : std::string(i.link->name);
   });
+  built("two: (a b)[a b][a;b c]", "clean = =b =c ", other_of);
+  built("stop: x be", "clean = ", other_of);
+  built("stop: x a be", "clean =a ", other_of);
+  built("stop: [x be be", "clean =be ", other_of);
+  built("tail: (bccc)", "clean =bccc ", other_of);
+  built("late: <\nbe <;be <\na", "clean =linked =linked =linked ",
+        [](const ast::Item& i) {
+          return std::string(i.link == nullptr ? "alone" : "linked");
+        });
+  for (const auto* const text : {"stop: x be be", "stop: [x be"})
+    CHECK(!parser().parse(text, cursiv::kNoCancel).diagnostics.empty());
 }
 
 // The two sides of each link of a sum, `x` for a word.
@@ -275,6 +324,9 @@ void run() {
   a_left_recursion_keeps_its_record();
   a_word_is_read_as_its_stack_expects();
   a_condition_answers_for_the_words_that_may_follow();
+  readings_that_share_a_stack_answer_apart();
+  a_word_past_a_condition_is_chosen_like_any_other();
+  a_word_is_never_read_as_two_others();
   a_word_follows_an_implied_token();
   a_sum_is_built_alike_whatever_its_words();
 }

@@ -52,28 +52,8 @@ void a_shared_group_is_lowered_once() {
         modifier_counts<SharedGroup::Twice>());
 }
 
-struct MixedGapCondition : cursiv::GrammarSpec {
-  static constexpr auto digit = [](std::string_view text) -> std::size_t {
-    return text.starts_with('1');
-  };
-  static constexpr auto gate = &(lit<"z"> | gap::line | (lit<"a"> + lit<"b">) |
-                                 scan<digit> | lit<"a"> | lit<"z">);
-  struct Root : rule<create<Postfix>(gate + lit<"z">)> {};
-  using entry = Root;
-};
-
-void token_alternatives_keep_their_first_place_among_other_tests() {
-  auto [image, cfg] = lowered<MixedGapCondition>();
-  CHECK(std::ranges::any_of(cfg.productions, [](const Production& p) {
-    const auto& t = p.tests;
-    return t.size() == 3 && t[0].ahead.size() == 3 &&
-           t[0].ahead[0] < t[0].ahead[1] && t[0].ahead[1] < t[0].ahead[2] &&
-           t[1].gap == Test::Gap::line && t[2].condition != 0;
-  }));
-}
-
 void shared_bracket_choices_keep_each_terminal_once() {
-  auto image = grammar_image<View<MixedGapCondition>>();
+  auto image = grammar_image<View<ModifierGrammar<SharedGroup::Once>>>();
   const ImageDesc paren{.kind = ImageKind::lit, .text = "("},
       brace{.kind = ImageKind::lit, .text = "{"};
   ImageId choices = image.group(
@@ -389,7 +369,6 @@ void too_many_actions_are_refused() {
 
 int main() {
   a_shared_group_is_lowered_once();
-  token_alternatives_keep_their_first_place_among_other_tests();
   shared_bracket_choices_keep_each_terminal_once();
   shared_words_are_listed_once();
   a_write_needs_a_value_its_member_holds();

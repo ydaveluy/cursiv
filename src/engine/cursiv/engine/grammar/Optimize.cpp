@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "cursiv/engine/grammar/Worklist.hpp"
+
 namespace cursiv::engine::gen {
 
 namespace {
@@ -160,6 +162,26 @@ void merge_alike(Cfg& cfg) {
     }
 }
 
+// One test of a production has to hold: those that each ask for one of some
+// tokens become a single one, at the place of the first.
+void join_tokens(Cfg& cfg) {
+  for (Production& q : cfg.productions) {
+    Test* first = nullptr;
+    std::erase_if(q.tests, [&](Test& test) {
+      if (test.unless || test.condition != 0 || test.gap != Test::Gap::any)
+        return false;
+      if (first == nullptr) {
+        first = &test;
+        return false;
+      }
+      first->ahead.insert(first->ahead.end(), test.ahead.begin(),
+                          test.ahead.end());
+      return true;
+    });
+    if (first != nullptr) sort_unique(first->ahead);
+  }
+}
+
 // A list read after its first item, `X N` with `N -> | N S X`, takes that
 // item as its base, `N -> X | N S X`: no production of it reads nothing.
 void seed_lists(Cfg& cfg) {
@@ -304,6 +326,7 @@ void end_conditions(Cfg& cfg) {
 
 void optimize(Cfg& cfg) {
   merge_alike(cfg);
+  join_tokens(cfg);
   seed_lists(cfg);
   fold_wrappers(cfg);
   end_conditions(cfg);

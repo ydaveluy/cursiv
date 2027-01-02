@@ -18,10 +18,10 @@ struct BrokenTape {
   NodeId id;
 };
 
-// Take the first unclaimed node of a fitting class or reject the record.
-AstNode* claim(auto items, NodeId id, auto fits) {
+// Take the first unclaimed node or reject the record.
+AstNode* claim(auto items, NodeId id) {
   for (auto& item : items)
-    if (item.action == kNoAction && item.node && fits(item.node->type))
+    if (item.action == kNoAction && item.node)
       return std::exchange(item.node, nullptr);
   throw BrokenTape{id};
 }
@@ -84,8 +84,7 @@ ParseResult AstBuilder::build(const AstTables& tables, Cst&& tree,
       self.out.reserve((root - first) / 2 + 1);
       Pending* const top = self.run(first, root);
       // The entry owns the last unclaimed node.
-      value = claim(std::span(self._base + 1, top) | std::views::reverse, root,
-                    [](const AstTypeTag*) { return true; });
+      value = claim(std::span(self._base + 1, top) | std::views::reverse, root);
     } catch (const BrokenTape& tape) {
       self.fail("the AST could not be materialised from this node", tape.id);
     }
@@ -341,11 +340,8 @@ Pending* AstBuilder::run(NodeId first, NodeId root) {
   return top;
 }
 
-AstNode* AstBuilder::adopt(const AstTypeTag* type, Pending* first, Pending* top,
-                           NodeId id) {
-  AstNode* const owner =
-      claim(std::span(first, top), id,
-            [type](const AstTypeTag* t) { return t->derivesFrom(type); });
+AstNode* AstBuilder::adopt(Pending* first, Pending* top, NodeId id) {
+  AstNode* const owner = claim(std::span(first, top), id);
   // The node spans what its rule read.
   const ElementFacts* const facts =
       tables.grammar->element(cst[owner->cstNodeId].element());
@@ -355,8 +351,7 @@ AstNode* AstBuilder::adopt(const AstTypeTag* type, Pending* first, Pending* top,
 }
 
 AstNode* AstBuilder::wrapped(Pending* first, Pending* end, NodeId id) {
-  AstNode* const inner =
-      claim(std::span(first, end), id, [](const AstTypeTag*) { return true; });
+  AstNode* const inner = claim(std::span(first, end), id);
   for (const Pending* item = first; item != end; ++item) {
     if (item->action != kNoAction) tables.write(*this, inner, *item, end);
     poll(static_cast<NodeCount>(item - first));
@@ -364,9 +359,8 @@ AstNode* AstBuilder::wrapped(Pending* first, Pending* end, NodeId id) {
   return inner;
 }
 
-AstNode* AstBuilder::take(bool (*takes)(const AstTypeTag*) noexcept, NodeId id,
-                          const CstNode& node, Pending* top) {
-  return claim(std::span(inside(id, node, top), top), id, takes);
+AstNode* AstBuilder::take(NodeId id, const CstNode& node, Pending* top) {
+  return claim(std::span(inside(id, node, top), top), id);
 }
 
 }  // namespace cursiv::engine

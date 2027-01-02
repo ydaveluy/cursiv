@@ -567,6 +567,17 @@ void a_sign_refused_by_its_gap_is_read_again(const cursiv::Parser& parser) {
   rejects(parser, "touching:+ +.");
 }
 
+// Past a blank the region's keyword cannot come: its text is read as a name.
+void a_word_refused_by_its_region_is_read_again(const cursiv::Parser& parser) {
+  for (const std::string before : {"touched:.", "touched:#"}) {
+    accepts(parser, before + "ab ;", 0);
+    accepts(parser, before + "abc;", 1, "abc");
+    for (const std::string_view gap : {" ", "\n", "~", " ~ "})
+      accepts(parser, before + std::string(gap) + "ab ;", 1, "ab");
+  }
+  accepts(parser, "touched:-# ;", 0);
+}
+
 void a_run_takes_all_it_can(const cursiv::Parser& parser) {
   for (const std::string prefix : {"most:", "most-then:", "then-most:"}) {
     const std::string text = prefix + "x/x xx.";
@@ -601,6 +612,7 @@ int main() {
   const auto parser = tregionboundary::generated::Suite::createParser();
   a_gap_condition_is_asked_in_each_arm(*parser);
   a_sign_refused_by_its_gap_is_read_again(*parser);
+  a_word_refused_by_its_region_is_read_again(*parser);
   a_run_takes_all_it_can(*parser);
   a_keyword_ends_at_a_word_boundary(*parser);
   a_token_left_out_first_stands_past_the_notes(*parser);

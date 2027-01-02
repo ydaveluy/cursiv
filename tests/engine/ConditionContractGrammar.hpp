@@ -595,8 +595,8 @@ struct Flagged : cursiv::GrammarSpec {
   struct Root : rule<create<Names>(some(append<&Names::of>(ref<Item>)))> {};
 };
 
-// `++` ends an expression on its line only: after a line it is the `+` of a
-// sum and that of its operand, or else what the implied `;` ends on.
+// `++` ends an expression on its line only: after a line it begins the next
+// statement, past the implied `;`.
 struct Lined : cursiv::GrammarSpec {
   struct ID : terminal<some(cr<"a-z">)> {};
   struct Sums;
@@ -677,6 +677,20 @@ struct Beside : cursiv::GrammarSpec {
                              implied(lit<";">, gap::line | &kw<"end"> | eof) +
                              option(name)) |
                             (lit<"-"> + kw<"end">))> {};
+  // So where the same rule stands before that word elsewhere.
+  struct Ended
+      : rule<ref<ID> + option(ref<ID>) + implied(lit<";">, &kw<"end">)> {};
+  struct ImplyingTwice
+      : rule<create<Holder>((ref<Ended> + assign<&Holder::name>(ref<ID>)) |
+                            (lit<"["> + some(ref<Ended>) + kw<"end">))> {};
+  // A word the condition asks for is read in parts where it may not follow,
+  // whatever follows the same rule elsewhere.
+  struct BC : terminal<some(cr<"bc">)> {};
+  struct Parted : rule<option(lit<"c"> + lit<"b">)> {};
+  struct Wanted : rule<ref<Parted> + &(ref<BC> | lit<"x">)> {};
+  struct WantedTwice
+      : rule<create<Holder>((lit<"("> + ref<Wanted> + lit<"x">) |
+                            (lit<"["> + ref<Wanted> + ref<BC>))> {};
   // What a refused token begins is not offered after the text before it.
   struct Pairing : rule<create<Holder>(!(ref<ID> + ref<ID>)+lit<"ab"> +
                                        option(lit<"ba"> | lit<"-">))> {};
@@ -832,6 +846,8 @@ struct Suite : Main {
              (lit<"toend:"> + ref<Beside::ToEnd>) |
              (lit<"nottoend:"> + ref<Beside::NotToEnd>) |
              (lit<"implying:"> + ref<Beside::Implying>) |
+             (lit<"implyingtwice:"> + ref<Beside::ImplyingTwice>) |
+             (lit<"wantedtwice:"> + ref<Beside::WantedTwice>) |
              (lit<"pairing:"> + ref<Beside::Pairing>) |
              (lit<"joining:"> + ref<Beside::Joining>) |
              (lit<"dashes:"> + skip(ignore<Resumed::WS, Resumed::DASH>, hide<>,

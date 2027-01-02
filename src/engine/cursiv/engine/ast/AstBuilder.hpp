@@ -166,14 +166,11 @@ class AstBuilder {
   // The node a nest wraps: the one among the values from `first` up to `end`
   // that no write names yet, the other values there written into it.
   AstNode* wrapped(Pending* first, Pending* end, NodeId id);
-  // The node of class `type` among the values from `first` up to `top` that no
-  // write names yet: it takes record `id`, the one its rule closes.
-  AstNode* adopt(const AstTypeTag* type, Pending* first, Pending* top,
-                 NodeId id);
-  // The first node read inside record `id` that no write names yet and
-  // `takes` accepts.
-  AstNode* take(bool (*takes)(const AstTypeTag*) noexcept, NodeId id,
-                const CstNode& node, Pending* top);
+  // The node among the values from `first` up to `top` that no write names yet:
+  // it takes record `id`, the one its rule closes.
+  AstNode* adopt(Pending* first, Pending* top, NodeId id);
+  // The node read inside record `id` that no write names yet.
+  AstNode* take(NodeId id, const CstNode& node, Pending* top);
   [[noreturn]] void broken(NodeId id) const;
 
   // Where a write's value is: the record's one visible child, else the record

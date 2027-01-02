@@ -694,18 +694,14 @@ class Emitter {
       if (std::ranges::any_of(symbolWord, [](std::uint64_t word) {
             return static_cast<std::uint32_t>(word) != kNoProduction;
           })) {
-        const auto& all = _p.automaton.states;
-        std::vector<std::uint32_t> by(all.size());
-        for (const LrState& from : all) {
-          for (const auto& [t, to] : from.shifts) by[to] = _cfg.symbolNumber(t);
-          for (const auto& [nt, to] : from.gotos)
-            by[to] = _cfg.symbolNumber(nonterminal(nt));
-        }
         field("enteredBy",
               std::views::iota(std::uint32_t{0},
                                static_cast<std::uint32_t>(_p.rests.size())) |
-                  std::views::transform(
-                      [&](std::uint32_t s) { return by[_p.lr(s)]; }));
+                  std::views::transform([&](std::uint32_t s) {
+                    const auto symbol =
+                        _p.automaton.states[_p.lr(s)].read(_cfg);
+                    return symbol ? _cfg.symbolNumber(*symbol) : 0;
+                  }));
       }
       field("productionOrder", _p.order);
       field("productionSymbol",
@@ -1979,6 +1975,13 @@ class Emitter {
   // value numbers the reduction. `ends`: the token in hand is the end.
   Cell reduce_cell(std::uint32_t production, std::uint32_t frames, Hand hand,
                    bool ends = false) {
+    // A condition read whole holds whatever token follows.
+    if (_cfg.productions[production].start)
+      return {
+          .step = hand == kFree
+                      ? _steps.number("&Drive<L>::template accepted_whole<M>")
+                      : kAccepted,
+          .extra = kAnyGap};
     auto& reduction = reached(production, frames, hand);
     const bool settles =
         ends && _cfg.settlesEnd(_cfg.productions[production].tests);
@@ -2012,8 +2015,6 @@ class Emitter {
   // mode, per state for its row, and for the cells of a row of few.
   std::uint16_t entered(std::uint32_t s) {
     constexpr std::size_t kFewCells = 3;
-    if (_p.states[s].whole)
-      return _entering.number("&Drive<L>::template accepted_whole<M>");
     std::string read =
         "Drive<L>::template read_step<M, " +
         std::string(_p.states[s].indents ? "true, " : "false, ") +
@@ -2119,6 +2120,17 @@ class Emitter {
             .element = static_cast<std::uint16_t>(count),
             .extra = static_cast<std::uint16_t>(rereads)};
   }
+  // Puts the arms from `first` on, the last `implied` of them implied tokens,
+  // before those that read the text again: where both kinds stand, their own
+  // split is the one arm for all.
+  void before_rereads(std::size_t& first, std::size_t& implied) {
+    if (implied != 0 && implied != _arms.size() - first) {
+      const Cell own = split_cell(first, implied);
+      first = _arms.size();
+      arm(own);
+    }
+    implied = 0;
+  }
 
   // The row of state `s`: what it does with the token in hand, by the ties of
   // its mode.
@@ -2128,21 +2140,26 @@ class Emitter {
     const std::vector<PackedAction>& actions = state.actions;
     (s < _p.rests.size() ? _read : _reread)[state.mode] = true;
     // The cells of the tokens it acts on. A cell of several actions stops the
-    // run on arms: its actions, then its fallbacks, which are its implied
-    // tokens and the text read again.
+    // run on arms: its actions, then its fallbacks, which are the text read
+    // again, else its implied tokens.
     std::map<std::uint16_t, Cell> cells;
     const auto implies = [&](const PackedAction& a) { return a.implies(_cfg); };
     const auto rereads = [](std::span<const PackedAction> cell) {
       return std::ranges::count(cell, true, &PackedAction::again);
     };
     const auto split_of = [&](std::span<const PackedAction> cell) {
-      const std::size_t first = _arms.size();
-      for (const PackedAction& a : cell) arm(action_cell(state.root, a));
-      const Cell made = split_cell(
-          first, static_cast<std::size_t>(std::ranges::count_if(cell, implies) +
-                                          rereads(cell)));
+      std::size_t first = _arms.size();
+      const auto again = static_cast<std::size_t>(rereads(cell));
+      auto implied = static_cast<std::size_t>(
+          std::ranges::count_if(cell.first(cell.size() - again), implies));
+      for (const PackedAction& a : cell) {
+        if (again != 0 && &a == &cell[cell.size() - again])
+          before_rereads(first, implied);
+        arm(action_cell(state.root, a));
+      }
+      const Cell made = split_cell(first, implied + again);
       prefix_predictions(*_prefixes, _cfg, _p, s, made.value, cell);
-      guard(made.value, cell);
+      if (made.element == cell.size()) guard(made.value, cell);
       return made;
     };
     for (std::size_t i = 0; i < actions.size();) {
@@ -2165,15 +2182,18 @@ class Emitter {
       const PackedAction& lone = cell.front();
       const bool asks =
           lone.kind == PackedAction::Kind::reduce && tested(lone.value);
-      if (taken.size() == 1 && taken.front().settled) {
+      const bool settled = taken.size() == 1 && taken.front().settled;
+      if (settled && (asks || lone.gap == kAnyGap)) {
         Cell& made = cells[terminal] = action_cell(state.root, lone);
         if (asks)
           made.otherwise = numbered(action_cell(state.root, taken.front()));
-      } else if (!taken.empty() && std::ranges::all_of(taken, implies) &&
+      } else if (!taken.empty() &&
+                 (settled || std::ranges::all_of(taken, implies)) &&
                  !implies(lone) && lone.gap != kAnyGap &&
                  lone.kind != PackedAction::Kind::accept && !asks) {
-        // Its gap alone may refuse it, for the implied tokens.
-        const std::uint32_t implied =
+        // Its gap alone may refuse it, for the implied tokens or for its text
+        // read again.
+        const std::uint32_t other =
             numbered(taken.size() == 1 ? action_cell(state.root, taken.front())
                                        : split_of(taken));
         PackedAction free = lone;
@@ -2182,7 +2202,7 @@ class Emitter {
         made.extra = lone.gap;
         made.step = _steps.number("&Drive<L>::template guarded<M, " +
                                   _steps.all[made.step] + ", @" +
-                                  std::to_string(implied) + ";>");
+                                  std::to_string(other) + ";>");
       } else if (cell.size() > 1) {
         cells[terminal] = split_of(cell);
       } else {
@@ -2212,7 +2232,7 @@ class Emitter {
         const auto common = [&](const PackedAction& a) {
           return own.size() > 1 && times[a.key(_cfg)] == own.size();
         };
-        const std::size_t first = _arms.size();
+        std::size_t first = _arms.size();
         std::vector<PackedAction> taken;
         std::vector<std::uint16_t> told;
         const auto take = [&](const PackedAction& a, std::uint16_t terminal) {
@@ -2230,6 +2250,10 @@ class Emitter {
               if (implies(a) == last && !common(a)) take(a, t);
           implied = _arms.size() - before;
         }
+        if (std::ranges::any_of(_p.ties[id], [&](auto t) {
+              return !std::ranges::empty(state.retries(t));
+            }))
+          before_rereads(first, implied);
         const std::size_t lexical = _arms.size();
         for (const auto t : _p.ties[id])
           for (const PackedAction& a : state.retries(t))
@@ -2267,13 +2291,15 @@ class Emitter {
       _rows[s].cells.emplace_back(terminal, numbered(cell));
   }
 
-  // A state that only reduces is entered by its reduction: with no token
-  // where a shift or a reduction made with none leads to it, with one in
-  // hand where a reduction made with one does. Entered otherwise, it refuses.
+  // A state that only accepts is entered by that, one that only reduces by its
+  // reduction: with no token where a shift or a reduction made with none leads
+  // to it, with one in hand where a reduction made with one does. Entered
+  // otherwise, it refuses.
   void lone_states() {
     const auto enter = [&](std::uint32_t state, Hand hand) {
       const PackedState& to = _p.states[state];
-      if (to.reduce != kNone) reached(to.reduce, to.height, hand);
+      if (to.reduce != kNone && !_cfg.productions[to.reduce].start)
+        reached(to.reduce, to.height, hand);
     };
     enter(0, kFree);
     // A condition reads its first token, or takes one that has no text of its
@@ -2299,6 +2325,11 @@ class Emitter {
     for (std::uint32_t s = 0; s < _enters.size(); ++s) {
       const PackedState& state = _p.states[s];
       if (state.reduce == kNone) continue;
+      if (_cfg.productions[state.reduce].start) {
+        _enters[s] = entering(reduce_cell(state.reduce, 0, kFree).step);
+        _rows[s].otherwise = numbered(reduce_cell(state.reduce, 0, kHeld));
+        continue;
+      }
       const auto found = _reduced.find({state.reduce, state.height});
       const bool reached =
           found != _reduced.end() && found->second.reached[kFree];
@@ -2693,48 +2724,38 @@ class Emitter {
   // not. A test that only names tokens, alone, is in the actions already.
   std::string holds_of(const Production& prod) const {
     std::string holds;
-    const bool ahead = std::ranges::any_of(prod.tests, [](const Test& t) {
-      return t.condition != 0 || !t.shadows.empty();
+    // The tokens whose text a test reads again: a dedent has none.
+    const Region& scope = _cfg.regions[prod.region];
+    const auto read_again = [&](const Test& test) {
+      auto shadows = test.shadows;
+      std::erase_if(shadows, [&](std::uint16_t t) {
+        return t == kEndOfInput ? scope.ignored.empty() && scope.hidden.empty()
+                                : t == _cfg.dedent;
+      });
+      return shadows;
+    };
+    const bool ahead = std::ranges::any_of(prod.tests, [&](const Test& t) {
+      return t.condition != 0 || !read_again(t).empty();
     });
     const std::string m = ahead ? "m" : "m.lexing()";
-    const char* gapFrom = _cfg.newline && _mutes ? "m.at" : "p";
     for (const Test& test : prod.tests) {
       std::vector<std::string> parts;
       const std::string from = m + ".src + tok.begin()";
-      // A token a repair invents has no text: it holds a test of the gap
-      // before it, of the tokens read from it, or of a word it may spell. An
-      // implied token is left out only where the text says so.
-      const std::string invented =
-          "(tok.head & kReplaced) != 0 && tok.end == " + from;
-      const auto heldBefore = [&](const std::string& held) {
-        return prod.implied ? held : "((" + invented + ") || " + held + ")";
-      };
       if (prod.readsText(test)) {
         // The token is one the test names, or its whole text reads as one in
         // the test's alphabet, which skips its trivia, as it does before the
-        // end of the text. A dedent where the text ends stands for its end.
-        const bool ends = std::ranges::count(test.ahead, kEndOfInput) != 0;
-        const bool dedents = _cfg.dedent != 0 && ends;
-        const std::string terminal =
-            dedents
-                ? "(tok.terminal() == " + std::to_string(_cfg.dedent) + " && " +
-                      from + " == " + m + ".end ? 0 : tok.terminal())"
-                : "tok.terminal()";
-        std::string in, read, word;
+        // end of the text.
+        std::string in, read;
         for (const std::uint16_t t : test.ahead) {
           const bool localEnd = t == kEndOfInput && !test.shadows.empty() &&
                                 test.shadows.front() == t;
           if (!in.empty()) in += " || ";
-          const auto matches = terminal + " == " + std::to_string(t);
+          const auto matches = "tok.terminal() == " + std::to_string(t);
           in += localEnd ? "(" + matches +
                                " && ((tok.head & kTold) || p == " + from + "))"
                          : matches;
         }
-        auto shadows = std::span(test.shadows);
-        const Region& scope = _cfg.regions[prod.region];
-        if (!shadows.empty() && shadows.front() == kEndOfInput &&
-            scope.ignored.empty() && scope.hidden.empty())
-          shadows = shadows.subspan(1);
+        const auto shadows = read_again(test);
         if (!shadows.empty()) {
           for (const std::uint16_t t : test.ahead)
             read +=
@@ -2759,44 +2780,36 @@ class Emitter {
                    : cases(shadows, "    ") +
                          " return true;\n    default: return false";
           const std::string may = "[](std::uint16_t t) { switch (t) {\n" +
-                                  listed + "; } }(" + terminal + ")";
+                                  listed + "; } }(tok.terminal())";
           in += " || (" + may +
                 " && [&] { "
                 "const Token a = m.observed(" +
-                m + ".t.modes[" + alphabet + "].read(" + m + ", " +
-                (ends ? terminal + " == 0 ? p : " : "") + from + ", " +
-                alphabet + ")); return (" + read +
+                (test.namesEnd()
+                     ? "m.next_token(tok.terminal() == 0 ? p : " + from + ", " +
+                           alphabet + ", indent, tok.begin())"
+                     : "m.t.modes[" + alphabet + "].read(m, " + from + ", " +
+                           alphabet + ")") +
+                "); return (" + read +
                 ") && (a.begin() != tok.begin() || a.end "
                 "== tok.end); }())";
-          if (!prod.implied &&
-              std::ranges::any_of(
-                  test.ahead, [](std::uint16_t t) { return t != kEndOfInput; }))
-            word = "(" + invented + " && " + may + ") || ";
         }
-        const std::string written =
-            std::string(test.unless ? "!(" : "(") + in + ")";
-        parts.push_back(word.empty() ? written : "(" + word + written + ")");
+        parts.push_back(std::string(test.unless ? "!(" : "(") + in + ")");
       }
       if (test.condition != 0)
-        parts.push_back(
-            heldBefore("Drive<L>::condition<" +
-                       std::string(test.unless ? "true" : "false") + ">(m, " +
-                       std::to_string(_p.conditions[test.condition - 1]) +
-                       ", p, tok, indent)"));
+        parts.push_back("Drive<L>::condition<" +
+                        std::string(test.unless ? "true" : "false") + ">(m, " +
+                        std::to_string(_p.conditions[test.condition - 1]) +
+                        ", p, tok, indent)");
       if (test.gap != Test::Gap::any) {
-        // The gap begins past the reading's last token: a predicate is handed
-        // it.
-        const std::string origin = ahead ? "gap" : gapFrom;
         const std::string gap =
-            test.gap == Test::Gap::empty ? origin + " == " + from
+            test.gap == Test::Gap::empty ? "p == " + from
             : test.gap == Test::Gap::line
                 ? m + ".line_between(p, " + from + ", " +
                       (ahead ? "indent" : "m.indented") + ")"
-                : m + ".gap_reads(" + std::to_string(test.gapMonitor) + ", " +
-                      origin + ", " + from + ", " +
+                : m + ".gap_reads(" + std::to_string(test.gapMonitor) +
+                      ", p, " + from + ", " +
                       (test.gap == Test::Gap::is ? "true" : "false") + ")";
-        parts.push_back(
-            heldBefore(std::string(test.gapUnless ? "!(" : "(") + gap + ")"));
+        parts.push_back(std::string(test.gapUnless ? "!(" : "(") + gap + ")");
       }
       // It asks nothing more than the state's actions already do.
       if (parts.empty()) {
@@ -2805,16 +2818,22 @@ class Emitter {
       }
       holds += (holds.empty() ? "(" : " || (") + all_of(parts) + ")";
     }
-    // The gap's beginning is looked up only for a production that tests it.
-    const bool gaps = std::ranges::any_of(prod.tests, [](const Test& t) {
-      return t.gap != Test::Gap::any && t.gap != Test::Gap::line;
-    });
     if (ahead && !holds.empty())
       holds =
           "m.lexing().check([](Machine& m, [[maybe_unused]] const char* p, "
-          "[[maybe_unused]] const char* gap, Token tok, "
-          "[[maybe_unused]] Indented indent) { return " +
-          holds + "; }, p, " + (gaps ? gapFrom : "p") + ", tok, m.indented)";
+          "Token tok, [[maybe_unused]] Indented indent) { return " +
+          holds + "; }, p, tok, m.indented)";
+    // A token a repair invents has no text to ask: the state that takes it
+    // tells, but where a test names the end alone. An implied token is left out
+    // only where the text says so.
+    if (!holds.empty() && !prod.implied &&
+        std::ranges::any_of(prod.tests, [](const Test& t) {
+          return t.ahead != std::vector<std::uint16_t>{kEndOfInput};
+        }))
+      holds =
+          "(M::kSteps && (tok.head & kReplaced) != 0 && "
+          "tok.end == m.lexing().src + tok.begin()) || (" +
+          holds + ")";
     return holds;
   }
 
@@ -2831,12 +2850,11 @@ class Emitter {
   void guard(std::uint32_t cell, std::span<const PackedAction> arms) {
     if (arms.size() > 31) return;
     std::string tests;
-    std::uint32_t implied = 0, reread = 0;
+    std::uint32_t implied = 0;
     unsigned unconditional = 0;
     for (std::size_t a = 0; a < arms.size(); ++a) {
       const std::uint32_t bit = 1u << a;
       if (arms[a].implies(_cfg)) implied |= bit;
-      if (arms[a].again) reread |= bit;
       if (arms[a].kind == PackedAction::Kind::reduce && tested(arms[a].value))
         std::format_to(std::back_inserter(tests),
                        "      if (!holds{}(m, p, tok)) arms &= ~{}u;\n",
@@ -2845,17 +2863,12 @@ class Emitter {
         return;
     }
     if (tests.empty()) return;
-    // An implied token is taken only where no other action holds, and the text
-    // is not read again where one is.
-    const auto drop = [&](std::uint32_t where, std::uint32_t dropped) {
+    // An implied token is taken only where no other action holds. Beside a text
+    // read again, the stack tells.
+    if (implied != 0 && !arms.back().again)
       std::format_to(std::back_inserter(tests),
-                     "      if ((arms & {}u) != 0) arms &= ~{}u;\n", where,
-                     dropped);
-    };
-    if (implied != 0) {
-      drop(~(implied | reread), implied);
-      if (reread != 0) drop(implied, reread);
-    }
+                     "      if ((arms & {}u) != 0) arms &= ~{}u;\n", ~implied,
+                     implied);
     _guardOf.emplace(
         cell, _guards.number(std::format("      arms = {}u;\n{}",
                                          (1u << arms.size()) - 1, tests)) +
